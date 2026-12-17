@@ -351,6 +351,8 @@ struct SimulatorSettingsSupportTests {
         }
         let noLocation = SimulatorSettings.support(state: state, audioAvailable: true, volumeAvailable: true, locationReason: "No location.")
         #expect(noLocation.reason(for: .simulatedLocation) == "No location.")
+        // A simulator has no network of its own, whatever could be read, and says so.
+        #expect(support.reason(for: .airplaneMode) == SimulatorSettings.noAirplaneModeReason)
     }
 
     @Test func glassIsSupportedWhenXcodeReportsIt() {

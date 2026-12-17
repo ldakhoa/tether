@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 enum AndroidDebugActions {
     /// `KEYCODE_PASTE`: pastes the clipboard into the focused field.
     static let pasteKeyCode = 279
+    static let copyKeyCode = 278
+    static let cutKeyCode = 277
 
     /// The foreground app hears `onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)`, the nearest thing
     /// Android has to a memory warning for an app in use.
@@ -52,9 +54,15 @@ enum AndroidDebugActions {
 extension AndroidSession {
     /// On an emulator the text goes on its clipboard through the emulator itself (the headless
     /// emulator Tether starts does not share its clipboard with the Mac), then Paste is pressed.
-    /// A real device has no such channel: Tether's agent puts the text on the clipboard through
-    /// `IClipboard`, and presses Paste when asked to.
+    /// An emulator with a window shares its clipboard with the Mac's, so the text is typed there
+    /// instead, and refused where its keys cannot type it. A real device has no such channel: the
+    /// text is pasted through Tether's agent, which leaves it on the device's clipboard.
     public func pasteText(_ text: String, insert: Bool) async throws {
+        if controller != nil, emulator?.hasWindow == true {
+            guard insert else { throw DeviceError.operationFailed(AndroidTyping.sharedClipboard) }
+            try await typeText(text)
+            return
+        }
         if let controller {
             try await controller.setClipboard(text)
             if insert {

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Live View · Tether Fleet</title>
+<link rel="icon" type="image/png" href="/fleet-icon.png">
+<link rel="stylesheet" href="/fleet.css">
+<script src="/watch.js" defer></script>
+</head>
+<body class="watch-page">
+<header class="watch-bar">
+  <a href="/">Fleet</a>
+  <h1>Live View</h1>
+  <span id="watch-status" role="status">Connecting…</span>
+  <a id="watch-report" target="_blank" rel="noopener noreferrer" hidden>Open Run</a>
+  <a id="watch-sign-in" href="/account" target="_blank" rel="noopener noreferrer" hidden>Sign In</a>
+  <button id="watch-retry" type="button" class="push-button small" hidden>Retry</button>
+  <span class="watch-mode">View only · Muted</span>
+</header>
+<main class="watch-workspace">
+  <div class="watch-stage">
+    <p id="watch-placeholder">Waiting for the device screen…</p>
+    <canvas id="watch-canvas" role="img" aria-label="Shared device screen" hidden></canvas>
+  </div>
+  <aside aria-label="Agent activity" id="watch-activity"></aside>
+</main>
+</body>
+</html>

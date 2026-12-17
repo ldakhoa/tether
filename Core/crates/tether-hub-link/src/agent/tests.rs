@@ -1,0 +1,869 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use tokio::io::{DuplexStream, duplex};
+use tokio::sync::Notify;
+use tokio::time::advance;
+
+use super::*;
+
+#[tokio::test(start_paused = true)]
+async fn agent_deadline_never_polls_a_buffered_grant_or_reply_after_expiry() {
+    use futures_util::FutureExt;
+
+    for seconds in [15, 25, 375, 400] {
+        let budget = Duration::from_secs(seconds);
+        for offset in [-1_i64, 0, 1] {
+            let (mut sender, mut receiver) = duplex(64);
+            let mut work = std::pin::pin!(with_deadline(budget, receiver.read_u32()));
+            assert!(work.as_mut().now_or_never().is_none());
+            sender.write_u32(42).await.unwrap();
+            advance(Duration::from_millis(
+                (seconds * 1000).checked_add_signed(offset).unwrap(),
+            ))
+            .await;
+            let result = work.await;
+            if offset < 0 {
+                assert_eq!(result.unwrap().unwrap(), 42);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_deadline_does_not_resume_an_unwritten_command_at_expiry() {
+    use futures_util::FutureExt;
+
+    let (mut sender, mut receiver) = duplex(1);
+    sender.write_u8(1).await.unwrap();
+    let budget = Duration::from_secs(5);
+    {
+        let mut write = std::pin::pin!(with_deadline(budget, sender.write_u8(2)));
+        assert!(write.as_mut().now_or_never().is_none());
+        assert_eq!(receiver.read_u8().await.unwrap(), 1);
+        advance(budget).await;
+        let result = write.await;
+        assert!(receiver.read_u8().now_or_never().is_none());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+    assert!(
+        with_deadline(budget, std::future::pending::<()>())
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn keyboard_controls_accept_no_arguments_on_the_mac() {
+    for tool in ["hide_keyboard", "toggle_keyboard"] {
+        let mut request = Request {
+            tool: tool.into(),
+            arguments: Map::new(),
+        };
+        assert_eq!(request.operation(), Some((tool, Map::new())));
+        for key in [
+            "device",
+            "sessionId",
+            "key",
+            "submit",
+            "capture",
+            "approval",
+        ] {
+            request.arguments = Map::from_iter([(key.into(), json!("unexpected"))]);
+            assert!(request.operation().is_none());
+        }
+    }
+}
+
+#[test]
+fn rotation_allows_only_a_bounded_integer_timeout_without_device_override() {
+    for (options, valid) in [
+        (json!({}), true),
+        (json!({"timeout_ms":1}), true),
+        (json!({"timeout_ms":600000}), true),
+        (json!({"timeout_ms":0}), false),
+        (json!({"timeout_ms":600001}), false),
+        (json!({"timeout_ms":2.5}), false),
+        (json!({"timeout_ms":"100"}), false),
+        (json!({"timeout_ms":100,"device":"other"}), false),
+    ] {
+        let mut arguments = options.as_object().unwrap().clone();
+        arguments.insert("orientation".into(), json!("portrait"));
+        let request = Request {
+            tool: "rotate".into(),
+            arguments,
+        };
+        assert_eq!(request.operation().is_some(), valid, "{options}");
+    }
+}
+
+#[test]
+fn immediate_admission_is_stripped_only_from_a_plain_boot() {
+    for (tool, args, valid, immediate) in [
+        ("boot_device", json!({}), true, false),
+        ("boot_device", json!({"admission":"immediate"}), true, true),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":{"name":"slim","keep":["push"]}}),
+            true,
+            true,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":null}),
+            false,
+            false,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":{"name":"slim","keep":["arbitrary"]}}),
+            false,
+            false,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":{"name":"stock","keep":[]},"device":"other"}),
+            false,
+            false,
+        ),
+        (
+            "boot_device",
+            json!({"serviceTier":{"name":"lean","keep":[]}}),
+            false,
+            false,
+        ),
+        (
+            "restart_device",
+            json!({"admission":"immediate","serviceTier":{"name":"lean","keep":[]}}),
+            false,
+            false,
+        ),
+        ("boot_device", json!({"admission":true}), false, false),
+        ("boot_device", json!({"admission":"force"}), false, false),
+        (
+            "boot_device",
+            json!({"admission":"immediate","device":"other"}),
+            false,
+            false,
+        ),
+        (
+            "shutdown_device",
+            json!({"admission":"immediate"}),
+            false,
+            false,
+        ),
+    ] {
+        let request = Request {
+            tool: tool.into(),
+            arguments: args.as_object().unwrap().clone(),
+        };
+        assert_eq!(request.immediate_start(), immediate, "{tool}: {args}");
+        assert_eq!(
+            request.operation(),
+            valid.then(|| ("boot_device", Map::new()))
+        );
+    }
+}
+
+#[test]
+fn unknown_or_ambiguous_waits_cannot_authorize_a_retry() {
+    for invalid in [
+        json!({"status":"waiting"}),
+        json!({"status":"waiting","reason":"busy"}),
+        json!({"status":"waiting","reason":"load","text":"Done."}),
+        json!({"status":"failed","reason":"load","message":"load"}),
+    ] {
+        assert!(serde_json::from_value::<Reply>(invalid).is_err());
+    }
+    let error = json!({"status":"failed","message":Admission::Load.to_string()});
+    assert!(matches!(
+        serde_json::from_value::<Reply>(error).unwrap(),
+        Reply::Failed { .. }
+    ));
+}
+
+#[test]
+fn fleet_launch_permits_named_arguments_but_no_environment_device_or_positional_flags() {
+    for (overrides, allowed) in [
+        (
+            json!({"arguments":{"language":"en","count":4,"debug":true},"terminate_running":true}),
+            true,
+        ),
+        (json!({"terminate_running":false}), true),
+        (json!({"terminate_running":"true"}), false),
+        (json!({"arguments":["--flag"]}), false),
+        (json!({"arguments":"plain"}), false),
+        (json!({"environment":{"NAME":"value"}}), false),
+        (json!({"device":"other"}), false),
+        (json!({"path":"other.app"}), false),
+        (json!({"buildId":1}), false),
+    ] {
+        let mut arguments = overrides.as_object().unwrap().clone();
+        arguments.insert("bundle_id".into(), json!("com.example.Notes"));
+        let request = Request {
+            tool: "launch_app".into(),
+            arguments,
+        };
+        assert_eq!(request.operation().is_some(), allowed, "{overrides}");
+        assert_eq!(request.build_id(), None);
+    }
+}
+
+#[test]
+fn field_replacement_is_an_explicit_boolean_and_does_not_authorize_submission() {
+    for (arguments, allowed) in [
+        (json!({"text":"","clear":true}), true),
+        (json!({"text":"test","clear":false}), true),
+        (json!({"clear":true}), false),
+        (json!({"text":null,"clear":true}), false),
+        (json!({"text":"test","clear":1}), false),
+        (json!({"text":"test","submit":true}), false),
+        (json!({"text":"test","device":"other"}), false),
+    ] {
+        let request = Request {
+            tool: "type_text".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        assert_eq!(request.operation().is_some(), allowed);
+    }
+}
+
+#[test]
+fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
+    for (arguments, allowed) in [
+        (json!({"bundle_id":"com.example.Notes"}), true),
+        (json!({"bundle_id":"app"}), false),
+        (json!({"bundle_id":"a..b"}), false),
+        (
+            json!({"bundle_id":"com.example.Notes","device":"other"}),
+            false,
+        ),
+        (json!({"bundle_id":"a.b;"}), false),
+        (json!({"bundle_id":"a.b/"}), false),
+        (json!({"buildId":1}), false),
+    ] {
+        let request = Request {
+            tool: "clear_app_data".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        assert_eq!(request.operation().is_some(), allowed);
+        assert_eq!(request.build_id(), None);
+    }
+}
+
+#[derive(Default)]
+struct Mac {
+    releases: AtomicUsize,
+    preparing: Notify,
+    booting: Notify,
+    booted: Notify,
+    refuse: AtomicBool,
+    slow_claim: AtomicBool,
+    finish_claim: Notify,
+    slow_renew: AtomicBool,
+    finish_renew: Notify,
+    slow_release: AtomicBool,
+    releasing: Notify,
+    finish_release: Notify,
+    released: Notify,
+    capturing: Notify,
+    static_image: AtomicBool,
+    sent_frames: AtomicUsize,
+    revoked: AtomicBool,
+    delayed: AtomicBool,
+    takeover: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl DeviceAgent for Mac {
+    async fn claim(&self) -> Result<(), ClaimError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(ClaimError::Waiting(Admission::Capacity));
+        }
+        if self.slow_claim.load(Ordering::SeqCst) {
+            self.preparing.notify_one();
+            self.finish_claim.notified().await;
+        }
+        Ok(())
+    }
+
+    async fn renew(&self) -> bool {
+        if self.slow_renew.load(Ordering::SeqCst) {
+            self.finish_renew.notified().await;
+        }
+        !self.revoked.load(Ordering::SeqCst)
+    }
+
+    async fn frame(&self) -> Option<Vec<u8>> {
+        self.capturing.notify_one();
+        if self.delayed.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.takeover.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+        }
+        if self.static_image.load(Ordering::SeqCst) {
+            if self.sent_frames.load(Ordering::SeqCst) != 0 {
+                return None;
+            }
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
+            png.resize(45, 0);
+            png.extend(b"\0\0\0\0IEND\xaeB`\x82");
+            return Some(png);
+        }
+        Some(b"not a png".to_vec())
+    }
+
+    fn frame_sent(&self) {
+        self.sent_frames.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn call(&self, request: Request, _: CancellationToken) -> Reply {
+        if request.tool == "boot_device" {
+            self.booting.notify_one();
+            self.booted.notified().await;
+            return Reply::Done {
+                text: "booted".into(),
+            };
+        }
+        assert_eq!(request.tool, "query_ui_tree");
+        if self.takeover.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+        }
+        Reply::Done {
+            text: "tree".into(),
+        }
+    }
+
+    async fn install(&self, _: &build::Staged, _: CancellationToken) -> Reply {
+        panic!("unexpected installation")
+    }
+
+    async fn release(&self) {
+        self.releases.fetch_add(1, Ordering::SeqCst);
+        if self.slow_release.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+            self.releasing.notify_one();
+            self.finish_release.notified().await;
+        }
+        self.released.notify_one();
+    }
+}
+
+async fn connect() -> (DuplexStream, Arc<Mac>) {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    (client, mac)
+}
+
+async fn request(client: &mut DuplexStream, tool: &str) {
+    send(client, &json!({"tool":tool,"arguments":{}}), MAX_REQUEST)
+        .await
+        .unwrap();
+}
+
+async fn reply(client: &mut DuplexStream) -> Reply {
+    receive(client, MAX_REPLY).await.unwrap()
+}
+
+async fn share(client: &mut DuplexStream) {
+    request(client, SHARE).await;
+    assert!(matches!(reply(client).await, Reply::WatchEnabled));
+}
+
+async fn released(mac: &Mac) {
+    tokio::task::yield_now().await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_cannot_keep_an_idle_hold_alive_but_device_actions_can() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    let last_action = Instant::now();
+    for _ in 0..3 {
+        advance(Duration::from_secs(90)).await;
+        request(&mut client, FRAME).await;
+        assert_eq!(client.read_u32().await.unwrap(), 0);
+    }
+    advance(Duration::from_secs(29)).await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    assert!(
+        timeout(Duration::from_secs(2), client.read_u8())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(last_action.elapsed(), IDLE);
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_complete_watch_write_can_suppress_the_next_static_frame() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0); // malformed
+    mac.static_image.store(true, Ordering::SeqCst);
+    assert!(mac.frame().await.is_some()); // local video geometry
+    mac.delayed.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0); // timeout
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
+    mac.delayed.store(false, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    let size = client.read_u32().await.unwrap();
+    assert_eq!(size, 57);
+    let mut bytes = [0; 57];
+    client.read_exact(&mut bytes).await.unwrap();
+    assert!(crate::watch::valid_frame(&bytes));
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0); // unchanged
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 1);
+    drop(client);
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_capture_does_not_break_the_next_command_or_release_twice() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.delayed.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    mac.capturing.notified().await;
+    let start = Instant::now();
+    assert_eq!(client.read_u32().await.unwrap(), 0);
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { text } if text == "tree"));
+    request(&mut client, "disconnect_device").await;
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_during_capture_cancels_it_without_waiting_for_the_timeout() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.delayed.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    mac.capturing.notified().await;
+    let start = Instant::now();
+    drop(client);
+    tokio::task::yield_now().await;
+    released(&mac).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_hold_during_a_tree_read_withholds_the_response() {
+    let (mut client, mac) = connect().await;
+    mac.takeover.store(true, Ordering::SeqCst);
+    request(&mut client, "query_ui_tree").await;
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_hold_during_capture_sends_no_bytes() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.takeover.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reserved_requests_need_an_explicit_handshake_and_never_run_as_tools() {
+    let (mut client, mac) = connect().await;
+    for tool in [FRAME, ACTIVITY] {
+        request(&mut client, tool).await;
+        assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
+    }
+    share(&mut client).await;
+    request(&mut client, SHARE).await;
+    assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
+    send(
+        &mut client,
+        &json!({"tool":FRAME,"arguments":{"device":"other"}}),
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
+    assert!(
+        timeout(Duration::from_millis(1), mac.capturing.notified())
+            .await
+            .is_err()
+    );
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0);
+    mac.capturing.notified().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_release_is_not_interrupted_or_repeated_by_renewal() {
+    let (mut client, mac) = connect().await;
+    mac.slow_release.store(true, Ordering::SeqCst);
+    request(&mut client, "disconnect_device").await;
+    mac.releasing.notified().await;
+    advance(Duration::from_secs(4)).await;
+    tokio::task::yield_now().await;
+    mac.finish_release.notify_one();
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn aborting_the_circuit_during_release_does_not_repeat_provider_cleanup() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_release.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let task = tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    request(&mut client, "disconnect_device").await;
+    mac.releasing.notified().await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    mac.finish_release.notify_one();
+    mac.released.notified().await;
+    released(&mac).await;
+    assert!(client.read_u8().await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_release_timeout_never_claims_success_or_aborts_cleanup() {
+    let (mut client, mac) = connect().await;
+    mac.slow_release.store(true, Ordering::SeqCst);
+    request(&mut client, "disconnect_device").await;
+    mac.releasing.notified().await;
+    let start = Instant::now();
+    assert!(
+        timeout(Duration::from_secs(6), client.read_u8())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    mac.finish_release.notify_one();
+    timeout(Duration::from_secs(1), mac.released.notified())
+        .await
+        .unwrap();
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_interrupts_provider_preparation_without_waiting_for_claim_timeout() {
+    for disconnect in [true, false] {
+        let mac = Arc::new(Mac::default());
+        mac.slow_claim.store(true, Ordering::SeqCst);
+        let (client, host) = duplex(4096);
+        let task = tokio::spawn(serve(host, mac.clone(), false));
+        mac.preparing.notified().await;
+        let start = Instant::now();
+        if disconnect {
+            drop(client);
+        }
+        task.await.unwrap();
+        assert_eq!(
+            start.elapsed(),
+            if disconnect {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(10)
+            }
+        );
+        released(&mac).await;
+    }
+}
+
+mod provider;
+
+#[tokio::test(start_paused = true)]
+async fn stalled_writes_do_not_keep_a_provider_alive() {
+    for stage in ["ready", "refused", "share", "invalid", "frame", "released"] {
+        let mac = Arc::new(Mac::default());
+        mac.refuse.store(stage == "refused", Ordering::SeqCst);
+        // The peer accepts only one byte of the length prefix at a time.
+        let (mut client, host) = duplex(1);
+        let task = tokio::spawn(serve(host, mac.clone(), false));
+        if !matches!(stage, "ready" | "refused") {
+            assert!(matches!(reply(&mut client).await, Reply::Ready));
+            match stage {
+                "share" => request(&mut client, SHARE).await,
+                "invalid" => request(&mut client, FRAME).await,
+                "frame" => {
+                    share(&mut client).await;
+                    request(&mut client, FRAME).await;
+                }
+                "released" => request(&mut client, "disconnect_device").await,
+                _ => unreachable!(),
+            }
+        }
+        client.read_u8().await.unwrap();
+        timeout(Duration::from_secs(16), task)
+            .await
+            .unwrap_or_else(|_| panic!("blocked at {stage}"))
+            .unwrap();
+        released(&mac).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_watch_output_cannot_extend_the_idle_deadline() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(1);
+    let task = tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, FRAME).await;
+    client.read_u8().await.unwrap();
+    timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn watch_cannot_resume_a_partial_header_at_idle_expiry() {
+    let mac = Arc::new(Mac::default());
+    mac.static_image.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(1);
+    tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, FRAME).await;
+    // Free one byte of capacity but do not poll the writer until expiry.
+    client.read_u8().await.unwrap();
+    advance(Duration::from_secs(1)).await;
+    assert!(client.read_u8().await.is_err(), "continued expired header");
+    released(&mac).await;
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn watch_cannot_reply_when_renewal_becomes_ready_at_idle_expiry() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    mac.capturing.notified().await;
+    // Queue a successful ownership check, then resume the task at expiry.
+    mac.finish_renew.notify_one();
+    advance(Duration::from_secs(1)).await;
+    assert!(client.read_u8().await.is_err(), "late Watch reply");
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn buffered_command_cannot_restart_an_expired_hold() {
+    let mac = Arc::new(Mac::default());
+    // This fake sets revoked when the tree query actually runs.
+    mac.takeover.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    tokio::select! {
+        biased;
+        _ = &mut serving => panic!("provider ended early"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    // Queue input without polling the provider until both the data and
+    // the exact deadline are ready on the same turn.
+    request(&mut client, "query_ui_tree").await;
+    advance(IDLE).await;
+    timeout(Duration::from_secs(1), serving).await.unwrap();
+    assert!(!mac.revoked.load(Ordering::SeqCst));
+    released(&mac).await;
+}
+
+#[test]
+fn only_boot_gets_a_cold_start_budget_inside_the_relay_and_client_deadlines() {
+    for tool in ["boot_device", "install_app", "tap", "boot_device_extra"] {
+        let request = Request {
+            tool: tool.into(),
+            arguments: Map::new(),
+        };
+        let seconds = if tool == "boot_device" { 360 } else { 180 };
+        assert_eq!(request.operation_limit(), Duration::from_secs(seconds));
+        assert_eq!(
+            request.host_reply_limit(),
+            Duration::from_secs(seconds + 15)
+        );
+        if tool == "boot_device" {
+            assert_eq!(request.boot_client_limit(), Duration::from_secs(400));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_boot_can_outlast_idle_but_still_requires_ownership_and_has_a_deadline() {
+    for outcome in ["finish", "revoked", "stalled"] {
+        let (mut client, mac) = connect().await;
+        request(&mut client, "boot_device").await;
+        mac.booting.notified().await;
+        advance(Duration::from_secs(301)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+        match outcome {
+            "finish" => {
+                mac.booted.notify_one();
+                assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+                drop(client);
+            }
+            "revoked" => {
+                mac.revoked.store(true, Ordering::SeqCst);
+                advance(Duration::from_secs(4)).await;
+            }
+            _ => advance(Duration::from_secs(60)).await,
+        }
+        timeout(Duration::from_secs(1), mac.released.notified())
+            .await
+            .unwrap();
+        released(&mac).await;
+    }
+}
+
+// Drive the server by hand so provider completion and timeout are both
+// observable on its next poll, independent of the runtime's scheduling.
+async fn poll_once(mut serving: std::pin::Pin<&mut impl Future<Output = ()>>) {
+    tokio::select! {
+        biased;
+        _ = &mut serving => panic!("provider ended early"),
+        _ = std::future::ready(()) => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_rejects_late_claim() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_claim.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    advance(Duration::from_secs(10)).await;
+    mac.finish_claim.notify_one();
+    tokio::select! {
+        biased;
+        _ = serving => {}
+        _ = std::future::ready(()) => panic!("accepted expired claim"),
+    }
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_rejects_late_boot() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    request(&mut client, "boot_device").await;
+    poll_once(serving.as_mut()).await;
+    mac.booting.notified().await;
+    advance(Duration::from_secs(360)).await;
+    mac.booted.notify_one();
+    timeout(Duration::from_secs(1), serving).await.unwrap();
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_rejects_late_release() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_release.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    request(&mut client, "disconnect_device").await;
+    poll_once(serving.as_mut()).await;
+    mac.releasing.notified().await;
+    advance(Duration::from_secs(5)).await;
+    mac.finish_release.notify_one();
+    mac.released.notified().await;
+    serving.await;
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_fences_buffered_input_on_late_renewal() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    advance(Duration::from_secs(3)).await;
+    poll_once(serving.as_mut()).await;
+    advance(Duration::from_secs(4)).await;
+    mac.finish_renew.notify_one();
+    request(&mut client, "boot_device").await;
+    timeout(Duration::from_secs(1), serving).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(1), mac.booting.notified())
+            .await
+            .is_err()
+    );
+    released(&mac).await;
+}
+
+#[tokio::test]
+async fn provider_deadline_checks_both_sides_of_a_poll() {
+    let expired = with_deadline(Duration::ZERO, async { panic!("expired work was polled") });
+    assert_eq!(expired.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    let late = with_deadline(Duration::from_millis(5), async {
+        std::thread::sleep(Duration::from_millis(20));
+        "private result"
+    });
+    assert_eq!(late.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
+    for expected in [
+        SessionEnd::RenewalTimeout,
+        SessionEnd::RenewalDenied,
+        SessionEnd::PeerDuringCall,
+    ] {
+        let (mut client, mut host) = duplex(4096);
+        let mac = Mac::default();
+        mac.slow_renew
+            .store(expected == SessionEnd::RenewalTimeout, Ordering::SeqCst);
+        mac.revoked
+            .store(expected == SessionEnd::RenewalDenied, Ordering::SeqCst);
+        let mut trace = local::LeaseTrace::default();
+        let session = run_claimed(&mut host, &mac, false, &mut trace);
+        let driver = async {
+            assert!(matches!(reply(&mut client).await, Reply::Ready));
+            request(&mut client, "boot_device").await;
+            mac.booting.notified().await;
+            if expected == SessionEnd::PeerDuringCall {
+                client.shutdown().await.unwrap();
+            }
+        };
+        let start = Instant::now();
+        let (end, ()) = tokio::join!(session, driver);
+        assert_eq!(end, expected);
+        let seconds = match expected {
+            SessionEnd::RenewalTimeout => 7,
+            SessionEnd::RenewalDenied => 3,
+            _ => 0,
+        };
+        assert_eq!(start.elapsed(), Duration::from_secs(seconds));
+    }
+}

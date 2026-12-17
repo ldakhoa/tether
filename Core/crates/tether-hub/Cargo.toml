@@ -1,0 +1,54 @@
+[package]
+name = "tether-hub"
+description = "A self-hosted hub that puts many Tether Macs behind one address for a team."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Builds for Linux as well as macOS: nothing here may depend on tether-core or on Apple
+# frameworks.
+[dependencies]
+base64.workspace = true
+bytes = "=1.12.2"
+chrono.workspace = true
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+form_urlencoded = "=1.2.2"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+http = "=1.6.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", features = ["client", "server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+libc.workspace = true
+multer = "=3.1.0"
+plist = { workspace = true, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+quick-xml = "=0.42.0"
+rawzip = "=0.5.3"
+ring = "=0.17.14"
+rustix = { version = "=1.1.6", features = ["fs", "termios"] }
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "=0.7.1"
+# SQLite compiled in (the amalgamation, public domain), so the hub needs no system library.
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache"] }
+serde.workspace = true
+serde_json.workspace = true
+tether-reach.workspace = true
+subtle = "=2.6.1"
+tar = { version = "=0.4.46", default-features = false }
+tempfile = "=3.27.0"
+tether-hub-link = { path = "../tether-hub-link" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+tokio-util = { workspace = true, features = ["io"] }
+unicode-normalization.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+async-trait.workspace = true
+
+[lints]
+workspace = true

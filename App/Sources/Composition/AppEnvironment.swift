@@ -70,6 +70,7 @@ final class AppEnvironment {
     /// Serves the devices to paired iPhones and iPads (Settings ▸ Remote). A fake in the demo and
     /// under tests, which never touch the network, the Keychain or a file of secrets.
     let remoteControl: any RemoteControlService
+    let fleet: FleetHosting?
     /// Connects Claude Code, Codex, Cursor, VS Code and Antigravity for the person. A fake in the
     /// demo and under tests, which never run their CLIs, open their links or edit their settings.
     let agentConnections: any AgentConnectionService
@@ -131,6 +132,7 @@ final class AppEnvironment {
         networkCapture: (any NetworkCaptureService)? = nil,
         lookin: LookinClient? = nil,
         remoteControl: (any RemoteControlService)? = nil,
+        fleet: FleetHosting? = nil,
         agentConnections: (any AgentConnectionService)? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
         allowsAutomaticClipboard: Bool = false,
@@ -170,6 +172,7 @@ final class AppEnvironment {
         self.networkCapture = networkCapture
         self.lookin = lookin
         self.remoteControl = remoteControl ?? FakeRemoteControl()
+        self.fleet = fleet
         self.agentConnections = agentConnections ?? FakeAgentConnectionService()
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard

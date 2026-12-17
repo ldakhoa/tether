@@ -2,6 +2,7 @@
 //! live one.
 
 use std::io::ErrorKind;
+#[cfg(target_vendor = "apple")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -103,6 +104,7 @@ pub fn listen(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
 }
 
 /// A peer that goes away mid-write must not kill the host app with SIGPIPE.
+#[cfg(target_vendor = "apple")]
 pub fn disable_sigpipe(stream: &tokio::net::UnixStream) {
     let on: libc::c_int = 1;
     // SAFETY: setsockopt on a valid fd with a correctly sized int option.

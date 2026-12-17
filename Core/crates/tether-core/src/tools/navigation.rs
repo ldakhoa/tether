@@ -1,5 +1,5 @@
 //! The tools that move around a device the way a person does with one hand: `rotate`,
-//! `go_back` and `hide_keyboard`.
+//! `go_back`, `hide_keyboard` and `toggle_keyboard`.
 //!
 //! None of them has one answer on every device, so each says what it did (or why it could not):
 //!
@@ -10,10 +10,13 @@
 //!   tree, and without one a swipe in from the left edge.
 //! - `hide_keyboard` asks Android to hide its keyboard. An iPhone or iPad has no such request,
 //!   so it looks for the keyboard in the tree and taps a key that closes it.
+//! - `toggle_keyboard` presses the key that shows or hides the on-screen keyboard of an iPhone
+//!   or iPad simulator, and reads the tree to say which way it went.
 //!
-//! `rotate` works on the device's own session. The other two run on the upright picture an agent
+//! `rotate` works on the device's own session. The others run on the upright picture an agent
 //! sees, so the points they tap and swipe are the ones `describe_ui` shows.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -23,9 +26,11 @@ use super::catalog::Tool;
 use super::{ToolFailure, ToolOutput};
 use crate::device::{DeviceSession, pause};
 use crate::model::{
-    DeviceDescriptor, DeviceError, DevicePlatform, KeyboardDismissal, Point, UiElement,
+    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, KeyboardDismissal, Point, Rect,
+    Size, UiElement,
 };
 use crate::orientation::DeviceOrientation;
+use crate::upright::UprightSession;
 
 /// What `rotate` was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,16 +44,20 @@ pub enum RotateTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavigationCall {
-    Rotate(RotateTarget),
+    Rotate(RotateTarget, Option<Duration>),
     GoBack,
     HideKeyboard,
+    ToggleKeyboard,
 }
 
 // MARK: Catalog entries
 
 impl Tool {
     pub fn is_navigation(self) -> bool {
-        matches!(self, Self::Rotate | Self::GoBack | Self::HideKeyboard)
+        matches!(
+            self,
+            Self::Rotate | Self::GoBack | Self::HideKeyboard | Self::ToggleKeyboard
+        )
     }
 }
 
@@ -57,6 +66,7 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::Rotate => "rotate",
         Tool::GoBack => "go_back",
         Tool::HideKeyboard => "hide_keyboard",
+        Tool::ToggleKeyboard => "toggle_keyboard",
         other => unreachable!("{other:?} is not a navigation tool"),
     }
 }
@@ -66,6 +76,7 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::Rotate => "Rotate device",
         Tool::GoBack => "Go back",
         Tool::HideKeyboard => "Hide keyboard",
+        Tool::ToggleKeyboard => "Show or hide keyboard",
         other => unreachable!("{other:?} is not a navigation tool"),
     }
 }
@@ -80,6 +91,9 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::HideKeyboard => {
             "Dismiss the on-screen keyboard and say whether one was showing. Android is asked to hide it. An iPhone or iPad has no such request, so the keyboard is found in the UI tree and its Hide keyboard, Done or return key is tapped; a keyboard whose only key for it is Go, Search, Send or Next is left up, because tapping those submits the field, and the result says so (tap the key yourself if you want that). The result says whether the keyboard is gone."
+        }
+        Tool::ToggleKeyboard => {
+            "Show or hide the on-screen keyboard of an iPhone or iPad simulator, as Toggle Software Keyboard does for a person. A simulator treats the Mac's keyboard as attached, so a focused text field may come up without the on-screen keyboard: this shows it. It is a toggle, so calling it twice leaves the keyboard as it was, and a keyboard only appears while a text field has the focus. The result says whether the keyboard is showing afterwards. Use hide_keyboard to close a keyboard on any device."
         }
         other => unreachable!("{other:?} is not a navigation tool"),
     }
@@ -112,6 +126,13 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 "enum": ROTATE_CHOICES,
             }),
         );
+        properties.insert(
+            "timeout_ms".into(),
+            json!({
+                "type": "integer", "minimum": 1, "maximum": 600000,
+                "description": "Wait for the requested orientation. Return JSON with before and orientation on confirmation, or fail on timeout. Omit for a description of the immediate result.",
+            }),
+        );
     }
     let mut schema = Map::new();
     schema.insert("type".into(), "object".into());
@@ -141,7 +162,7 @@ impl NavigationCall {
                 let Some(choice) = args.choice("orientation", &ROTATE_CHOICES)? else {
                     return Err(args.required_error("orientation"));
                 };
-                Self::Rotate(match choice {
+                let target = match choice {
                     "portrait" => RotateTarget::To(DeviceOrientation::Portrait),
                     "landscape_left" => RotateTarget::To(DeviceOrientation::LandscapeLeft),
                     "landscape_right" => RotateTarget::To(DeviceOrientation::LandscapeRight),
@@ -150,10 +171,15 @@ impl NavigationCall {
                     }
                     "left" => RotateTarget::Left,
                     _ => RotateTarget::Right,
-                })
+                };
+                let timeout = args
+                    .int("timeout_ms", 1, 600_000)?
+                    .map(|millis| Duration::from_millis(millis as u64));
+                Self::Rotate(target, timeout)
             }
             Tool::GoBack => Self::GoBack,
             Tool::HideKeyboard => Self::HideKeyboard,
+            Tool::ToggleKeyboard => Self::ToggleKeyboard,
             other => unreachable!("{other:?} is not a navigation tool"),
         })
     }
@@ -161,16 +187,17 @@ impl NavigationCall {
     /// The line shown in the activity feed while the call runs.
     pub fn summary(&self) -> String {
         match self {
-            Self::Rotate(RotateTarget::To(orientation)) => {
+            Self::Rotate(RotateTarget::To(orientation), _) => {
                 format!(
                     "Rotate to {}",
                     orientation_name(*orientation).replace('_', " ")
                 )
             }
-            Self::Rotate(RotateTarget::Left) => "Rotate a quarter turn left".into(),
-            Self::Rotate(RotateTarget::Right) => "Rotate a quarter turn right".into(),
+            Self::Rotate(RotateTarget::Left, _) => "Rotate a quarter turn left".into(),
+            Self::Rotate(RotateTarget::Right, _) => "Rotate a quarter turn right".into(),
             Self::GoBack => "Go back".into(),
             Self::HideKeyboard => "Hide keyboard".into(),
+            Self::ToggleKeyboard => "Show or hide keyboard".into(),
         }
     }
 }
@@ -189,18 +216,55 @@ pub async fn rotate(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     target: RotateTarget,
+    timeout: Option<Duration>,
 ) -> Result<ToolOutput, ToolFailure> {
     let fail = |error| match error {
         DeviceError::Unsupported(_) => rotate_unsupported(device),
         other => ToolFailure::from(other),
     };
-    let before = session.current_orientation().await.map_err(fail)?;
+    let deadline = timeout.map(|limit| (tokio::time::Instant::now() + limit, limit));
+    let read = session.current_orientation();
+    let before = match deadline {
+        Some((end, _)) => tokio::time::timeout_at(end, read).await.map_err(|_| {
+            ToolFailure::Failed("The device did not report its starting orientation.".into())
+        })?,
+        None => read.await,
+    }
+    .map_err(fail)?;
     let wanted = match target {
         RotateTarget::To(orientation) => orientation,
         RotateTarget::Left => before.rotated_left(),
         RotateTarget::Right => before.rotated_right(),
     };
     let name = &device.name;
+    if let Some((end, limit)) = deadline {
+        let confirm = async {
+            if crate::device::current_cancellation().is_some_and(|token| token.is_cancelled()) {
+                return Err(DeviceError::Cancelled);
+            }
+            if wanted != before {
+                session.rotate_to(wanted).await?;
+                while session.current_orientation().await? != wanted {
+                    pause(Duration::from_millis(100)).await?;
+                }
+            }
+            Ok::<(), DeviceError>(())
+        };
+        tokio::time::timeout_at(end, confirm)
+            .await
+            .map_err(|_| {
+                ToolFailure::Failed(format!(
+                    "The device did not confirm {} within {} ms.",
+                    orientation_name(wanted),
+                    limit.as_millis()
+                ))
+            })?
+            .map_err(fail)?;
+        let now = orientation_name(wanted);
+        let report = json!({"before":orientation_name(before), "orientation":now});
+        return Ok(ToolOutput::text(report.to_string())
+            .with_summary(format!("Rotate: {} confirmed", now.replace('_', " "))));
+    }
     if wanted == before {
         let held = orientation_name(before);
         return Ok(
@@ -548,6 +612,134 @@ pub fn keyboard_top(tree: &UiElement) -> Option<f64> {
     })
 }
 
+fn action_key(tree: &UiElement) -> Option<&UiElement> {
+    let top = keyboard_top(tree)?;
+    let elements = tree.flattened();
+    let same_row_as_space = |key: &UiElement| {
+        elements.iter().any(|space| {
+            space.role.eq_ignore_ascii_case("Button")
+                && space.frame.y >= top
+                && (name_of(space) == "space" || label_or_id(space) == "space")
+                && (space.center().y - key.center().y).abs() < space.frame.height * 0.5
+        })
+    };
+    let mut candidates = elements.iter().copied().filter(|element| {
+        let label = label_or_id(element);
+        element.role.eq_ignore_ascii_case("Button")
+            && element.frame.y >= top
+            && element.frame.width > 0.0
+            && element.frame.height > 0.0
+            && tree.frame.contains(element.center())
+            && SUBMITTING_KEYS.contains(&label.as_str())
+            && !matches!(label.as_str(), "return" | "enter")
+            && same_row_as_space(element)
+    });
+    let key = candidates.next()?;
+    (key.is_enabled && candidates.next().is_none()).then_some(key)
+}
+
+fn bounds(rect: Rect) -> [f64; 4] {
+    [rect.x, rect.y, rect.width, rect.height]
+}
+
+fn within(rect: Rect, area: Rect) -> bool {
+    rect.width > 0.0
+        && rect.height > 0.0
+        && rect.x >= area.x
+        && rect.y >= area.y
+        && rect.x + rect.width <= area.x + area.width
+        && rect.y + rect.height <= area.y + area.height
+}
+
+fn keyboard_report(
+    orientation: DeviceOrientation,
+    screen: Size,
+    keyboard: Option<Rect>,
+    action: Option<Rect>,
+) -> Result<ToolOutput, ToolFailure> {
+    let display = Rect::new(0.0, 0.0, screen.width, screen.height);
+    if !within(display, Rect::new(0.0, 0.0, 32768.0, 32768.0))
+        || keyboard.is_some_and(|area| !within(area, display) || area == display)
+        || action.is_some_and(|key| !keyboard.is_some_and(|area| within(key, area) && area != key))
+    {
+        return Err(ToolFailure::Failed(
+            "Cannot verify the keyboard bounds.".into(),
+        ));
+    }
+    Ok(ToolOutput::text(
+        json!({
+            "orientation": orientation_name(orientation),
+            "screen": [screen.width, screen.height],
+            "keyboard": keyboard.map(bounds),
+            "action": action.map(bounds),
+        })
+        .to_string(),
+    ))
+}
+
+pub(super) async fn keyboard_geometry(
+    native: Arc<dyn DeviceSession>,
+    device: &DeviceDescriptor,
+) -> Result<ToolOutput, ToolFailure> {
+    let orientation = native.orientation();
+    let display = native.display_info();
+    let report = match (device.kind, device.platform) {
+        (DeviceKind::Emulator, DevicePlatform::Android) => {
+            let layout = native.ime_layout().await?;
+            keyboard_report(orientation, layout.screen, layout.keyboard, layout.action)?
+        }
+        (DeviceKind::Simulator, DevicePlatform::Ios | DevicePlatform::IpadOs) => {
+            let session = UprightSession::wrap(native.clone()).await;
+            let tree = session.ui_tree().await?;
+            let frame = tree.frame;
+            if frame.x != 0.0 || frame.y != 0.0 {
+                return Err(ToolFailure::Failed(
+                    "Cannot verify the screen bounds.".into(),
+                ));
+            }
+            let keyboard =
+                keyboard_top(&tree).map(|top| Rect::new(0.0, top, frame.width, frame.height - top));
+            let action = action_key(&tree)
+                .filter(|key| matches!(label_or_id(key).as_str(), "done" | "search"))
+                .map(|key| key.frame);
+            keyboard_report(orientation, frame.size(), keyboard, action)?
+        }
+        _ => {
+            return Err(ToolFailure::Failed(
+                "Cannot check this device’s keyboard.".into(),
+            ));
+        }
+    };
+    if orientation != native.orientation() || display != native.display_info() {
+        return Err(ToolFailure::Failed(
+            "The screen changed while checking the keyboard.".into(),
+        ));
+    }
+    Ok(report)
+}
+
+pub async fn ime_action(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+) -> Result<ToolOutput, ToolFailure> {
+    match (device.kind, device.platform) {
+        (DeviceKind::Emulator, DevicePlatform::Android) => session.ime_action().await?,
+        (DeviceKind::Simulator, DevicePlatform::Ios | DevicePlatform::IpadOs) => {
+            let tree = session.ui_tree().await?;
+            let key = action_key(&tree).ok_or_else(|| {
+                ToolFailure::Failed("Show the on-screen keyboard with one enabled action key, such as Done, Search or Next.".into())
+            })?;
+            session.tap(key.center()).await?;
+        }
+        _ => {
+            return Err(ToolFailure::Failed(
+                "Keyboard actions require an Android emulator or iPhone or iPad simulator.".into(),
+            ));
+        }
+    }
+    Ok(ToolOutput::text("Pressed the keyboard action."))
+}
+
 /// How long the screen needs to take the keyboard away before the tree is read again.
 const KEYBOARD_SETTLE: Duration = Duration::from_millis(600);
 
@@ -631,12 +823,75 @@ pub async fn run(
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
         // `rotate` needs the device's own session, not the upright one this runs on.
-        NavigationCall::Rotate(_) => Err(ToolFailure::Failed(
+        NavigationCall::Rotate(..) => Err(ToolFailure::Failed(
             "rotate runs on the device's own session.".into(),
         )),
         NavigationCall::GoBack => go_back(session, device).await,
         NavigationCall::HideKeyboard => hide_keyboard(session, device).await,
+        NavigationCall::ToggleKeyboard => toggle_keyboard(session, device).await,
     }
+}
+
+// MARK: Toggle keyboard
+
+/// Shows the on-screen keyboard of a simulator if it is hidden, and hides it if it shows.
+pub async fn toggle_keyboard(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+) -> Result<ToolOutput, ToolFailure> {
+    let name = &device.name;
+    let unsupported = || {
+        ToolFailure::Failed(format!(
+            "toggle_keyboard works on iPhone and iPad simulators only, and {name} is not one. Use hide_keyboard to close a keyboard."
+        ))
+    };
+    if !matches!(
+        device.platform,
+        DevicePlatform::Ios | DevicePlatform::IpadOs
+    ) {
+        return Err(unsupported());
+    }
+    // A screen that cannot be read does not stop the toggle: it only leaves the result unsaid.
+    let showing = async || {
+        let tree = session.ui_tree().await.ok()?;
+        Some(inspect_keyboard(&tree).showing)
+    };
+    let before = showing().await;
+    session
+        .toggle_keyboard()
+        .await
+        .map_err(|error| match error {
+            DeviceError::Unsupported(_) => unsupported(),
+            other => ToolFailure::from(other),
+        })?;
+    pause(KEYBOARD_SETTLE).await?;
+    let (text, summary) = match (before, showing().await) {
+        (Some(false), Some(true)) => (
+            format!("Showed the on-screen keyboard of {name}."),
+            "Show keyboard",
+        ),
+        (Some(true), Some(false)) => (
+            format!("Hid the on-screen keyboard of {name}."),
+            "Hide keyboard",
+        ),
+        (_, Some(true)) => (
+            format!("The on-screen keyboard of {name} is showing."),
+            "The keyboard is showing",
+        ),
+        (_, Some(false)) => (
+            format!(
+                "No on-screen keyboard is showing on {name}. One appears only while a text field has the focus."
+            ),
+            "No keyboard is showing",
+        ),
+        (_, None) => (
+            format!(
+                "Pressed the keyboard toggle of {name}. Its screen could not be read, so look at it to see the keyboard."
+            ),
+            "Toggle keyboard",
+        ),
+    };
+    Ok(ToolOutput::text(text).with_summary(summary))
 }
 
 #[cfg(test)]
@@ -772,14 +1027,14 @@ mod tests {
         ] {
             assert_eq!(
                 parse("rotate", json!({"orientation": word})).unwrap(),
-                NavigationCall::Rotate(expected),
+                NavigationCall::Rotate(expected, None),
                 "{word}"
             );
         }
         // The neighbours' rule: the word is matched ignoring case.
         assert_eq!(
             parse("rotate", json!({"orientation": "Landscape_Left"})).unwrap(),
-            NavigationCall::Rotate(RotateTarget::To(DeviceOrientation::LandscapeLeft))
+            NavigationCall::Rotate(RotateTarget::To(DeviceOrientation::LandscapeLeft), None)
         );
     }
 
@@ -875,6 +1130,52 @@ mod tests {
     }
 
     // MARK: The keyboard
+
+    #[test]
+    fn keyboard_bounds_must_belong_to_the_upright_display() {
+        let screen = Size::new(200.0, 400.0);
+        let area = Rect::new(0.0, 250.0, 200.0, 150.0);
+        let key = Rect::new(160.0, 345.0, 40.0, 42.0);
+        let report = |size, keyboard, action| {
+            keyboard_report(DeviceOrientation::Portrait, size, keyboard, action)
+        };
+        assert!(report(screen, Some(area), Some(key)).is_ok());
+        assert!(report(screen, None, Some(key)).is_err());
+        assert!(report(screen, Some(area), Some(area)).is_err());
+        assert!(report(screen, Some(key), Some(area)).is_err());
+        assert!(report(screen, Some(Rect::new(0.0, 0.0, 200.0, 400.0)), None).is_err());
+        assert!(report(screen, Some(Rect::new(0.0, 200.0, 201.0, 200.0)), None).is_err());
+        assert!(report(Size::new(f64::NAN, 400.0), None, None).is_err());
+        assert!(report(Size::new(0.0, 400.0), None, None).is_err());
+    }
+
+    #[test]
+    fn ime_action_needs_a_single_enabled_action_on_the_keyboard() {
+        let app_button = button("Done", None, Rect::new(10.0, 70.0, 100.0, 44.0));
+        assert!(action_key(&screen(vec![app_button.clone()])).is_none());
+        for name in ["Search", "Next", "Go", "Done", "Send"] {
+            let mut keys = keyboard(Some((name, true)));
+            keys.push(app_button.clone());
+            let tree = screen(keys);
+            let key = action_key(&tree).unwrap();
+            assert_eq!(key.label.as_deref(), Some(name));
+            assert!(key.frame.y > 700.0);
+        }
+        for action in [
+            None,
+            Some(("Next", false)),
+            Some(("Return", true)),
+            Some(("Enter", true)),
+        ] {
+            assert!(action_key(&screen(keyboard(action))).is_none());
+        }
+        let mut keys = keyboard(None);
+        keys.push(button("Send", None, Rect::new(60.0, 567.0, 60.0, 40.0)));
+        assert!(action_key(&screen(keys)).is_none());
+        let mut keys = keyboard(Some(("Go", true)));
+        keys.push(button("Done", None, Rect::new(100.0, 752.0, 60.0, 54.0)));
+        assert!(action_key(&screen(keys)).is_none());
+    }
 
     #[test]
     fn a_keyboard_is_recognised_by_its_keys() {

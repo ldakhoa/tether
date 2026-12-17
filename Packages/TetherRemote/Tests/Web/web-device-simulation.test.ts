@@ -102,6 +102,20 @@ test('clone and erase only target stopped Apple handheld simulators, even if one
   assert.equal(createdSimulatorId('Cloned the simulator "Test" as "Copy", id COPY-ID. It is shut down. Use boot_device to start it.'), 'COPY-ID');
 });
 
+test('hosts offering both erase tools show a single power cycle confirmation action', () => {
+  const options = (device: Device, busy = false) => deviceRowMenu(device, {
+    tools: new Set(['erase_simulator', 'erase_device']), canCopy: false, busy, mirroring: false,
+  }).filter((entry) => entry !== 'separator' && entry.action === 'erase');
+  for (const state of ['booted', 'shutdown'] as const) {
+    for (const busy of [false, true]) {
+      assert.deepEqual(options({ ...ios, state }, busy), [
+        { action: 'erase', label: 'Erase All Content and Settings…', disabled: busy, destructive: true },
+      ]);
+    }
+  }
+  assert.deepEqual(options(phone), []);
+});
+
 test('app data reset requires an eligible app on a virtual device and identifies the destructive target', () => {
   const app = { name: 'Sample', bundleId: 'com.example.sample', developer: true, running: true };
   for (const device of [ios, ipad, pixel]) {

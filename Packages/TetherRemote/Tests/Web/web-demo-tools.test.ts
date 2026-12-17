@@ -68,6 +68,18 @@ test('offers every tool a Mac offers a browser, and no other', () => {
   assert.deepEqual(TOOLS.map((tool) => tool.name).sort(), browser.sort());
 });
 
+test('a demo cannot open external links, erase its devices or copy an old pasteboard as a selection', () => {
+  const client = demo();
+  for (const tool of ['restart_device', 'erase_device', 'press_button', 'toggle_keyboard', 'open_url', 'uninstall_app']) {
+    assert.ok(client.refused(IPHONE_ID, tool));
+  }
+  client.ok(IPHONE_ID, 'paste_text', { text: 'old text', insert: false });
+  const result = client.ok(IPHONE_ID, 'copy_selection');
+  assert.doesNotMatch(JSON.stringify(result), /old text/);
+  assert.equal(pasteboardTextFrom(client.ok(IPHONE_ID, 'get_pasteboard')), 'old text');
+  client.refused(IPHONE_ID, 'type_text', { text: 'no focus' });
+});
+
 test('text sent to a pasteboard reads back, on that device only', () => {
   const client = demo();
   assert.equal(pasteboardTextFrom(client.ok(IPHONE_ID, 'get_pasteboard')), null);

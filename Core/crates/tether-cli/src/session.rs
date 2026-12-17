@@ -9,37 +9,33 @@ use tether_mcp::Context;
 use crate::client::{Client, RpcError};
 use crate::remote_connect::{self, RemoteUrl};
 
-pub mod exit {
-    pub const OK: i32 = 0;
-    /// The tool reported an error.
-    pub const FAILED: i32 = 1;
-    pub const USAGE: i32 = 2;
-    /// Tether is not running, not reachable, or its server is off.
-    pub const UNREACHABLE: i32 = 3;
-    /// The person declined an approval in Tether.
-    pub const DECLINED: i32 = 4;
-    /// The running Tether does not have the tool.
-    pub const MISSING_TOOL: i32 = 5;
-    /// `tether headless`: another Tether already serves the socket.
-    pub const ALREADY_RUNNING: i32 = 6;
-    /// The call needs a person (an approval or `request_user`) and nobody could be asked: no
-    /// Tether window, no terminal for the daemon, and this command not run in a terminal.
-    pub const NOBODY_HERE: i32 = 7;
+use tether_fleet_client::session::{Connector, LocalSession, Mode};
+pub use tether_fleet_client::session::{Failure, exit};
+
+pub(crate) fn flow_connector(mut options: Options) -> Connector {
+    options.verbose = false;
+    std::sync::Arc::new(move |mode| {
+        let mut options = options.clone();
+        options.no_launch |= mode != Mode::First;
+        let session = match mode {
+            Mode::Replay => Session::open_replay(&options),
+            _ => Session::open(&options),
+        }?;
+        Ok(Box::new(session))
+    })
 }
 
-/// An error that ends the command: what to say on stderr, and the exit code.
-#[derive(Debug)]
-pub struct Failure {
-    pub code: i32,
-    pub message: String,
-}
+impl LocalSession for Session {
+    fn require(&self, name: &str) -> Result<(), Failure> {
+        self.require(name).map(|_| ())
+    }
 
-impl Failure {
-    pub fn new(code: i32, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
+    fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
+        self.call(name, arguments)
+    }
+
+    fn hang_up_handle(&self) -> Option<std::os::unix::net::UnixStream> {
+        self.hang_up_handle()
     }
 }
 
@@ -92,10 +88,11 @@ pub fn context(options: &Options) -> Context {
         context.launch_disabled = true;
     }
     context.startup = Duration::from_secs(20);
-    let launch = std::mem::replace(&mut context.launch, Box::new(|_| Ok(())));
-    context.launch = Box::new(move |executable| {
+    let launch = std::mem::replace(&mut context.launch, Box::new(|_, _| Ok(())));
+    context.launch = Box::new(move |executable, socket| {
+        launch(executable, socket)?;
         eprintln!("Tether is not running; starting it…");
-        launch(executable)
+        Ok(())
     });
     context
 }
@@ -161,6 +158,15 @@ impl Session {
         Self::start(stream, options)
     }
 
+    pub(crate) fn open_replay(options: &Options) -> Result<Self, Failure> {
+        let stream = tether_mcp::connect(&context(options))
+            .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
+        let mut params = initialize_params(false);
+        params["capabilities"]["experimental"][tether_core::device_holds::RELEASE_ON_CLOSE] =
+            json!({});
+        Self::initialize(Client::new(stream, false), options.timeout, params)
+    }
+
     /// Opens a connection whose questions from Tether go to `asker`, on a socket; over a remote
     /// address Tether asks on its own side.
     pub fn open_asking(
@@ -188,9 +194,14 @@ impl Session {
         Self::start_client(client, options.timeout)
     }
 
-    fn start_client(mut client: Client, timeout: Duration) -> Result<Self, Failure> {
+    fn start_client(client: Client, timeout: Duration) -> Result<Self, Failure> {
+        let params = initialize_params(client.can_ask());
+        Self::initialize(client, timeout, params)
+    }
+
+    fn initialize(mut client: Client, timeout: Duration, params: Value) -> Result<Self, Failure> {
         let server_info = client
-            .request("initialize", initialize_params(client.can_ask()), timeout)
+            .request("initialize", params, timeout)
             .map_err(|e| failure_of(e, "the handshake", timeout))?;
         if let Some(version) = server_info.get("protocolVersion").and_then(Value::as_str) {
             client.set_protocol(version);

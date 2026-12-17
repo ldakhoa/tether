@@ -50,6 +50,10 @@ fn standalone() -> Harness {
         host.browser = Some(Arc::new(
             tether_core::browser_host::fake::FakeBrowserHost::default().with_client_management(),
         ));
+        // `tether serve --device-sessions`, or a Mac joined to a hub.
+        host.holds = Some(Arc::new(
+            tether_core::device_holds::fake::FakeDeviceHolds::default(),
+        ));
         host.network = Some(Arc::new(
             tether_core::network::fake::FakeNetworkHost::default(),
         ));

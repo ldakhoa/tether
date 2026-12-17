@@ -4,6 +4,7 @@ import Synchronization
 import TetherCore
 import TetherCoreTesting
 import Testing
+import TetherRemoteKit
 @testable import TetherRemoteClient
 @testable import TetherRemoteHost
 
@@ -22,9 +23,10 @@ struct BrowserLoopback {
         browserNetworkPort: NWEndpoint.Port = .any, localHostName: (@Sendable () -> String?)? = nil,
         store: any RemoteSecureStore = MemorySecureStore(), toolRunner: (any RemoteToolRunner)? = nil,
         agents: AgentActivityFeed? = nil, allowsTailscale: Bool = false, tailnet: TailnetNameResolver? = nil,
-        backend: any DeviceBackend = FakeBackend()
+        devices: [DeviceDescriptor]? = nil, deviceSessions: DeviceSessions? = nil, allowsSimulatorNetwork: Bool = false,
+        backend: (any DeviceBackend)? = nil
     ) async throws {
-        registry = DeviceRegistry(backends: [backend])
+        registry = DeviceRegistry(backends: [backend ?? FakeBackend(devices: devices)])
         await registry.start()
         await registry.refresh()
 
@@ -56,7 +58,7 @@ struct BrowserLoopback {
             registry: registry, store: store, hostName: "Test Mac", advertises: false, browserPort: browserPort, webRoot: webRoot,
             browserAllowedHosts: allowedHosts, allowsBrowserNetwork: allowsBrowserNetwork, browserNetworkPort: browserNetworkPort,
             allowsTailscale: allowsTailscale, localHostName: localHostName ?? { "test-mac.local" }, toolRunner: toolRunner,
-            agents: agents
+            agents: agents, deviceSessions: deviceSessions, allowsSimulatorNetwork: allowsSimulatorNetwork
         )
         server.useTailnetResolver(tailnet ?? .fake(addresses: []))
         try await server.start()
@@ -91,15 +93,21 @@ struct BrowserLoopback {
     }
 
     /// Pairs a new client through the WebSocket at `port` and returns its session.
-    func pairedSession(port: UInt16? = nil, origin: String? = nil) async throws -> RemoteSession {
-        guard case .open(let code, _, _, _) = try server.beginPairing() else { throw TestFailure("pairing did not open") }
+    func pairedSession(port: UInt16? = nil, origin: String? = nil, member: FleetMember? = nil) async throws -> RemoteSession {
+        guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else { throw TestFailure("pairing did not open") }
         let port = port ?? httpPort
         let connection = try RemoteClientConnection.pair(config: credentials.config, code: code)
-        return try await RemoteSession.open(
-            endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
-            connection: connection, credentials: credentials, timeout: .seconds(10),
-            channel: webSocketChannel(origin: origin ?? "http://localhost:\(port)", port: port)
-        )
+        do {
+            return try await RemoteSession.open(
+                endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
+                connection: connection, credentials: credentials, timeout: .seconds(10),
+                channel: webSocketChannel(origin: origin ?? "http://localhost:\(port)", port: port)
+            )
+        } catch RemoteSessionError.timedOut {
+            throw TestFailure("Timed out waiting for the pairing handshake after opening the WebSocket.")
+        } catch ChannelError.timedOut {
+            throw TestFailure("Timed out opening the loopback WebSocket before pairing.")
+        }
     }
 
     /// The status a raw WebSocket upgrade request to the page server gets, read from its first
@@ -196,6 +204,44 @@ struct BrowserAccessTests {
             if case .running(_, let connected) = loop.server.status { return connected == ["Test Browser"] }
             return false
         }
+    }
+
+    /// Exercise the same reversal as a page request followed by the private
+    /// WebSocket relay. The second listener occupies the first client's port
+    /// while the original page listener is still live.
+    @Test func relayCanDialAFormerClientPort() async throws {
+        let loop = try await BrowserLoopback()
+        defer { loop.cleanUp() }
+        let page = try #require(NWEndpoint.Port(rawValue: loop.httpPort))
+        let first = RemoteChannel(connection: NWConnection(host: "127.0.0.1", port: page, using: .tcp))
+        try await first.start(timeout: .seconds(5))
+        defer { first.close() }
+        guard case .hostPort(_, let source) = first.connection.currentPath?.localEndpoint else {
+            throw TestFailure("missing loopback source port")
+        }
+        first.send(Data("GET / HTTP/1.1\r\nHost: localhost:\(page)\r\n\r\n".utf8))
+        var response = Data()
+        for try await bytes in first.incoming() { response.append(bytes) }
+        #expect(response.starts(with: "HTTP/1.1 200".utf8))
+        first.close()
+        try await eventually("the page client to close") { first.connection.state == .cancelled }
+
+        let queue = DispatchQueue(label: "dev.tether.tests.relay")
+        let next = try NWListener(using: BrowserAccess.loopbackParameters(), on: source)
+        defer { next.cancel() }
+        next.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.send(content: Data([42]), contentContext: .finalMessage, isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel() })
+        }
+        try await BrowserAccess.start(next, queue: queue) { message in Issue.record("\(message)") }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: source)
+        let relay = RemoteChannel(connection: RemoteChannel.outgoing(to: endpoint, using: BrowserAccess.loopbackParameters()))
+        try await relay.start(timeout: .seconds(5))
+        defer { relay.close() }
+        var received = Data()
+        for try await bytes in relay.incoming() { received.append(bytes) }
+        #expect(received == Data([42]))
     }
 
     /// What an SSH forward looks like to the Mac: a loopback connection from another port, with

@@ -20,8 +20,8 @@
 #   Packages/TetherRemote/Sources/TetherRemoteHost/Web/                 the built page, which the
 #                                                                       package bundles and serves
 #
-# Needs rustup's toolchain (~/.cargo/bin) with the aarch64-apple-darwin, aarch64-apple-ios,
-# aarch64-apple-ios-sim and wasm32-unknown-unknown targets, the wasm-bindgen command-line tool at
+# Needs rustup's toolchain (~/.cargo/bin) with the Mac, iOS, iOS Simulator and
+# wasm32-unknown-unknown targets, the wasm-bindgen command-line tool at
 # the version of the wasm-bindgen crate tether-remote-wasm pins, Node.js at the version Vite needs
 # (on PATH, or Homebrew's), and Xcode. npm fetches Vite from the npm registry the first time.
 set -euo pipefail
@@ -29,7 +29,7 @@ set -euo pipefail
 # shellcheck source=lib/rust-bindings.sh
 source "$(dirname "$0")/lib/rust-bindings.sh"
 
-TARGETS=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
+TARGETS=("$MAC_TARGET" aarch64-apple-ios "$SIM_TARGET")
 PACKAGE="$ROOT/Packages/TetherRemote"
 CRATE="tether-remote-ffi"
 RUST_MODULE="TetherRemoteRust"
@@ -111,14 +111,17 @@ if command -v rustup >/dev/null && ! rustup target list --installed | grep -qx "
 fi
 
 echo "==> cargo build (wasm-release, $WASM_TARGET)"
-cargo build --manifest-path "$CORE/Cargo.toml" --target "$WASM_TARGET" --profile wasm-release -p tether-remote-wasm
+cargo build --manifest-path "$CORE/Cargo.toml" --target "$WASM_TARGET" --profile wasm-release -p tether-remote-wasm -p tether-h264-wasm
 
 # The browser client's module and glue, which the page in Web/ imports.
 WASM_MODULE="$CORE/target/$WASM_TARGET/wasm-release/tether_remote_wasm.wasm"
+VIDEO_MODULE="$CORE/target/$WASM_TARGET/wasm-release/tether_h264_wasm.wasm"
 WEB_PROJECT="$PACKAGE/Web"
 WEB_PKG="$WEB_PROJECT/src/pkg"
 WEB_STAMP="$BUILD_DIR/remote-web.stamp"
-if [[ -f "$WEB_STAMP" && "$WEB_STAMP" -nt "$WASM_MODULE" && -f "$WEB_PKG/tether_remote_wasm.js" \
+if [[ -f "$WEB_STAMP" && "$WEB_STAMP" -nt "$VIDEO_MODULE" && -f "$WEB_PKG/tether_h264_wasm.js" \
+    && -f "$WEB_PKG/tether_h264_wasm.d.ts" && -f "$WEB_PKG/tether_h264_wasm_bg.wasm" \
+    && "$WEB_STAMP" -nt "$WASM_MODULE" && -f "$WEB_PKG/tether_remote_wasm.js" \
     && -f "$WEB_PKG/tether_remote_wasm.d.ts" && -f "$WEB_PKG/tether_remote_wasm_bg.wasm" ]]; then
     echo "==> web client module up to date"
 else
@@ -126,12 +129,14 @@ else
     rm -f "$WEB_STAMP"
     rm -rf "$WEB_PKG.tmp"
     # Generate TypeScript declarations alongside the JS glue so the TS web client type-checks against WASM.
-    wasm-bindgen --target web --remove-name-section --remove-producers-section \
-        --out-dir "$WEB_PKG.tmp" "$WASM_MODULE"
+    for module in "$WASM_MODULE" "$VIDEO_MODULE"; do
+        wasm-bindgen --target web --remove-name-section --remove-producers-section \
+            --out-dir "$WEB_PKG.tmp" "$module"
+    done
     rm -rf "$WEB_PKG"
     mv "$WEB_PKG.tmp" "$WEB_PKG"
     touch "$WEB_STAMP"
-    echo "    $(wc -c < "$WEB_PKG/tether_remote_wasm_bg.wasm" | tr -d ' ') bytes of WebAssembly"
+    echo "    $(wc -c < "$WEB_PKG/tether_remote_wasm_bg.wasm" | tr -d ' ') bytes of WebAssembly, $(wc -c < "$WEB_PKG/tether_h264_wasm_bg.wasm" | tr -d ' ') on demand"
 fi
 
 # The page, built by Vite into the folder the package bundles. Rebuilt when any file of the
@@ -139,18 +144,24 @@ fi
 # missing: the stamp holds a fingerprint of every input's path, size and modification time.
 WEB_BUILD_STAMP="$BUILD_DIR/remote-web-page.stamp"
 web_fingerprint() {
-    (cd "$WEB_PROJECT" && find . -path ./node_modules -prune -o -type f ! -name .DS_Store -print0 \
+    (cd "$ROOT" && find Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web \
+        \( -name node_modules -o -path Fleet/Web/dist \) -prune -o -type f ! -name .DS_Store -print0 \
         | LC_ALL=C sort -z | xargs -0 stat -f '%N %z %m' | shasum -a 256 | awk '{print $1}')
 }
 # npm ci when Vite is missing or the lockfile changed since it was installed (npm writes
 # node_modules/.package-lock.json on every install).
-if [[ ! -f "$WEB_PROJECT/node_modules/.package-lock.json" \
-    || "$WEB_PROJECT/package-lock.json" -nt "$WEB_PROJECT/node_modules/.package-lock.json" ]]; then
-    echo "==> npm ci (web client)"
-    (cd "$WEB_PROJECT" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --no-audit --no-fund)
-fi
+for project in "$WEB_PROJECT" "$ROOT/Fleet/Web"; do
+    installed="$project/node_modules/.package-lock.json"
+    if [[ ! -f "$installed" || "$project/package-lock.json" -nt "$installed" || "$project/package.json" -nt "$installed" ]]; then
+        echo "==> npm ci (${project#"$ROOT"/})"
+        (cd "$project" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --no-audit --no-fund)
+    fi
+done
 fingerprint="$(web_fingerprint)"
 if [[ -f "$WEB_OUT/index.html" && -s "$WEB_OUT/THIRD-PARTY-LICENSES.txt" \
+    && -s "$WEB_OUT/dashboard/ui.js" && -s "$WEB_OUT/dashboard/ui.css" \
+    && -s "$WEB_OUT/dashboard/theme.js" && -s "$WEB_OUT/dashboard/selectorReview.js" \
+    && -s "$WEB_OUT/dashboard/THIRD-PARTY-LICENSES.txt" \
     && -f "$WEB_BUILD_STAMP" && "$(cat "$WEB_BUILD_STAMP")" == "$fingerprint" ]]; then
     echo "==> web client up to date"
 else

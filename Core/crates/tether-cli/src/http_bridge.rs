@@ -25,8 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::remote_connect::random_token;
 
-pub(crate) const SESSION_HEADER: &str = "mcp-session-id";
-pub(crate) const MAX_RESPONSE: usize = 32 * 1024 * 1024;
+pub(crate) use tether_fleet_client::http_client::{MAX_RESPONSE, SESSION_HEADER};
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 128;
 const MAX_SESSIONS: usize = 128;

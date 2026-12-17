@@ -278,6 +278,7 @@ extension DeviceSetting {
             case .cellularData(let value): .cellularData(CellularState(value))
             case .cellularVoice(let value): .cellularVoice(CellularState(value))
             case .signalStrength(let level): .signalStrength(Int(level))
+            case .airplaneMode(let on): .airplaneMode(on)
             }
     }
 }
@@ -306,6 +307,8 @@ extension FfiSettingsState {
             cellularData: state.cellularData.map(FfiCellularState.init),
             cellularVoice: state.cellularVoice.map(FfiCellularState.init),
             signalStrength: state.signalStrength.map { UInt8(clamping: $0) },
+            airplaneMode: state.airplaneMode,
+            wifiOnInAirplaneMode: state.wifiOnInAirplaneMode,
             simulatedLocation: state.simulatedLocation.map(FfiGeoLocation.init)
         )
     }
@@ -335,6 +338,7 @@ extension FfiSettingKey {
         case .cellularData: self = .cellularData
         case .cellularVoice: self = .cellularVoice
         case .signalStrength: self = .signalStrength
+        case .airplaneMode: self = .airplaneMode
         case .simulatedLocation: self = .simulatedLocation
         case .audioOutput, .audioInput: return nil
         }

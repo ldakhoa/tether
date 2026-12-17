@@ -7,16 +7,35 @@ sections below it say how simulators, emulators and foldables are managed.
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes (the Mac app also plays audio when the USB stream carries it) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
+| [Share from the Mac app with a fleet](fleet.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
-| [MCP tap by intent](../Core/README.md#tap-routing) | Local matching and optional Jev button selection across all apps (Mac or browser Settings → Agents → Jev) | Local matching with a UI tree | Local matching | Local matching |
+| [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
+| [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
+| [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
+| On-screen keyboard bounds (`describe_ui` with `keyboard_only`) | iPhone and iPad | No | Android 11+ with the helper, main display only | No |
+| [Capture a fleet agent's steps](flows.md#capture-a-fleet-agents-steps) | Capture and verify | No | Capture and verify | No |
+| [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
+| [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
+| [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | Ignored | No |
+| [MCP tap by intent](../Core/README.md#tap-routing) | Local matching and optional standalone Jev button selection across all apps (Mac or browser Settings → Agents → Jev) | Local matching with a UI tree | Local matching | Local matching |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
+| [Named launch arguments](flows.md#actions) in flows and agent calls | `-key value` pairs | `-key value` pairs | Typed intent extras | Typed intent extras |
+| Install an app file (Mac app, CLI and agents; browser page) | `.app` or `.ipa` built for the simulator; the page takes `.ipa` | Signed `.app` or `.ipa`; the page takes `.ipa` | `.apk` | `.apk` |
+| [Clear one app's data](flows.md#clearing-one-app) with approval, keeping the app installed | Development app's private container only | No | Non-system app with its own UID, active user only | No |
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes, battery, network speed & latency, cellular state, incoming calls & SMS) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
+| Clipboard: copy and cut the selection (browser page, CLI and agents), read and set (CLI and agents; reading asks you) | iOS and iPadOS, not watchOS or visionOS; setting it only while the Mac does not sync pasteboards ([Copy and paste](remote.md#copy-and-paste)) | No: pasting types the text | Yes, over gRPC | No: pasting types the text |
+| Sound in the browser page (off until the host turns it on) | iOS, iPadOS and watchOS, after macOS allows System Audio Recording; silent on the Mac while recorded ([Sound](remote.md#sound)) | No | Yes, over gRPC; one Tether started is never heard on the Mac | No |
+| [Browser microphone](remote.md#browser-microphone) (opt-in) | Experimental on iOS and iPadOS with a dedicated virtual loopback | No | Yes, with gRPC `injectAudio` | No |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](../Packages/TetherNetworkMetrics/README.md) or [automatic proxy](standalone.md#capture-network-traffic-without-the-app), including Safari and web views when the simulator allows its proxy to be set | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | With CoreDevice orientation support or a signed runner | Yes | Yes (via `user_rotation`) |
 | Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
+| Restart (browser page, CLI and agents) | Yes | No | Yes, from cold | No |
+| Erase All Content and Settings (browser page, CLI and agents; agents must ask you) | Yes | No | Yes | No |
+| Take offline with airplane mode (Mac app, browser page, CLI and agents) | No: a simulator uses the Mac's connection | No | Yes | Yes, when connected with USB |
+| [Block new external connections](simulator-network.md) in a fleet browser session | iPhone and iPad simulators with the optional Mac filter | No | Use airplane mode | Use airplane mode over USB |
 | Edit hardware settings, duplicate | Clone or erase while shut down | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: read-only Cover/Inner tracking | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend; WebGL2 in the browser for book foldables | Live posture & Cover/Inner tracking, 3D bend; WebGL2 in the browser for book foldables |
@@ -134,7 +153,9 @@ Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
 you name a device to `tether control on`, which lets Tether control that device alone (and
 installs the runner on it only with `--team`, or where the input service cannot be reached); `tether control off` takes control away again. Camera access for the live USB mirror belongs to the app the
-host runs in, such as Terminal.
+host runs in, such as Terminal. `tether serve --no-real-devices` leaves real devices out, and a
+standalone Mac joined to a [fleet hub](fleet.md#real-devices) leaves them out unless `--real-devices`
+is given. In the Mac app, use **Settings ▸ Remote ▸ Fleet ▸ Share…** for one USB device at a time.
 
 When a device refuses input, the Mac app writes why to the system log (category `RemoteInput` for
 the browser page and the iPhone app), and the browser page and the iPhone app show the reason once,
@@ -152,6 +173,12 @@ Create, rename, boot, shut down and delete simulators and Android emulators with
 or Android Studio, in the Mac app, from a row's context menu in the browser page, and for agents
 (who must ask you before deleting).
 
+A running or stopped simulator or emulator can be erased in one step, from the browser page, with
+`tether erase` or by an agent: Tether shuts it down if it runs, erases it and starts it again, and
+a stopped one stays stopped. `tether restart` turns a running one off and on again; an emulator
+starts from cold, so nothing that was open comes back.
+
+
 For a shut-down Apple simulator, choose **Duplicate…** on the Mac or **Clone…** in the
 browser to copy the device, including its apps and data, under a new ID in the same device
 set. Erasing content and settings keeps the original ID. Both interfaces ask you to confirm
@@ -161,9 +188,38 @@ An emulator can also start with a cold boot, without the state it saved when it 
 its apps and data wiped once it is shut down (agents must ask you first; the browser page asks in
 its own dialog), and show its AVD folder in Finder.
 
+Tether reserves separate console, adb and gRPC ports while starting each emulator. By default,
+the gRPC port starts at the console port plus 3000 (usually 8554 for the first emulator). Set
+`TETHER_ANDROID_GRPC_PORT` on the Mac to choose a different first port, from 1024 to 65535.
+If a port is busy, Tether tries the next one two numbers higher, up to 51 choices, without
+wrapping past 65535. This only affects new launches; Tether uses the port and authentication
+token a running emulator reports.
+
+If the emulator closes its screen stream but keeps the gRPC connection open, Tether restarts
+the stream automatically. It switches to inline frames immediately if shared memory is refused.
+Repeated failures without a frame back off from half a second to four seconds. A still screen
+doesn't trigger a restart. If the whole connection closes, reopen the device to reconnect.
+
 While it is shut down, Edit… changes its name, memory, processor cores and boot option (quick or
 cold) for its next start, and Duplicate… copies it with its apps and data under a new name and AVD
 ID, in the Mac app, from the row's context menu in the browser page, and for agents without asking.
+
+### Android emulator streaming
+
+Set `TETHER_ANDROID_BACKEND` before starting the Mac host to choose how it connects to
+emulators. This affects all clients of that host, not physical Android devices.
+
+- `auto` (default): try gRPC first. If the emulator has no working control service, try
+  Tether's H.264 agent over adb, then periodic screenshots.
+- `grpc`: require the emulator's gRPC service. Use this when a test needs device sound,
+  microphone input, snapshots or access to the emulator clipboard.
+- `agent`: skip gRPC and require the bundled H.264 agent over adb. This is useful when the
+  emulator's control service answers but its screen stream doesn't work. Tether copies its
+  agent into the emulator and runs it as the Android shell user. Features that require gRPC
+  are unavailable.
+
+An explicit choice fails to open the session if the selected backend cannot start. To restore
+automatic selection, unset the variable and restart the host.
 
 ## What the Device Settings tab adds for an Android emulator
 

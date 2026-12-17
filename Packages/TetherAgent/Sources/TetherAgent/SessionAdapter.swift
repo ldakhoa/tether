@@ -99,6 +99,22 @@ final class SessionAdapter: FfiSessionHost {
         try await bridging { try await session.pasteText(text, insert: insert) }
     }
 
+    func clipboardUnavailable() -> String? { session.clipboardUnavailable }
+
+    func clipboardText() async throws -> String {
+        try await bridging { try await session.clipboardText() }
+    }
+
+    func setClipboardText(text: String) async throws {
+        try await bridging { try await session.setClipboardText(text) }
+    }
+
+    func copySelection(cut: Bool) async throws -> String? {
+        if session.clipboardUnavailable == nil { try await prepareScreen() }
+        return try await bridging { try await session.copySelection(cut: cut) }
+    }
+
+
     func deviceUtility(request: FfiDeviceUtility) async throws -> String {
         if case .splitView(let action) = request, action != "status" { try await prepareScreen() }
         return try await bridging {
@@ -226,12 +242,46 @@ final class SessionAdapter: FfiSessionHost {
         await observe(.key, action: "Type text", at: start, end: Date())
     }
 
+    func replaceText(text: String) async throws {
+        try await prepareScreen()
+        let start = Date()
+        try await bridging { try await session.replaceText(text) }
+        await observe(.key, action: "Replace text", at: start, end: Date())
+    }
+
+    func imeAction() async throws {
+        try await prepareScreen()
+        let start = Date()
+        try await bridging { try await session.performIMEAction() }
+        await observe(.key, action: "Keyboard action", at: start, end: Date())
+    }
+
+    func imeLayout() async throws -> FfiKeyboardLayout {
+        let layout = try await bridging { try await session.imeLayout() }
+        return FfiKeyboardLayout(width: layout.screen.width, height: layout.screen.height,
+                                 keyboard: layout.keyboard.map(FfiRect.init), action: layout.action.map(FfiRect.init))
+    }
+
     func systemBack() async throws {
         try await bridging { try await session.systemBack() }
     }
 
     func hideKeyboard() async throws -> Bool {
         try await bridging { try await session.hideKeyboard() == .hidden }
+    }
+
+    func hasRecentKeyboard() async throws -> Bool {
+        try await bridging { try await session.hasRecentKeyboard() }
+    }
+
+    func resetRecentKeyboard() async throws {
+        try await bridging { try await session.resetRecentKeyboard() }
+    }
+
+    func toggleKeyboard() async throws {
+        let start = Date()
+        try await bridging { try await session.toggleKeyboard() }
+        await observe(.button, action: "Toggle keyboard", at: start)
     }
 
     func pressButton(button: FfiHardwareButton) async throws {
@@ -295,6 +345,13 @@ final class SessionAdapter: FfiSessionHost {
         }
     }
 
+    func accessibilityHit(at: FfiPoint) async throws -> FfiUiNode? {
+        try await bridging {
+            guard let hit = try await session.accessibilityHit(at: CGPoint(at)) else { return nil }
+            return FfiUiNode.flatten(hit).first
+        }
+    }
+
     // MARK: Apps
 
     func installedApps() async throws -> [FfiApp] {
@@ -313,7 +370,8 @@ final class SessionAdapter: FfiSessionHost {
         // Opening an app on a locked device unlocks it first.
         try await prepareScreen()
         let launch = AppLaunchOptions(
-            arguments: options.arguments, environment: options.environment, terminateRunning: options.terminateRunning
+            arguments: options.arguments, androidExtras: options.androidExtras,
+            environment: options.environment, terminateRunning: options.terminateRunning
         )
         return try await bridging { try await session.launchApp(bundleID: bundleId, options: launch) }
     }
@@ -328,6 +386,10 @@ final class SessionAdapter: FfiSessionHost {
 
     func uninstallApp(bundleId: String) async throws {
         try await bridging { try await session.uninstallApp(bundleID: bundleId) }
+    }
+
+    func clearAppData(bundleId: String) async throws {
+        try await bridging { try await session.clearAppData(bundleID: bundleId) }
     }
 
     func openUrl(url: String) async throws {

@@ -10,6 +10,7 @@ binary XML here, and the APK is signed (JAR signing, SHA-256) with a throwaway k
 
     python3 Packages/TetherAndroid/Scripts/make-test-apk.py
     python3 Packages/TetherAndroid/Scripts/make-test-apk.py --debuggable
+    python3 Packages/TetherAndroid/Scripts/make-test-apk.py --fleet NEW_FILE.apk
 """
 
 import base64
@@ -172,15 +173,24 @@ def sign(files, work):
 
 
 def main():
-    debuggable = "--debuggable" in sys.argv[1:]
+    fleet = "--fleet" in sys.argv[1:]
+    if fleet and (len(sys.argv) != 3 or sys.argv[1] != "--fleet"):
+        sys.exit("Use --fleet NEW_FILE.apk for the disposable worker fixture")
+    debuggable = fleet or "--debuggable" in sys.argv[1:]
     here = os.path.dirname(os.path.abspath(__file__))
     name = "TetherDebugApp.apk" if debuggable else "TetherTestApp.apk"
     out = os.path.join(here, "..", "Tests", "TetherAndroidTests", "Fixtures", name)
     package = DEBUG_PACKAGE if debuggable else PACKAGE
-    files = [("AndroidManifest.xml", binary_xml(manifest(package, debuggable)))]
+    tree = manifest(package, debuggable)
+    if fleet:
+        # Request a runtime permission without adding executable code.
+        # Sign once for both jobs, keeping the checked-in fixtures unchanged.
+        out = sys.argv[2]
+        tree[2].insert(1, ("uses-permission", [("name", "android.permission.CAMERA")], []))
+    files = [("AndroidManifest.xml", binary_xml(tree))]
     with tempfile.TemporaryDirectory() as work:
         manifest_file, sf, sig = sign(files, work)
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as apk:
+    with zipfile.ZipFile(out, "x" if fleet else "w", zipfile.ZIP_DEFLATED) as apk:
         for entry, data in files:
             apk.writestr(entry, data)
         apk.writestr("META-INF/MANIFEST.MF", manifest_file)

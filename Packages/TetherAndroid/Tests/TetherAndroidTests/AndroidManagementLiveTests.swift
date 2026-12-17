@@ -37,6 +37,12 @@ struct AndroidManagementLiveTests {
         // A cold boot starts the emulator with -no-snapshot-load.
         let backend = AndroidBackend()
         try await backend.boot(id, consolePort: port, coldBoot: true)
+        if let base = environment["TETHER_ANDROID_GRPC_PORT"].flatMap(Int.init) {
+            let control = try #require(AndroidSDK.runningEmulators().first { $0.avdName == id.rawValue }?.grpcPort)
+            #expect((base...min(base + 100, 65535)).contains(control))
+            #expect((control - base).isMultiple(of: 2))
+            #expect(control != port && control != port + 1)
+        }
         let arguments = emulatorArguments(avd: id.rawValue)
         #expect(arguments.contains("-no-snapshot-load"), "\(arguments)")
         step("cold boot", "booted; the emulator runs with: \(arguments)")

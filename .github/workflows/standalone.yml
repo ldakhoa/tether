@@ -1,0 +1,74 @@
+name: Standalone host
+
+# Builds what the setup guides build, in the release configuration people install. The optimizer
+# reports problems a debug build does not.
+
+on:
+  pull_request:
+    paths:
+      - "Core/**"
+      - "Packages/**"
+      - "Fleet/Web/**"
+      - "Scripts/**"
+      - "Tools/tether-distribution/**"
+      - "Makefile"
+      - ".github/workflows/standalone.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    name: Release build and first start
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      JOBS: '4'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+      RUST_TOOLCHAIN: "1.100.1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+      - name: Install wasm-bindgen at the version the browser client pins
+        run: |
+          version="$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)"
+          command -v wasm-bindgen || cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Build the host and both browser pages
+        run: |
+          xcodebuild -version
+          make standalone
+      - name: Start a hub with this Mac joined and wait for both
+        run: |
+          set -eo pipefail
+          state="$(mktemp -d)"
+          build/standalone/bin/tether hub serve --join --demo --name "CI Mac" --json \
+            --state-dir "$state/hub" --mac-state-dir "$state/mac" --socket "$state/mcp.sock" \
+            > "$state/log" 2>&1 &
+          trap 'kill %1 2>/dev/null || true; sed -E "s/#[^\"]+/#redacted/g" "$state/log"' EXIT
+          for _ in $(seq 60); do
+            if build/standalone/bin/tether hub status --state-dir "$state/hub" --json \
+              | jq -e '[.. | .connected? | select(. == true)] | length == 1'; then exit 0; fi
+            sleep 1
+          done
+          echo 'The Mac did not join its own hub.' >&2
+          exit 1

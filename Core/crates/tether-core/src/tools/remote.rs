@@ -1,24 +1,44 @@
 //! The tools a paired remote client may call: the debugging panel of the browser page.
 //!
-//! Pairing is the authorization here and this list is the limit. A remote call is never put to
+//! Pairing is the authorization here and this list is the limit. A call on the list is not put to
 //! the person at the Mac as a question, so the list holds tools that read the screen, apps, logs
-//! and diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer,
-//! read what an app saved, or change reversible settings on the device. It excludes tools that
-//! erase data, write or delete an app's files, run JavaScript in a web view, build or need the
-//! person's approval, with the exceptions below. The largest exception: a paired browser can
-//! delete simulators and Android emulators on the Mac, and wipe an emulator's data (see "Deleting
-//! and wiping" below). Each tool also takes only the arguments listed with it,
-//! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
-//! could load code into the app). `batch` is not listed, so no call reaches another tool through
-//! it.
+//! and diagnostic reports, start and quit apps, open a link, read an app's UIKit views through
+//! LookinServer, read what an app saved, or change reversible settings on the device. It excludes
+//! tools that erase data, write or delete an app's files, run JavaScript in a web view, build or
+//! need the person's approval, with the exceptions below. The largest exception: a paired browser
+//! can delete and erase simulators and Android emulators on the Mac, and wipe an emulator's data
+//! (see "Deleting, wiping and erasing" below). Each tool also takes only the arguments listed with it, so a
+//! listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator could
+//! load code into the app). `batch` is not listed, so no call reaches another tool through it.
+//!
+//! `uninstall_app` and `clear_app_data` remove local app data. Both ask the person at
+//! the host (or in the daemon's terminal): every time, as for an agent, with the browser named as
+//! the caller. Pairing is not consent to lose an app's data. Such a call may wait for the answer
+//! longer than the others, and is withdrawn when the browser goes away: see
+//! [`asks_the_person`].
 //! `system_action` takes only actions that open system UI or that a person does with their hands
 //! on the device, and that store nothing: opening Control Center (Quick Settings), Notification
 //! Center (the notification shade) or Spotlight, a shake and a touch of the fingerprint sensor.
 //! The page offers them in More Actions. A browser always touches with the first finger.
 //! `rotate_crown` turns an Apple Watch's Digital Crown, as scrolling over the watch's screen
 //! does on the Mac; like a touch it stores nothing.
+//! `type_text` types the page's Type Text box, as the protocol's own `Text` message does; it is
+//! listed so that the page hears whether the device took the text, and why not.
+//! `press_button` is how the page holds a hardware button for a time: a plain press travels as
+//! the protocol's own `Button` message, which a paired browser can already send.
 //! `toggle_mute` stays out: it flips a setting rather than opening anything, simulators have no
 //! ring/silent switch, and the page mutes a simulator with `set_device_setting` `volume` instead.
+//!
+//! Installing an app is not on the list and is not a call a browser can name: pairing a browser is
+//! not consent to install. A browser sends the app file to the host instead, and
+//! [`RemoteTools::install_uploaded_app`] runs `install_app` on the copy the host keeps, which asks
+//! the person at the Mac (or in the daemon's terminal) as it does for an agent.
+//!
+//! `open_url` opens a link on the device, in whatever app the device chooses for it. An agent's
+//! call asks the person at the Mac, because the agent chose the address. A browser's does not:
+//! its own person typed the address, and a paired browser can already reach any page by typing on
+//! the device. A `file:` address is refused, since on a simulator it can name a file of this
+//! Mac's.
 //!
 //! `boot_device` starts a shut-down simulator or emulator, as the protocol's own `Boot` message
 //! does; it is listed for its `cold_boot` option, which starts an Android emulator without the
@@ -72,19 +92,22 @@
 //! cores are bounded by the tool's own parsing, and a duplicate counts against the same
 //! [`MAX_REMOTE_SIMULATORS`] as the simulators and emulators the client created.
 //!
-//! Deleting and wiping. A paired browser can erase simulators and Android emulators on the Mac:
-//! `delete_simulator` deletes any simulator or Android emulator, with every app and all the data
-//! on it, and `wipe_emulator_data` erases a shut-down Android emulator's apps and data. These are
-//! the devices Tether's own menu on the Mac can delete or wipe, whoever made them; a browser is
-//! not limited to the ones it created. For an agent both tools ask the person at the Mac every
-//! time. For a browser they do not: the page shows its own confirmation, with the words of the
-//! Mac's dialog, and that confirmation in the browser is the only question asked. Anyone holding a
-//! paired browser can therefore erase every simulator and emulator on the Mac, and pairing a
-//! browser should be treated that way. What still holds: the tools' own refusals run first (a real
-//! device is never deleted or wiped, an emulator is wiped only while shut down), neither takes
-//! any argument besides the device the call names, and each call is in the activity list under
-//! the browser's name with a note that nobody was asked on the Mac. A deleted simulator or
-//! emulator that the browser made stops counting against [`MAX_REMOTE_SIMULATORS`] at once.
+//! Deleting, wiping and erasing. A paired browser can erase simulators and Android emulators on
+//! the Mac: `delete_simulator` deletes any simulator or Android emulator, with every app and all
+//! the data on it, `wipe_emulator_data` erases a shut-down Android emulator's apps and data, and
+//! `erase_device` does the same to a simulator or an emulator whether or not it is running (Erase
+//! All Content and Settings): a running one is shut down, erased and started again. These are the
+//! devices Tether's own menu on the Mac can delete or wipe, whoever made them; a browser is not
+//! limited to the ones it created. For an agent all three ask the person at the Mac every time.
+//! For a browser they do not: the page shows its own confirmation, which names the device and says
+//! that every app and all its data are removed, and that confirmation in the browser is the only
+//! question asked. Anyone holding a paired browser can therefore erase every simulator and
+//! emulator on the Mac, and pairing a browser should be treated that way. What still holds: the
+//! tools' own refusals run first (a real device is never deleted, wiped or erased, and
+//! `wipe_emulator_data` takes a shut-down emulator only), none takes any argument besides the
+//! device the call names, and each call is in the activity list under the browser's name with a
+//! note that nobody was asked on the Mac. A deleted simulator or emulator that the browser made
+//! stops counting against [`MAX_REMOTE_SIMULATORS`] at once.
 //!
 //! A simulator clone counts against the same quota as a new device. Like deleting a
 //! simulator, erasing one, clearing an app's data and clearing its delivered notifications
@@ -92,9 +115,14 @@
 //! on virtual devices. Host file paths and contacts are never accepted here.
 //!
 //! To limit a browser to the simulators and emulators it made itself, [`RemoteTools::call`]
-//! would refuse `delete_simulator` and `wipe_emulator_data` for a device that is not among the
-//! ids [`RemoteSimulators`] recorded for that client (kept in memory while Tether runs, so a
-//! restart would leave the browser able to erase none of them).
+//! would refuse these tools for a device that is not among the ids [`RemoteSimulators`] recorded
+//! for that client (kept in memory while Tether runs, so a restart would leave the browser able to
+//! erase none of them).
+//!
+//! `restart_device` turns a running simulator or emulator off and on again, which closes what is
+//! running on it and erases nothing, so like `shutdown_device` it is not put to the person at the
+//! Mac. It and `erase_device` finish what they started even when the page goes away, so a closed
+//! tab does not leave a device turned off.
 //!
 //! Tether's own settings are listed too, as host tools: `get_tether_settings` and
 //! `set_tether_setting`, so the page can offer a Settings window of its own. They reach exactly
@@ -136,10 +164,12 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::session::without_folder;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use crate::device::with_cancellation;
 use crate::host::AgentClient;
 use crate::model::DeviceKind;
+use crate::terminal::NOBODY_HERE_PREFIX;
 
 /// The longest argument object a remote client may send, in bytes of JSON.
 pub const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
@@ -213,10 +243,16 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 81] = [
+pub const REMOTE_TOOLS: [RemoteTool; 88] = [
     RemoteTool {
         tool: Tool::DescribeUi,
-        arguments: &["interactive_only", "refs", "reading_order", "format"],
+        arguments: &[
+            "interactive_only",
+            "refs",
+            "reading_order",
+            "format",
+            "keyboard_only",
+        ],
     },
     RemoteTool {
         tool: Tool::AccessibilityAudit,
@@ -253,6 +289,17 @@ pub const REMOTE_TOOLS: [RemoteTool; 81] = [
     RemoteTool {
         tool: Tool::BootDevice,
         arguments: &["cold_boot"],
+    },
+    // Off and on again, as one call the host finishes even when the page goes away.
+    RemoteTool {
+        tool: Tool::RestartDevice,
+        arguments: &[],
+    },
+    // Erase All Content and Settings, after the page's own confirmation (see "Deleting, wiping
+    // and erasing" in the module documentation).
+    RemoteTool {
+        tool: Tool::EraseDevice,
+        arguments: &[],
     },
     RemoteTool {
         tool: Tool::EditEmulator,
@@ -344,6 +391,20 @@ pub const REMOTE_TOOLS: [RemoteTool; 81] = [
         arguments: &[],
     },
     RemoteTool {
+        tool: Tool::ToggleKeyboard,
+        arguments: &[],
+    },
+    // ⌘C and ⌘X in the page: what the key itself copied, never what the clipboard held.
+    RemoteTool {
+        tool: Tool::CopySelection,
+        arguments: &["cut", "format"],
+    },
+    // A button held down: a plain press travels as the protocol's own message, which cannot hold.
+    RemoteTool {
+        tool: Tool::PressButton,
+        arguments: &["button", "hold_ms"],
+    },
+    RemoteTool {
         tool: Tool::SystemAction,
         arguments: &["action"],
     },
@@ -370,8 +431,18 @@ pub const REMOTE_TOOLS: [RemoteTool; 81] = [
         arguments: &["bundle_id"],
     },
     RemoteTool {
+        tool: Tool::OpenUrl,
+        arguments: &["url"],
+    },
+    // Asked about every time: see the module documentation.
+    RemoteTool {
+        tool: Tool::UninstallApp,
+        arguments: &["bundle_id"],
+    },
+    RemoteTool {
         tool: Tool::ReadLogs,
         arguments: &[
+            "format",
             "process",
             "subsystem",
             "text",
@@ -635,27 +706,35 @@ pub const REMOTE_TOOLS: [RemoteTool; 81] = [
 
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
-// `network_start` is answered by the host's network-capture setting, `set_tether_setting` by
-// pairing, and `delete_simulator` and `wipe_emulator_data` by the page's own confirmation (see
-// `RemoteTools::call`).
+// `network_start` is answered by the host's network-capture setting, `open_url` and
+// `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data` and
+// `erase_device` by the page's own confirmation (see `RemoteTools::call`). App removal and data resets still ask.
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
+        || asks_the_person(tool.name())
         || matches!(
             tool,
             Tool::SetCameraFeed
+                | Tool::OpenUrl
                 | Tool::NetworkStart
                 | Tool::SetTetherSetting
                 | Tool::SetRadio
                 | Tool::SimulateBiometric
                 | Tool::ListNotifications
                 | Tool::ClearNotifications
-                | Tool::ClearAppData
                 | Tool::EraseSimulator
                 | Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
+                | Tool::EraseDevice
                 | Tool::PasteText
                 | Tool::GetPasteboard
         )
+}
+
+/// Whether a remote client's call to the tool named `name` is put to the person at the host. A
+/// host gives such a call time for the answer, and withdraws it when the client goes away.
+pub fn asks_the_person(name: &str) -> bool {
+    name == Tool::UninstallApp.name() || name == Tool::ClearAppData.name()
 }
 
 /// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
@@ -782,9 +861,9 @@ pub fn remote_arguments(
             key.chars().take(64).collect::<String>()
         )));
     }
-    // Keyboard controls send only an explicit layout or a bounded sequence. Direct
-    // typing can use platform-specific paste helpers and is outside this control.
+    // The Type Text box uses plain input. Only explicit hardware layouts have this limit.
     if spec.tool == Tool::TypeText
+        && arguments.contains_key("layout")
         && (arguments.get("layout").and_then(Value::as_str).is_none()
             || !arguments
                 .get("text")
@@ -834,6 +913,16 @@ pub fn remote_arguments(
         return Err(ToolFailure::Invalid(
             "system_action: a browser may only open Control Center, Notification Center or Spotlight, shake the device or touch its fingerprint sensor."
                 .into(),
+        ));
+    }
+    if spec.tool == Tool::OpenUrl
+        && let Some(Value::String(url)) = arguments.get("url")
+        && url
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
+    {
+        return Err(ToolFailure::Invalid(
+            "open_url: a browser cannot open a file: address.".into(),
         ));
     }
     // A missing name, or one that is not text, is left to the tool's own parsing to report.
@@ -972,6 +1061,10 @@ impl RemoteTools {
             }
             session.allow_without_asking(Tool::NetworkStart);
         }
+        if spec.tool == Tool::OpenUrl {
+            // The browser's person typed the address: see the module documentation.
+            session.allow_without_asking(Tool::OpenUrl);
+        }
         // The person at the browser pressed Send Clipboard or Get Clipboard (see the module
         // documentation). `paste_text` is asked about every time, which an answer for the session
         // never covers, so it is confirmed by the caller like the page's own confirmations.
@@ -994,8 +1087,8 @@ impl RemoteTools {
             spec.tool,
             Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
+                | Tool::EraseDevice
                 | Tool::EraseSimulator
-                | Tool::ClearAppData
                 | Tool::ClearNotifications
         );
         if erasing {
@@ -1017,10 +1110,8 @@ impl RemoteTools {
             result = call => result,
             _ = tokio::time::sleep(timeout) => {
                 cancel.cancel();
-                Err(ToolFailure::Failed(format!(
-                    "{name} took longer than {} and was stopped.",
-                    super::session::describe_duration(timeout)
-                )))
+                let after = super::session::describe_duration(timeout);
+                Err(ToolFailure::Failed(timed_out(spec.tool, name, &after)))
             }
         };
         if let (Some(reservation), Ok(output)) = (creating, &result)
@@ -1043,7 +1134,9 @@ impl RemoteTools {
             reservation.record(id);
         }
         match (spec.tool, result) {
-            (Tool::TypeText, Ok(output)) if !output.is_error => {
+            (Tool::TypeText, Ok(output))
+                if !output.is_error && arguments.contains_key("layout") =>
+            {
                 Ok(ToolOutput::text("Sent hardware keystrokes."))
             }
             (Tool::StartRecording | Tool::StopRecording, Ok(output)) if !output.is_error => {
@@ -1055,8 +1148,83 @@ impl RemoteTools {
                     .map_err(|error| ToolFailure::Failed(error.to_string()))?;
                 Ok(recording_answer(spec.tool, &device.name, &output))
             }
+            // The person who said no is at the host, not at the browser that reads this.
+            (Tool::UninstallApp, Err(ToolFailure::Denied(_))) => Err(ToolFailure::Denied(
+                "The uninstall was declined on the host Mac.".into(),
+            )),
             (_, result) => result,
         }
+    }
+
+    /// Installs an app file a paired browser uploaded, which the host keeps at `staged_path`
+    /// under the file's own name. This is the one remote request put to the person at the host:
+    /// it runs `install_app` as an agent's call does, with the same question, the same answers
+    /// and the same `--allow`. `cancel` withdraws the question; an install that has started
+    /// finishes. What comes back names the file, never the folder it was kept in.
+    pub async fn install_uploaded_app(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        staged_path: &str,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let session = ToolSession::new(Arc::clone(&self.host), client);
+        Self::install_staged(session, device_id, staged_path, timeout, cancel).await
+    }
+
+    pub async fn install_fleet_build(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        lease: Arc<dyn crate::device_holds::DeviceHolds>,
+        staged_path: &str,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let session = ToolSession::new(Arc::clone(&self.host), client)
+            .pin_virtual_device(device_id.to_owned(), lease);
+        Self::install_staged(
+            session,
+            device_id,
+            staged_path,
+            Duration::from_secs(120),
+            cancel,
+        )
+        .await
+    }
+
+    async fn install_staged(
+        session: ToolSession,
+        device_id: &str,
+        staged_path: &str,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        if !session.offers(Tool::InstallApp) {
+            return Err(ToolFailure::Invalid(
+                "Installing apps is not available in this Tether.".into(),
+            ));
+        }
+        let arguments = Map::from_iter([
+            ("device".to_owned(), Value::String(device_id.to_owned())),
+            ("path".to_owned(), Value::String(staged_path.to_owned())),
+        ]);
+        session.installs_sent_file(staged_path);
+        let call = with_cancellation(
+            cancel.clone(),
+            session.call(Tool::InstallApp.name(), &arguments),
+        );
+        let result = tokio::select! {
+            result = call => result,
+            _ = tokio::time::sleep(timeout) => {
+                cancel.cancel();
+                Err(ToolFailure::Failed(format!(
+                    "The install took longer than {} and was stopped.",
+                    super::session::describe_duration(timeout)
+                )))
+            }
+        };
+        install_answer(result, staged_path)
     }
 
     /// Lets `client` save one more snapshot on the device it named, counting the snapshots it
@@ -1290,9 +1458,87 @@ impl Drop for SimulatorReservation<'_> {
     }
 }
 
+/// What a browser is told about installing its upload: the tool's own answer, in words for
+/// someone who is not at the host and without the host's folder for the upload.
+fn install_answer(
+    result: Result<ToolOutput, ToolFailure>,
+    staged_path: &str,
+) -> Result<ToolOutput, ToolFailure> {
+    let scrub = |message: String| without_folder(message, staged_path);
+    match result {
+        Ok(mut output) => {
+            for content in &mut output.content {
+                if let Content::Text(text) = content {
+                    *text = scrub(std::mem::take(text));
+                }
+            }
+            Ok(output)
+        }
+        Err(ToolFailure::Denied(_)) => Err(ToolFailure::Denied(
+            "The install was declined on the host Mac.".into(),
+        )),
+        Err(ToolFailure::Failed(message)) if message.starts_with(NOBODY_HERE_PREFIX) => {
+            Err(ToolFailure::Failed(
+                "Nobody at the host Mac could be asked, so the app was not installed. Run `tether serve` in a terminal you watch, or start it with `--allow install_app`."
+                    .into(),
+            ))
+        }
+        Err(ToolFailure::Failed(message)) => Err(ToolFailure::Failed(scrub(message))),
+        Err(ToolFailure::Invalid(message)) => Err(ToolFailure::Invalid(scrub(message))),
+        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+    }
+}
+
+/// What the answer to a restart or an erase that outlived its call ends with. The browser page
+/// matches this, not the sentence before it, which may be reworded.
+pub const STILL_RUNNING_CODE: &str = "[still-running]";
+
+/// Why a call that ran for `after` is answered before it ended.
+fn timed_out(tool: Tool, name: &str, after: &str) -> String {
+    // These two run as a task of their own (`lifecycle`), which nothing stops.
+    if matches!(tool, Tool::RestartDevice | Tool::EraseDevice) {
+        format!(
+            "{name} took longer than {after}. Tether is still at it; the device list shows when the device is back. {STILL_RUNNING_CODE}"
+        )
+    } else {
+        format!("{name} took longer than {after} and was stopped.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_call_that_goes_on_says_so_in_code() {
+        for tool in [Tool::RestartDevice, Tool::EraseDevice] {
+            let answer = timed_out(tool, tool.name(), "6 minutes");
+            assert!(answer.ends_with(STILL_RUNNING_CODE), "{answer}");
+            // Pages from before the code know the answer by these words.
+            assert!(answer.contains("took longer than"), "{answer}");
+        }
+        let stopped = timed_out(Tool::ReadLogs, "read_logs", "60 seconds");
+        assert!(!stopped.contains(STILL_RUNNING_CODE), "{stopped}");
+        assert!(stopped.contains("was stopped"), "{stopped}");
+    }
+
+    #[test]
+    fn an_install_answer_keeps_the_upload_folder_out() {
+        let staged = "/var/folders/x/TetherApp-1/Sample.apk";
+        let failed = install_answer(
+            Err(ToolFailure::Failed(
+                "adb: failed to install /private/var/folders/x/TetherApp-1/Sample.apk (also /var/folders/x/TetherApp-1/Sample.apk)"
+                    .into(),
+            )),
+            staged,
+        );
+        assert_eq!(
+            failed,
+            Err(ToolFailure::Failed(
+                "adb: failed to install Sample.apk (also Sample.apk)".into()
+            ))
+        );
+    }
 
     #[test]
     fn the_list_holds_no_tool_that_asks_erases_or_reaches_further() {
@@ -1305,7 +1551,9 @@ mod tests {
                         spec.tool,
                         Tool::DeleteSimulator
                             | Tool::WipeEmulatorData
+                            | Tool::EraseDevice
                             | Tool::EraseSimulator
+                            | Tool::UninstallApp
                             | Tool::ClearAppData
                             | Tool::ClearNotifications
                     ),
@@ -1342,6 +1590,8 @@ mod tests {
                 "type_text",
                 "shutdown_device",
                 "boot_device",
+                "restart_device",
+                "erase_device",
                 "edit_emulator",
                 "clone_simulator",
                 "erase_simulator",
@@ -1360,11 +1610,16 @@ mod tests {
                 "wipe_emulator_data",
                 "go_back",
                 "hide_keyboard",
+                "toggle_keyboard",
+                "copy_selection",
+                "press_button",
                 "system_action",
                 "rotate_crown",
                 "list_apps",
                 "launch_app",
                 "terminate_app",
+                "open_url",
+                "uninstall_app",
                 "read_logs",
                 "list_crash_reports",
                 "read_crash_report",
@@ -1472,7 +1727,7 @@ mod tests {
     fn unlisted_tools_and_batch_are_refused() {
         for name in [
             "batch",
-            "erase_device",
+            "erase_keychain",
             "evaluate_webview_js",
             "add_media",
             "install_app",
@@ -1484,7 +1739,6 @@ mod tests {
             "export_diagnostics",
             "build_and_run",
             "network_export_har",
-            "uninstall_app",
             "tap",
             "settle",
             "no_such_tool",
@@ -1493,6 +1747,27 @@ mod tests {
             assert!(
                 matches!(&error, ToolFailure::Invalid(m) if m.contains("not one of the tools")),
                 "{name}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_browser_opens_links_but_no_file_address() {
+        for url in [
+            "example://item/7",
+            "https://example.com/item",
+            "intent://item/7#Intent;scheme=example;end",
+        ] {
+            let arguments = serde_json::json!({ "url": url }).to_string();
+            let (spec, _) = remote_arguments("open_url", "A", &arguments).unwrap();
+            assert_eq!(spec.tool, Tool::OpenUrl, "{url}");
+        }
+        for url in ["file:///Users/someone/a.txt", "FILE:/etc/hosts", "File:a"] {
+            let arguments = serde_json::json!({ "url": url }).to_string();
+            let refused = remote_arguments("open_url", "A", &arguments);
+            assert!(
+                matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("file:")),
+                "{url}: {refused:?}"
             );
         }
     }

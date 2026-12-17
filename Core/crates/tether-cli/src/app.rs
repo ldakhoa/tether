@@ -614,7 +614,7 @@ pub fn setup_commands(
 }
 
 /// A word as the shell reads it: bare when it is plain, else in double quotes.
-fn shell_word(word: &str) -> String {
+pub(crate) fn shell_word(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()

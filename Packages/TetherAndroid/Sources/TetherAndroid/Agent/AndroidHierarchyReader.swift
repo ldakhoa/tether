@@ -61,6 +61,18 @@ actor AndroidHierarchyReader {
         return try await adb.shell(command, timeout: timeout)
     }
 
+    /// Runs `body`, which starts a UiAutomation client of its own, with the reader released and
+    /// other reads waiting until it has finished.
+    func withUiAutomation<Value: Sendable>(_ body: @Sendable () async throws -> Value) async throws -> Value {
+        await acquire()
+        defer { advance() }
+        try checkActive()
+        expiry?.cancel()
+        await disconnect()
+        try checkActive()
+        return try await body()
+    }
+
     func tree(over adb: any AdbTransport, geometry: AndroidAccessibility.Geometry) async throws -> UIElement {
         await acquire()
         defer { advance() }
@@ -122,20 +134,11 @@ actor AndroidHierarchyReader {
     }
 
     private func dump(over adb: any AdbTransport, geometry: AndroidAccessibility.Geometry) async throws -> UIElement {
-        // A dump interrupted on another stream must not supply this call's XML.
-        let path = "/data/local/tmp/tether-ui-\(UUID().uuidString).xml"
-        let result = try await adb.shell(
-            "dumpsys window displays | grep -m1 mCurrentRotation; uiautomator dump \(path) >/dev/null && cat \(path); rm -f \(path)",
-            timeout: .seconds(30))
+        let dump = try await AndroidAccessibility.dump(over: adb)
         try checkActive()
-        guard let xml = AndroidAccessibility.xml(fromDumpOutput: result.output) else {
-            throw DeviceError.operationFailed("uiautomator could not read the screen: \(result.failureMessage)")
-        }
         var current = geometry
-        if let rotation = AndroidParsing.displayRotation(result.output) {
-            current.orientation = AndroidParsing.orientation(rotation: rotation)
-        }
-        return try AndroidAccessibility.tree(fromDump: xml, geometry: current)
+        current.orientation = AndroidParsing.orientation(rotation: dump.rotation)
+        return try AndroidAccessibility.tree(fromDump: dump.xml, geometry: current)
     }
 
     private func expire() async {

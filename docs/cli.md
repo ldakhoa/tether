@@ -4,12 +4,19 @@
 or to the [standalone host](standalone.md) on a Mac without it. Install it from Settings ▸ Agents
 in the app, or with Homebrew or npm as the standalone guide says.
 
+For a CI runner or developer machine that only needs a remote fleet, install
+[`tether-fleet`](fleet-cli.md) instead. It does not run a hub, start Tether or use a local
+MCP socket. Its [host checks and setup](fleet-cli.md#check-a-host-locally) work on the machine
+where you run them, not the remote hub. The `tether hub`, `tether flow run --hub` and
+`tether mcp fleet` commands still work.
+
 ## A sample of the commands
 
 ```sh
 tether devices
 tether elements --refs                        # the screen as text with @eN element refs
 tether tap @e2 --settle                       # tap and wait for the UI to settle with a diff
+tether scroll down --distance 0.4 --stop-before-lift  # pause before lifting to reduce glide
 tether wait-for "Welcome" --within 20
 tether screenshot -o shot.png
 tether watch                                  # the live screen in the terminal, to click and type in
@@ -20,14 +27,19 @@ tether permissions grant notifications com.example.app
 tether camera placeholder                     # animated test pattern, mirror mode, or movie capture
 tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
 tether add-media photo.png                    # import photos/videos into Photos or Android's gallery
+tether copy                                   # copy the device's selection and print it
 tether clipboard get | pbcopy                 # the device's pasteboard text; `set` or `send` writes it
 tether fold half-open                         # an iPhone Duo simulator
+tether toggle-keyboard                        # show or hide a simulator's on-screen keyboard
 tether device-settings set appearance dark    # appearance, text size, accessibility options
+tether device-settings set airplane-mode on   # an Android device off the network, until set off
 tether location set 51.5007 -0.1246           # or play a route, then clear
 tether status-bar clean                       # 9:41 and full bars, for screenshots
 tether push com.example.app --title Hello     # a push notification on a simulator
 tether defaults com.example.app               # what the app saved in UserDefaults
 tether emulator duplicate "Pixel 9" "Clean"   # copy, edit or wipe a stopped emulator
+tether restart "Test iPhone"                  # a simulator or emulator, off and on again
+tether erase "Test iPhone"                    # every app and all its data (asks first)
 tether snapshots save "Signed in"             # a running emulator's state, to load back later
 tether audit --largest-text                   # accessibility problems on this screen
 tether views tree --depth 4                   # live UIKit views of apps with LookinServer
@@ -37,13 +49,54 @@ tether build-run MyApp.xcodeproj --scheme MyApp
 tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
 tether headless --device-set /tmp/sims        # no window; approvals in the terminal
 tether serve --demo                           # standalone daemon without Tether.app
+tether serve --device-sessions                # keep each device for one person at a time
+tether serve --device-sound                   # let paired browsers hear simulators and emulators
+tether release "iPhone 17"                    # the agents are done with a device
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
+tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
+                                              # join a team's fleet hub (docs/fleet.md)
+tether hub serve --join                       # run a fleet hub with this Mac joined
+tether hub admin init                         # set up individual accounts on the hub machine
+tether hub invite add "Design team"           # shared access on a hub without accounts
+tether hub status                             # the hub's Macs, their load and devices
+tether flow import --from maestro tests/mobile/  # convert local suites; check reports for gaps
+tether flow import --from xcuitest LoginTests.swift  # offline review only; also espresso or appium
+tether flow check smoke.yaml                  # validate a flow without connecting
+tether flow run smoke.yaml --device "Test iPhone" --junit results.xml
+tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 3 --admission-timeout 90
+tether clear-app-data com.example.Notes --device <id>  # permanently clear one test app's data after approval
+tether mcp fleet https://hub.example.com       # read fleet reports over stdio, with a view token
+tether mcp replay --device <id>                # allow one local virtual device to be driven by flows
 tether remote browser                         # a link and a code for remote control in a browser
 tether remote clients                         # list browsers connected to tether serve
 tether remote rotate                          # replace the pairing link, keeping current sessions
 tether remote disconnect <id>                 # revoke one browser pairing
 tether remote disconnect --all                # revoke all browser pairings
 ```
+
+For [direct fleet runs](flows.md#run-on-a-fleet), set `TETHER_HUB_API_TOKEN` to a device control
+token. An optional, separate `TETHER_HUB_RUN_TOKEN` records results on the same hub.
+For a dedicated iOS or iPadOS 18.5+ simulator, `--service-tier stock|lean|slim` overrides the
+Mac's boot preference. `--keep push,photos` retains features under `lean` or `slim`. Changing the
+tier or feature list restarts the simulator before the run.
+See [Running a flow](flows.md) for the file format, private inputs, reports, [live sharing](flows.md#sharing-a-live-run) and flow exit codes,
+and [A fleet](fleet.md) for team access, builds, reviews and the separate
+[fleet MCP server](fleet.md#read-reports-from-an-agent). The latter uses
+`TETHER_HUB_API_TOKEN`, never the saved remote device connection. It reads reports by default.
+Only with permission, [enable remote device control](fleet.md#control-a-virtual-device-from-an-agent)
+with `--allow-devices` and a separate device control token. This includes [fleet replay](flows.md#replaying-on-a-fleet-device)
+from inline YAML; `--allow-flow-files` also permits reading local flow files. To let a trusted
+agent [request library installs](fleet.md#installing-from-an-agent), add `--allow-installs`.
+For [in-memory flow capture](flows.md#capture-a-fleet-agents-steps), use `capture: true` when
+connecting. Verification requires `--allow-clear-state` and Mac approval for each reset.
+To [watch the held device](fleet.md#watch-a-fleet-agent), add `--share-live` only with permission
+to show the unredacted screen to signed-in teammates with the link. Watch shows capture and
+verification progress. Adding `--share-verified-flows` with `--allow-clear-state` and
+`--share-live` also shares capture names and verified YAML, including non-secret input.
+The separate [replay server](flows.md#replaying-one-flow-from-an-agent) can perform actions;
+configure it only for an agent trusted to control the selected test device. Its optional
+[`--watch-hub` setting](flows.md#watching-one-agent-replay) allows live screen sharing.
+
 
 ## Targeting elements
 
@@ -169,7 +222,7 @@ skipped step.
 | `tether alert`, then `tether alert accept` | Apple alerts or recognized Android system permission dialogs. Check the available choices first. |
 | `tether timezone Asia/Singapore` | Android or iOS simulator. Use `reset` to restore the default. Relaunch simulator apps to pick up the zone. |
 | `tether radio wifi off` | Android. Also accepts `bluetooth`, `airplane` and `mobile-data`. Use USB before disabling a wireless connection. |
-| `tether clear-app-data com.example.app` | Android package or developer-installed iOS simulator app. Keeps the app installed. On iOS it preserves Keychain and shared groups. |
+| `tether clear-app-data com.example.app --device <id>` | Android package or developer-installed iOS simulator app. Keeps the app installed. On iOS it preserves Keychain and shared groups. |
 | `tether split-view left`, then `tether split-view status` | Supported iPad or open iPhone Duo in landscape. Choose the second app separately. Use `swap` or `full-right` to change the layout. |
 | `tether sim-clone "Test iPhone" "Test Copy"`, `tether sim-erase "Test Copy"` | Shut-down Apple simulators. Cloning copies data. Erasing resets content and settings while retaining the device. |
 | `tether contacts import people.vcf`, `tether contacts list`, `tether contacts clear` | iOS simulator contacts. Clearing removes the whole address book. |
@@ -185,7 +238,8 @@ Local files must be readable by the host running Tether.
 
 Every tool has a command of its own, and `tether <command> --help` shows an example. `tether tools`
 lists the tools, `tether tools <tool>` shows one with its arguments and `tether call <tool>
-key=value …` runs any of them by name. Exit statuses tell a failed tool (1) from Tether not running
+key=value …` runs any of them by name. The clipboard commands work on Android emulators and on iOS
+and iPadOS simulators; [remote.md](remote.md) says when a simulator's clipboard is left alone. Exit statuses tell a failed tool (1) from Tether not running
 (3), from a person declining an approval (4) and from nobody being there to approve (7), so a
 script can stop instead of retrying.
 
@@ -206,6 +260,23 @@ Use `return_diff` for changes since your last snapshot. A timeout during the pos
 check means the action was already sent. Inspect the screen before retrying. The
 [tool reference](../Core/crates/tether-cli/skill/tether/reference.md#touch-and-keys) lists
 the actions that accept these options and how to use them in a batch.
+
+On iPhone and iPad simulators, `describe_ui` marks the focused text input with `focused`.
+For native fields with an identifier, `nonSecure` means Tether could also verify the complete
+text or confirm the field was empty. A missing trait is not permission to read the field.
+Secure text fields have the `secure` trait and no value. `fill` still replaces their contents
+unless you request `clear: false`.
+
+## When nothing answers
+
+When no Tether answers, a command starts one: the app this `tether` belongs to, or the standalone
+daemon installed beside it. A `tether` outside any app bundle, as Homebrew, npm and a build from
+source install it, starts the release app unless `TETHER_BUNDLE_ID` names another build. To never
+start anything, and fail with status 3 instead, pass `--no-launch` or set `TETHER_MCP_NO_LAUNCH=1`
+(scripts, CI, and anything run beside someone else's Tether should). A socket named with
+`--socket` or `TETHER_MCP_SOCKET` is never answered by the app, which listens at its own, so for
+one of those only the standalone daemon is started, told to listen there; with no daemon nothing
+is started and the command says so.
 
 ## The device's clipboard
 
@@ -590,6 +661,27 @@ answered on the keyboard, never by piped input or by the tool's arguments. Run w
 as an agent's subprocess or a script, it is refused with exit status 7, and so is an agent
 connected to the daemon over MCP; `request_user` works the same way. Actions that erase data are
 asked every time and never pre-approved.
+
+## One person per device
+
+A Mac joined to a fleet hub, or one started with `tether serve --device-sessions`, keeps each
+device for one holder at a time. Every agent and every `tether` command on the Mac counts as one
+holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
+person holds fails (status 1) with a sentence naming who has it, so try later or use another
+device. `tether release <device>` gives a device back at once; one the agents leave alone for the
+grace period is released by itself. Such a Mac also refuses a free device while it is too busy,
+starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
+long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
+<percent|off>` and `--agent-devices <count|auto>` set both
+([When a Mac is full](fleet.md#when-a-mac-is-full)). [A fleet](fleet.md#one-person-per-device) says how sessions
+work.
+
+## Device sound
+
+`tether serve --device-sound` lets a browser paired with the daemon hear the device it shows
+([Sound](remote.md#sound)); `--no-device-sound` keeps it off, as it is by default. The daemon says
+at its start which it is, and that the first simulator recorded makes macOS ask for System Audio
+Recording. Agents and the other commands are unchanged: nothing they do records sound.
 
 ## From another machine
 

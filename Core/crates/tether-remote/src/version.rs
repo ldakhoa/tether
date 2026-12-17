@@ -24,7 +24,22 @@ use serde::{Deserialize, Serialize};
 ///   by the host's animation clock instead of by arrival. Appended as the frame's last field,
 ///   which older peers ignore.
 /// - 8: adds `InputRefused`, why a device did not take input, which has no reply of its own.
-pub const PROTOCOL_VERSION: u16 = 8;
+/// - 9: adds installing an app a browser uploads (`AppUploadChunk`, `CancelAppUpload`), which the
+///   host installs only once its person approves. Only used on a session that settled on 9 or
+///   later.
+/// - 10: adds device sessions on a host that keeps one person per device: what a client shows
+///   (`ShowDevices`), ending and taking over a session (`EndSession`, `TakeOver`), who holds each
+///   device (`DeviceSessions`) and why a session ended without its person (`SessionEnded`). An
+///   older client is refused someone else's device through the replies and `InputRefused`.
+/// - 11: adds a device's sound: a client names the one device it wants to hear (`Listen`), the
+///   host says what it may hear of each device (`DeviceSound`) and sends Opus packets
+///   (`SoundPacket`). A host sends neither to a client that has not listened, so older clients
+///   and ones that never ask get no sound.
+/// - 12: adds optional browser microphone input.
+/// - 13: adds session links for the holder and exact resume requests.
+/// - 14: binds takeover confirmation to one specific hold. Older peers can still display
+///   sessions, but a device ID alone cannot identify the confirmed hold.
+pub const PROTOCOL_VERSION: u16 = 14;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

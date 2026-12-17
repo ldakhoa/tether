@@ -37,6 +37,65 @@ struct ProcessOutputTests {
 }
 
 struct SubprocessTests {
+    @Test func expiredBudgetNeverStartsACommand() async throws {
+        let marker = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        await #expect(throws: DeviceError.timedOut("touch")) {
+            try await Subprocess.run(URL(filePath: "/usr/bin/touch"), arguments: [marker.path], timeout: .zero)
+        }
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test func aChildExitCannotAuthorizeLatePipeOutput() async {
+        let started = ContinuousClock.now
+        // The shell exits promptly. Its helper still holds the pipe open.
+        await #expect(throws: DeviceError.timedOut("sh")) {
+            try await Subprocess.run(
+                URL(filePath: "/bin/sh"), arguments: ["-c", "(sleep 3; echo late) & exit 0"], timeout: .milliseconds(200))
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    @Test func inheritedUnreadInputCannotKeepTheCallerWaiting() async {
+        let started = ContinuousClock.now
+        await #expect(throws: DeviceError.timedOut("sh")) {
+            try await Subprocess.run(
+                URL(filePath: "/bin/sh"), arguments: ["-c", "exec 3<&0; sleep 3 <&3 & exit 0"],
+                standardInput: Data(repeating: 42, count: 1_000_000), timeout: .milliseconds(200))
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    @Test func writesLargeInputWhileReadingBothStreams() async throws {
+        let data = Data(repeating: 42, count: 1_000_000)
+        let result = try await Subprocess.run(
+            URL(filePath: "/bin/sh"), arguments: ["-c", "head -c 300000 /dev/zero >&2; cat"],
+            standardInput: data, timeout: .seconds(10))
+        #expect(result.succeeded)
+        #expect(result.standardOutputData == data)
+        #expect(result.standardError.utf8.count == 300_000)
+    }
+
+    @Test func cancellationStopsPipesHeldByAHelper() async throws {
+        let marker = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let child = Task {
+            try await Subprocess.run(
+                URL(filePath: "/bin/sh"), arguments: ["-c", "sleep 3 & touch \"$1\"; exit 0", "test", marker.path],
+                timeout: .seconds(10))
+        }
+        defer { child.cancel() }
+        let limit = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(FileManager.default.fileExists(atPath: marker.path))
+        let started = ContinuousClock.now
+        child.cancel()
+        await #expect(throws: CancellationError.self) { try await child.value }
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
     @Test func capturesOutputAndStatus() async throws {
         let output = try await Subprocess.run(URL(filePath: "/bin/sh"), arguments: ["-c", "echo hello; echo oops >&2; exit 2"])
         #expect(output.status == 2)
@@ -67,6 +126,26 @@ struct SubprocessTests {
 }
 
 struct AwaitBridgeTests {
+    @Test func expiredBudgetNeverInvokesTheBridge() async {
+        await #expect(throws: DeviceError.timedOut("expired")) {
+            let _: Int = try await awaitBridge(timeout: .zero, operation: "expired") { resume in
+                Issue.record("Expired call reached the bridge")
+                resume(.success(1))
+            }
+        }
+    }
+
+    @Test func cancelledCallerNeverInvokesTheBridge() async {
+        let work = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await awaitBridge(timeout: .seconds(1), operation: "cancelled") { resume in
+                Issue.record("Cancelled call reached the bridge")
+                resume(.success(1))
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await work.value }
+    }
+
     @Test func resumesWithTheCallbackResult() async throws {
         let value: Int = try await awaitBridge(timeout: .seconds(5), operation: "test") { resume in
             DispatchQueue.global().async { resume(.success(7)) }
@@ -92,8 +171,104 @@ struct AwaitBridgeTests {
 }
 
 struct XcodeLocatorTests {
+    @Test(arguments: ["SharedFrameworks/SimulatorKit.framework/SimulatorKit",
+                      "Developer/Library/PrivateFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit",
+                      "Developer/Applications/Simulator.app/Contents/Frameworks/SimulatorKit.framework/SimulatorKit"])
+    func findsSimulatorKitInTheSelectedBundle(relative: String) throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let app = root.appending(path: "Xcode Test.app")
+        let developer = app.appending(path: "Contents/Developer")
+        let executable = app.appending(path: "Contents").appending(path: relative)
+        try manager.createDirectory(at: developer, withIntermediateDirectories: true)
+        try manager.createDirectory(at: executable, withIntermediateDirectories: true)
+        #expect(!XcodeLocator.hasSimulatorKit(developer))
+        try manager.removeItem(at: executable)
+        try Data().write(to: executable)
+        let alias = root.appending(path: "Selected.app")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: app)
+        for path in [developer, app, alias] {
+            #expect(XcodeLocator.hasSimulatorKit(XcodeLocator.normalizedDeveloperDirectory(path)))
+        }
+    }
+
     @Test func missingXcodeHasNoSimulatorKit() {
         let missing = URL(filePath: "/nonexistent/Xcode.app/Contents/Developer")
         #expect(!XcodeLocator.hasSimulatorKit(missing))
+    }
+}
+
+struct SimulatorReadinessTests {
+    @Test func dedicatedDisplayCanUseSpareInterfaceTime() async throws {
+        let start = ContinuousClock.now - .seconds(50)
+        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        try await waitForSimulator(until: screen.display, operation: "display") { _ in true }
+        for (elapsed, remaining) in [(5, 120), (30, 120), (31, 119), (50, 100), (119, 31)] {
+            let now = start + .seconds(elapsed)
+            #expect(screen.interface(at: now) - now == .seconds(remaining))
+        }
+    }
+
+    @Test func dedicatedScreenCannotRestartTheBudget() async {
+        let start = ContinuousClock.now - .seconds(150)
+        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        #expect(screen.display == start + .seconds(120))
+        let deadline = screen.interface(at: .now)
+        await #expect(throws: DeviceError.timedOut("interface")) {
+            try await waitForSimulator(until: deadline, operation: "interface") { _ in
+                Issue.record("Probed after the screen deadline")
+                return true
+            }
+        }
+    }
+
+    @Test func sharedDisplayKeepsItsOwnDeadline() {
+        let start = ContinuousClock.now
+        let screen = SimulatorScreenDeadlines(start: start, dedicated: false)
+        #expect(screen.display == start + .seconds(30))
+        #expect(screen.interface(at: start + .seconds(25)) == start + .seconds(145))
+    }
+
+    @Test func lateReadinessIsRejected() async {
+        await #expect(throws: DeviceError.timedOut("display")) {
+            try await waitForSimulator(until: .now + .milliseconds(30), operation: "display") { remaining in
+                try await Task.sleep(for: remaining + .milliseconds(5))
+                return true
+            }
+        }
+    }
+
+    @Test func cancelledReadinessIsRejected() async {
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                try await waitForSimulator(until: .now + .seconds(1), operation: "interface") { _ in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return true
+                }
+            }.value
+        }
+    }
+
+    @Test func cancelledCallerSkipsProbe() async {
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await waitForSimulator(until: .now + .seconds(1), operation: "state") { _ in
+                    Issue.record("Probed after cancellation")
+                    return true
+                }
+            }.value
+        }
+    }
+
+    @Test func retriesWhileBudgetRemains() async throws {
+        var attempts = 0
+        try await waitForSimulator(until: .now + .seconds(1), interval: .milliseconds(1), operation: "state") { remaining in
+            #expect(remaining > .zero && remaining <= .seconds(1))
+            attempts += 1
+            return attempts == 2
+        }
+        #expect(attempts == 2)
     }
 }

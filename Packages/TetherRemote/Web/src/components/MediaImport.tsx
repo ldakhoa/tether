@@ -1,5 +1,6 @@
 // Photos and videos dropped on a device, or chosen with More Actions ▸ Import Media…, sent to its
-// photo library. The single view's stage and the canvas's selected device both take them.
+// photo library. The single view's stage and the canvas's selected device both take them. An app
+// file dropped there is handed on to be installed (see AppInstall.tsx).
 
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, Ref } from 'react';
@@ -13,8 +14,12 @@ interface Notice {
   done?: boolean;
 }
 
-/** Sends files to `deviceId`, with a notice that says how it goes. */
-export function useMediaImport(connection: Connection | null, deviceId: string | null) {
+/**
+ * Sends files to `deviceId`, with a notice that says how it goes. A drop that holds an app goes to
+ * `installApps` instead, with the names of the folders dropped.
+ */
+export function useMediaImport(connection: Connection | null, deviceId: string | null,
+  installApps: (files: File[], folders: string[]) => void) {
   const upload = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -35,9 +40,11 @@ export function useMediaImport(connection: Connection | null, deviceId: string |
 
   /** Sends dropped or chosen files to the device, or says why they cannot be. */
   async function importMedia(files: File[], entries: (FileSystemEntry | null | undefined)[] = []) {
-    if (files.some((file) => classifyDrop(file.name).kind === 'app')
-        || entries.some((entry) => entry && classifyDrop(entry.name).kind === 'app')) {
-      setNotice({ text: 'App installation requires approval on the Mac or via tether install.', error: true });
+    const folders = entries.flatMap((entry) => (entry?.isDirectory ? [entry.name] : []));
+    if ([...files.map((file) => file.name), ...folders].some((name) => classifyDrop(name).kind === 'app')) {
+      setNotice(null);
+      // A folder is in `files` too, as an entry of no use.
+      installApps(files.filter((file) => !folders.includes(file.name)), folders);
       return;
     }
     if (upload.current) return;

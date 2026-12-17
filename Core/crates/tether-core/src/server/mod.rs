@@ -181,6 +181,7 @@ async fn accept_loop(
             _ = shutdown.cancelled() => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
+                    #[cfg(target_vendor = "apple")]
                     socket::disable_sigpipe(&stream);
                     let token = parent.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     connections.spawn(connection::serve(host.clone(), stream, version.clone(), token));

@@ -1,0 +1,231 @@
+import Darwin
+import Foundation
+import Synchronization
+
+/// Each numbered directory is one operator-provisioned local worker slot.
+/// An exclusive rename publishes the reservation. Closing a descriptor or losing
+/// the process never frees capacity while its guest might still be running.
+final class FleetWorkerPool: Sendable {
+    static let marker = ".tether-occupied"
+    static let attribute = "dev.tether.fleet.worker.v1"
+    let generation = UUID().uuidString
+    private let state: URL
+    private let record: [UInt8]
+    private let released = Mutex(false)
+    let number: Int
+    private let root: URL
+    private let originalPool: FileHandle
+    private let slot: FileHandle
+    private let marker: FileHandle
+
+    private static func openDirectory(_ parent: Int32, _ path: String) throws -> FileHandle {
+        let fd = openat(parent, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the Fleet worker pool or slot.") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            throw DaemonOptionError(message: "Fleet pool directories must be private and owned by this user.")
+        }
+        return handle
+    }
+
+    private static func identity(_ handle: FileHandle) throws -> String {
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else {
+            throw DaemonOptionError(message: "Cannot identify the Fleet worker directory.")
+        }
+        return "\(info.st_dev):\(info.st_ino)"
+    }
+
+    // The marker stays empty so retirement still uses a single rmdir.
+    // The CLI checks these identities without reading paths from disk.
+    private func checkRecord() throws {
+        var bytes = [UInt8](repeating: 0, count: record.count)
+        let count = bytes.withUnsafeMutableBytes {
+            fgetxattr(marker.fileDescriptor, Self.attribute, $0.baseAddress, $0.count, 0, 0)
+        }
+        guard count == record.count, bytes == record else {
+            throw DaemonOptionError(message: "Fleet worker generation changed. Inspect the pool before reuse.")
+        }
+    }
+
+    // The daemon holds FleetWorkerRoot exclusively throughout this scan and
+    // reservation. Another state may retire its marker while we inspect it.
+    private static func checkPriorReservation(state: FileHandle, slot: FileHandle, name: String) throws {
+        let fd = openat(slot.fileDescriptor, marker, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return }
+            throw DaemonOptionError(message: "Cannot inspect the Fleet pool occupancy marker.")
+        }
+        let occupant = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var bytes = [UInt8](repeating: 0, count: 192)
+        let count = bytes.withUnsafeMutableBytes {
+            fgetxattr(fd, attribute, $0.baseAddress, $0.count, 0, 0)
+        }
+        // Missing or damaged metadata cannot identify another worker. The
+        // marker itself still excludes this slot, even during initial setup.
+        guard count >= 0 else {
+            if errno == ENOATTR || errno == ERANGE || errno == ENOENT { return }
+            throw DaemonOptionError(message: "Cannot read the Fleet pool generation.")
+        }
+        // Moving the slot or its marker cannot retire a generation. Match
+        // the original state and marker inodes even if the slot changed.
+        // This can only deny startup. Release still checks every field.
+        let parts = String(decoding: bytes.prefix(count), as: UTF8.self)
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 8, UUID(uuidString: String(parts[0])) != nil else { return }
+        let stateID = try identity(state)
+        let markerID = try identity(occupant)
+        if parts[2...3].joined(separator: ":") == stateID && parts[6...7].joined(separator: ":") == markerID {
+            throw DaemonOptionError(message: "Worker state already reserved in Fleet pool slot \(name). Inspect cleanup before restarting.")
+        }
+    }
+
+    init(_ root: URL, state: URL) throws {
+        self.root = root
+        self.state = state
+        let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
+        let pool = try Self.openDirectory(AT_FDCWD, root.path)
+        originalPool = pool
+        // A previous generation may occupy a higher slot than the first free one.
+        var candidates: [(Int, FileHandle)] = []
+        for index in 1...16 {
+            let name = String(index)
+            var info = stat()
+            if fstatat(pool.fileDescriptor, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
+                throw DaemonOptionError(message: "Cannot inspect the Fleet worker pool.")
+            }
+            let candidate = try Self.openDirectory(pool.fileDescriptor, name)
+            try Self.checkPriorReservation(state: stateDirectory, slot: candidate, name: name)
+            candidates.append((index, candidate))
+        }
+        for (index, candidate) in candidates {
+            let name = String(index)
+            // Keep an independent live lock even if the marker gets removed.
+            guard flock(candidate.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
+                if errno == EWOULDBLOCK { continue }
+                throw DaemonOptionError(message: "Cannot lock the Fleet worker slot.")
+            }
+            var retained = false
+            defer {
+                if !retained { _ = flock(candidate.fileDescriptor, LOCK_UN) }
+            }
+            let fd = candidate.fileDescriptor
+            var existing = stat()
+            if fstatat(fd, Self.marker, &existing, AT_SYMLINK_NOFOLLOW) == 0 { continue }
+            guard errno == ENOENT else {
+                throw DaemonOptionError(message: "Cannot inspect Fleet worker capacity.")
+            }
+            // A crash before publication must never strand an anonymous
+            // occupancy marker. No provider can start from a staging directory.
+            let staging = ".tether-preparing-" + generation
+            guard mkdirat(fd, staging, 0o700) == 0 else {
+                throw DaemonOptionError(message: "Cannot prepare Fleet worker capacity.")
+            }
+            number = index
+            slot = candidate
+            marker = try Self.openDirectory(fd, staging)
+            let identities = try [stateDirectory, slot, marker].map(Self.identity)
+            record = Array(([generation, name] + identities).joined(separator: ":").utf8)
+            let saved = record.withUnsafeBytes {
+                fsetxattr(marker.fileDescriptor, Self.attribute, $0.baseAddress, $0.count, 0, XATTR_CREATE)
+            }
+            guard saved == 0 else {
+                throw DaemonOptionError(message: "Cannot record the Fleet worker generation. Inspect the slot and extended attribute support.")
+            }
+            try checkRecord()
+            guard renameatx_np(fd, staging, fd, Self.marker, UInt32(RENAME_EXCL)) == 0 else {
+                throw DaemonOptionError(message: "Cannot publish Fleet worker capacity. Inspect the slot before retrying.")
+            }
+            try verify()
+            retained = true
+            return
+        }
+        throw DaemonOptionError(message: "No free Fleet worker slot. Check capacity and unconfirmed cleanup.")
+    }
+
+    deinit {
+        // An inherited descriptor can outlive this owner until the child
+        // execs. Drop only the live lock. The durable marker still prevents
+        // reuse after unconfirmed retirement.
+        if !released.withLock({ $0 }) { _ = flock(slot.fileDescriptor, LOCK_UN) }
+    }
+
+    func verify() throws {
+        try verify(in: Self.openDirectory(AT_FDCWD, root.path))
+    }
+
+    private func verify(in pool: FileHandle) throws {
+        defer { withExtendedLifetime(pool) {} }
+        let current = try Self.openDirectory(pool.fileDescriptor, String(number))
+        let occupant = try Self.openDirectory(current.fileDescriptor, Self.marker)
+        let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
+        let identities = try [stateDirectory, current, occupant].map(Self.identity)
+        guard record == Array(([generation, String(number)] + identities).joined(separator: ":").utf8) else {
+            throw DaemonOptionError(message: "Fleet worker directories changed. Inspect the pool before reuse.")
+        }
+        try checkRecord()
+    }
+
+    /// A child can inherit a duplicate between fork and exec. Explicitly
+    /// unlock the open file description on release, including failed checks
+    /// and cancellation, without waiting for the child's last close.
+    final class PressureLock: Sendable {
+        private let held: Mutex<FileHandle?>
+
+        init?(acquiring handle: FileHandle) throws {
+            guard flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
+                if errno == EWOULDBLOCK { return nil }
+                throw DaemonOptionError(message: "Cannot lock the Fleet worker pool for pressure cleanup.")
+            }
+            held = Mutex(handle)
+        }
+
+        func close() throws {
+            try held.withLock { handle in
+                guard let current = handle else { return }
+                handle = nil
+                let unlocked = flock(current.fileDescriptor, LOCK_UN) == 0
+                try current.close()
+                guard unlocked else {
+                    throw DaemonOptionError(message: "Cannot unlock the Fleet worker pool after pressure cleanup.")
+                }
+            }
+        }
+
+        deinit { try? close() }
+    }
+
+    /// Only one worker at a time may reclaim capacity under pressure.
+    /// Take a fresh descriptor independent of the slot reservation.
+    func tryPressureLock() throws -> PressureLock? {
+        try released.withLockIfAvailable { done -> PressureLock? in
+            guard !done else { throw DaemonOptionError(message: "Fleet worker slot was already released.") }
+            let pool = try Self.openDirectory(originalPool.fileDescriptor, ".")
+            let lock = try PressureLock(acquiring: pool)
+            // A moved slot can still have every original inode in its record.
+            // Verify this descriptor's slot and check the pool's name as well.
+            try verify(in: pool)
+            let current = try Self.openDirectory(AT_FDCWD, root.path)
+            guard try Self.identity(current) == Self.identity(pool) else {
+                throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.")
+            }
+            return lock
+        } ?? nil
+    }
+
+    /// Called only after successful provider retirement. Never recursively
+    /// remove unexpected content or release another generation's marker.
+    func release() throws {
+        try released.withLock { done in
+            guard !done else { throw DaemonOptionError(message: "Fleet worker slot was already released.") }
+            try verify()
+            guard unlinkat(slot.fileDescriptor, Self.marker, AT_REMOVEDIR) == 0 else {
+                throw DaemonOptionError(message: "Cannot release the Fleet worker slot. Inspect it before reuse.")
+            }
+            done = true
+            _ = flock(slot.fileDescriptor, LOCK_UN)
+        }
+    }
+}

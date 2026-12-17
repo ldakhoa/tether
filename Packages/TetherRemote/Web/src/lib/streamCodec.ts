@@ -5,6 +5,8 @@ const STORAGE_KEY = 'tether.remote.streamCodec';
 
 export type StreamCodecPreference = 'auto' | 'h264' | 'mjpeg';
 
+export const forceSoftware = import.meta.env?.DEV && new URLSearchParams(location.search).get('decoder') === 'wasm';
+
 function isPreference(value: string | null): value is StreamCodecPreference {
   return value === 'auto' || value === 'h264' || value === 'mjpeg';
 }
@@ -34,11 +36,19 @@ export function saveStreamCodec(preference: StreamCodecPreference): void {
   }
 }
 
-export function streamCodecs(preference: StreamCodecPreference, version: number): VideoCodec[] {
-  const hasWebCodecs = typeof globalThis.VideoDecoder === 'function'
+export function hasWebCodecs(): boolean {
+  return typeof globalThis.VideoDecoder === 'function'
     && typeof globalThis.EncodedVideoChunk === 'function';
+}
+
+export function hasSoftwareH264(): boolean {
+  return typeof globalThis.Worker === 'function' && typeof globalThis.WebAssembly === 'object'
+    && typeof globalThis.ImageData === 'function' && typeof globalThis.createImageBitmap === 'function';
+}
+
+export function streamCodecs(preference: StreamCodecPreference, version: number): VideoCodec[] {
   const codecs: VideoCodec[] = [];
-  if (preference !== 'mjpeg' && hasWebCodecs) codecs.push('h264');
+  if (preference !== 'mjpeg' && ((!forceSoftware && hasWebCodecs()) || hasSoftwareH264())) codecs.push('h264');
   if (preference !== 'h264' && version >= MJPEG_PROTOCOL_VERSION) codecs.push('mjpeg');
   return codecs;
 }

@@ -11,7 +11,8 @@ struct BrowserHostsTests {
     }
 
     private func origin(_ origins: [String], host text: String) throws -> Bool {
-        let host = try #require(host(text), "\(text) should be an allowed Host")
+        let candidate = host(text)
+        let host = try #require(candidate, "\(text) should be an allowed Host")
         return BrowserHosts.isAllowedOrigin(origins, host: host, extra: listed)
     }
 

@@ -25,7 +25,7 @@ struct RemoteSettingsPane: View {
                         .foregroundStyle(.theme.secondaryText)
                 }
                 LabeledContent("Status") {
-                    StatusLine(text: remote.statusText, color: color(remote.health), healthy: remote.health != .failed)
+                    StatusLine(text: remote.statusText, color: remote.health.color, healthy: remote.health != .failed)
                 }
                 Picker("New Pairing Codes Expire After", selection: Binding(
                     get: { remote.pairingMinutes }, set: { remote.setPairingMinutes($0) }
@@ -64,6 +64,16 @@ struct RemoteSettingsPane: View {
                 }
                 .tint(ThemeStyle(.accent))
                 .disabled(!remote.allowsBrowserTools)
+                Toggle(isOn: Binding(get: { remote.allowsDeviceSound }, set: { remote.setAllowsDeviceSound($0) })) {
+                    Text("Let Browsers Hear Devices")
+                    Text("A paired browser hears the device it shows, after a click on its speaker. A simulator is silent on this Mac while a browser listens to it; the first time, macOS asks to let Tether record system audio. Real devices give no sound.")
+                }
+                .tint(ThemeStyle(.accent))
+                Toggle(isOn: Binding(get: { remote.allowsBrowserMicrophone }, set: { remote.setAllowsBrowserMicrophone($0) })) {
+                    Text("Allow Browser Microphones")
+                    Text("A paired browser can send its microphone to an Android emulator or a simulator with a dedicated virtual audio device. This does not turn on this Mac’s microphone.")
+                }
+                .tint(ThemeStyle(.accent))
                 if let paired = remote.lastPaired {
                     Label("\(paired.name) is paired. Its fingerprint is \(paired.fingerprint).", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.theme.secondaryText)
@@ -73,6 +83,9 @@ struct RemoteSettingsPane: View {
                 Text("Open in Browser mirrors and controls this Mac’s devices in a browser. A browser pairs itself the first time it is opened from here; elsewhere it asks for a code. Other devices open the address shown over HTTPS with a certificate Tether made for itself: their browser warns about it the first time, so check that the fingerprint on its warning page matches the one here. For a certificate browsers trust, use Tailscale Serve forwarding to localhost:\(String(Tether.identity.remoteBrowserPort)) and list its name under Also Allow These Addresses. Browser debugging calls appear in the activity list under the browser’s name. The browser can also change supported settings on the selected device.")
                     .font(.caption)
                     .foregroundStyle(.theme.secondaryText)
+            }
+            if let fleet = remote.fleet {
+                FleetSection(remote: remote, fleet: fleet, themes: themes)
             }
             Section {
                 if remote.clients.isEmpty {
@@ -114,13 +127,200 @@ struct RemoteSettingsPane: View {
         }
     }
 
-    private func color(_ health: RemoteModel.Health) -> Color {
-        switch health {
+}
+
+private extension RemoteModel.Health {
+    var color: Color {
+        switch self {
         case .off: .secondary
         case .working: .orange
         case .ok: .green
         case .failed: .red
         }
+    }
+}
+
+private struct FleetSection: View {
+    let remote: RemoteModel
+    let fleet: FleetModel
+    let themes: ThemeStore
+    @State private var joining = false
+    @State private var leaving = false
+
+    var body: some View {
+        Section {
+            if let origin = fleet.origin {
+                Toggle(isOn: Binding(get: { fleet.isEnabled }, set: remote.setFleetEnabled)) {
+                    Text("Allow Fleet Access")
+                    Text(origin).textSelection(.enabled)
+                }
+                .tint(ThemeStyle(.accent))
+                .disabled(!remote.canJoinFleet && !fleet.isEnabled)
+                if fleet.isEnabled {
+                    Toggle(isOn: Binding(get: { fleet.allowsAgents }, set: remote.setAllowsFleetAgents)) {
+                        Text("Allow Fleet Agents")
+                        if fleet.sharesUSB {
+                            Text("Stop sharing USB devices before allowing fleet agents.")
+                        } else if remote.allowsBrowserTools {
+                            Text("Device tokens can read screens, control virtual devices and request build installs until you pause fleet access or quit. Changing this reconnects the hub.")
+                        } else {
+                            Text("Turn on Allow Debugging Tools in the Browser first.")
+                        }
+                    }
+                    .tint(ThemeStyle(.accent))
+                    .disabled(!remote.canJoinFleet || !remote.allowsBrowserTools || fleet.sharesUSB)
+                    Toggle(isOn: Binding(get: { remote.allowsSimulatorNetwork }, set: remote.setAllowsSimulatorNetwork)) {
+                        Text("Allow Offline Tests on Simulators")
+                        if remote.allowsBrowserTools {
+                            Text("A browser can block new connections on the iPhone or iPad simulator it holds. Requires the signed Tether Network filter. Reload the browser after enabling. Pausing fleet access turns this off.")
+                        } else {
+                            Text("Turn on Allow Debugging Tools in the Browser first.")
+                        }
+                    }
+                    .tint(ThemeStyle(.accent))
+                    .disabled(!remote.canJoinFleet || !remote.allowsBrowserTools || (!remote.allowsSimulatorNetwork && fleet.health != .ok))
+                    if remote.canJoinFleet, fleet.health == .ok {
+                        FleetUSBRows(fleet: fleet, origin: origin)
+                    }
+                }
+                LabeledContent("Fleet Status") {
+                    StatusLine(text: fleet.status, color: fleet.health.color, healthy: fleet.health != .failed)
+                }
+                if let notice = fleet.pairingNotice {
+                    Text(notice).foregroundStyle(.theme.secondaryText)
+                }
+            } else if !fleet.needsRemoval {
+                LabeledContent {
+                    Button("Join Fleet…") { joining = true }
+                        .disabled(!remote.canJoinFleet)
+                } label: {
+                    Text("Fleet Hub")
+                    Text(SettingsItem.fleet.detail)
+                }
+            }
+            if let failure = fleet.failure {
+                Text(failure).foregroundStyle(.theme.error)
+            }
+            if fleet.origin != nil || fleet.needsRemoval {
+                Button("Leave Fleet…", role: .destructive) { leaving = true }
+            }
+        } header: {
+            Text(SettingsItem.fleet.title)
+        } footer: {
+            if !remote.canJoinFleet {
+                Text("Turn on Allow Remote Control in Settings to join a fleet. Access for this run alone is not enough.")
+            } else if fleet.origin != nil {
+                Text("Every member can pair without asking you. Only simulators and emulators are shared by default. Changing fleet access disconnects remote clients. \(storage)")
+            }
+        }
+        .task { fleet.load() }
+        .sheet(isPresented: $joining) {
+            JoinFleetSheet(remote: remote, fleet: fleet, storage: storage)
+                .tetherTheme(themes, tintsControls: false)
+        }
+        .confirmationDialog("Leave this fleet?", isPresented: $leaving) {
+            Button("Leave Fleet", role: .destructive) { remote.leaveFleet() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Tether disconnects from the hub and forgets this Mac’s token. To revoke the token, remove the Mac at the hub too.")
+        }
+    }
+
+    private var storage: String {
+        fleet.persists ? "The host token is saved in your Keychain." : "This build keeps the token only until you quit."
+    }
+
+}
+
+private struct FleetUSBRows: View {
+    let fleet: FleetModel
+    let origin: String
+    @State private var pending: FleetUSBDevices.Choice?
+    @State private var failed = false
+
+    var body: some View {
+        if fleet.usbDevices.isEmpty {
+            LabeledContent("USB Devices", value: "None available")
+        } else {
+            ForEach(fleet.usbDevices) { choice in
+                LabeledContent {
+                    if choice.shared {
+                        Button("Stop Sharing", role: .destructive) { fleet.stopSharingUSB(choice) }
+                    } else {
+                        Button("Share…") { pending = choice }
+                            .disabled(fleet.allowsAgents)
+                    }
+                } label: {
+                    Label(choice.device.name, systemImage: "cable.connector")
+                    Text("USB · \(choice.device.platform.rawValue) \(choice.device.osVersion) · …\(choice.device.id.rawValue.suffix(4))")
+                }
+            }
+            .confirmationDialog("Share this USB device?", isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), presenting: pending) { choice in
+                Button("Share Device") { failed = !fleet.shareUSB(choice) }
+                Button("Cancel", role: .cancel) {}
+            } message: { choice in
+                Text("Every member at \(origin) and any paired remote client can see and capture the entire screen of \(choice.device.name) (…\(choice.device.id.rawValue.suffix(4))), including notifications, and control it where supported. Sharing ends when you stop it, unplug, disconnect from the fleet or quit.")
+            }
+            .alert("Device not shared", isPresented: $failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("The device or fleet connection changed. Check the cable and try again.")
+            }
+            if fleet.allowsAgents {
+                Text("Turn off Allow Fleet Agents to share a USB device.").foregroundStyle(.theme.secondaryText)
+            }
+        }
+    }
+}
+
+private struct JoinFleetSheet: View {
+    let remote: RemoteModel
+    let fleet: FleetModel
+    let storage: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
+    @State private var token = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Join Fleet").font(.headline)
+            Text("Only join a hub you trust. Every member can pair without asking you, see this Mac’s load and use its simulators and emulators. Real devices stay private unless you share them individually.")
+            Text("Joining disconnects remote clients and uses separate pairings. Your browser permissions still apply. \(storage)")
+                .foregroundStyle(.theme.secondaryText)
+            Text("Before copying the token, turn off Edit ▸ Automatically Sync Pasteboard in Simulator. Otherwise members can paste your Mac’s clipboard.")
+            if remote.allowsBrowserTools && remote.allowsBrowserNetworkCapture {
+                Label("Network capture is on. Members can read passwords and tokens in recorded requests.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.theme.warning)
+            }
+            Form {
+                TextField("Hub Address", text: $address, prompt: Text("https://fleet.example.com"))
+                    .autocorrectionDisabled()
+                SecureField("Host Token", text: $token)
+                    .privacySensitive()
+            }
+            if let failure = fleet.failure {
+                Text(failure).foregroundStyle(.theme.error)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Join Fleet") {
+                    if remote.joinFleet(address: address, token: token) {
+                        token = ""
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.themeProminent)
+                .disabled(!remote.canJoinFleet || address.isEmpty || token.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onDisappear { token = "" }
     }
 }
 

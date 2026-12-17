@@ -1,0 +1,341 @@
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use http::{HeaderValue, Method, Response, StatusCode, header};
+use http_body_util::{BodyExt, LengthLimitError, Limited};
+use hyper::body::Incoming;
+use serde_json::{Value, json};
+use tether_hub_link::agent::{
+    MAX_REPLY, MAX_REQUEST, Reply, Request, receive, screenshot_mime, send,
+};
+use tether_reach::{Answer, Outcome, Query, Target as TouchTarget};
+use tokio::time::timeout;
+
+use super::super::{Body, Shared, error, full, secure};
+use super::{Circuit, Target, revoked};
+use crate::fleet::{AgentLease, CircuitError};
+
+type Failure = (StatusCode, &'static str);
+type Payload = (&'static str, Vec<u8>);
+
+#[cfg(test)]
+mod tests;
+
+const LOST: Failure = (StatusCode::BAD_GATEWAY, "The device connection ended.");
+const INVALID: Failure = (StatusCode::BAD_GATEWAY, "Invalid device response.");
+const DENIED: Failure = (StatusCode::FORBIDDEN, "Device access ended.");
+const OVERLOADED: Failure = (
+    StatusCode::CONFLICT,
+    "The Mac is over its CPU or memory limit.",
+);
+const BUSY: Failure = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "No inspection slot is available.",
+);
+const TIMEOUT: Failure = (
+    StatusCode::GATEWAY_TIMEOUT,
+    "The device did not answer in time.",
+);
+const UNAVAILABLE: Failure = (
+    StatusCode::CONFLICT,
+    "Choose a free, booted virtual device.",
+);
+const MIB: usize = 1024 * 1024;
+
+enum Read {
+    Screen(&'static str),
+    Tree,
+    Reach(Vec<TouchTarget>),
+}
+
+impl Read {
+    fn parse(action: &str, query: Option<&str>) -> Result<Self, Failure> {
+        match (action, query) {
+            ("screenshot", None | Some("format=png")) => Ok(Self::Screen("png")),
+            ("screenshot", Some("format=jpeg")) => Ok(Self::Screen("jpeg")),
+            ("ui-tree", None) => Ok(Self::Tree),
+            ("screenshot" | "ui-tree", _) => Err((
+                StatusCode::BAD_REQUEST,
+                "Only screenshots accept format=png or format=jpeg.",
+            )),
+            _ => Err((StatusCode::NOT_FOUND, "No such device operation.")),
+        }
+    }
+
+    async fn reach(request: http::Request<Incoming>) -> Result<Self, Failure> {
+        let invalid = (
+            StatusCode::BAD_REQUEST,
+            "Provide 1 to 64 touch targets with a role, a label or identifier, and a frame.",
+        );
+        if request.uri().query().is_some() {
+            return Err(invalid);
+        }
+        let body = Limited::new(request.into_body(), tether_reach::BODY_LIMIT).collect();
+        let bytes = timeout(Duration::from_secs(10), body)
+            .await
+            .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "The request body timed out."))?
+            .map_err(|error| {
+                if error.is::<LengthLimitError>() {
+                    (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "The reach request exceeds 64 KiB.",
+                    )
+                } else {
+                    invalid
+                }
+            })?
+            .to_bytes();
+        let query: Query = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+        if !query.valid() {
+            return Err(invalid);
+        }
+        Ok(Self::Reach(query.targets))
+    }
+
+    fn requests(&self) -> Result<Vec<Request>, Failure> {
+        match self {
+            Self::Screen(format) => Ok(vec![Request {
+                tool: "screenshot".into(),
+                arguments: serde_json::Map::from_iter([("format".into(), json!(format))]),
+            }]),
+            Self::Tree => Ok(vec![Request {
+                tool: "query_ui_tree".into(),
+                arguments: Default::default(),
+            }]),
+            Self::Reach(targets) => {
+                let mut requests = Vec::new();
+                let mut rest = targets.as_slice();
+                while !rest.is_empty() {
+                    let mut count = rest.len();
+                    loop {
+                        let request = Request {
+                            tool: "query_ui_tree".into(),
+                            arguments: serde_json::Map::from_iter([(
+                                "reach".into(),
+                                json!(&rest[..count]),
+                            )]),
+                        };
+                        if serde_json::to_vec(&request).map_err(|_| INVALID)?.len() <= MAX_REQUEST {
+                            requests.push(request);
+                            rest = &rest[count..];
+                            break;
+                        }
+                        count /= 2;
+                        if count == 0 {
+                            return Err((
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "A touch target exceeds the device request limit.",
+                            ));
+                        }
+                    }
+                }
+                Ok(requests)
+            }
+        }
+    }
+
+    fn payload(&self, reply: Reply) -> Result<Payload, Failure> {
+        match (self, reply) {
+            (Self::Screen(format), Reply::Image { mime, data }) => {
+                if data.len() > (8 * MIB).div_ceil(3) * 4 {
+                    return Err(INVALID);
+                }
+                let image = STANDARD.decode(data).map_err(|_| INVALID)?;
+                let kind = screenshot_mime(&image).ok_or(INVALID)?;
+                if image.len() > 8 * MIB || mime != kind || kind != format!("image/{format}") {
+                    return Err(INVALID);
+                }
+                Ok((kind, image))
+            }
+            (Self::Tree, Reply::Done { text }) if text.len() <= 2 * MIB => {
+                let tree: Value = serde_json::from_str(&text).map_err(|_| INVALID)?;
+                if !["width", "height"].iter().all(|key| {
+                    tree["screen"][key]
+                        .as_f64()
+                        .is_some_and(|value| value > 0.0)
+                }) || !tree["elements"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().all(Value::is_object))
+                {
+                    return Err(INVALID);
+                }
+                Ok(("application/json", text.into_bytes()))
+            }
+            (_, Reply::Failed { .. }) => Err((
+                StatusCode::BAD_GATEWAY,
+                "The Mac could not read the device.",
+            )),
+            _ => Err(INVALID),
+        }
+    }
+}
+
+fn reach_results(reply: Reply, count: usize) -> Result<Option<Vec<Outcome>>, Failure> {
+    match reply {
+        Reply::Failed { message } if message == "Unsupported device operation or arguments." => {
+            Ok(None)
+        }
+        Reply::Done { text } if text.len() <= tether_reach::BODY_LIMIT => {
+            let answer: Answer = serde_json::from_str(&text).map_err(|_| INVALID)?;
+            if answer.results.len() != count {
+                return Ok(None);
+            }
+            if !answer.results.iter().all(Outcome::valid) {
+                return Err(INVALID);
+            }
+            Ok(Some(answer.results))
+        }
+        _ => Err(INVALID),
+    }
+}
+
+async fn inspect(
+    shared: &Shared,
+    hash: &str,
+    lease: &AgentLease<'_>,
+    operation: Read,
+) -> Result<Payload, Failure> {
+    let circuit = lease.open().await.map_err(|reason| match reason {
+        CircuitError::Busy => BUSY,
+        CircuitError::Unavailable => UNAVAILABLE,
+        CircuitError::Overloaded => OVERLOADED,
+        CircuitError::TimedOut => TIMEOUT,
+        _ => LOST,
+    })?;
+    let _permit = circuit.permit;
+    let mut host = Circuit::new(circuit.socket);
+    match receive(&mut host, MAX_REQUEST).await.map_err(|_| LOST)? {
+        Reply::Ready => {}
+        Reply::Failed { .. } | Reply::Waiting { .. } => return Err(UNAVAILABLE),
+        _ => return Err(INVALID),
+    }
+    if !shared.allows_device_agent(hash) {
+        return Err(DENIED);
+    }
+    let mut results = Vec::new();
+    let mut response = Err(INVALID);
+    for request in operation.requests()? {
+        if !shared.allows_device_agent(hash) {
+            return Err(DENIED);
+        }
+        if lease.expired() {
+            return Err(TIMEOUT);
+        }
+        send(&mut host, &request, MAX_REQUEST)
+            .await
+            .map_err(|_| LOST)?;
+        let reply = receive(&mut host, MAX_REPLY).await.map_err(|_| LOST)?;
+        if let Read::Reach(targets) = &operation {
+            let count = request.arguments["reach"].as_array().ok_or(INVALID)?.len();
+            match reach_results(reply, count) {
+                Ok(Some(batch)) => results.extend(batch),
+                Ok(None) => {
+                    results =
+                        vec![
+                            Outcome::unknown("This Mac did not provide matching touch checks.");
+                            targets.len()
+                        ];
+                    break;
+                }
+                Err(reason) => {
+                    response = Err(reason);
+                    break;
+                }
+            }
+        } else {
+            response = operation.payload(reply);
+        }
+    }
+    if lease.expired() {
+        return Err(TIMEOUT);
+    }
+    if !lease.begin_release() {
+        return Err(LOST);
+    }
+    let close = Request {
+        tool: "disconnect_device".into(),
+        arguments: Default::default(),
+    };
+    send(&mut host, &close, MAX_REQUEST)
+        .await
+        .map_err(|_| LOST)?;
+    if !matches!(
+        receive(&mut host, MAX_REQUEST).await.map_err(|_| LOST)?,
+        Reply::Released
+    ) {
+        return Err(LOST);
+    }
+    if let Read::Reach(targets) = operation
+        && results.len() == targets.len()
+    {
+        return Ok((
+            "application/json",
+            serde_json::to_vec(&Answer { results }).map_err(|_| INVALID)?,
+        ));
+    }
+    response
+}
+
+pub(super) async fn read(
+    shared: &Shared,
+    hash: &str,
+    target: &Target,
+    action: String,
+    request: http::Request<Incoming>,
+) -> Response<Body> {
+    let refuse = |(status, message): Failure| error(shared, status, message);
+    let parsed = if action == "reach" && request.method() == Method::POST {
+        Read::reach(request).await
+    } else {
+        Read::parse(&action, request.uri().query())
+    };
+    let operation = match parsed {
+        Ok(operation) => operation,
+        Err(reason) => return refuse(reason),
+    };
+    if target.summary["busy"] != false || target.summary["state"] != "booted" {
+        return refuse(UNAVAILABLE);
+    }
+    let Ok(_slot) = shared.inspections.try_acquire() else {
+        return refuse(BUSY);
+    };
+    let mut lease = match shared.reserve_inspection(&target.host, &target.device, &target.revision)
+    {
+        Ok(lease) => lease,
+        Err(CircuitError::Overloaded) => return refuse(OVERLOADED),
+        Err(CircuitError::Busy) => return refuse(UNAVAILABLE),
+        Err(_) => return refuse(LOST),
+    };
+    let limit = match &operation {
+        Read::Screen(_) => Duration::from_secs(10),
+        Read::Tree => Duration::from_secs(15),
+        Read::Reach(targets) => Duration::from_millis(15_000 + 300 * targets.len() as u64),
+    };
+    let limit = target.lease_limit.map_or(limit, |cap| cap.min(limit));
+    let until = tokio::time::Instant::now() + limit;
+    lease.expires_at = Some(until);
+    let result = tokio::select! {
+        biased;
+        _ = shared.shutdown.cancelled() => Err(LOST),
+        _ = lease.disconnected.cancelled() => Err(LOST),
+        _ = revoked(shared, hash) => Err(DENIED),
+        _ = tokio::time::sleep_until(until) => Err(TIMEOUT),
+        answer = inspect(shared, hash, &lease, operation) => answer,
+    };
+    if !shared.allows_device_agent(hash) {
+        return refuse(DENIED);
+    }
+    if lease.expired() {
+        return refuse(TIMEOUT);
+    }
+    match result {
+        Ok((kind, bytes)) => {
+            let mut response = Response::new(full(bytes));
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            secure(shared, response)
+        }
+        Err(reason) => refuse(reason),
+    }
+}

@@ -149,6 +149,7 @@ extension SettingsItem {
         "Lets paired iPhones and iPads on this network see and control your devices."
     )
     static let pairDevice = SettingsItem("Pair a Device", "Shows a code and a QR code to enter on the iPhone or iPad.")
+    static let fleet = SettingsItem("Fleet", "Join a fleet with the hub address and this Mac’s host token.")
     static let pairedDevices = SettingsItem("Paired Devices", "The iPhones and iPads allowed to connect. Revoke one to remove it.")
 }
 
@@ -208,7 +209,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
                 .alertWhenDeviceNeedsMe, .playSoundForRequests, .connectAgent, .disconnectAgents, .commandLineTool, .agentSkill,
             ]
         case .automation: [.automationMode, .savedPasscodes]
-        case .remote: [.remoteControl, .pairDevice, .pairedDevices]
+        case .remote: [.remoteControl, .pairDevice, .fleet, .pairedDevices]
         case .advanced: [.buildCache, .exportDiagnostics, .resetWarnings]
         }
     }

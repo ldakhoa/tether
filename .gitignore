@@ -53,3 +53,6 @@ Packages/TetherAndroid/Agent/build/
 Tools/AutomationBench/build/
 Tools/AutomationBench/results/
 Tools/AutomationBench/**/__pycache__/
+
+Fleet/Web/node_modules/
+Fleet/Web/dist/

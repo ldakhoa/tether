@@ -307,7 +307,11 @@ test('declines what the demo cannot do with a sentence, as a real host declines'
   assert.equal(declined({ type: 'setOrientation', deviceId: IPHONE_ID, orientation: 'landscapeLeft' }).code, 'unsupported');
   assert.equal(declined({ type: 'setPosture', deviceId: IPHONE_ID, posture: 'closed' }).code, 'unsupported');
   assert.equal(declined({ type: 'startStream', deviceId: IPHONE_ID, codecs: ['h264'] }).code, 'unsupported');
-  assert.equal(declined({ type: 'callTool', deviceId: IPHONE_ID, tool: 'erase_device', argumentsJson: '{}' }).code, 'failed');
+  assert.equal(declined({ type: 'callTool', deviceId: IPHONE_ID, tool: 'unknown_tool', argumentsJson: '{}' }).code, 'failed');
+  const erase = client.request({ type: 'callTool', deviceId: IPHONE_ID, tool: 'erase_device', argumentsJson: '{}' });
+  assert.equal(erase.result.type, 'tool');
+  assert.equal(erase.result.isError, true);
+  assert.match(erase.result.text, /nothing to wipe/);
   assert.equal(declined({ type: 'screenshot', deviceId: 'nope' }).code, 'deviceNotFound');
 
   const other = client.request({ type: 'callTool', deviceId: IPHONE_ID, tool: 'launch_app', argumentsJson: JSON.stringify({ bundle_id: 'com.apple.mobilesafari' }) });

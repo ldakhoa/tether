@@ -76,6 +76,12 @@ protocol RemoteControlService: AnyObject, Sendable {
     /// off stops the captures browsers started.
     func setAllowsBrowserNetworkCapture(_ allowed: Bool)
 
+    /// Lets a paired browser that asks hear the device it shows, or stops it. Applies at once,
+    /// running or not, and is kept for a server made later.
+    func setAllowsDeviceSound(_ allowed: Bool)
+    func setAllowsBrowserMicrophone(_ allowed: Bool)
+    func setAllowsSimulatorNetwork(_ allowed: Bool)
+
     /// Sets the order paired devices and browsers are sent the device list in. Applies with the
     /// next list sent, and is kept for a server made later.
     func setDeviceOrder(_ order: @escaping RemoteDeviceOrder)
@@ -94,6 +100,9 @@ final class LiveRemoteControl: RemoteControlService {
     /// Whether a paired browser may call the debugging tools, for the server once it is made.
     private let allowsTools = Mutex(true)
     private let allowsCapture = Mutex(false)
+    private let allowsSound = Mutex(DeviceSoundHub.defaultEnabled)
+    private let allowsMicrophone = Mutex(false)
+    private let allowsSimulatorNetwork = Mutex(false)
     private let deviceOrder = Mutex<RemoteDeviceOrder?>(nil)
 
     /// - Parameters:
@@ -102,12 +111,13 @@ final class LiveRemoteControl: RemoteControlService {
     ///   - agents: the agent server's status and activity, for a paired browser's Agent tab.
     convenience init(
         registry: DeviceRegistry, store: any RemoteSecureStore, toolRunner: (any RemoteToolRunner)? = nil,
-        agents: AgentActivityFeed? = nil
+        agents: AgentActivityFeed? = nil, sessions: DeviceSessions? = nil
     ) {
         self.init { allowedHosts, allowsNetwork in
             try RemoteControlServer(
                 registry: registry, store: store, port: RemoteControlServer.defaultPort, browserPort: RemoteControlServer.defaultBrowserPort,
-                browserAllowedHosts: allowedHosts, allowsBrowserNetwork: allowsNetwork, toolRunner: toolRunner, agents: agents
+                browserAllowedHosts: allowedHosts, allowsBrowserNetwork: allowsNetwork, toolRunner: toolRunner, agents: agents,
+                deviceSessions: sessions
             )
         }
     }
@@ -121,13 +131,17 @@ final class LiveRemoteControl: RemoteControlService {
 
     private var current: RemoteControlServer? { server.withLock { $0 } }
 
-    private func loaded() throws -> RemoteControlServer {
+    func loaded() throws -> RemoteControlServer {
         try server.withLock { server in
             if let server { return server }
             let made = try make(allowedHosts.withLock { $0 }, allowsNetwork.withLock { $0 })
             made.setAllowsTailscale(allowsTailscale.withLock { $0 })
             made.setAllowsBrowserTools(allowsTools.withLock { $0 })
             made.setAllowsBrowserNetworkCapture(allowsCapture.withLock { $0 })
+            made.setAllowsBrowserMicrophone(allowsMicrophone.withLock { $0 })
+            made.setAllowsSimulatorNetwork(allowsSimulatorNetwork.withLock { $0 })
+            let sound = allowsSound.withLock { $0 }
+            if sound != DeviceSoundHub.defaultEnabled { Task { await made.setDeviceSound(sound) } }
             made.setDeviceOrder(deviceOrder.withLock { $0 })
             server = made
             return made
@@ -226,6 +240,29 @@ final class LiveRemoteControl: RemoteControlService {
         }
     }
 
+    func setAllowsBrowserMicrophone(_ allowed: Bool) {
+        server.withLock { server in
+            allowsMicrophone.withLock { $0 = allowed }
+            server?.setAllowsBrowserMicrophone(allowed)
+        }
+    }
+
+    func setAllowsSimulatorNetwork(_ allowed: Bool) {
+        server.withLock { server in
+            allowsSimulatorNetwork.withLock { $0 = allowed }
+            server?.setAllowsSimulatorNetwork(allowed)
+        }
+    }
+
+    func setAllowsDeviceSound(_ allowed: Bool) {
+        // Under the server's lock, as for the host names.
+        let server = self.server.withLock { server in
+            allowsSound.withLock { $0 = allowed }
+            return server
+        }
+        if let server { Task { await server.setDeviceSound(allowed) } }
+    }
+
     func setDeviceOrder(_ order: @escaping RemoteDeviceOrder) {
         // Under the server's lock, as for the host names.
         server.withLock { server in
@@ -287,6 +324,9 @@ final class FakeRemoteControl: RemoteControlService {
         var allowsTailscale = false
         var allowsTools = true
         var allowsCapture = false
+        var allowsSound = DeviceSoundHub.defaultEnabled
+        var allowsMicrophone = false
+        var allowsSimulatorNetwork = false
         var deviceOrder: RemoteDeviceOrder?
         var pairingsOpened = 0
     }
@@ -481,6 +521,25 @@ final class FakeRemoteControl: RemoteControlService {
 
     func setAllowsBrowserTools(_ allowed: Bool) {
         state.withLock { $0.allowsTools = allowed }
+    }
+
+    /// The value last given to `setAllowsDeviceSound`.
+    var allowsDeviceSound: Bool { state.withLock { $0.allowsSound } }
+
+    var allowsBrowserMicrophone: Bool { state.withLock { $0.allowsMicrophone } }
+
+    var allowsSimulatorNetwork: Bool { state.withLock { $0.allowsSimulatorNetwork } }
+
+    func setAllowsSimulatorNetwork(_ allowed: Bool) {
+        state.withLock { $0.allowsSimulatorNetwork = allowed }
+    }
+
+    func setAllowsBrowserMicrophone(_ allowed: Bool) {
+        state.withLock { $0.allowsMicrophone = allowed }
+    }
+
+    func setAllowsDeviceSound(_ allowed: Bool) {
+        state.withLock { $0.allowsSound = allowed }
     }
 
     /// The value last given to `setAllowsBrowserNetworkCapture`.

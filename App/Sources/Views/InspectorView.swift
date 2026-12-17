@@ -176,7 +176,7 @@ struct DeviceInfoPane: View {
                     if device.kind == .simulator, device.isBooted {
                         InspectorRow(label: "Version") {
                             HStack(spacing: 4) {
-                                Text(device.isSlim ? "Slim" : "Full")
+                                Text(SlimDetails.version(device))
                                 if device.isSlim || device.canStartSlim {
                                     Button {
                                         showsSlimDetails = true
@@ -184,7 +184,7 @@ struct DeviceInfoPane: View {
                                         Image(systemName: "info.circle")
                                     }
                                     .buttonStyle(.borderless)
-                                    .help(device.isSlim ? "About Slim Simulators" : "About Full Simulators")
+                                    .help("About \(SlimDetails.version(device)) Simulators")
                                     .popover(isPresented: $showsSlimDetails, arrowEdge: .leading) {
                                         SlimDetails(device: device)
                                     }
@@ -345,11 +345,15 @@ struct SlimDetails: View {
                 .foregroundStyle(.theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             Button(Self.restartTitle(device)) {
-                model.devices.restart(device.id, choosingSlim: !device.isSlim)
+                if device.serviceTier != nil {
+                    model.devices.restart(device.id)
+                } else {
+                    model.devices.restart(device.id, choosingSlim: !device.isSlim)
+                }
                 dismiss()
             }
             .disabled(model.devices.isTransitioning(device.id))
-            Text("Tether starts this simulator the same way from now on.")
+            Text(device.serviceTier == nil ? "Tether starts this simulator the same way from now on." : "Your saved settings haven’t changed.")
                 .font(.caption)
                 .foregroundStyle(.theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -358,18 +362,30 @@ struct SlimDetails: View {
         .frame(width: 280)
     }
 
+    static func version(_ device: DeviceDescriptor) -> String {
+        if device.serviceTier?.name == .lean { return "Lean" }
+        return device.isSlim ? "Slim" : "Full"
+    }
+
     static func title(_ device: DeviceDescriptor) -> String {
-        device.isSlim ? "Slim Simulator" : "Full Simulator"
+        "\(version(device)) Simulator"
     }
 
     static func explanation(_ device: DeviceDescriptor) -> String {
-        device.isSlim
+        if let tier = device.serviceTier {
+            if tier.name == .stock { return "A fleet run started this simulator with its normal services for this boot." }
+            let keep = tier.keep.map(\.rawValue).sorted().joined(separator: ", ")
+            let summary = tier.name == .lean ? "A fleet run turned off some background services" : "A fleet run turned off most background services"
+            return "\(summary) until this simulator shuts down." + (keep.isEmpty ? "" : " Features kept on: \(keep).")
+        }
+        return device.isSlim
             ? "Started without background services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics. It starts sooner and uses less memory."
             : "Runs every background service. A slim simulator leaves out services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics, so it starts sooner and uses less memory."
     }
 
     static func restartTitle(_ device: DeviceDescriptor) -> String {
-        device.isSlim ? "Restart as Full Simulator" : "Restart as Slim Simulator"
+        if device.serviceTier != nil { return "Restart with Saved Settings" }
+        return device.isSlim ? "Restart as Full Simulator" : "Restart as Slim Simulator"
     }
 }
 

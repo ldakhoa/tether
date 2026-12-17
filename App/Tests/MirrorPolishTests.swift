@@ -375,6 +375,25 @@ struct SlimChoiceTests {
         #expect(relaunched.slimChoices == ["A": false])
     }
 
+    @Test func fleetBootsExplainTemporaryServicesAndSiriExceptions() {
+        var device = Self.simulator("A", state: .booted, slim: true)
+        let side = FrameControl.button(.lock)
+        device.serviceTier = .init(.lean)
+        #expect(SlimDetails.title(device) == "Lean Simulator")
+        #expect(SlimDetails.explanation(device).contains("some background services"))
+        #expect(SlimDetails.restartTitle(device) == "Restart with Saved Settings")
+        #expect(side.help(on: device).contains("Siri off"))
+        device.serviceTier = .init(.slim, keep: [.siri, .contacts])
+        #expect(SlimDetails.title(device) == "Slim Simulator")
+        #expect(SlimDetails.explanation(device).contains("Features kept on: contacts, siri."))
+        #expect(SlimDetails.restartTitle(device) == "Restart with Saved Settings")
+        #expect(side.help(on: device).contains("hold to start Siri if available"))
+        device.isSlim = false
+        device.serviceTier = .init(.stock)
+        #expect(SlimDetails.title(device) == "Full Simulator")
+        #expect(SlimDetails.explanation(device).contains("normal services"))
+    }
+
     @Test func theDetailsOfferTheOtherWay() {
         let slim = Self.simulator("A", state: .booted, slim: true)
         let full = Self.simulator("B", state: .booted)

@@ -22,6 +22,15 @@ use tether_core::statefile::{ServerState, ServerSwitch, write_state};
 use tether_core::testing::{FakeBackend, FakeEvent, TINY_PNG};
 use tether_core::tools::{HostPaths, ToolHost};
 
+#[path = "flow/fleet_mcp.rs"]
+mod fleet_mcp;
+#[path = "flow/fleet.rs"]
+mod flow_fleet;
+#[path = "flow/import.rs"]
+mod flow_import;
+#[path = "flow/record.rs"]
+mod flow_record;
+
 #[path = "cli/script.rs"]
 mod script;
 
@@ -164,6 +173,8 @@ fn cli(socket: &Path, args: &[&str]) -> Command {
         .stdin(Stdio::null())
         .env("XDG_CONFIG_HOME", socket.parent().unwrap().join("config"))
         .env_remove("TETHER_URL")
+        .env_remove("TETHER_HUB_API_TOKEN")
+        .env_remove("TETHER_HUB_RUN_TOKEN")
         .env_remove("TETHER_AUTH_TOKEN");
     command
 }
@@ -183,6 +194,624 @@ fn run(socket: &Path, args: &[&str], extra: &[(&str, &str)]) -> Ran {
 
 fn allow() -> World {
     World::start(ApprovalDecision::AllowOnce)
+}
+
+#[test]
+fn flow_clear_needs_an_exact_device_before_any_file_and_is_never_retried() {
+    let world = allow();
+    let app = "com.example.Notes";
+    std::fs::write(
+        world.folder().join("start.yml"),
+        "steps: [{launch: com.example.Notes}]",
+    )
+    .unwrap();
+    std::fs::write(
+        world.folder().join("fresh.yml"),
+        "app_id: com.example.Notes\nsteps: [clear_state, launch]",
+    )
+    .unwrap();
+    for selection in [
+        vec![],
+        vec!["--device", "Fake iPhone"],
+        vec!["--device", "fake-iphone"],
+        vec!["--device", "FAKE-IPAD"],
+        vec!["--device", "FAKE-IPHONE", "--device", "FAKE-IPAD"],
+        vec!["--device", "FAKE-IPHONE", "--device", "Fake iPhone"],
+    ] {
+        let mut args = vec!["flow", "run", "start.yml", "fresh.yml"];
+        args.extend(selection);
+        assert_eq!(world.tether(&args).code, 2);
+        assert!(world.events().is_empty());
+    }
+    let args = [
+        "flow",
+        "run",
+        "fresh.yml",
+        "--device",
+        "FAKE-IPHONE",
+        "--json",
+    ];
+    let result = world.tether(&args);
+    assert_eq!(result.code, 0, "{}", result.stdout);
+    assert_eq!(
+        world.events(),
+        [
+            FakeEvent::ClearAppData(app.into()),
+            FakeEvent::Launch(app.into())
+        ]
+    );
+    let refused = World::start(ApprovalDecision::Deny);
+    std::fs::copy(
+        world.folder().join("fresh.yml"),
+        refused.folder().join("fresh.yml"),
+    )
+    .unwrap();
+    let result = refused.tether(&args);
+    assert_eq!(result.code, 2);
+    assert_eq!(
+        result.json()["flows"][0]["steps"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(result.json()["flows"][0]["problem"]["kind"], "environment");
+    assert!(refused.events().is_empty());
+}
+
+#[test]
+fn a_filtered_clear_never_runs_or_forces_an_unrelated_flow_to_clear() {
+    let world = allow();
+    std::fs::write(
+        world.folder().join("start.yml"),
+        "steps: [{launch: com.example.Notes}]",
+    )
+    .unwrap();
+    std::fs::write(
+        world.folder().join("clear.yml"),
+        "tags: [fresh]\napp_id: com.example.Notes\nsteps: [clear_state]",
+    )
+    .unwrap();
+    let result = world.tether(&[
+        "flow",
+        "run",
+        "clear.yml",
+        "start.yml",
+        "--device",
+        "Fake iPhone",
+        "--exclude-tags",
+        "fresh",
+        "--json",
+    ]);
+    assert_eq!(result.code, 0, "{}", result.stdout);
+    assert_eq!(result.json()["flows"][0]["status"], "skipped");
+    assert_eq!(
+        world.events(),
+        [FakeEvent::Launch("com.example.Notes".into())]
+    );
+}
+
+#[test]
+fn flow_check_is_offline_and_run_preflights_every_file() {
+    let socket = scratch_socket_path("flow");
+    let folder = socket.parent().unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("one.yml"), "steps: [{tap: Save}]").unwrap();
+    std::fs::write(
+        folder.join("two.yml"),
+        "steps: [{type: {secret: EXAMPLE_INPUT}}]",
+    )
+    .unwrap();
+    let checked = run(
+        &socket,
+        &["flow", "check", "one.yml", "two.yml", "--json"],
+        &[],
+    );
+    assert_eq!(checked.code, 0, "{}", checked.stderr);
+    assert_eq!(checked.json()["flows"][1]["status"], "checked");
+    let refused = run(
+        &socket,
+        &["flow", "run", "one.yml", "two.yml"],
+        &[("EXAMPLE_INPUT", "not-permitted")],
+    );
+    assert_eq!(refused.code, 2);
+    assert!(refused.stderr.contains("--secret EXAMPLE_INPUT"));
+    let missing = run(
+        &socket,
+        &[
+            "flow",
+            "run",
+            "one.yml",
+            "two.yml",
+            "--secret",
+            "EXAMPLE_INPUT",
+            "--junit",
+            "missing.xml",
+        ],
+        &[("EXAMPLE_INPUT", "")],
+    );
+    assert_eq!(missing.code, 2);
+    assert!(missing.stderr.contains("missing or empty"));
+    let report = std::fs::read_to_string(folder.join("missing.xml")).unwrap();
+    assert!(report.contains("errors=\"1\" skipped=\"1\""));
+    assert!(report.contains("<error type=\"environment\""));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn flow_replays_refs_waits_and_checks_the_effect_of_a_tap() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    let page = |label: &str| {
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label(label)
+                .identifier("action"),
+        ])
+    };
+    phone.set_ui_tree(page("Open"));
+    phone.set_tree_after_tap(page("Close"));
+    std::fs::write(
+        world.folder().join("action.yaml"),
+        r#"
+name: Open & close
+variables: {button: Cancel}
+steps:
+  - wait_for: {identifier: action}
+  - tap: {role: button, label: "${button}"}
+    expect: {visible: Close}
+  - absent: Open
+  - scroll: {direction: down, until: Close}
+  - visible: {id: action}
+"#,
+    )
+    .unwrap();
+    let ran = world.tether(&[
+        "flow",
+        "run",
+        "action.yaml",
+        "--device",
+        "FAKE-IPHONE",
+        "--var",
+        "button=Open",
+        "--within",
+        "0.1",
+        "--json",
+    ]);
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    let result = &ran.json()["flows"][0];
+    assert_eq!(result["status"], "passed");
+    assert_eq!(result["steps"].as_array().unwrap().len(), 5);
+    assert_eq!(result["steps"][1]["reach"], "unchecked");
+    assert_eq!(result["steps"][1]["effect"], "confirmed");
+    assert!(result["steps"][3].get("reach").is_none());
+    assert_eq!(phone.touches().len(), 2);
+    assert_eq!(phone.touches()[0].1.x, 95.0);
+}
+
+#[test]
+fn flow_refreshes_a_stale_ref_before_touch_and_rechecks_the_effect() {
+    for already_done in [false, true] {
+        let world = allow();
+        let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+        let page = |top, ready| {
+            let mut rows = vec![
+                UiElement::new("Button", Rect::new(20.0, top, 150.0, 30.0))
+                    .label("Open")
+                    .identifier("open"),
+            ];
+            if ready {
+                rows.push(
+                    UiElement::new("StaticText", Rect::new(20.0, 50.0, 80.0, 20.0)).label("Ready"),
+                );
+            }
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(rows)
+        };
+        phone.show_ui_trees_first(vec![
+            page(100.0, false),
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)),
+        ]);
+        phone.set_ui_tree(page(180.0, already_done));
+        phone.set_tree_after_tap(page(180.0, true));
+        std::fs::write(
+            world.folder().join("fresh.yaml"),
+            "steps: [{tap: {id: open, within: 2}, expect: {appear: [{text: Ready, role: text}, {id: open, selected: false}], gone: [{id: spinner}]}}]",
+        )
+        .unwrap();
+        let ran = world.tether(&["flow", "run", "fresh.yaml", "--json"]);
+        assert_eq!(
+            ran.code,
+            i32::from(already_done),
+            "{} {}",
+            ran.stdout,
+            ran.stderr
+        );
+        if already_done {
+            assert!(ran.stdout.contains("already true"));
+            assert!(phone.touches().is_empty());
+        } else {
+            assert_eq!(phone.touches().len(), 2);
+            assert_eq!(phone.touches()[0].1.y, 195.0);
+            assert_eq!(ran.json()["flows"][0]["steps"][0]["effect"], "confirmed");
+        }
+    }
+}
+
+#[test]
+fn flow_expect_checks_state_and_exact_labels_on_screen_and_redacts_failures() {
+    for success in [false, true] {
+        let world = allow();
+        let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+        let screen = |after| {
+            let mut toggle = UiElement::new("Switch", Rect::new(30.0, 50.0, 60.0, 40.0))
+                .identifier("setting")
+                .value(if after { "0" } else { "1" });
+            if after {
+                toggle.traits.push("selected".into());
+            }
+            let label = |role, text, top| {
+                UiElement::new(role, Rect::new(30.0, top, 200.0, 30.0)).label(text)
+            };
+            UiElement::new("Application", Rect::new(0.0, 0.0, 400.0, 880.0)).children(vec![
+                toggle,
+                label("StaticText", "Sensitive result!", 100.0),
+                label("StaticText", "sensitive result", 150.0),
+                label("Button", "Sensitive result", 200.0),
+                label("StaticText", "Other", 250.0)
+                    .identifier("Sensitive result")
+                    .value("Sensitive result"),
+                label(
+                    "StaticText",
+                    "Sensitive result",
+                    if after && success { 300.0 } else { 910.0 },
+                ),
+                label(
+                    "Button",
+                    "Private action",
+                    if after && success { 920.0 } else { 350.0 },
+                ),
+            ])
+        };
+        phone.set_ui_tree(screen(false));
+        phone.set_tree_after_tap(screen(true));
+        std::fs::write(
+            world.folder().join("effect.yaml"),
+            r#"
+variables: {result: Sensitive result}
+steps:
+  - tap: {id: setting}
+    expect:
+      appear: [{id: setting, checked: false, selected: true}, {text: "${result}", role: text}]
+      gone: [{id: setting, checked: true}, {text: Private action}]
+"#,
+        )
+        .unwrap();
+        let ran = world.tether(&[
+            "flow",
+            "run",
+            "effect.yaml",
+            "--within",
+            "0.04",
+            "--junit",
+            "out.xml",
+            "--json",
+        ]);
+        assert_eq!(
+            ran.code,
+            i32::from(!success),
+            "{} {}",
+            ran.stdout,
+            ran.stderr
+        );
+        assert_eq!(phone.touches().len(), 2);
+        let report = &ran.json()["flows"][0];
+        assert_eq!(
+            report["steps"][0]["effect"],
+            if success { "confirmed" } else { "failed" }
+        );
+        let junit = std::fs::read_to_string(world.folder().join("out.xml")).unwrap();
+        if !success {
+            assert_eq!(report["problem"]["kind"], "product");
+            assert_eq!(
+                report["problem"]["message"],
+                "step 1 (tap): unmet expectations: appear #2, gone #2"
+            );
+            assert!(junit.contains("appear #2, gone #2"));
+        }
+        for output in [ran.stdout, ran.stderr, junit] {
+            assert!(!output.contains("Sensitive result") && !output.contains("Private action"));
+        }
+    }
+}
+
+#[test]
+fn flow_ambiguity_never_taps_and_product_failure_wins_in_mixed_reports() {
+    let world = World::start(ApprovalDecision::Deny);
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Open")
+                .identifier("first"),
+            UiElement::new("Button", Rect::new(20.0, 200.0, 150.0, 30.0))
+                .label("Open")
+                .identifier("second"),
+        ]),
+    );
+    for (file, yaml) in [
+        (
+            "ambiguous.yml",
+            "name: 'A & <B>'\nsteps: [{visible: Open}, {tap: Open}, {tap: first}]",
+        ),
+        ("approval.yml", "steps: [{open_url: 'https://example.com'}]"),
+        ("slow.yml", "tags: [slow]\nsteps: [{tap: first}]"),
+    ] {
+        std::fs::write(world.folder().join(file), yaml).unwrap();
+    }
+    let ran = world.tether(&[
+        "flow",
+        "run",
+        "ambiguous.yml",
+        "approval.yml",
+        "slow.yml",
+        "--exclude-tags",
+        "slow",
+        "--artifacts",
+        "details",
+        "--junit",
+        "junit.xml",
+        "--json",
+    ]);
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    let cases = &ran.json()["flows"];
+    assert_eq!(
+        cases[0]["problem"]["suggestions"],
+        json!([{"id":"first"},{"id":"second"}])
+    );
+    assert_eq!(cases[0]["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(cases[1]["problem"]["kind"], "environment");
+    assert_eq!(cases[2]["status"], "skipped");
+    assert!(phone.touches().is_empty());
+    assert!(
+        !world
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::OpenUrl(_)))
+    );
+    let folder = world.folder().join(cases[0]["artifacts"].as_str().unwrap());
+    assert_eq!(std::fs::read(folder.join("screen.png")).unwrap(), TINY_PNG);
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("failure.json")).unwrap()).unwrap();
+    assert_eq!(saved, cases[0]);
+    for (number, id) in [(1, "first"), (2, "second")] {
+        let file = folder.join(format!("selector-{number}.patch.json"));
+        let patch: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            patch,
+            json!([{"op":"replace","path":"/steps/1/tap","value":{"id":id}}])
+        );
+    }
+    let report = std::fs::read_to_string(world.folder().join("junit.xml")).unwrap();
+    for expected in [
+        "A &amp; &lt;B&gt;",
+        "failures=\"1\"",
+        "errors=\"1\"",
+        "<failure ",
+        "<error ",
+        "<skipped/>",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+}
+
+#[test]
+fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Save")
+                .identifier("submit"),
+        ]),
+    );
+    for (action, mut options) in [
+        ("tap", json!({})),
+        ("double_tap", json!({})),
+        ("long_press", json!({"duration_ms":900})),
+        ("pinch", json!({"scale":1.5})),
+    ] {
+        options["target"] = json!({"label":"Savee","within":0.001});
+        let mut doc =
+            json!({"steps":[{"visible":"Save"},{(action):options,"expect":{"visible":"Saved"}}]});
+        let original = doc.to_string();
+        let file = world.folder().join("nested.yml");
+        std::fs::write(&file, &original).unwrap();
+        let ran = world.tether(&["flow", "run", "nested.yml", "--json"]);
+        assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+        let case = &ran.json()["flows"][0];
+        let folder = world.folder().join(case["artifacts"].as_str().unwrap());
+        let patch: Value =
+            serde_json::from_slice(&std::fs::read(folder.join("selector-1.patch.json")).unwrap())
+                .unwrap();
+        let path = format!("/steps/1/{action}/target");
+        assert_eq!(case["selector_path"], path);
+        assert_eq!(
+            patch,
+            json!([{"op":"replace","path":path,"value":{"id":"submit","within":0.001}}])
+        );
+        *doc.pointer_mut(&path).unwrap() = patch[0]["value"].clone();
+        options["target"] = patch[0]["value"].clone();
+        assert_eq!(doc["steps"][1][action], options);
+        assert_eq!(doc["steps"][1]["expect"]["visible"], "Saved");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        let output = format!("fixed-{action}.yml");
+        let patch_file = folder.join("selector-1.patch.json");
+        let args = [
+            "flow",
+            "check",
+            "nested.yml",
+            "--selector-patch",
+            patch_file.to_str().unwrap(),
+            "--write-copy",
+            &output,
+        ];
+        let checked = world.tether(&args);
+        assert_eq!(checked.code, 0, "{} {}", checked.stdout, checked.stderr);
+        assert_eq!(world.tether(&["flow", "check", &output]).code, 0);
+        assert_eq!(world.tether(&args).code, 2);
+        assert_eq!(
+            std::fs::read_to_string(world.folder().join(output)).unwrap(),
+            doc.to_string()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+    assert!(phone.touches().is_empty());
+}
+
+#[test]
+fn flow_limits_stalled_searches_and_repairs_touches_but_not_assertions() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Save")
+                .identifier("submit"),
+        ]),
+    );
+    for (file, yaml) in [
+        ("touch.yml", "steps: [{tap: Savee}]"),
+        ("assert.yml", "steps: [{visible: Savee}]"),
+        (
+            "scroll.yml",
+            "steps: [{scroll: {direction: down, until: {id: missing}}}]",
+        ),
+    ] {
+        std::fs::write(world.folder().join(file), yaml).unwrap();
+    }
+    let ran = world.tether(&[
+        "flow",
+        "run",
+        "touch.yml",
+        "assert.yml",
+        "scroll.yml",
+        "--within",
+        "0.001",
+        "--json",
+    ]);
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    let cases = &ran.json()["flows"];
+    assert_eq!(cases[0]["problem"]["suggestions"], json!([{"id":"submit"}]));
+    assert_eq!(cases[1]["problem"]["suggestions"], json!([]));
+    assert_eq!(cases[2]["problem"]["kind"], "product", "{}", ran.stdout);
+    let releases = phone
+        .touches()
+        .iter()
+        .filter(|(phase, _)| *phase == tether_core::model::TouchPhase::Ended)
+        .count();
+    assert_eq!(releases, 3);
+}
+
+#[test]
+fn flow_replays_captured_points_only_at_their_recorded_size() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    std::fs::write(
+        world.folder().join("capture.yaml"),
+        r#"version: 1
+name: "Test capture"
+steps:
+  - {"tap":[0.2,0.1],"viewport":[402,874]}
+  - {"swipe":{"from":[0.2,0.1],"to":[0.9,0.1],"duration_ms":250},"viewport":[874,402]}
+"#,
+    )
+    .unwrap();
+    let ran = world.tether(&["flow", "run", "capture.yaml", "--json"]);
+    assert_eq!(ran.code, 2, "{} {}", ran.stdout, ran.stderr);
+    let result = &ran.json()["flows"][0];
+    assert_eq!(result["problem"]["kind"], "environment");
+    assert!(result["problem"].to_string().contains("viewport mismatch"));
+    assert_eq!(result["steps"][0]["reach"], "delivered");
+    assert!(result["steps"][1].get("reach").is_none());
+    assert_eq!(result["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(phone.touches().len(), 2);
+}
+
+#[test]
+fn flow_respects_person_holds_and_refuses_a_different_viewport() {
+    let holds = Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+    let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+        host.holds = Some(holds.clone())
+    });
+    std::fs::write(
+        world.folder().join("point.yaml"),
+        "viewport: [10, 20]\nsteps: [{tap: [0.5, 0.5]}]",
+    )
+    .unwrap();
+    let mismatch = world.tether(&["flow", "run", "point.yaml"]);
+    assert_eq!(mismatch.code, 2, "{}", mismatch.stderr);
+    assert!(mismatch.stderr.contains("viewport mismatch"));
+    holds.hold_for_person("FAKE-IPHONE");
+    std::fs::write(
+        world.folder().join("held.yaml"),
+        "steps: [{tap: [0.5, 0.5]}]",
+    )
+    .unwrap();
+    let denied = world.tether(&["flow", "run", "held.yaml", "--json"]);
+    assert_eq!(denied.code, 2, "{} {}", denied.stdout, denied.stderr);
+    assert_eq!(denied.json()["flows"][0]["problem"]["kind"], "environment");
+    assert!(world.events().is_empty());
+}
+
+#[test]
+fn flow_secret_input_is_sent_but_not_traced_or_saved() {
+    let world = allow();
+    let input = "example-only-123";
+    std::fs::write(
+        world.folder().join("private.yaml"),
+        "steps: [{type: {secret: EXAMPLE_INPUT}}, {visible: Missing}]",
+    )
+    .unwrap();
+    let ran = run(
+        &world.socket,
+        &[
+            "flow",
+            "run",
+            "private.yaml",
+            "--secret",
+            "EXAMPLE_INPUT",
+            "--within",
+            "0.001",
+            "--verbose",
+            "--json",
+            "--junit",
+            "report.xml",
+        ],
+        &[("EXAMPLE_INPUT", input)],
+    );
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    assert!(
+        world
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::Key(_, _)))
+    );
+    assert!(
+        !world
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::Screenshot(_)))
+    );
+    let folder = world
+        .folder()
+        .join(ran.json()["flows"][0]["artifacts"].as_str().unwrap());
+    assert!(!folder.join("screen.png").exists());
+    for text in [
+        ran.stdout,
+        ran.stderr,
+        std::fs::read_to_string(folder.join("failure.json")).unwrap(),
+        std::fs::read_to_string(world.folder().join("report.xml")).unwrap(),
+    ] {
+        assert!(!text.contains(input));
+    }
 }
 
 // MARK: Status
@@ -292,7 +921,10 @@ fn starts_tether_when_it_is_not_running() {
     let stub = socket.parent().unwrap().join("open");
     std::fs::write(
         &stub,
-        format!("#!/bin/sh\necho \"$@\" > '{}'\n", marker.display()),
+        format!(
+            "#!/bin/sh\necho \"$@\" > '{}'\ntest -z \"${{TETHER_HUB_API_TOKEN+x}}\"\n",
+            marker.display()
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -307,6 +939,7 @@ fn starts_tether_when_it_is_not_running() {
             &[
                 ("TETHER_MCP_NO_LAUNCH", ""),
                 ("TETHER_MCP_OPEN_COMMAND", &stub_path),
+                ("TETHER_HUB_API_TOKEN", "test-only-hub-token"),
             ],
         )
     });
@@ -997,8 +1630,15 @@ fn app_commands_reach_their_tools() {
     assert_eq!(ran.code, 0, "{}", ran.stderr);
     assert_eq!(world.tether(&["terminate", bundle]).code, 0);
     assert_eq!(world.tether(&["open-url", "https://example.com"]).code, 0);
+    assert_eq!(
+        world
+            .tether(&["clear-app-data", bundle, "--device", "FAKE-IPHONE"])
+            .code,
+        0
+    );
     assert_eq!(world.tether(&["uninstall", bundle]).code, 0);
     let events = world.events();
+    assert!(events.contains(&FakeEvent::ClearAppData(bundle.into())));
     assert!(events.contains(&FakeEvent::Launch(bundle.into())));
     assert!(events.contains(&FakeEvent::Terminate(bundle.into())));
     assert!(events.contains(&FakeEvent::OpenUrl("https://example.com".into())));
@@ -1583,6 +2223,10 @@ mod skill {
                 tether_core::browser_host::fake::FakeBrowserHost::default()
                     .with_client_management(),
             ));
+            // A Mac that keeps one person per device offers `release_device`.
+            host.holds = Some(Arc::new(
+                tether_core::device_holds::fake::FakeDeviceHolds::default(),
+            ));
             host.build_history = Some(Arc::new(tether_core::build_history::BuildHistory::new(
                 tether_core::build_history::HistoryConfig {
                     store: std::env::temp_dir().join("tether-skill-builds.jsonl"),
@@ -1598,10 +2242,12 @@ mod skill {
         devices.push(watch);
         world.backend.set_devices(devices);
         let listed = world.tether(&["tools", "--json"]).json();
+        let fleet = fleet_mcp::catalog(&world.socket);
         listed["tools"]
             .as_array()
             .unwrap()
             .iter()
+            .chain(&fleet)
             .map(|tool| {
                 let schema = &tool["inputSchema"];
                 let mut words = BTreeSet::new();
@@ -3567,6 +4213,157 @@ fn serve_launches_standalone_daemon_without_mac_app() {
     child.interrupt();
     fake_tunnel_stopped(dir);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Waits for a line of JSON output with this event, skipping others.
+fn next_event(lines: &std::sync::mpsc::Receiver<String>, event: &str) -> Value {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let line = lines
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("no {event} event"));
+        if let Ok(value) = serde_json::from_str::<Value>(&line)
+            && value["event"] == event
+        {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn hub_serve_join_runs_a_hub_with_this_mac_and_stops_the_mac_first() {
+    let socket = scratch_socket_path("hub");
+    let dir = socket.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("hub state");
+    // A daemon that records how it was started, says whether the hub still answered when it
+    // was asked to stop, and otherwise waits.
+    let daemon = dir.join("tether-daemon");
+    std::fs::write(
+        &daemon,
+        format!(
+            r#"#!/bin/bash
+out="{dir}"
+printf '%s\n' "$@" > "$out/daemon-args"
+if [[ -n "${{TETHER_HUB_TOKEN+set}}" ]]; then echo set > "$out/daemon-env"; else echo unset > "$out/daemon-env"; fi
+previous=
+for argument in "$@"; do
+    [[ "$previous" == --hub ]] && hub="$argument"
+    previous="$argument"
+done
+port="${{hub##*:}}"
+stop() {{
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then echo up > "$out/hub-at-stop"; else echo down > "$out/hub-at-stop"; fi
+    exit 0
+}}
+trap stop TERM
+echo '{{"event":"hub_connecting"}}'
+while :; do /bin/sleep 0.05; done
+"#,
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let start = || {
+        let mut command = cli(
+            &socket,
+            &[
+                "hub",
+                "serve",
+                "--join",
+                "--name",
+                "Test Mac",
+                "--listen",
+                "127.0.0.1:0",
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        command
+            .env("TETHER_DAEMON", &daemon)
+            .env("TETHER_HUB_TOKEN", "thub_host_from_the_environment")
+            .env_remove("TETHER_HUB_LISTEN")
+            .env_remove("TETHER_HUB_PUBLIC_ORIGIN")
+            .env_remove("TETHER_HUB_WEB_ROOT")
+            .stderr(Stdio::null());
+        Foreground::start(command)
+    };
+
+    let (mut child, lines) = start();
+    let serving = next_event(&lines, "hub_serving");
+    let listen = serving["listen"].as_str().unwrap().to_owned();
+    let port = listen.rsplit(':').next().unwrap();
+    assert_eq!(serving["address"], format!("http://localhost:{port}"));
+    let this_mac = next_event(&lines, "hub_this_mac");
+    assert_eq!(this_mac["name"], "Test Mac");
+    assert_eq!(this_mac["added"], true);
+    assert_eq!(
+        this_mac["grants"],
+        "Every member of the fleet can then pair a browser with this Mac without anyone at the Mac approving."
+    );
+    let token_file = state.join("this-mac.token");
+    assert_eq!(this_mac["token_file"], token_file.to_str().unwrap());
+    let invite = next_event(&lines, "hub_invite");
+    assert_eq!(invite["name"], "First invite");
+    let link = invite["link"].as_str().unwrap();
+    assert!(
+        link.starts_with(&format!("http://localhost:{port}/join#")),
+        "{link}"
+    );
+    next_event(&lines, "hub_connecting");
+
+    // The daemon joins over loopback with the token file, never the token, and without the
+    // variable that could carry one.
+    let arguments = std::fs::read_to_string(dir.join("daemon-args")).unwrap();
+    assert!(
+        arguments.contains(&format!(
+            "--hub\nhttp://{listen}\n--hub-token-file\n{}\n",
+            token_file.display()
+        )),
+        "{arguments}"
+    );
+    assert!(arguments.ends_with("--json\n"), "{arguments}");
+    let token = std::fs::read_to_string(&token_file).unwrap();
+    assert!(token.starts_with("thub_host_"));
+    assert!(!arguments.contains(token.trim()));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("daemon-env")).unwrap(),
+        "unset\n"
+    );
+    let mode = std::fs::metadata(&token_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    child.interrupt();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("hub-at-stop")).unwrap(),
+        "up\n",
+        "the hub stopped before the Mac left it"
+    );
+    next_event(&lines, "hub_closed");
+    assert!(
+        TcpStream::connect(&listen).is_err(),
+        "the hub still listens"
+    );
+
+    // The next run is the same Mac with the same token, and makes no second invite.
+    let (mut child, lines) = start();
+    let this_mac = next_event(&lines, "hub_this_mac");
+    assert_eq!(this_mac["added"], false);
+    assert_eq!(this_mac["name"], "Test Mac");
+    loop {
+        let line = lines.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!line.contains("hub_invite"), "a second invite: {line}");
+        if line.contains("hub_connecting") {
+            break;
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap(), token);
+    child.interrupt();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

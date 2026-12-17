@@ -44,6 +44,11 @@ impl BitrateController {
         self.current_bps
     }
 
+    pub fn set_ceiling(&mut self, bps: u32) {
+        self.max_bps = bps.clamp(self.min_bps, 80_000_000);
+        self.current_bps = self.current_bps.min(self.max_bps);
+    }
+
     /// Starts from `bps` instead of the guess from the picture size: what another stream over
     /// the same link has found it carries, when a stream is started again at another size.
     pub fn start_at(&mut self, bps: u32) {
@@ -83,6 +88,26 @@ mod tests {
         let phone = BitrateController::new(1206, 2622, 60).bitrate_bps();
         assert!((8_000_000..=16_000_000).contains(&phone), "{phone}");
         assert_eq!(BitrateController::new(10, 10, 1).bitrate_bps(), 500_000);
+    }
+
+    #[test]
+    fn operator_limit_survives_replacement_and_still_backs_off() {
+        let mut controller = BitrateController::new(1206, 2622, 60);
+        controller.set_ceiling(2_000_000);
+        assert_eq!(controller.bitrate_bps(), 2_000_000);
+        controller.start_at(20_000_000);
+        assert_eq!(controller.bitrate_bps(), 2_000_000);
+        let busy = LinkObservation {
+            client_dropped_frames: 1,
+            ..Default::default()
+        };
+        assert_eq!(controller.observe(1_000_000, busy), Some(1_500_000));
+        for second in 2..8 {
+            controller.observe(second * 1_000_000, LinkObservation::default());
+        }
+        assert_eq!(controller.bitrate_bps(), 2_000_000);
+        controller.set_ceiling(0);
+        assert_eq!(controller.bitrate_bps(), 500_000);
     }
 
     #[test]

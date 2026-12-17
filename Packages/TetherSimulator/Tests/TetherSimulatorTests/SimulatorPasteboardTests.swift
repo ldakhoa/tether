@@ -6,6 +6,141 @@ import TetherCore
 @testable import TetherSimulator
 
 struct SimulatorPasteboardTests {
+    private static let frame = CGRect(x: 10, y: 20, width: 100, height: 30)
+    private static let field = PasteField(display: 1, pid: 42, identifier: "private-field", frame: frame, value: "private-value")
+
+    private func board(_ text: String) -> SimulatorPasteboard {
+        SimulatorPasteboard(udid: "fake") { _, _ in
+            ProcessOutput(status: 0, standardOutputData: Data(text.utf8), standardError: "")
+        }
+    }
+
+    @Test func ignoresUnverifiedAmbiguousAndPlaceholderValues() {
+        var scan = PasteField.Scan()
+        scan.focused(display: 1, pid: 42, identifier: "code", frame: Self.frame, verified: false, value: "secret", placeholder: nil)
+        #expect(scan.field == nil)
+        scan.focused(display: 1, pid: 42, identifier: "name", frame: Self.frame, verified: true, value: nil, placeholder: nil)
+        #expect(scan.field == nil)
+        var empty = PasteField.Scan()
+        empty.focused(display: 1, pid: 42, identifier: "name", frame: Self.frame, verified: true, value: nil, placeholder: "Name")
+        #expect(empty.field?.value == "")
+        var ambiguous = PasteField.Scan()
+        ambiguous.focused(display: 1, pid: 42, identifier: "name", frame: Self.frame, verified: true, value: "Name", placeholder: "Name")
+        #expect(ambiguous.field == nil)
+    }
+
+    @Test func unchangedTypedCodeReportsNoContentsAndNeverRetries() async {
+        let sends = Mutex(0)
+        let reads = Mutex(0)
+        await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
+            try await PasteField.checkTyping("123456", focusedField: {
+                reads.withLock { $0 += 1 }
+                return Self.field
+            }) { sends.withLock { $0 += 1 } }
+        }
+        #expect(sends.withLock { $0 } == 1)
+        #expect(reads.withLock { $0 } == 3)
+    }
+
+    @Test func typingChecksSkipSingleKeysSubmitNavigationAndLargeInput() async throws {
+        for text in ["", "a", "x\ny", "ok\r", "name\tcode", String(repeating: "a", count: 4097)] {
+            let sends = Mutex(0)
+            try await PasteField.checkTyping(text, focusedField: {
+                Issue.record("Unexpected accessibility read")
+                return nil
+            }) { sends.withLock { $0 += 1 } }
+            #expect(sends.withLock { $0 } == 1)
+        }
+    }
+
+    @Test func typingAcceptsChangedOrUncertainFields() async throws {
+        let changed = PasteField(display: 1, pid: 42, identifier: Self.field.identifier, frame: Self.frame, value: "123-456")
+        for after in [changed, nil] {
+            let sends = Mutex(0)
+            try await PasteField.checkTyping("123456", focusedField: {
+                sends.withLock { $0 } == 0 ? Self.field : after
+            }) { sends.withLock { $0 += 1 } }
+            #expect(sends.withLock { $0 } == 1)
+        }
+        try await PasteField.checkTyping("value", focusedField: { Self.field }) {}
+        try await PasteField.checkTyping("123456", focusedField: { nil }) {}
+    }
+
+    @Test func typingCancelledWhileReadingNeverDispatchesAndInputErrorsPropagate() async {
+        let task = Task {
+            try await PasteField.checkTyping("123456", focusedField: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return Self.field
+            }) { Issue.record("Typed after cancellation") }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        await #expect(throws: DeviceError.operationFailed("Keyboard unavailable")) {
+            try await PasteField.checkTyping("123456", focusedField: { Self.field }) {
+                throw DeviceError.operationFailed("Keyboard unavailable")
+            }
+        }
+    }
+
+    @Test func unchangedFieldReportsOnlyStaticTextAndNeverRetries() async {
+        let presses = Mutex(0)
+        let reads = Mutex(0)
+        await #expect(throws: DeviceError.operationFailed("The focused field did not change after Paste. Check the field before trying again.")) {
+            try await board("秘密").paste("秘密", insert: true, focusedField: {
+                reads.withLock { $0 += 1 }
+                return Self.field
+            }) { _ in presses.withLock { $0 += 1 } }
+        }
+        #expect(presses.withLock { $0 } == 1)
+        #expect(reads.withLock { $0 } == 3)
+    }
+
+    @Test(arguments: [1, 2])
+    func acceptsImmediateOrDelayedChanges(unchanged: Int) async throws {
+        let reads = Mutex(0)
+        try await board("新").paste("新", insert: true, focusedField: {
+            let count = reads.withLock { $0 += 1; return $0 }
+            if count <= unchanged { return Self.field }
+            return PasteField(display: 1, pid: 42, identifier: Self.field.identifier, frame: Self.frame, value: "新")
+        }) { _ in }
+        #expect(reads.withLock { $0 } == unchanged + 1)
+    }
+
+    @Test func lostFocusNewProcessOrReplacementIsNotARefusal() async throws {
+        let other = PasteField(display: 1, pid: 43, identifier: Self.field.identifier, frame: Self.frame, value: Self.field.value)
+        for next in [nil, other] {
+            let pressed = Mutex(false)
+            try await board("新").paste("新", insert: true, focusedField: {
+                pressed.withLock { $0 } ? next : Self.field
+            }) { _ in pressed.withLock { $0 = true } }
+        }
+        try await board("value").paste("value", insert: true, focusedField: { Self.field }) { _ in }
+    }
+
+    @Test func skipsObservationForClipboardWritesEmptyOrLargePastes() async throws {
+        for (text, insert) in [("秘密", false), ("", true), (String(repeating: "a", count: 4097), true)] {
+            try await board(text).paste(text, insert: insert, focusedField: {
+                Issue.record("Unexpected accessibility read")
+                return nil
+            }) { _ in #expect(insert) }
+        }
+    }
+
+    @Test func cancellationBeforeDispatchAndKeyFailurePropagate() async {
+        let pasteboard = board("新")
+        let task = Task {
+            try await pasteboard.paste("新", insert: true, focusedField: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return Self.field
+            }) { _ in Issue.record("Dispatched after cancellation") }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        await #expect(throws: DeviceError.operationFailed("Keyboard unavailable")) {
+            try await pasteboard.paste("新", insert: true, focusedField: { Self.field }) { _ in
+                throw DeviceError.operationFailed("Keyboard unavailable")
+            }
+        }
+    }
+
     @Test(arguments: [true, false])
     func verifiesUnicodeBytesBeforeAnOptionalCommandV(insert: Bool) async throws {
         let text = "👩🏽‍💻 日本語 cafe\u{301}\n"
@@ -74,9 +209,9 @@ struct SimulatorPasteboardTests {
             #expect(input == nil)
             return ProcessOutput(status: 0, standardOutputData: output.withLock { $0 }, standardError: "")
         }
-        #expect(try await pasteboard.read() == "こんにちは\n")
+        #expect(try await pasteboard.readPasteboard() == "こんにちは\n")
         output.withLock { $0 = Data() }
-        #expect(try await pasteboard.read() == nil)
+        #expect(try await pasteboard.readPasteboard() == nil)
     }
 
     @Test func subprocessPreservesStandardInputAndOutputBytes() async throws {

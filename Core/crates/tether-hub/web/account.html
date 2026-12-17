@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Fleet settings · Tether</title>
+<link rel="icon" type="image/png" href="/fleet-icon.png">
+<link rel="stylesheet" href="/fleet.css">
+<script src="/account.js" defer></script>
+</head>
+<body class="account">
+<div id="fleet-shell"></div>
+<header>
+  <a href="/">‹ Fleet</a>
+  <h1 id="title">Tether fleet</h1>
+  <nav id="tabs" aria-label="Settings" hidden>
+    <a href="#profile">Profile</a>
+    <a href="#team" hidden>Team</a>
+    <a href="#defaults" hidden>Defaults</a>
+    <a href="#tokens" hidden>Tokens</a>
+    <a href="#hooks" hidden>Webhooks</a>
+  </nav>
+</header>
+<main>
+  <p id="message" role="status"></p>
+  <section id="access" hidden>
+    <p id="explanation" class="detail"></p>
+    <form id="entry" method="post">
+      <label id="display-name">Name<input name="name" autocomplete="nickname" maxlength="60" required></label>
+      <label id="email">Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+  </section>
+  <div id="profile" hidden>
+    <div id="profile-controls"></div>
+    <section>
+      <h2>Profile</h2>
+      <p id="identity" class="detail"></p>
+      <form id="profile-form" method="post" class="row">
+        <label>Display name<input name="name" autocomplete="nickname" maxlength="60" required></label>
+        <button type="submit">Save</button>
+      </form>
+    </section>
+    <section>
+      <h2>Change password</h2>
+      <p class="detail">Changing your password signs you out on other browsers. Your tokens keep working.</p>
+      <form id="password-form" method="post">
+        <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+        <label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button type="submit">Change Password</button>
+      </form>
+    </section>
+    <button type="button" id="sign-out">Sign Out</button>
+  </div>
+  <div id="team" hidden>
+    <section>
+      <h2>Workspace</h2>
+      <form id="workspace-form" method="post" class="row">
+        <label>Fleet name<input name="name" maxlength="60" placeholder="Tether fleet" required></label>
+        <button type="submit">Save</button>
+      </form>
+    </section>
+    <section>
+      <h2>Invite someone</h2>
+      <p class="detail">Share a private, single-use link. It expires in seven days. A new link replaces the previous one.</p>
+      <form id="invite-form" method="post" class="row">
+        <label>Email<input name="email" type="email" maxlength="254" required></label>
+        <label>Role<select name="role"></select></label>
+        <button type="submit">Create Link</button>
+      </form>
+    </section>
+    <section id="pending-invitations" hidden>
+      <h2 id="pending-title" tabindex="-1">Pending invitations</h2>
+      <ul id="invitations" aria-labelledby="pending-title"></ul>
+    </section>
+    <section><h2 id="members-title" tabindex="-1">Members</h2><div id="member-filter"></div><ul id="members" aria-labelledby="members-title"></ul></section>
+  </div>
+  <div id="defaults" hidden>
+    <section id="disconnect-policy" aria-labelledby="disconnect-heading" hidden>
+      <h2 id="disconnect-heading">Disconnected sessions</h2>
+      <p id="disconnect-help" class="detail">Reserve the device after a member disconnects. Changes apply to new waits on updated Macs, not existing deadlines, local pairings or agents.</p>
+      <div id="disconnect-controls">
+        <form id="disconnect-form" method="post" class="row">
+          <label>Grace period (seconds)<input name="seconds" type="number" min="10" max="86400" step="1" required aria-describedby="disconnect-help disconnect-default"></label>
+          <button type="submit">Save</button>
+          <button type="button" id="disconnect-reset">Use hub default</button>
+        </form>
+      </div>
+      <p class="detail" id="disconnect-default"></p>
+    </section>
+    <section aria-labelledby="video-heading">
+      <h2 id="video-heading">Flow run videos</h2>
+      <p id="video-usage" class="detail" role="status"></p>
+      <progress id="video-meter" aria-label="Video storage used" hidden></progress>
+      <p id="video-space" class="detail"></p>
+      <form id="video-form" class="row" method="post">
+        <label>Keep passed videos (days)<input type="number" name="days" min="0" max="365" step="1" required disabled></label>
+        <label>Storage limit (MiB)<input type="number" name="limit" min="100" max="10485760" step="1" required disabled></label>
+        <button type="submit" disabled>Save</button>
+      </form>
+      <p class="detail">Set days to 0 to remove passed videos at cleanup. When space runs low, the oldest passed videos go first, then the oldest remaining videos. Run results and screenshots stay available.</p>
+      <button id="video-refresh" type="button" hidden>Retry</button>
+    </section>
+  </div>
+  <div id="tokens" hidden>
+    <div id="token-controls"></div>
+    <section>
+      <h2>New token</h2>
+      <form id="token-form" method="post">
+        <label>Name<input name="name" maxlength="60" required></label>
+        <label>Access<select name="access">
+          <option value="view">View the fleet</option>
+          <option value="write">View the fleet and write builds</option>
+          <option value="devices">View the fleet and control virtual devices</option>
+          <option value="host" id="host-option">Connect a Mac</option>
+        </select></label>
+        <p class="detail" id="devices-hint" hidden>Allows agents to read screens, send input, start or shut down virtual devices and request build installs on Macs that allow agents. Mac approval rules apply. Does not allow writing builds.</p>
+        <label>Expires after<select name="lifetime">
+          <option value="7">7 days</option><option value="30" selected>30 days</option>
+          <option value="60">60 days</option><option value="90">90 days</option>
+          <option value="custom">Custom</option><option value="never">No expiration</option>
+        </select></label>
+        <label id="days" hidden>Days<input name="days" type="number" min="1" max="365" value="30" disabled required></label>
+        <p class="detail" id="expiry-hint" hidden>For continuous integration, use a token that expires within 90 days.</p>
+        <button type="submit">Create Token</button>
+      </form>
+    </section>
+    <section><h2>Your tokens</h2><ul id="token-list"></ul></section>
+  </div>
+  <div id="hooks" hidden>
+    <div id="hook-controls"></div>
+    <section>
+      <h2>Review notifications</h2>
+      <p class="detail">Notify a service when a review changes to Done or Rejected. The person running the hub must approve the exact HTTPS address first.</p>
+      <ul id="hook-list"></ul>
+    </section>
+    <section>
+      <h2 id="hook-title">Add Webhook</h2>
+      <form id="hook-form" method="post" autocomplete="off">
+        <label>Destination<input name="url" type="url" pattern="https://.+" required placeholder="https://example.com/reviews"></label>
+        <label>Signing secret<input name="signing" type="password" autocomplete="new-password" placeholder="Optional"></label>
+        <label id="hook-clear" hidden><span><input type="checkbox" name="removeSigning"> Remove existing signature</span></label>
+        <label>Delivery<select name="delivery"><option value="enabled">Enabled</option><option value="paused">Paused</option></select></label>
+        <div class="actions"><button type="button" id="cancel-hook" hidden>Cancel</button><button type="submit" class="primary" id="save-hook">Add Webhook</button></div>
+      </form>
+    </section>
+  </div>
+  <dialog id="secret" aria-labelledby="secret-title">
+    <h2 id="secret-title"></h2>
+    <p class="detail" id="secret-hint"></p>
+    <input readonly id="secret-value" aria-labelledby="secret-title" autocomplete="off" spellcheck="false">
+    <div class="actions"><button type="button" id="copy">Copy</button><button class="primary" type="button" id="done">Done</button></div>
+  </dialog>
+</main>
+</body>
+</html>

@@ -52,6 +52,26 @@ public enum AndroidAccessibility {
         return Data(text[start.lowerBound..<end.upperBound].utf8)
     }
 
+    static func dump(over adb: any AdbTransport) async throws -> (xml: Data, rotation: Int) {
+        let deadline = ContinuousClock.now + .seconds(30)
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { throw DeviceError.timedOut("the Android accessibility tree") }
+            let path = "/data/local/tmp/tether-ui-\(UUID().uuidString).xml"
+            let result = try await adb.shell(
+                "dumpsys window displays | grep mCurrentRotation; uiautomator dump \(path) >/dev/null && cat \(path); rm -f \(path)",
+                timeout: remaining)
+            let output = result.output
+            if let xml = xml(fromDumpOutput: output) {
+                return (xml, AndroidParsing.displayRotation(output) ?? 0)
+            }
+            guard result.errorText.contains("null root node"), attempt < 2 else { break }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        throw DeviceError.operationFailed("uiautomator could not read the screen. Wait for the Android window to settle and try again.")
+    }
+
     /// "[0,63][1080,210]" as a rectangle.
     public static func bounds(_ text: String) -> CGRect? {
         guard let match = text.firstMatch(of: /\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/),
@@ -93,7 +113,7 @@ public enum AndroidAccessibility {
     static func element(attributes: [String: String], geometry: Geometry) -> UIElement {
         let className = attributes["class"] ?? ""
         let role = role(forClass: className, attributes: attributes)
-        let text = attributes["text"].flatMap { $0.isEmpty ? nil : $0 }
+        let text = attributes["password"] == "true" ? nil : attributes["text"].flatMap { $0.isEmpty ? nil : $0 }
         let description = attributes["content-desc"].flatMap { $0.isEmpty ? nil : $0 }
         let isField = role == "TextField" || role == "SecureTextField"
         let isToggle = attributes["checkable"] == "true"
@@ -108,15 +128,22 @@ public enum AndroidAccessibility {
             // description. Leave an omitted range unknown so no slider value is invented.
             value = attributes["state-description"] ?? attributes["stateDescription"] ?? text
             if value == text { label = description }
-        } else if isToggle {
-            value = attributes["checked"] == "true" ? "1" : "0"
+        } else if isToggle, let checked = attributes["checked"], checked == "true" || checked == "false" {
+            value = checked == "true" ? "1" : "0"
         }
         var traits: [String] = []
         for (attribute, trait) in [
-            ("selected", "selected"), ("focused", "focused"), ("checked", "checked"), ("scrollable", "scrollable"),
+            ("selected", "selected"), ("focused", "focused"), ("scrollable", "scrollable"),
             ("long-clickable", "longClickable"), ("password", "secure"),
         ] where attributes[attribute] == "true" {
             traits.append(trait)
+        }
+        if isField && attributes["focused"] == "true" && attributes["password"] == "false" {
+            traits.append("nonSecure")
+        }
+        if isToggle && !isField {
+            traits.append("checkable")
+            if attributes["checked"] == "true" { traits.append("checked") }
         }
         let identifier = attributes["resource-id"].flatMap { $0.isEmpty ? nil : $0 }
         let frame = bounds(attributes["bounds"] ?? "").map(geometry.nativePoints) ?? .zero

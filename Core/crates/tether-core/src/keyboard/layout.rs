@@ -7,7 +7,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::keystroke_for;
 use crate::device::{DeviceSession, current_cancellation, pause};
-use crate::model::{DeviceError, DeviceResult, HidKey, KeyModifiers, Keystroke};
+use crate::model::{DeviceError, DevicePlatform, DeviceResult, HidKey, KeyModifiers, Keystroke};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HardwareText {
@@ -106,9 +106,15 @@ impl KeyboardLayout {
         })
     }
 
-    pub fn select_all(self) -> Keystroke {
+    /// Select all in a focused field. Android selects with Control; its Command-A opens the
+    /// assistant.
+    pub fn select_all(self, platform: DevicePlatform) -> Keystroke {
         let key = self.direct('a').expect("every layout has A").key;
-        Keystroke::new(key, KeyModifiers::COMMAND)
+        let modifier = match platform {
+            DevicePlatform::Android => KeyModifiers::CONTROL,
+            _ => KeyModifiers::COMMAND,
+        };
+        Keystroke::new(key, modifier)
     }
 
     fn direct(self, c: char) -> Option<Keystroke> {

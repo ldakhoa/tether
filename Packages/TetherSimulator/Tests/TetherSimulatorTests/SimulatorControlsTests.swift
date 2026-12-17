@@ -7,6 +7,35 @@ import TetherSimulatorBridge
 @testable import TetherSimulator
 
 struct SimulatorDeviceSetTests {
+    @Test func sharedCustomSetsExcludeWorkersAndRespectPendingCleanup() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let directory = root.appending(path: "Devices")
+        let alias = root.appending(path: "alias")
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try withExtendedLifetime(SharedSimulatorSet(directory: alias)) { _ in
+            _ = try SharedSimulatorSet(directory: directory)
+            #expect(flock(fd, LOCK_EX | LOCK_NB) == -1)
+        }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        #expect(throws: SetupFailure.self) { try SharedSimulatorSet(directory: alias) }
+        try #require(flock(fd, LOCK_UN) == 0)
+        let pending = directory.appending(path: ".tether-pending")
+        try manager.createDirectory(at: pending, withIntermediateDirectories: false)
+        #expect(throws: SetupFailure.self) { try SharedSimulatorSet(directory: directory) }
+        try manager.removeItem(at: pending)
+        try manager.createSymbolicLink(at: pending, withDestinationURL: root.appending(path: "missing"))
+        #expect(throws: SetupFailure.self) { try SharedSimulatorSet(directory: alias) }
+        try manager.removeItem(at: pending)
+        _ = try SharedSimulatorSet(directory: directory)
+    }
+
     @Test func simctlAddsTheDeviceSetBeforeTheCommand() async throws {
         let developer = URL(filePath: "/Applications/Test Xcode.app/Contents/Developer")
         let path = URL(filePath: "/Users/someone/Device Sets/Testing")
@@ -33,6 +62,20 @@ struct SimulatorDeviceSetTests {
         #expect(
             try SimulatorBackend.resolveDeviceSetPath(override: directory, environment: [variable: "/missing-device-set"])
                 == directory.standardizedFileURL)
+    }
+
+    @Test func sharedBootReportsOnlyStagesActuallyReached() async throws {
+        let stages = Mutex<[SimulatorBootStage]>([])
+        let missing = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let backend = SimulatorBackend(deviceSetPath: missing, sharedBootStage: { stage in
+            stages.withLock { $0.append(stage) }
+        })
+        _ = await backend.availability()
+        #expect(stages.withLock { $0.isEmpty })
+        await #expect(throws: (any Error).self) {
+            try await backend.boot(DeviceID(UUID().uuidString))
+        }
+        #expect(stages.withLock { $0 } == [.starting])
     }
 
     @Test func missingAndNonDirectoryPathsFailBeforeOpeningXcode() async throws {

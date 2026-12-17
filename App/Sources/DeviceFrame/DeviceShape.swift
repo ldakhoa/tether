@@ -30,6 +30,11 @@ enum FrameControl: Hashable, Sendable {
     func help(on device: DeviceDescriptor) -> String {
         guard case .button(.lock) = self, device.platform == .iOS || device.platform == .iPadOS else { return title }
         if device.kind == .simulator && device.isSlim {
+            if let tier = device.serviceTier {
+                return tier.keep.contains(.siri)
+                    ? "Side Button. Click to lock; hold to start Siri if available."
+                    : "Side Button. Click to lock. A fleet run turned Siri off until this simulator shuts down."
+            }
             return "Side Button. Click to lock. Holding it starts Siri on a full boot; this simulator booted slim, which leaves Siri off."
         }
         return "Side Button. Click to lock; hold to start Siri, which listens while you hold."

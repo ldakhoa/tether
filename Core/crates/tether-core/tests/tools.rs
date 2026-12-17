@@ -819,6 +819,80 @@ async fn a_cancelled_gesture_lifts_its_finger() {
 // MARK: Fill and batch
 
 #[tokio::test]
+async fn fill_replaces_redacted_secure_values_unless_asked_to_append() {
+    for (role, traits, clear, deletes) in [
+        ("TextField", vec!["secureTextField", "secure"], true, 1),
+        ("SecureTextField", vec![], true, 1),
+        ("TextField", vec!["secure"], false, 0),
+        ("TextField", vec!["nonSecure"], true, 0),
+    ] {
+        let harness = Harness::new(vec![]);
+        harness.phone().set_ui_tree(
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+                UiElement::new(role, Rect::new(20.0, 100.0, 300.0, 40.0))
+                    .label("Field")
+                    .traits(&traits),
+            ]),
+        );
+        harness
+            .text(
+                "fill",
+                json!({"fields": [{"label": "Field", "text": "c", "clear": clear}]}),
+            )
+            .await;
+        let events = harness.phone().events();
+        for key in [HidKey::LEFT_COMMAND, HidKey(0x04), HidKey::DELETE_BACKWARD] {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, FakeEvent::Key(pressed, KeyPhase::Down) if *pressed == key))
+                    .count(),
+                deletes,
+                "{role} {traits:?} clear={clear}"
+            );
+        }
+    }
+}
+
+/// Command-A opens the assistant over the app on Android 15, and selects nothing.
+#[tokio::test]
+async fn fill_selects_the_old_text_with_control_on_android() {
+    let harness = Harness::new(vec![]);
+    let mut device = tether_core::testing::sample_devices("fake")[0].clone();
+    device.platform = DevicePlatform::Android;
+    device.kind = DeviceKind::Emulator;
+    harness.backend.set_devices(vec![device]);
+    harness.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("TextField", Rect::new(20.0, 100.0, 300.0, 40.0))
+                .label("Field")
+                .value("old"),
+        ]),
+    );
+    harness
+        .text("fill", json!({"fields": [{"label": "Field", "text": "c"}]}))
+        .await;
+    let downs: Vec<HidKey> = harness
+        .phone()
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            FakeEvent::Key(key, KeyPhase::Down) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        downs,
+        vec![
+            HidKey::LEFT_CONTROL,
+            HidKey(0x04),
+            HidKey::DELETE_BACKWARD,
+            HidKey(0x06)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn fills_fields_in_order() {
     let h = Harness::new(vec![]);
     let size = Size::new(402.0, 874.0);

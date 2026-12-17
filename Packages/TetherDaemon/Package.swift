@@ -16,12 +16,15 @@ let package = Package(
     ],
     dependencies: packages.map { .package(path: "../\($0)") } + [.package(path: "../TetherRemote")],
     targets: [
+        .target(name: "FleetFileOperations"),
         .target(
             name: "TetherDaemonCore",
             dependencies: packages.map { .product(name: $0, package: $0) }
                 + [
+                    "FleetFileOperations",
                     .product(name: "TetherCoreTesting", package: "TetherCore"),
                     .product(name: "TetherRemoteHost", package: "TetherRemote"),
+                    .product(name: "TetherHubLink", package: "TetherAgent"),
                 ],
             swiftSettings: warnings
         ),
@@ -30,8 +33,11 @@ let package = Package(
             name: "TetherDaemonTests",
             dependencies: [
                 "TetherDaemonCore", "tether-daemon", .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherCoreTesting", package: "TetherCore"),
+                .product(name: "TetherSimulator", package: "TetherSimulator"),
                 // Pairs with a running daemon as a browser does.
                 .product(name: "TetherRemoteClient", package: "TetherRemote"),
+                .product(name: "TetherRemoteHost", package: "TetherRemote"),
                 .product(name: "TetherAgent", package: "TetherAgent"),
                 .product(name: "TetherPhysical", package: "TetherPhysical"),
             ],

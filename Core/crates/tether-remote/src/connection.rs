@@ -1595,6 +1595,318 @@ mod tests {
         }
     }
 
+    /// A page on version 9 sends an app to a version 8 host (an older Mac app): the session
+    /// settles on 8, so the page never sends the upload the host could not decode.
+    #[test]
+    fn app_uploads_are_only_sent_on_version_nine() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for version in 8..=9 {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = version;
+            let client =
+                ClientConnection::connect(client_config(&client_key), paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config,
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            assert_eq!(pair.client.version(), Some(version));
+
+            let chunk = ClientMessage::AppUploadChunk {
+                request_id: 1,
+                device_id: "A".into(),
+                file_name: "Sample.apk".into(),
+                offset: 0,
+                total_bytes: 4,
+                data: vec![0x50, 0x4b, 0x03, 0x04],
+            };
+            let cancel = ClientMessage::CancelAppUpload {
+                device_id: "A".into(),
+            };
+            for message in [chunk, cancel] {
+                if version < 9 {
+                    let refused = Err(ProtocolError::NeedsVersion {
+                        needed: 9,
+                        session: version,
+                    });
+                    assert_eq!(pair.client.send(&message), refused);
+                    assert!(pair.client.take_outgoing().is_empty());
+                } else {
+                    pair.client.send(&message).unwrap();
+                    pair.pump().unwrap();
+                    assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(message)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn session_messages_respect_the_negotiated_version() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)]
+            .into_iter()
+            .chain((10..14).flat_map(|old| [(old, 14), (14, old)]))
+            .chain([(14, 14)])
+        {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = host_max;
+            let mut client_config = client_config(&client_key);
+            client_config.versions.max = client_max;
+            let client = ClientConnection::connect(client_config, paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config,
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            let version = host_max.min(client_max);
+            assert_eq!(pair.client.version(), Some(version));
+
+            let show = ClientMessage::TakeOver {
+                request_id: 1,
+                device_id: "A".into(),
+            };
+            let rows = vec![crate::RemoteDeviceSession {
+                device_id: "A".into(),
+                holder: crate::RemoteSessionHolder::Agent { name: None },
+                since_ms: 1,
+                waiting_ms_left: None,
+            }];
+            let exact = HostMessage::DeviceSessionsExact {
+                sessions: rows.clone(),
+                takeover_ids: [("A".into(), "marker".into())].into(),
+            };
+            let confirm = ClientMessage::TakeOverExact {
+                request_id: 2,
+                device_id: "A".into(),
+                takeover_id: "marker".into(),
+            };
+            if version < 14 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 14,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&confirm), refused);
+                assert_eq!(pair.host.send(exact), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                assert_eq!(postcard::to_allocvec(&confirm).unwrap()[0], 32);
+                assert_eq!(postcard::to_allocvec(&exact).unwrap()[0], 20);
+                pair.host.send(exact.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(exact))
+                );
+                pair.client.send(&confirm).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(confirm)));
+            }
+            let sessions = HostMessage::DeviceSessions { sessions: rows };
+            if version < 10 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 10,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&show), refused);
+                assert_eq!(pair.host.send(sessions), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+            } else {
+                pair.client.send(&show).unwrap();
+                pair.host.send(sessions.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(show)));
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(sessions))
+                );
+            }
+        }
+    }
+
+    /// A page on version 11 and a host on 10, and the other way round: no sound message crosses a
+    /// session below 11. On 11 a listen, the sound states and a packet arrive as they were sent.
+    #[test]
+    fn sound_messages_are_only_sent_on_version_eleven() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for (host_max, client_max) in [(10, 11), (11, 10), (11, 11)] {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = host_max;
+            let mut client_config = client_config(&client_key);
+            client_config.versions.max = client_max;
+            let client = ClientConnection::connect(client_config, paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config,
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            let version = host_max.min(client_max);
+            assert_eq!(pair.client.version(), Some(version));
+
+            let listen = ClientMessage::Listen {
+                device_id: Some("A".into()),
+            };
+            let sound = [
+                HostMessage::DeviceSound {
+                    enabled: true,
+                    devices: vec![
+                        RemoteDeviceSound {
+                            device_id: "A".into(),
+                            status: SoundStatus::Playing {
+                                codec: AudioCodec::Opus,
+                                sample_rate: 48_000,
+                                channels: 2,
+                            },
+                        },
+                        RemoteDeviceSound {
+                            device_id: "B".into(),
+                            status: SoundStatus::Unavailable {
+                                reason: "No sound here.".into(),
+                            },
+                        },
+                        RemoteDeviceSound {
+                            device_id: "C".into(),
+                            status: SoundStatus::HeldByOther,
+                        },
+                        RemoteDeviceSound {
+                            device_id: "D".into(),
+                            status: SoundStatus::PermissionMissing {
+                                reason: "Allow it.".into(),
+                            },
+                        },
+                    ],
+                },
+                HostMessage::SoundPacket(SoundPacket {
+                    device_id: "A".into(),
+                    sequence: 7,
+                    capture_time_us: 1_234_567,
+                    frames: 960,
+                    data: vec![0xFC, 1, 2, 3],
+                }),
+            ];
+            if version < 11 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 11,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&listen), refused);
+                for message in sound {
+                    assert_eq!(pair.host.send(message), refused);
+                }
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                pair.client.send(&listen).unwrap();
+                for message in sound.clone() {
+                    pair.host.send(message).unwrap();
+                }
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(listen)));
+                let received: Vec<_> = pair.client_events[pair.client_events.len() - 2..].to_vec();
+                assert_eq!(received, sound.map(ClientEvent::Message).to_vec());
+            }
+        }
+    }
+
+    #[test]
+    fn microphone_needs_version_twelve_in_both_directions() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for (host_max, client_max) in [(11, 12), (12, 11), (12, 12)] {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = host_max;
+            let mut client_config = client_config(&client_key);
+            client_config.versions.max = client_max;
+            let mut pair = Pair {
+                client: ClientConnection::connect(client_config, paired.clone()).unwrap(),
+                host: HostConnection::new(
+                    host_config,
+                    vec![trusted.clone()],
+                    Arc::new(PairingGate::new()),
+                )
+                .unwrap(),
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            let incoming = [
+                ClientMessage::Microphone {
+                    stream_id: 7,
+                    microphone_id: 3,
+                    active: true,
+                },
+                ClientMessage::MicrophonePacket {
+                    microphone_id: 3,
+                    data: vec![123; 1920],
+                },
+            ];
+            let outgoing = [
+                HostMessage::MicrophoneAvailable {
+                    stream_id: 7,
+                    available: true,
+                },
+                HostMessage::MicrophoneState {
+                    microphone_id: 3,
+                    active: true,
+                    reason: String::new(),
+                },
+            ];
+            if host_max.min(client_max) == 11 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 12,
+                    session: 11,
+                });
+                for message in incoming {
+                    assert_eq!(pair.client.send(&message), refused);
+                }
+                for message in outgoing {
+                    assert_eq!(pair.host.send(message), refused);
+                }
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                for message in &incoming {
+                    pair.client.send(message).unwrap();
+                }
+                for message in outgoing.clone() {
+                    pair.host.send(message).unwrap();
+                }
+                pair.pump().unwrap();
+                assert!(
+                    pair.host_events
+                        .ends_with(&incoming.map(HostEvent::Message))
+                );
+                assert!(
+                    pair.client_events
+                        .ends_with(&outgoing.map(ClientEvent::Message))
+                );
+            }
+        }
+    }
+
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());
@@ -1630,6 +1942,55 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn encrypted_video_requires_ordered_reliable_delivery() {
+        for disruption in ["none", "missing", "duplicate", "reordered"] {
+            let gate = Arc::new(PairingGate::new());
+            let mut session = pair(
+                &gate.open().code,
+                &gate,
+                &generate_keypair(),
+                &generate_keypair(),
+            );
+            let frame = HostMessage::VideoFrame(VideoFrame {
+                stream_id: 1,
+                sequence: 1,
+                capture_time_us: 42,
+                keyframe: true,
+                parameter_sets: vec![],
+                data: vec![42; framing::MAX_CHUNK * 3],
+            });
+            session.host.send(frame.clone()).unwrap();
+            let wire = session.host.take_outgoing();
+            let chunk = framing::HEADER_LEN + framing::NOISE_MAX_MESSAGE;
+            let mut parts = wire.chunks(chunk).collect::<Vec<_>>();
+            assert_eq!(parts.len(), 4);
+            match disruption {
+                "missing" => {
+                    parts.remove(1);
+                }
+                "duplicate" => parts.insert(2, parts[1]),
+                "reordered" => parts.swap(1, 2),
+                _ => {}
+            }
+            let mut events = Vec::new();
+            let result = parts.concat().chunks(1200).try_for_each(|packet| {
+                session
+                    .client
+                    .receive(packet)
+                    .map(|received| events.extend(received))
+            });
+            if disruption == "none" {
+                result.unwrap();
+                assert_eq!(events, vec![ClientEvent::Message(frame)]);
+            } else {
+                assert!(matches!(result, Err(ProtocolError::Crypto(_))));
+                assert!(events.is_empty());
+                assert!(session.client.is_closed());
+            }
+        }
     }
 
     #[test]

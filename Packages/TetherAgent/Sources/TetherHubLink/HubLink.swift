@@ -1,0 +1,625 @@
+import Foundation
+import Synchronization
+import TetherAgent
+import TetherCore
+internal import TetherCoreFFI
+import TetherRemoteHost
+
+/// The state of a Mac's link to a fleet hub.
+public enum HubLinkStatus: Sendable, Equatable {
+    /// Waiting for the remote control server's browser endpoints, which the hub's circuits reach.
+    case waitingForPage
+    /// Opening the link, the first time or again.
+    case connecting
+    /// The hub took this Mac, under this id and the name the hub shows for it.
+    case connected(hostID: String, hostName: String)
+    /// The hub refused this Mac: an unknown or removed token, a version it does not speak, or
+    /// another Mac using the same token. `reason` says what to do. The link tries again only
+    /// after `retryIn`, which is minutes.
+    case refused(reason: String, retryIn: Duration)
+    /// The link failed or dropped, for `reason`; it tries again after `retryIn`.
+    case disconnected(reason: String, retryIn: Duration)
+    /// The link cannot run at all (the address or token cannot be used, or the browser endpoints
+    /// failed); `reason` says why. Nothing is retried.
+    case failed(String)
+    /// `stop()` was called.
+    case stopped
+}
+
+/// Something that happened on the link that the person at the Mac should hear about. Never a
+/// pairing code.
+public enum HubLinkEvent: Sendable, Equatable {
+    /// A member of the hub was given a pairing code for one browser. `requester` names the
+    /// member and the browser, as the hub reports them: "Test team (Chrome on Mac)".
+    case pairingStarted(requester: String)
+    /// A member asked for a pairing code and did not get one, for `reason` (the sentence they
+    /// were shown too).
+    case pairingRefused(requester: String, reason: String)
+}
+
+/// Joins a `RemoteControlServer` to a fleet hub, so the hub's members see this Mac's devices and
+/// open them in the hub's own browser page.
+///
+/// The hub reaches the server's browser endpoints (`/config.json`, `/ws`, `/downloads/`) on this
+/// Mac's loopback interface, so the server must be made with a `browserPort`; it needs no built
+/// page (`webAPIOnly` is enough). The link follows the server's browser status: it waits while
+/// the endpoints are not running and dials again when their port changes.
+///
+/// When the server keeps one person per device (`deviceSessions`), the link says so to the hub:
+/// a hub that shows sessions then names the member of each pairing (every browser of one member
+/// is one person), is told who holds each device (a person who paired at the Mac itself only as
+/// "local", never by name), sets the grace period for the whole fleet, and lists its members
+/// so that the sessions of a removed invite end. A hub from before sessions is told nothing about
+/// them, and each pairing through it is a person of its own.
+///
+/// On such a Mac the hub also sets the load limit and the agents' cap for the fleet, is told when
+/// a device waits for its turn to start, and may end a member's session for them (the fleet
+/// page's End). Give the link the `MacLoad` the sessions read, so the hub is told the same
+/// readings this Mac decides by.
+///
+/// Automation-only hosts refuse pairing. On a shared host any member can get a code without
+/// anyone at the Mac approving (`events()` reports who asked). What a paired browser may then do
+/// is the server's business, as for any other browser. One code is open at a time: a member who
+/// asks while another member's code is still fresh waits a few seconds for it to be used, then
+/// is told to try again, rather than replacing it.
+public final class HubLink: Sendable {
+    /// The hub's origin, `https://fleet.example.com`, as the link reads the address it was given.
+    public let hub: String
+
+    private let server: RemoteControlServer
+    private let agents: TetherAgentServer?
+    private let token: String
+    private let desk: PairingDesk
+    private let load: MacLoad?
+    private let statuses = Broadcaster<HubLinkStatus>(delivery: .everyValue, replaysLatest: true, initial: .waitingForPage)
+    private let eventBroadcaster = Broadcaster<HubLinkEvent>(delivery: .everyValue, replaysLatest: false)
+    private let state = Mutex(State())
+
+    private struct State: Sendable {
+        var status: HubLinkStatus = .waitingForPage
+        var started = false
+        var stopped = false
+        var allowsAgents = false
+        var link: FfiHubLink?
+        /// The page port `link` connects circuits to.
+        var linkPort: UInt16?
+        /// Which link `status_changed` calls are still listened to: a link replaced after the
+        /// port changed reports `Stopped` late, and that is not this object's state.
+        var generation = 0
+        var connection = UUID()
+        var tasks: [Task<Void, Never>] = []
+    }
+
+    /// Reads the hub address as the link will, and returns the hub's origin or throws an error
+    /// whose description says what is wrong (for checking options before anything starts).
+    public static func origin(of address: String) throws -> String {
+        do {
+            return try hubOrigin(address: address)
+        } catch let error as FfiHubLinkError {
+            throw HubLinkError(message: error.message)
+        }
+    }
+
+    /// - Parameters:
+    ///   - server: the remote control server whose browser endpoints the hub's circuits reach.
+    ///   - hub: the hub's address, `https://…`, or `http://` with a loopback address.
+    ///   - token: this Mac's host token, as `tether-hub host add` printed it. Never logged.
+    ///   - load: the readings of this Mac's load the link reports; nil makes the link take its
+    ///     own.
+    /// - Throws: `HubLinkError` when the address cannot be used.
+    public init(server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: TetherAgentServer? = nil) throws {
+        self.hub = try Self.origin(of: hub)
+        self.server = server
+        self.agents = agents
+        self.token = token
+        self.load = load
+        desk = PairingDesk(server: server)
+    }
+
+    /// The link's state now.
+    public var status: HubLinkStatus { state.withLock { $0.status } }
+
+    /// The state now, then every change.
+    public func statusUpdates() -> AsyncStream<HubLinkStatus> { statuses.stream() }
+
+    /// Pairings asked for through the hub, from now on.
+    public func events() -> AsyncStream<HubLinkEvent> { eventBroadcaster.stream() }
+
+    /// Starts following the server's browser endpoints and joins the hub once they run. Calling
+    /// it again does nothing.
+    public func start() {
+        let begin = state.withLock { state -> Bool in
+            guard !state.started, !state.stopped else { return false }
+            state.started = true
+            return true
+        }
+        guard begin else { return }
+        let browser = server.browserStatusUpdates()
+        let devices = server.deviceUpdates()
+        let pairing = server.pairingUpdates()
+        let sessions = server.deviceSessions
+        var tasks = [
+            Task { [weak self] in
+                for await status in browser {
+                    guard let self else { return }
+                    self.browserChanged(status)
+                }
+            },
+            Task { [weak self] in
+                for await _ in devices {
+                    guard let self else { return }
+                    self.state.withLock { $0.link }?.devicesChanged()
+                }
+            },
+            Task { [desk] in
+                for await pairing in pairing { await desk.note(pairing) }
+            },
+        ]
+        if let sessions {
+            tasks.append(Task { [weak self] in
+                for await _ in await sessions.updates() {
+                    guard let self else { return }
+                    self.state.withLock { $0.link }?.devicesChanged()
+                }
+            })
+            tasks.append(Task { [weak self] in
+                for await _ in await sessions.startWaitUpdates() {
+                    guard let self else { return }
+                    self.state.withLock { $0.link }?.devicesChanged()
+                }
+            })
+        }
+        let stopped = state.withLock { state -> Bool in
+            state.tasks = tasks
+            return state.stopped
+        }
+        if stopped { tasks.forEach { $0.cancel() } }
+    }
+
+    /// Closes the link and returns once the hub has been told, so it shows this Mac as not
+    /// connected at once. The object cannot be started again.
+    public func stop() async {
+        let (link, tasks) = state.withLock { state -> (FfiHubLink?, [Task<Void, Never>]) in
+            state.stopped = true
+            state.generation += 1
+            defer {
+                state.link = nil
+                state.tasks = []
+            }
+            return (state.link, state.tasks)
+        }
+        tasks.forEach { $0.cancel() }
+        await link?.stop()
+        setStatus(.stopped)
+        statuses.finish()
+        eventBroadcaster.finish()
+    }
+
+    // MARK: Following the browser endpoints
+
+    private func browserChanged(_ status: BrowserAccessStatus) {
+        switch status {
+        case .running(let page):
+            guard let port = page.port.flatMap(UInt16.init(exactly:)), port != 0 else { return }
+            join(port: port)
+        case .off, .starting:
+            leave(then: .waitingForPage)
+        case .failed(let message):
+            leave(then: .failed(message))
+        }
+    }
+
+    public func setAllowsAgents(_ allowed: Bool) {
+        guard agents != nil, server.deviceSessions != nil else { return }
+        join(allowingAgents: allowed)
+    }
+
+    fileprivate func isCurrent(generation: Int) -> Bool {
+        state.withLock { $0.generation == generation && !$0.stopped }
+    }
+
+    fileprivate var offersManagement: Bool { server.offersBrowserTools }
+
+    func membershipCheck(generation: Int) -> @Sendable () -> Bool {
+        let connection = state.withLock { $0.connection }
+        return { [weak self] in
+            self?.state.withLock { state in
+                guard case .connected = state.status else { return false }
+                return !state.stopped && state.generation == generation && state.connection == connection
+            } ?? false
+        }
+    }
+
+    fileprivate func permitsAgent(generation: Int) -> Bool {
+        state.withLock { $0.allowsAgents && $0.generation == generation && !$0.stopped }
+    }
+
+    private func join(port requestedPort: UInt16? = nil, allowingAgents: Bool? = nil) {
+        let replaced = state.withLock { state -> (FfiHubLink?, Int, UInt16, Bool)? in
+            guard !state.stopped else { return nil }
+            if let allowingAgents {
+                guard allowingAgents != state.allowsAgents else { return nil }
+                state.allowsAgents = allowingAgents
+            } else if state.link != nil, state.linkPort == requestedPort { return nil }
+            guard let port = requestedPort ?? state.linkPort else { return nil }
+            state.generation += 1
+            state.linkPort = port
+            defer { state.link = nil }
+            return (state.link, state.generation, port, state.allowsAgents)
+        }
+        guard let (previous, generation, port, allowsAgents) = replaced else { return }
+        if let previous { Task { await previous.stop() } }
+        let host = LinkHost(owner: self, generation: generation, desk: desk, sessions: server.deviceSessions, registry: agents?.registry)
+        do {
+            let link = try FfiHubLink.start(
+                config: FfiHubLinkConfig(
+                    hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil
+                ),
+                host: host,
+                load: load?.watch,
+                agents: allowsAgents ? agents?.core : nil
+            )
+            let kept = state.withLock { state -> Bool in
+                guard state.generation == generation, !state.stopped else { return false }
+                state.link = link
+                state.linkPort = port
+                return true
+            }
+            if !kept { Task { await link.stop() } }
+        } catch let error as FfiHubLinkError {
+            setStatus(.failed(error.message), generation: generation)
+        } catch {
+            setStatus(.failed(error.localizedDescription), generation: generation)
+        }
+    }
+
+    private func leave(then status: HubLinkStatus) {
+        let link = state.withLock { state -> FfiHubLink? in
+            guard !state.stopped else { return nil }
+            state.generation += 1
+            defer {
+                state.link = nil
+                state.linkPort = nil
+            }
+            return state.link
+        }
+        if let link { Task { await link.stop() } }
+        setStatus(status)
+    }
+
+    // MARK: Reporting
+
+    fileprivate func linkStatusChanged(_ status: FfiHubLinkStatus, generation: Int) {
+        let mapped: HubLinkStatus
+        switch status {
+        case .connecting: mapped = .connecting
+        case .connected(let hostID, let hostName): mapped = .connected(hostID: hostID, hostName: hostName)
+        case .refused(let reason, let retryIn): mapped = .refused(reason: reason, retryIn: .seconds(retryIn))
+        case .disconnected(let reason, let retryIn): mapped = .disconnected(reason: reason, retryIn: .seconds(retryIn))
+        // Only `stop()` or `leave` stops a link, and they report what follows themselves.
+        case .stopped: return
+        }
+        setStatus(mapped, generation: generation)
+    }
+
+    fileprivate func report(_ event: HubLinkEvent) {
+        eventBroadcaster.send(event)
+    }
+
+    private func setStatus(_ status: HubLinkStatus, generation: Int? = nil) {
+        let changed = state.withLock { state -> Bool in
+            if let generation, generation != state.generation { return false }
+            if state.stopped, status != .stopped { return false }
+            guard state.status != status else { return false }
+            // Mint identity on entry so checks captured before the first
+            // welcome or between connections can never become valid later.
+            if case .connected = status { state.connection = UUID() }
+            state.status = status
+            return true
+        }
+        if changed { statuses.send(status) }
+    }
+}
+
+/// Why a hub link cannot be made.
+public struct HubLinkError: LocalizedError, Equatable, Sendable {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
+extension FfiHubLinkError {
+    fileprivate var message: String {
+        switch self {
+        case .Refused(let message): message
+        }
+    }
+}
+
+/// What the core's connector calls on this Mac. Holds its `HubLink` weakly: the link holds the
+/// connector, which holds this.
+final class LinkHost: FfiHubLinkHost {
+    private weak let owner: HubLink?
+    private let generation: Int
+    private let desk: PairingDesk
+    private let sessions: DeviceSessions?
+    private let registry: DeviceRegistry?
+    private let videos: FlowVideos?
+
+    init(owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?, registry: DeviceRegistry?) {
+        self.owner = owner
+        self.generation = generation
+        self.desk = desk
+        self.sessions = sessions
+        self.registry = registry
+        if let registry, let sessions {
+            videos = FlowVideos(registry: registry, sessions: sessions)
+        } else {
+            videos = nil
+        }
+    }
+
+    func startPairing(requester: String, member: FfiFleetMember?) async throws -> String {
+        guard sessions?.fleetAgentsOnly != true else {
+            throw FfiHubLinkError.Refused(message: "This Mac is reserved for Fleet automation.")
+        }
+        // Shown at the Mac's terminal: no control characters (escape sequences) from the hub.
+        let requester = HubSessionReport.printable(requester, limit: 120)
+        let member = HubSessionReport.member(id: member?.id, name: member?.name, keepsSessions: sessions != nil)
+        do {
+            let code = try await desk.open(member: member)
+            owner?.report(.pairingStarted(requester: requester))
+            return code
+        } catch {
+            let reason = error.localizedDescription
+            owner?.report(.pairingRefused(requester: requester, reason: reason))
+            throw FfiHubLinkError.Refused(message: reason)
+        }
+    }
+
+    func rescan() async {
+        await desk.rescan()
+    }
+
+    func runtimes() async -> FfiRuntimeInventory? {
+        hubRuntimes(await desk.catalogs())
+    }
+
+    func devices() async -> [FfiHubDevice] {
+        let devices = await desk.devices()
+        let inventory = await sessions?.fleetInventory()
+        if inventory?.retiring == true { return [] }
+        let held = inventory?.held ?? []
+        let waits = await sessions?.startWaits() ?? [:]
+        let byDevice = Dictionary(held.map { ($0.deviceID, $0) }, uniquingKeysWith: { first, _ in first })
+        return devices.map { device in
+            hubDevice(
+                device,
+                session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) },
+                start: waits[device.id.rawValue].map {
+                    FfiHubStartWait(reason: $0.reason.rawValue, until: Int64($0.until.timeIntervalSince1970.rounded(.up)))
+                },
+                cleanup: inventory?.unavailable[device.id.rawValue]
+            )
+        }
+    }
+
+    func sessionGrace(seconds: UInt64) async {
+        await sessions?.setGrace(TimeInterval(seconds))
+    }
+
+    func disconnectGrace(seconds: UInt64) async {
+        await sessions?.setDisconnectGrace(TimeInterval(seconds))
+    }
+
+    func agentAccess(device: String, owner: String, request: FfiAgentRequest) async -> FfiAgentAccess {
+        let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
+            !Task.isCancelled && link?.permitsAgent(generation: generation) == true
+        }
+        guard let sessions, current() else {
+            return .refused(message: "Device sessions are unavailable.")
+        }
+        if request == .verifyBooted || request == .verifyShutdown {
+            // Local proofs require the agent registry's exact device, not a
+            // browser inventory or the last state reported to the hub.
+            let timer = FleetLocalProofTimer()
+            let expected: DeviceState = request == .verifyBooted ? .booted : .shutdown
+            guard let registry, let registered = await registry.virtualDeviceCheck(device, state: expected) else {
+                return .refused(message: "Local device unavailable.")
+            }
+            timer.mark(.registry)
+            let permitted: @Sendable () -> Bool = { current() && registered() }
+            guard permitted(), await sessions.renewAgent(device, owner: owner, current: permitted) == nil else {
+                return .refused(message: "Local device unavailable.")
+            }
+            timer.mark(.renewed)
+            guard permitted() else { return .refused(message: "Local device unavailable.") }
+            return .granted
+        }
+        if request == .renew {
+            if let refusal = await sessions.renewAgent(device, owner: owner, current: current) {
+                return .refused(message: refusal)
+            }
+            guard current() else { return .refused(message: "Fleet agent access ended.") }
+            return .granted
+        }
+        guard await desk.devices().contains(where: {
+            $0.id.rawValue == device && ($0.kind == .simulator || $0.kind == .emulator)
+        }), current() else {
+            return .refused(message: "No such virtual device.")
+        }
+        let answer: FleetAgentAccess
+        let starting = request == .beginFlowStart || request == .beginFlowRestart
+        if starting {
+            answer = await sessions.beginFlowStart(
+                device, owner: owner, restart: request == .beginFlowRestart, current: current
+            )
+        } else {
+            answer = await sessions.claimAgent(device, owner: owner, current: current)
+        }
+        if !current() {
+            if starting, answer == .granted { await sessions.endStart(device, owner: owner) }
+            await releaseAgent(device: device, owner: owner)
+            return .refused(message: "Fleet agent access ended.")
+        }
+        switch answer {
+        case .granted: return .granted
+        case .refused(let message): return .refused(message: message)
+        case .load: return .load
+        case .anotherStarting: return .anotherStarting
+        case .lowMemory: return .lowMemory
+        case .capacity: return .capacity
+        }
+    }
+
+    func beginAgentStart(device: String, owner: String) async -> FfiStartAnswer {
+        guard let sessions else { return .refused(sentence: "Device sessions are unavailable.") }
+        if sessions.fleetAgentsOnly {
+            // A remote MCP boot on a dedicated worker uses the same immediate
+            // permit as a flow. Local and browser starts remain disabled.
+            switch await agentAccess(device: device, owner: owner, request: .beginFlowStart) {
+            case .granted: return .go(note: nil)
+            case .refused(let reason): return .refused(sentence: reason)
+            case .capacity: return .refused(sentence: "The Mac has reached its agent device limit.")
+            case .anotherStarting: return .refused(sentence: "Another device is waiting or starting on the Mac.")
+            case .lowMemory: return .refused(sentence: "The Mac is critically low on memory.")
+            case .load: return .refused(sentence: "The Mac is above its load limit.")
+            }
+        }
+        let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
+            !Task.isCancelled && link?.permitsAgent(generation: generation) == true
+        }
+        switch await sessions.beginStart(device, by: .agent, owner: owner, current: current) {
+        case .refused(let sentence): return .refused(sentence: sentence)
+        case .go(let note):
+            guard current() else {
+                await sessions.endStart(device, owner: owner)
+                return .refused(sentence: "Fleet agent access ended.")
+            }
+            return .go(note: note)
+        }
+    }
+
+    func endAgentStart(device: String, owner: String) async {
+        await sessions?.endStart(device, owner: owner)
+    }
+
+    func releaseAgent(device: String, owner: String) async {
+        await videos?.discard(owner: owner)
+        await sessions?.agentDone(device, agent: .agent(name: owner))
+    }
+
+    func flowVideo(device: String, owner: String, request: FfiFlowVideoRequest) async -> FfiFlowVideoResult {
+        guard let videos, self.owner?.permitsAgent(generation: generation) == true else { return .unavailable }
+        let result = await videos.handle(device: device, owner: owner, request: request)
+        guard !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
+            await videos.discard(owner: owner)
+            return .unavailable
+        }
+        return result
+    }
+
+    func agentsOnly() -> Bool { sessions?.fleetAgentsOnly == true }
+    func singleUse() -> Bool { sessions?.fleetSingleUse == true }
+    func managesDevices() -> Bool { sessions?.fleetAgentsOnly != true && owner?.offersManagement == true }
+
+    func members(ids: [String], administrators: [String], confirm: Bool) async {
+        guard let owner, owner.isCurrent(generation: generation) else { return }
+        await sessions?.endSessions(ofMembersNotIn: Set(ids), administrators: Set(administrators),
+                                    requiresConfirmation: confirm, current: owner.membershipCheck(generation: generation))
+    }
+
+    func confirmedSessions(sessions rows: [FfiConfirmedSession]) async {
+        guard let owner, owner.isCurrent(generation: generation), !Task.isCancelled else { return }
+        let snapshot = Set(rows.map {
+            ConfirmedMemberSession(device: $0.device, member: $0.member, session: $0.session)
+        })
+        await sessions?.confirmMemberSessions(snapshot, current: owner.membershipCheck(generation: generation))
+    }
+
+    func admission(loadLimitPercent: UInt32?, agentDevices: UInt32?) async {
+        guard let sessions else { return }
+        await sessions.setLoadLimit(loadLimitPercent.map(Int.init))
+        await sessions.setFleetAgentDevices(agentDevices.map(Int.init))
+    }
+
+    func transferSession(memberId: String, name: String, deviceId: String, sessionId: String, replacement: String) async -> String? {
+        guard let sessions, let owner, let next = UUID(uuidString: replacement) else { return "Device sessions are unavailable." }
+        return await sessions.transferSession(
+            deviceId, sessionID: sessionId, to: .member(id: memberId, name: name), replacement: next,
+            current: owner.membershipCheck(generation: generation)
+        )
+    }
+
+    func endSession(memberId: String, deviceId: String, sessionId: String?, administrator: Bool) async -> String? {
+        guard let sessions else { return "This Mac does not keep one person per device." }
+        // Old hubs can only name a device. The same member may already have
+        // opened a successor by the time that request arrives.
+        guard let owner, let sessionId else { return "Refresh Fleet or end this session from the device." }
+        return await sessions.endSession(
+            ofMember: memberId, deviceId, sessionID: sessionId, administrator: administrator,
+            current: owner.membershipCheck(generation: generation)
+        )
+    }
+
+    private static func summary(_ report: HubSessionReport) -> FfiHubSession {
+        let holder: FfiHubHolder = switch report.holder {
+        case .member(let id, let name): .member(member: FfiFleetMember(id: id, name: name))
+        case .local: .local
+        case .agent: .agent
+        }
+        return FfiHubSession(id: report.sessionID, installation: report.installation, holder: holder,
+                             since: report.since, waitingUntil: report.waitingUntil)
+    }
+
+    func statusChanged(status: FfiHubLinkStatus) {
+        owner?.linkStatusChanged(status, generation: generation)
+    }
+}
+
+func hubRuntimes(_ catalogs: [BackendCatalog]) -> FfiRuntimeInventory? {
+    guard !catalogs.isEmpty else { return nil }
+    let devices = CreatableDevices(catalogs)
+    let platforms = Set(catalogs.flatMap { $0.catalog.templates.map(\.platform) })
+    let supported = Set(devices.models.map(\.platform))
+    let missing = platforms.subtracting(supported).map { $0 == .android ? "Android" : $0.rawValue }.sorted()
+    return FfiRuntimeInventory(available: devices.runtimes.map(\.name), missing: missing)
+}
+
+/// What the hub is told about `device`: what the fleet page shows and finds it by. Its model, and
+/// why it is unavailable only while it is, are left out when the Mac knows none.
+func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHubStartWait?, cleanup: String? = nil) -> FfiHubDevice {
+    var device = device
+    if let cleanup {
+        device.state = .unavailable
+        device.unavailabilityReason = cleanup
+    }
+    let reason = device.unavailabilityReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return FfiHubDevice(
+        id: device.id.rawValue, name: device.name, kind: device.kind.rawValue,
+        platform: device.platform.rawValue,
+        osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
+        serviceTier: device.isSlim && device.state == .booted ? device.serviceTier?.name.rawValue ?? "reduced" : nil,
+        capabilities: device.kind == .physical ? 0 : device.inventoryCapabilities?.rawValue ?? 0,
+        state: device.state.rawValue,
+        session: session,
+        start: start,
+        model: device.modelName.isEmpty ? nil : device.modelName,
+        unavailableReason: device.state == .unavailable && !reason.isEmpty ? reason : nil
+    )
+}
+
+/// Readings of this Mac's processor and memory use, taken every few seconds while the object
+/// lives: what device sessions decide by when the Mac is too busy, and what a fleet hub link
+/// reports.
+public final class MacLoad: Sendable {
+    fileprivate let watch: FfiLoadWatch
+
+    public init() {
+        watch = FfiLoadWatch.start()
+    }
+
+    /// The latest reading, if one was taken in the last 15 seconds.
+    public func latest() -> SessionLoad? {
+        watch.latest().map { SessionLoad(cpuPercent: $0.cpuPercent, memoryPercent: $0.memoryPercent) }
+    }
+}

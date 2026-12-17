@@ -13,8 +13,10 @@ name = "tether_ffi"
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 serde_json.workspace = true
 tether-core = { workspace = true }
+tether-hub-link = { path = "../tether-hub-link" }
 tether-net = { workspace = true }
 thiserror.workspace = true
 tokio.workspace = true

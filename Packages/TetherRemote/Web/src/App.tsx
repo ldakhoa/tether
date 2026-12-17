@@ -3,26 +3,34 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
-import { Connection } from './lib/connection.ts';
+import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
 import {
-  canShake, canTouchFingerprint, describeState, isShakeShortcut, unavailabilityAdvice,
+  canShake, canTouchFingerprint, describeState, isShakeShortcut, startingText, unavailabilityAdvice,
 } from './lib/devices.ts';
 import { FoldSender } from './lib/foldSender.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController, stagePoint } from './lib/input.ts';
-import { TouchStore, createStatisticsStore } from './lib/liveStore.ts';
+import { LiveStore, TouchStore, createStatisticsStore } from './lib/liveStore.ts';
+import { canHoldButtons, sameButtons, toolButtonName } from './lib/frameButtons.ts';
+import type { PlacedButton } from './lib/frameButtons.ts';
+import { decoding } from './lib/sessionStatus.ts';
+import { useKeysToDevice } from './components/SessionIndicators.tsx';
+import { buildProcess } from './lib/logProcess.ts';
+import { SideButtons } from './components/SideButtons.tsx';
 import { CrownTurner, hasDigitalCrown, rotateCrownArguments } from './lib/crown.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
-import { normalizeText, typingRefusal } from './lib/typing.ts';
+import { normalizeText, sendTypedText, typingRefusal } from './lib/typing.ts';
+import { DeviceCopier, PASTE_TOO_LARGE, pasteTooLarge, type CopyAnswer } from './lib/clipboard.ts';
 import { Mirror } from './lib/mirror.ts';
 import { bench } from './lib/bench.ts';
 import { loadProtocol } from './lib/protocol.ts';
-import { readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
+import { hasWebCodecs, readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
+import { StreamPerformance } from './components/StreamPerformance.tsx';
 import type { StreamCodecPreference } from './lib/streamCodec.ts';
 import {
   TOOLS_PROTOCOL_VERSION,
@@ -39,11 +47,14 @@ import type { CanvasEngine, CanvasHandle, CanvasZoomState } from './components/C
 import { useCanvasModel } from './components/canvasModel.ts';
 import { addRefusal, canvasSubtitle, selectionAfterRemoval, selectionOnEntering } from './lib/canvas.ts';
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
+import { FleetDeviceDialog } from './components/FleetDeviceDialog.tsx';
+import { linkedManagement } from './lib/deviceLink.ts';
+import { DEVICES_LINK, FLEET_DEVICES_URL, SHORT_WINDOW, SMALL_WINDOW, fleetConnectionCover, resumeFailedCover, sessionEndedCover, toolsOpenByDefault } from './lib/fleetPage.ts';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
 import {
   BOOT_TOOL,
   CLONE_TOOL,
-  ERASE_TOOL,
+  ERASE_TOOL as ERASE_SIMULATOR_TOOL,
   SET_SETTING_TOOL,
   SYSTEM_ACTION_TOOL,
   assistantButton,
@@ -58,7 +69,10 @@ import {
   volumeFrom,
 } from './lib/deviceActions.ts';
 import type { EraseKind, RowAction, SystemActionName } from './lib/deviceActions.ts';
-import { deviceWindowURL, takeLinkedDevice, windowFeatures } from './lib/deviceLink.ts';
+import { deviceWindowURL, fleetRoute, linkedBuild, linkedSession, reviewWindowURL, sessionWindowURL, takeLinkedDevice, windowFeatures, withoutDeviceLink } from './lib/deviceLink.ts';
+import { appInstallRefusal } from './lib/appUpload.ts';
+import { buildMatches, buildRefusal } from './lib/fleetBuild.ts';
+import { FleetBuildBar, useFleetBuild } from './components/FleetBuild.tsx';
 import { EraseDeviceDialog, NameDeviceDialog } from './components/DeviceRowDialogs.tsx';
 import { createdSimulatorId } from './lib/newSimulator.ts';
 import type { DeviceAction } from './components/Sidebar.tsx';
@@ -71,6 +85,10 @@ import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
 import type { ThemeMode } from './lib/pageTheme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
+import { AppInstallLayer, useAppInstall } from './components/AppInstall.tsx';
+import { RecordingLayer, useSessionRecording } from './components/SessionRecording.tsx';
+import { FlowCaptureLayer } from './components/FlowCapture.tsx';
+import type { FrameSource } from './lib/flowPictures.ts';
 import type { StageMode } from './components/Stage.tsx';
 import { ReviewOverlay } from './components/ReviewOverlay.tsx';
 import {
@@ -102,6 +120,16 @@ import type { DevicesLayout } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
+import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
+import { useOffline } from './components/OfflineToggle.tsx';
+import { pageSound, useSpeaker } from './components/Speaker.tsx';
+import { pageMicrophone } from './lib/microphone.ts';
+import {
+  CYCLE_LATE_MS, ERASE_TOOL, RESTART_TOOL, canErase, canRestart, cycleFailed, cycleLate, cycleObserved,
+  cycleStage, cycleSucceeded, startCycle,
+} from './lib/powerCycle.ts';
+import type { CycleKind, CycleStep, PowerCycle } from './lib/powerCycle.ts';
+import { OpenURLDialog } from './components/OpenURLDialog.tsx';
 import { TypeTextDialog } from './components/TypeTextDialog.tsx';
 import { ClipboardDialog } from './components/ClipboardDialog.tsx';
 import type { ClipboardSheet } from './components/ClipboardDialog.tsx';
@@ -124,7 +152,13 @@ import { errorMessage } from './types.ts';
 import { forPeople, inputRefusedNotice } from './lib/wording.ts';
 import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import { AgentStore } from './lib/agents.ts';
+import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
+import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
+import { ACTING_SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
+import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
+import { pageSessions, SessionBar, SessionLayer, useEndedHere, useSessionCleanup, useSessionClock, useSessions } from './components/Sessions.tsx';
+import { heldCover, heldReason, mayShow, shownDevices } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -184,9 +218,14 @@ const COMPACT_LAYOUT = '(max-width: 699px)';
  * by side: while the tools show, the sidebar opens over the canvas as in a narrow window.
  */
 const MEDIUM_LAYOUT = '(max-width: 959px)';
+/** Too short for the sidebar to stay beside the canvas, whatever the width. */
+const SHORT_LAYOUT = SHORT_WINDOW;
 
+const management = globalThis.location ? linkedManagement(location) : null;
+const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
+const initialSession = globalThis.location ? linkedSession(location) : null;
 /** The device this window was opened for with Open in New Window, read once as the page loads. */
-const linkedDevice = takeLinkedDevice();
+const linkedDevice = management ? null : takeLinkedDevice();
 
 function readSelection() {
   if (linkedDevice) return linkedDevice;
@@ -197,11 +236,13 @@ function readSelection() {
   }
 }
 
+/** Open as the person left it; where they never chose, open on a roomy window and closed on a small one. */
 function readToolsOpen() {
+  const small = typeof matchMedia === 'function' && matchMedia(SMALL_WINDOW).matches;
   try {
-    return localStorage.getItem(TOOLS_OPEN_KEY) !== 'false';
+    return toolsOpenByDefault(localStorage.getItem(TOOLS_OPEN_KEY), small);
   } catch {
-    return true;
+    return toolsOpenByDefault(null, small);
   }
 }
 
@@ -213,11 +254,12 @@ function readShowFrame() {
   }
 }
 
+/** On until turned off, as the Mac app's setting of the same name is. */
 function readShowTouches(): boolean {
   try {
-    return localStorage.getItem(SHOW_TOUCHES_KEY) === 'true';
+    return localStorage.getItem(SHOW_TOUCHES_KEY) !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -279,6 +321,10 @@ function screenshotName(deviceName: string) {
 const initialPairingCode = typeof location !== 'undefined' ? takePairingCode() : null;
 
 export function App() {
+  return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp />;
+}
+
+function RemoteApp() {
   // DOM refs for Mirror & focus management.
   const stageRef = useRef<HTMLDivElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -302,6 +348,7 @@ export function App() {
   // The single view's mirror and input. The page's actions go through `mirrorRef` and `inputRef`,
   // which are the selected device's on the canvas while it shows, and these otherwise.
   const mainMirrorRef = useRef<Mirror | null>(null);
+  const captureFrame = useCallback<FrameSource>(screen => mainMirrorRef.current?.captureFrame(screen) ?? null, []);
   const mainInputRef = useRef<InputController | null>(null);
   const canvasActiveRef = useRef(false);
   const canvasEnginesRef = useRef(new Map<string, CanvasEngine>());
@@ -357,7 +404,8 @@ export function App() {
   const [agentStore, setAgentStore] = useState<AgentStore | null>(null);
   const [toolsTabRequest, setToolsTabRequest] = useState<{ id: string } | null>(null);
   const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
-  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame);
+  const [sessionLinks, setSessionLinks] = useState<ReadonlyMap<string, string> | null>(null);
+  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame, linkedDevice !== null || initialSession !== null);
   const canvasActive = canvas.active && !gridActive;
   // Shown when the page opens, as it was left.
   if (canvasActive && !canvasActiveRef.current && !gridActiveRef.current) canvasActiveRef.current = true;
@@ -367,14 +415,21 @@ export function App() {
   // Both change too often to be state of this component: see `lib/liveStore.ts`.
   const [touchStore] = useState(() => new TouchStore(readShowTouches()));
   const [statisticsStore] = useState(createStatisticsStore);
+  const [sideButtonStore] = useState(() => new LiveStore<PlacedButton[]>([], sameButtons));
   useLayoutEffect(() => {
     touchStore.setEnabled(showTouches);
   }, [touchStore, showTouches]);
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
+  /** The device the Open URL box is open for. */
+  const [openURLDevice, setOpenURLDevice] = useState<Device | null>(null);
   const [clipboardSheet, setClipboardSheet] = useState<ClipboardSheet | null>(null);
   // The device whose Shut Down is waiting to be confirmed.
   const [shutdownAsked, setShutdownAsked] = useState<string | null>(null);
+  const [cycleAsked, setCycleAsked] = useState<{ id: string; kind: CycleKind } | null>(null);
+  // Restarts and erases under way, by device. The ref is read where events arrive.
+  const [cycles, setCycles] = useState<ReadonlyMap<string, PowerCycle>>(() => new Map());
+  const cyclesRef = useRef(cycles);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
   // The stopped Android emulator whose Edit… or Duplicate… sheet is open.
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
@@ -452,6 +507,8 @@ export function App() {
     capabilities: undefined,
     info: null,
     isModel3D: false,
+    decoderFailed: false,
+    softwareDecoding: false,
   });
   const [pendingFoldAngle, setPendingFoldAngle] = useState<number | null>(null);
   // The posture asked for, shown pressed while the hinge moves there, not the ones it passes.
@@ -459,7 +516,8 @@ export function App() {
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [screenshot, setScreenshot] = useState<Screenshot | null>(null);
   const [recording, setRecording] = useState<{ deviceId: string; startedAt: number } | null>(null);
-  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [hostRecordingBusy, setHostRecordingBusy] = useState(false);
+  const [captureSession, setCaptureSession] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState('');
   const [pairDialogRequested, setPairDialogRequested] = useState(false);
 
@@ -470,13 +528,19 @@ export function App() {
   const [mediumMatches, setMediumMatches] = useState(
     () => (typeof matchMedia === 'function' ? matchMedia(MEDIUM_LAYOUT).matches : false),
   );
+  const [shortMatches, setShortMatches] = useState(
+    () => (typeof matchMedia === 'function' ? matchMedia(SHORT_LAYOUT).matches : false),
+  );
   const [sidebarState, setSidebarState] = useState('');
 
   const toolsTabs = useMemo(() => availableTabs(offeredTools), [offeredTools]);
   const toolNameSet = useMemo(() => new Set(offeredTools.map((tool) => tool.name)), [offeredTools]);
-  const canRecord = toolNameSet.has('start_recording') && toolNameSet.has('stop_recording');
+  // For callbacks made once: the tools the host offers now.
+  const toolNamesRef = useRef(toolNameSet);
+  toolNamesRef.current = toolNameSet;
   const canReview = toolNameSet.has('save_review');
   const canGoBack = toolNameSet.has('go_back');
+  const canOpenURL = toolNameSet.has('open_url');
   const canHideKeyboard = toolNameSet.has('hide_keyboard');
   const canSendClipboardNow = canSendClipboard(toolNameSet);
   const canGetClipboardNow = canGetClipboard(toolNameSet);
@@ -485,7 +549,7 @@ export function App() {
   const inspectorAvailable = !gridActive
     && (toolsTabs.length > 0 || Boolean(selectedId && devices.some((d) => d.id === selectedId)));
   const inspectorShown = inspectorAvailable && toolsOpen;
-  const compact = narrowMatches || (mediumMatches && inspectorShown);
+  const compact = narrowMatches || shortMatches || (mediumMatches && inspectorShown);
   const sidebarShown = compact ? sidebarState === 'popover' : sidebarState !== 'hidden';
 
   const prevCompactRef = useRef(compact);
@@ -500,13 +564,17 @@ export function App() {
     if (typeof matchMedia !== 'function') return undefined;
     const narrow = matchMedia(COMPACT_LAYOUT);
     const medium = matchMedia(MEDIUM_LAYOUT);
+    const short = matchMedia(SHORT_LAYOUT);
     const onNarrow = (event: MediaQueryListEvent) => setNarrowMatches(event.matches);
     const onMedium = (event: MediaQueryListEvent) => setMediumMatches(event.matches);
+    const onShort = (event: MediaQueryListEvent) => setShortMatches(event.matches);
     narrow.addEventListener('change', onNarrow);
     medium.addEventListener('change', onMedium);
+    short.addEventListener('change', onShort);
     return () => {
       narrow.removeEventListener('change', onNarrow);
       medium.removeEventListener('change', onMedium);
+      short.removeEventListener('change', onShort);
     };
   }, []);
 
@@ -610,7 +678,11 @@ export function App() {
     if (!connection || !mirror || !input) return;
     const device = list.find((entry) => entry.id === chosenId) ?? null;
     if (gridActiveRef.current || canvasActiveRef.current || !device || device.state !== 'booted' || !connection.isConnected
-      || device.id === stoppedMirrorIdRef.current) {
+      || device.id === stoppedMirrorIdRef.current
+      // Being restarted or erased: the page says so in place of the picture, so there is none to
+      // show behind that, or to touch.
+      || cyclesRef.current.has(device.id)
+      || !mayShow(pageSessions.book.session(device.id))) {
       if (mirror.deviceId !== null) {
         input.cancelAll();
         mirror.stop();
@@ -634,6 +706,8 @@ export function App() {
       capabilities: m?.capabilities,
       info: m?.info ?? null,
       isModel3D: m?.isModel3D ?? false,
+      decoderFailed: m?.decoderFailed ?? false,
+      softwareDecoding: m?.softwareDecoding ?? false,
     });
     if (m && !canvasActiveRef.current) {
       setZoomState({
@@ -798,6 +872,7 @@ export function App() {
 
       const credentials = new Credentials(protocol.generateIdentity);
       const connection = new Connection(protocol, credentials);
+      connection.resumeTarget = initialSession;
       connectionRef.current = connection;
       const agents = new AgentStore(connection);
       setAgentStore(agents);
@@ -816,6 +891,7 @@ export function App() {
           homeButton: homeButtonRef.current,
           hinge: hingeRef.current,
           foldPanels: foldPanelsRef.current,
+          sideButtons: sideButtonStore,
         },
         // While the canvas shows, its selected device's mirror is the one shown.
         onChange: () => {
@@ -833,6 +909,20 @@ export function App() {
           .then((result) => { if (result.type === 'tool' && result.isError) throw new Error(result.text); }),
         (error) => showToast(forPeople(errorMessage(error))),
       );
+      // ⌘C and ⌘X: the host presses the key and sends back what the device copied.
+      const copier = new DeviceCopier({
+        offered: () => (offeredToolsRef.current.length
+          ? offeredToolsRef.current.some((tool) => tool.name === 'copy_selection') : null),
+        copy: async (deviceId, cut) => {
+          const result = await connection.request((requestId) =>
+            callToolMessage(requestId, deviceId, 'copy_selection', { cut, format: 'json' }));
+          if (result.type !== 'tool') throw new Error('Tether sent no answer to the copy.');
+          if (result.isError) throw new Error(forPeople(result.text));
+          return JSON.parse(result.text) as CopyAnswer;
+        },
+        deviceName: (deviceId) => devicesRef.current.find((entry) => entry.id === deviceId)?.name,
+        say: showToast,
+      });
       // The single view's input, and each canvas device's, are made alike.
       const makeInput = (shown: Mirror, target: HTMLElement, touches: TouchStore) => new InputController({
         protocol,
@@ -843,10 +933,13 @@ export function App() {
         prepareText: (text) => {
           const typed = normalizeText(text);
           const device = devicesRef.current.find((entry) => entry.id === shown.deviceId);
-          const refusal = typingRefusal(device, typed);
+          const refusal = pasteTooLarge(typed)
+            ? PASTE_TOO_LARGE : typingRefusal(device, typed, connection.protocolVersion);
           if (refusal) showToast(refusal);
           return refusal ? null : typed;
         },
+        copy: (deviceId, cut, press) => copier.take(deviceId, cut, press),
+        pendingCopy: () => copier.pending(),
         crownFor: (deviceId) => {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
           if (!hasDigitalCrown(device, offeredToolsRef.current.map((tool) => tool.name))) return null;
@@ -864,7 +957,7 @@ export function App() {
       const unsubscribers = [
         connection.on('state', (state: ConnectionState) => {
           setConnectionState(state);
-          if (connection.config?.hostId) setHostId(connection.config.hostId);
+          if (connection.config?.storageKey) setHostId(connection.config.storageKey);
           if (state.name === 'connected' && state.hostName) {
             setHostName(state.hostName);
           } else if (connection.config?.hostName) {
@@ -915,10 +1008,14 @@ export function App() {
           setDevices(list);
           setDevicesReady(true);
           devicesRef.current = list;
+          for (const id of cyclesRef.current.keys()) {
+            stepCycle(id, (cycle) => cycleObserved(cycle, list.find((d) => d.id === id)));
+          }
           let chosen = selectedIdRef.current;
           if (!devicesArrived) {
             devicesArrived = true;
-            if (!list.some((d) => d.id === chosen)) {
+            // A saved preference may fall back. A device link must never open a sibling.
+            if (!linkedDevice && !initialSession && !list.some((d) => d.id === chosen)) {
               chosen = list.find((d) => d.state === 'booted')?.id ?? null;
               selectId(chosen);
             }
@@ -930,9 +1027,16 @@ export function App() {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
           showToast(inputRefusedNotice(device?.name, message));
         }),
+        pageSessions.attach(connection, showToast),
+        connection.on('sessionLinks', ({ links }: { links: [string, string][] }) => setSessionLinks(new Map(links))),
+        pageSound.attach(connection),
+        pageMicrophone.attach(connection, showToast),
         connection.on('disconnected', () => {
+          setSessionLinks(null);
           toolsSession += 1;
+          setCaptureSession(null);
           input.cancelAll();
+          copier.reset();
           setDevicesReady(false);
           setOfferedTools([]);
         }),
@@ -1003,23 +1107,102 @@ export function App() {
       clearTimeout(toastTimerRef.current);
       cleanupAll();
     };
-  }, [layoutHighlight, publishMirror, selectId, syncMirror, touchStore, statisticsStore, mirrorRef]);
+  }, [layoutHighlight, publishMirror, selectId, syncMirror, touchStore, statisticsStore, mirrorRef, showToast]);
 
   const selectedDevice = useMemo(
     () => devices.find((device) => device.id === selectedId) ?? null,
     [devices, selectedId],
   );
   const connected = connectionState.name === 'connected';
+
+  // One person per device: the page shows no picture of a device someone else has, and tells the
+  // host which devices it shows (`lib/sessions.ts`).
+  const sessionsSnapshot = useSessions();
+  const sessionNow = useSessionClock(sessionsSnapshot);
+  useEffect(() => syncMirror(), [sessionsSnapshot, syncMirror]);
+  useEffect(() => {
+    pageSessions.show(shownDevices({
+      view: gridActive ? 'grid' : canvasActive ? 'canvas' : 'single',
+      selectedId: selectedDevice?.id ?? null,
+      canvasIds: canvas.members.map((member) => member.id),
+      gridIds: devices.map((device) => device.id),
+    }, sessionsSnapshot));
+  }, [gridActive, canvasActive, selectedDevice, canvas.members, devices, sessionsSnapshot]);
+
   const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const canTouchFingerprintSelected =
     Boolean(selectedDevice && canTouchFingerprint(selectedDevice)) && toolNameSet.has('system_action');
   const liveDevice = !gridActive && connected && selectedDevice?.state === 'booted' ? selectedDevice : null;
+  // Why this person may not act on the selected device: someone else holds it.
+  const selectedHeld = selectedDevice
+    ? heldReason(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id)) : null;
+  const fleet = connectionRef.current?.config?.fleetHub === true && fleetRoute(location.pathname);
+  const holder = liveDevice ? sessionsSnapshot.byDevice.get(liveDevice.id) : null;
+  const controlReady = connected && devicesReady && !selectedHeld
+    && ((!fleet && !sessionsSnapshot.kept) || (holder?.holder.kind === 'you' && holder.waitingUntilMs === undefined));
+  const clipboardTarget = useRef<{ deviceId: string } | null>(null);
+  const clipboardDeviceId = controlReady && liveDevice ? liveDevice.id : null;
+  useLayoutEffect(() => {
+    clipboardTarget.current = clipboardDeviceId ? { deviceId: clipboardDeviceId } : null;
+    setClipboardSheet(null);
+    return () => { clipboardTarget.current = null; };
+  }, [clipboardDeviceId, holder?.sinceMs]);
+  const captureKey = liveDevice && controlReady && !canvasActive && mirrorView.deviceId === liveDevice.id
+    && mirrorView.status === 'live' && mirrorView.info
+    ? JSON.stringify([liveDevice.id, holder?.sinceMs]) : null;
+  useLayoutEffect(() => {
+    if (captureSession && captureKey !== captureSession) setCaptureSession(null);
+  }, [captureKey, captureSession]);
+  const fleetBuildId = fleet && connected && devicesReady ? linkedBuildId : null;
+  const buildId = !gridActive && selectedDevice?.id === linkedDevice ? fleetBuildId : null;
+  const buildDetails = useFleetBuild(buildId);
+  const build = buildDetails.build;
+  const sharedBuild = build && selectedDevice && buildMatches(build, selectedDevice) ? build.id : null;
+  const [reviewEnded, setReviewEnded] = useState(false);
+  const endSharedBuildReview = useCallback(() => setReviewEnded(true), []);
+  useSessionCleanup(connectionRef.current, sharedBuild === null ? undefined : selectedDevice?.id, endSharedBuildReview);
+  useLayoutEffect(() => {
+    if (sharedBuild !== null) setReviewEnded(false);
+  }, [sharedBuild]);
+  useLayoutEffect(() => {
+    const connection = connectionRef.current;
+    if (!fleet || !connected || !devicesReady || !connection) return;
+    let address = location.href;
+    if (linkedDevice && (selectedId !== linkedDevice || gridActive || canvasActive)) {
+      address = withoutDeviceLink(address) ?? address;
+    } else if (linkedDevice && linkedBuildId && (reviewEnded || build || buildDetails.error)) {
+      address = reviewWindowURL(address, linkedDevice, reviewEnded ? null : sharedBuild) ?? address;
+    }
+    if (sessionLinks && !gridActive && !canvasActive && selectedId) {
+      const previous = connection.resumeTarget;
+      const sessionId = sessionLinks.get(selectedId);
+      const target = previous && previous !== 'invalid' && previous.deviceId === selectedId ? previous
+        : sessionId ? { deviceId: selectedId, sessionId } : null;
+      connection.resumeTarget = target;
+      address = sessionWindowURL(address, target) ?? address;
+    } else if (gridActive || canvasActive || !selectedId) {
+      connection.resumeTarget = null;
+      address = sessionWindowURL(address, null) ?? address;
+    }
+    if (address !== location.href) {
+      try { history.replaceState(history.state, '', address); } catch {}
+    }
+  }, [fleet, connected, devicesReady, build, buildDetails.error, sharedBuild, reviewEnded, sessionLinks, gridActive, canvasActive, selectedId]);
+  const installRefusal = build && selectedDevice ? buildRefusal(build, selectedDevice) ?? selectedHeld
+    ?? appInstallRefusal(connectionRef.current?.protocolVersion ?? 0, toolNameSet) : null;
+  const fleetTarget = build && !installRefusal ? liveDevice : null;
   const activeCapabilities = connected && mirrorView.deviceId === selectedDevice?.id
     ? mirrorView.capabilities
     : undefined;
   // The device photos and videos go to, when the live mirror's device takes them.
   const mediaDeviceId = mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
     && liveDevice && acceptsMedia(liveDevice) ? liveDevice.id : null;
+  const appInstall = useAppInstall(connectionRef.current, toolNameSet, fleetTarget);
+  /** Installs files on a device by its ID, when that device is running. */
+  const installApps = (id: string | null, files: File[], folders: string[]) => {
+    const device = connected ? devices.find((entry) => entry.id === id && entry.state === 'booted') : null;
+    void appInstall.install(device ?? null, files, folders);
+  };
 
   const handleThemeModeChange = useCallback((mode: ThemeMode) => {
     setTheme((current) => ({ ...current, mode }));
@@ -1069,8 +1252,9 @@ export function App() {
   }, [gridActive, canvasActive, selectedDevice, connectionState.name, hostName]);
 
   // Sidebar controls.
-  const showSidebar = useCallback((visible: boolean) => {
+  const showSidebar = useCallback((visible: boolean, moveFocus = true) => {
     setSidebarState(compact ? (visible ? 'popover' : '') : (visible ? '' : 'hidden'));
+    if (!moveFocus) return;
     requestAnimationFrame(() => {
       if (visible) {
         (sidebarRef.current?.querySelector<HTMLButtonElement>('button.device[aria-current="true"]')
@@ -1143,13 +1327,70 @@ export function App() {
     return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
   }, []);
 
+  // In the canvas and the grid the toolbar acts on no single device, so none is asked.
+  const offline = useOffline({
+    device: gridActive || canvasActive ? null : selectedDevice,
+    connected: controlReady && (selectedDevice?.kind !== 'simulator' || captureKey !== null),
+    held: selectedHeld,
+    keepsSessions: sessionsSnapshot.kept,
+    sessionSince: holder?.sinceMs,
+    busy: Boolean(selectedDevice && cycles.has(selectedDevice.id)),
+    tools: toolNameSet,
+    callTool: callDeviceTool,
+    say: showToast,
+  });
+
+  const putCycle = useCallback((id: string, cycle: PowerCycle | null) => {
+    const next = new Map(cyclesRef.current);
+    if (cycle) next.set(id, cycle);
+    else next.delete(id);
+    cyclesRef.current = next;
+    setCycles(next);
+    syncMirror();
+  }, [syncMirror]);
+
+  /** Moves the device's restart or erase on, if one is under way. */
+  const stepCycle = useCallback((id: string, step: (cycle: PowerCycle) => CycleStep) => {
+    const current = cyclesRef.current.get(id);
+    if (!current) return;
+    const { cycle, toast } = step(current);
+    if (cycle !== current) putCycle(id, cycle);
+    if (toast) showToast(toast);
+  }, [putCycle, showToast]);
+
+  // The request that is each device's cycle now: an answer to an earlier one changes nothing.
+  const cycleRequestRef = useRef(new Map<string, symbol>());
+  const runCycle = useCallback(async (kind: CycleKind, device: Device) => {
+    const request = Symbol();
+    cycleRequestRef.current.set(device.id, request);
+    const current = () => cycleRequestRef.current.get(device.id) === request;
+    putCycle(device.id, startCycle(kind, device));
+    const late = setTimeout(() => {
+      if (current()) stepCycle(device.id, (cycle) => ({ cycle: cycleLate(cycle) }));
+    }, CYCLE_LATE_MS);
+    try {
+      const tool = kind === 'restart' ? RESTART_TOOL : ERASE_TOOL;
+      replyText(await callDeviceTool(device.id, tool, {}), 'answer');
+      if (current()) stepCycle(device.id, cycleSucceeded);
+    } catch (error) {
+      if (current()) {
+        stepCycle(device.id, (cycle) => cycleFailed(
+          cycle, errorMessage(error), devicesRef.current.find((entry) => entry.id === device.id), isLost(error),
+        ));
+      }
+    } finally {
+      clearTimeout(late);
+    }
+  }, [callDeviceTool, putCycle, stepCycle]);
+
   const deviceActions = useCallback((device: Device): DeviceAction[] => {
     const mirroring = mirrorView.deviceId === device.id && mirrorView.status !== 'idle';
     const mirrorStopped = stoppedMirrorId === device.id && selectedId === device.id;
     const canCopy = globalThis.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
-    const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id);
+    const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id) || cycles.has(device.id);
     const entries = deviceRowMenu(device, {
       tools: toolNameSet, mirroring, mirrorStopped, canCopy, canOpenWindow: typeof window.open === 'function', busy,
+      held: heldReason(device.name, sessionsSnapshot.byDevice.get(device.id)),
     });
     const actions: DeviceAction[] = entries.map((entry) => (entry === 'separator'
       ? entry
@@ -1157,6 +1398,7 @@ export function App() {
         label: entry.label,
         disabled: entry.disabled,
         destructive: entry.destructive,
+        reason: entry.reason,
         onClick: () => runRowActionRef.current(device, entry.action),
       }));
     const onCanvas = canvas.isMember(device.id);
@@ -1171,7 +1413,7 @@ export function App() {
           onClick: () => addToCanvasRef.current(device, false),
         },
     ];
-  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, canvas]);
+  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas, sessionsSnapshot]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -1230,6 +1472,15 @@ export function App() {
     if (note) showToast(note);
   }, [showToast]);
 
+  /** A button on the drawn device, held down for as long as the click that asked was. */
+  const holdButton = useCallback((button: HardwareButton, ms: number) => {
+    const deviceId = mirrorRef.current?.deviceId;
+    if (!deviceId) return;
+    callDeviceTool(deviceId, 'press_button', { button: toolButtonName(button), hold_ms: ms })
+      .then((result) => replyText(result, 'button reply'))
+      .catch((error: unknown) => showToast(`The button was not held. ${forPeople(errorMessage(error))}`));
+  }, [callDeviceTool, showToast]);
+
   const rotateDevice = useCallback(async (direction: 'left' | 'right') => {
     const mirror = mirrorRef.current;
     const connection = connectionRef.current;
@@ -1279,20 +1530,28 @@ export function App() {
     focusStage();
   }, [focusStage]);
 
-  // Screen recording of the selected device, and auto-reset on disconnect.
-  const isRecordingSelected = Boolean(recording && selectedId && recording.deviceId === selectedId);
+  const recordingDevice = fleet && liveDevice
+    && mayShow(sessionsSnapshot.byDevice.get(liveDevice.id)) ? liveDevice : null;
+  const browserRecording = useSessionRecording(connectionRef.current, recordingDevice, canvasActive, sharedBuild);
+  const canRecord = fleet || (toolNameSet.has('start_recording') && toolNameSet.has('stop_recording'));
+  const readyToRecord = recordingDevice && mirrorView.deviceId === recordingDevice.id && mirrorView.status === 'live'
+    && (buildId === null || build || buildDetails.error);
+  const recordingBusy = fleet ? browserRecording.saving || (browserRecording.startedAt === null && !readyToRecord)
+    : hostRecordingBusy;
+  const isRecordingSelected = fleet ? browserRecording.startedAt !== null || Boolean(browserRecording.notice?.preparing)
+    : Boolean(recording && selectedId && recording.deviceId === selectedId);
   useEffect(() => {
     if (connectionState.name !== 'connected' && recording) {
       setRecording(null);
     }
   }, [connectionState.name, recording]);
 
-  const toggleRecording = useCallback(async () => {
+  const toggleHostRecording = useCallback(async () => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
     const connection = connectionRef.current;
     if (!device || !connection) return;
     const stopping = Boolean(recording && recording.deviceId === device.id);
-    setRecordingBusy(true);
+    setHostRecordingBusy(true);
     try {
       const tool = stopping ? 'stop_recording' : 'start_recording';
       const result = await connection.request((requestId) => callToolMessage(requestId, device.id, tool, {}));
@@ -1313,9 +1572,13 @@ export function App() {
       if (stopping) setRecording(null);
       showToast(errorMessage(error));
     } finally {
-      setRecordingBusy(false);
+      setHostRecordingBusy(false);
     }
   }, [recording, showToast]);
+
+  const toggleRecording = fleet
+    ? () => browserRecording.toggle(mirrorRef.current, inputRef.current)
+    : toggleHostRecording;
 
   // Inspect layer pointer mapping.
   const inspectTreePoint = useCallback((event: Pick<PointerEvent, 'clientX' | 'clientY'>, tree: Pick<ElementTree, 'screen'>) => {
@@ -1356,6 +1619,7 @@ export function App() {
 
   const tapScreen = useCallback((point: Point, treeScreen: Size) => inputRef.current?.tapAt(point, treeScreen) ?? false, []);
 
+  const endedHere = useEndedHere(selectedDevice?.id);
   // Stage overlay message.
   const stageMessage = useMemo<StageMessage>(() => {
     if (fatalError) {
@@ -1364,21 +1628,36 @@ export function App() {
     let title = '';
     let text = '';
     let button: StageMessage['button'] = null;
+    let link: StageMessage['link'];
+    let secondary: StageMessage['secondary'];
     // Like the Mac's canvas, a selected device without its picture is drawn, with the message on
     // its screen.
     let device: Device | null = null;
     let style: StageMessage['style'];
+    const hold = selectedDevice ? sessionsSnapshot.byDevice.get(selectedDevice.id) : undefined;
+    const cover = selectedDevice ? heldCover(selectedDevice.name, hold, sessionNow) : null;
+    const fleetCover = fleetConnectionCover(connectionState);
     if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
       title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
       text = connectionState.name === 'needsPairing'
         ? 'Enter the code shown in Tether’s Settings ▸ Remote.'
         : connectionState.message;
+      if (fleetCover) {
+        ({ title, text, link } = fleetCover);
+      }
       if (connectionState.name === 'needsPairing') {
         button = { label: 'Pair…', action: () => setPairDialogRequested(true) };
       }
       if (connectionState.name === 'waiting') {
         button = { label: 'Try Now', action: () => connectionRef.current?.retryNow() };
       }
+      if (connectionState.name === 'failed' && connectionRef.current?.resumeTarget) {
+        ({ title, text, link } = resumeFailedCover(connectionState, location.href, connectionRef.current.resumeTarget));
+      }
+    } else if (devicesReady && linkedDevice && selectedId === linkedDevice && !selectedDevice) {
+      title = 'Device Unavailable';
+      text = 'The linked device is no longer listed on this Mac. Choose another device in the sidebar or wait for it to return.';
+      if (fleet) button = { label: 'Open Sessions', action: () => location.assign('/#sessions') };
     } else if (showsConnectDevice(devices.length, Boolean(selectedDevice))) {
       title = CONNECT_DEVICE.title;
       text = CONNECT_DEVICE.text;
@@ -1386,12 +1665,30 @@ export function App() {
     } else if (!selectedDevice) {
       title = 'No Devices';
       text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+    } else if (cover) {
+      device = selectedDevice;
+      title = cover.title;
+      text = cover.text;
+      if (cover.takeOver) button = { label: 'Take Over…', action: () => pageSessions.askTakeOver(selectedDevice, hold) };
+    } else if (cycles.has(selectedDevice.id)) {
+      const cycle = cycles.get(selectedDevice.id)!;
+      device = selectedDevice;
+      ({ title, text, style } = cycleStage(cycle));
+      if (cycle.failure !== null && selectedDevice.state === 'shutdown' && selectedDevice.canBoot) {
+        button = {
+          label: 'Start', help: `Start ${selectedDevice.name}`,
+          action: () => {
+            putCycle(selectedDevice.id, null);
+            void bootDevice(selectedDevice);
+          },
+        };
+      }
     } else if (selectedDevice.state !== 'booted') {
       device = selectedDevice;
       if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
           || selectedDevice.state === 'shuttingDown') {
         style = 'busy';
-        text = selectedDevice.state === 'shuttingDown' ? 'Shutting Down…' : 'Starting…';
+        text = selectedDevice.state === 'shuttingDown' ? 'Shutting Down…' : startingText(selectedDevice);
       } else if (selectedDevice.state === 'shutdown' && selectedDevice.canBoot) {
         style = 'start';
         button = {
@@ -1415,25 +1712,38 @@ export function App() {
       } else if (mirrorView.status === 'starting') {
         style = 'busy';
         text = 'Starting the picture…';
+      } else if (mirrorView.status === 'ended' && endedHere) {
+        // The person's own choice, not a failure: Devices is the way on, and the device can be
+        // taken again from there or from here.
+        ({ title, text } = sessionEndedCover(selectedDevice.name));
+        const again = { label: 'Use Again', action: () => selectDevice(selectedDevice.id) };
+        if (fleet) {
+          button = { label: DEVICES_LINK.label, action: () => location.assign(DEVICES_LINK.href) };
+          secondary = again;
+        } else button = again;
       } else if (mirrorView.status === 'ended') {
         title = selectedDevice.name;
         text = mirrorView.reason;
         button = { label: 'Try Again', action: () => selectDevice(selectedDevice.id) };
       }
     }
-    return { visible: Boolean(title || text || button), title, text, button, device, style };
+    return { visible: Boolean(title || text || button || link), title, text, button, secondary, link, device, style };
   }, [
-    fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
-    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId,
+    fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, mirrorView.status, mirrorView.reason,
+    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
+    sessionsSnapshot, sessionNow, endedHere,
   ]);
 
   const toggleTools = useCallback(() => {
+    if (fleet && document.activeElement?.closest('#tools:not([hidden])')) {
+      document.getElementById('button-tools')?.focus({ preventScroll: true });
+    }
     setToolsOpen((prev) => {
       const next = !prev;
       try { localStorage.setItem(TOOLS_OPEN_KEY, String(next)); } catch { /* ignore */ }
       return next;
     });
-  }, []);
+  }, [fleet]);
 
   const showAgentActivity = useCallback(() => {
     setToolsOpen(true);
@@ -1486,8 +1796,8 @@ export function App() {
           const pending = listed.find((p) => p.deviceId === devId) ?? listed[0];
           if (!pending) return;
           setReviewPending(pending);
+          // Opened for the person, not by them: it is not remembered as their choice.
           setToolsOpen(true);
-          try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
           setToolsTabRequest({ id: 'review' });
         } catch {
           // The Review tab's own refresh still finds the request.
@@ -1771,12 +2081,14 @@ export function App() {
     }
   }, [mirrorView.status, capturesKeyboard]);
 
+  const stopSessionRecording = browserRecording.stop;
   const openViewInspector = useCallback(() => {
+    stopSessionRecording();
     // The inspector's outline takes arrow keys, which must not reach the device.
     setCapturesKeyboard(false);
     inputRef.current?.setCapturesKeyboard(false);
     setViewInspectorOpen(true);
-  }, []);
+  }, [stopSessionRecording, inputRef]);
 
   const closeViewInspector = useCallback(() => {
     setViewInspectorOpen(false);
@@ -1835,14 +2147,18 @@ export function App() {
     setDesignTools((prev) => (prev.measuring || prev.magnifying ? { ...prev, measuring: false, magnifying: false } : prev));
   }, []);
 
-  const sendText = useCallback((text: string) => {
+  const sendText = useCallback(async (text: string) => {
     const mirror = mirrorRef.current;
     const connection = connectionRef.current;
-    if (!mirror?.deviceId || !connection || !text) return null;
-    const typed = normalizeText(text);
-    const refusal = typingRefusal(devicesRef.current.find((entry) => entry.id === mirror.deviceId), typed);
-    if (!refusal) connection.send({ type: 'text', deviceId: mirror.deviceId, text: typed });
-    return refusal;
+    const deviceId = mirror?.deviceId;
+    if (!deviceId || !connection || !text) return { refusal: null, keep: false };
+    return sendTypedText(text, {
+      device: devicesRef.current.find((entry) => entry.id === deviceId),
+      protocolVersion: connection.protocolVersion,
+      tools: toolNamesRef.current,
+      callTool: (typed) => connection.request((requestId) => callToolMessage(requestId, deviceId, 'type_text', { text: typed })),
+      sendInput: (typed) => connection.send({ type: 'text', deviceId, text: typed }),
+    });
   }, []);
 
   const copyScreen = useCallback(async () => {
@@ -1870,7 +2186,7 @@ export function App() {
   const sendTextToPasteboard = useCallback(async (text: string) => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
     const connection = connectionRef.current;
-    if (!device || !connection) return;
+    if (!device || !connection || clipboardTarget.current?.deviceId !== device.id) return;
     try {
       const result = await connection.request((requestId) =>
         callToolMessage(requestId, device.id, SEND_CLIPBOARD_TOOL, sendClipboardArguments(text)));
@@ -1882,7 +2198,10 @@ export function App() {
   }, [showToast]);
 
   const sendClipboard = useCallback(async () => {
+    const target = clipboardTarget.current;
+    if (!target) return;
     const read = await readClipboard(browserClipboard());
+    if (target !== clipboardTarget.current) return;
     if ('refused' in read) {
       setClipboardSheet({ mode: 'send' });
     } else if (!read.text) {
@@ -1896,16 +2215,18 @@ export function App() {
   const getClipboard = useCallback(async () => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
     const connection = connectionRef.current;
-    if (!device || !connection) return;
+    const target = clipboardTarget.current;
+    if (!device || !connection || target?.deviceId !== device.id) return;
     try {
       const result = await connection.request((requestId) =>
         callToolMessage(requestId, device.id, GET_CLIPBOARD_TOOL, {}));
+      if (clipboardTarget.current !== target) return;
       const text = pasteboardTextFrom(result);
       if (text === null) {
         showToast(clipboardNotice.nothingToGet(device.name));
       } else if (await writeClipboard(browserClipboard(), text)) {
         showToast(clipboardNotice.received(device.name));
-      } else {
+      } else if (clipboardTarget.current === target) {
         setClipboardSheet({ mode: 'get', text });
       }
     } catch (error) {
@@ -1937,6 +2258,12 @@ export function App() {
       showToast(errorMessage(error));
     }
   }, [showToast]);
+
+  const keyboardTogglable = canToggleKeyboard(selectedDevice, toolNameSet);
+  const toggleSoftwareKeyboard = useCallback(() => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    if (device) void toggleKeyboard(callDeviceTool, device, showToast);
+  }, [callDeviceTool, showToast]);
 
   const shake = useCallback(async () => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
@@ -1994,12 +2321,19 @@ export function App() {
   }, [devices]);
 
   // Gone when the device leaves the list, or a wiped one starts, while the question is up.
-  const eraseDevice = eraseAsked?.kind === 'erase' && !toolNameSet.has(ERASE_TOOL) ? null : eraseCandidate(devices, eraseAsked);
+  const eraseDevice = eraseAsked?.kind === 'erase' && !toolNameSet.has(ERASE_SIMULATOR_TOOL) ? null : eraseCandidate(devices, eraseAsked);
   const namingDevice = nameAsked?.kind === 'clone'
     ? (toolNameSet.has(CLONE_TOOL) ? stoppedSimulator(devices, nameAsked.id) : null)
     : devices.find((device) => device.id === nameAsked?.id) ?? null;
   // Gone when the device stops or leaves the list while the question is up.
   const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
+  const cycleCandidate = devices.find((device) => device.id === cycleAsked?.id
+    && (cycleAsked.kind === 'restart' ? canRestart(device, toolNameSet) : canErase(device, toolNameSet))) ?? null;
+  // Restart… and Erase… for the selected device, while neither is under way for it.
+  const askCycle = (kind: CycleKind) => (selectedDevice && !cycles.has(selectedDevice.id)
+    && (kind === 'restart' ? canRestart(selectedDevice, toolNameSet) : canErase(selectedDevice, toolNameSet))
+    ? () => setCycleAsked({ id: selectedDevice.id, kind })
+    : undefined);
 
   const activeDisplayLabel = useMemo<'Cover' | 'Inner' | null>(() => {
     const info = mirrorView.info;
@@ -2086,15 +2420,25 @@ export function App() {
       case 'clone': setNameAsked({ id: device.id, kind: action }); break;
       case 'edit': setEditingEmulator(device); break;
       case 'duplicate': setDuplicatingEmulator(device); break;
-      case 'erase':
       case 'wipeData':
       case 'delete': setEraseAsked({ id: device.id, kind: action }); break;
       case 'start': void bootDevice(device); break;
       case 'coldBoot': void coldBootDevice(device); break;
       case 'restart':
-        void shutdownDevice(device).then((done) => {
-          if (done) void bootDevice(device);
-        });
+        if (canRestart(device, toolNameSet)) {
+          setCycleAsked({ id: device.id, kind: 'restart' });
+        } else {
+          // A host without `restart_device` is asked for the two steps.
+          void shutdownDevice(device).then((done) => {
+            if (done) void bootDevice(device);
+          });
+        }
+        break;
+      case 'erase':
+        if (canErase(device, toolNameSet)) setCycleAsked({ id: device.id, kind: 'erase' });
+        else if (toolNameSet.has(ERASE_SIMULATOR_TOOL) && stoppedSimulator(devices, device.id)) {
+          setEraseAsked({ id: device.id, kind: 'erase' });
+        }
         break;
       case 'shutDown': askToShutDown(device); break;
     }
@@ -2224,8 +2568,9 @@ export function App() {
         return;
       }
       if (event.altKey && event.code === 'KeyI' && inspectorAvailable) {
+        if (fleet && (event.isComposing || event.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]'))) return;
         event.preventDefault();
-        toggleTools();
+        if (!fleet || !event.repeat) toggleTools();
       } else if (!capturesKeyboard && !event.altKey && (event.code === 'Equal' || event.code === 'NumpadAdd')) {
         event.preventDefault();
         zoomTarget()?.zoomIn();
@@ -2242,7 +2587,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gridActive, viewInspectorOpen, inspectorAvailable, capturesKeyboard, toggleTools, zoomTarget]);
+  }, [gridActive, viewInspectorOpen, inspectorAvailable, capturesKeyboard, toggleTools, zoomTarget, fleet]);
 
   // ⌘, opens Settings, as in the Mac app. While the keyboard is captured the keys are the device's.
   useEffect(() => {
@@ -2273,10 +2618,100 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [gridActive, capturesKeyboard, canShakeSelected, shake]);
 
+  const showOpenURL = useCallback(() => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const refusal = openURLRefusal(device);
+    if (refusal) showToast(refusal);
+    else if (device) setOpenURLDevice(device);
+  }, [showToast]);
+
+  // The toolbar's shortcuts. They are taken before the screen's own key handling, so they act on
+  // the page while the keyboard is captured, as the Mac app's menu keys do.
+  const runShortcutRef = useRef<(action: ShortcutAction) => void>(() => {});
+  runShortcutRef.current = (action) => {
+    const available = shortcutAvailable(action, {
+      shown: !gridActive && !viewInspectorOpen,
+      connected,
+      booted: selectedDevice?.state === 'booted',
+      capabilities: activeCapabilities,
+      canRecord,
+      canOpenURL,
+      canToggleKeyboard: keyboardTogglable,
+      capturingScreenshot,
+      recordingBusy,
+    });
+    if (!available) return;
+    if (selectedHeld && ACTING_SHORTCUTS.has(action)) {
+      showToast(selectedHeld);
+      return;
+    }
+    switch (action) {
+      case 'home': pressButton('home'); break;
+      case 'screenshot': void takeScreenshot(); break;
+      case 'record': void toggleRecording(); break;
+      case 'rotateLeft': void rotateDevice('left'); break;
+      case 'rotateRight': void rotateDevice('right'); break;
+      case 'openURL': showOpenURL(); break;
+      case 'keyboard': toggleSoftwareKeyboard(); break;
+      // The keyboard stays where it was, unless it was in the sidebar that goes, or the sidebar
+      // opens over the page and is to be used.
+      case 'sidebar':
+        showSidebar(!sidebarShown, compact || Boolean(sidebarRef.current?.contains(document.activeElement)));
+        break;
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const action = shortcutFor(event, fleet);
+      if (!action) return;
+      const verdict = shortcutVerdict(action, event, keyboardPlace(event.target, document));
+      if (verdict === 'pass') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (verdict === 'run') runShortcutRef.current(action);
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [fleet]);
+
+  // The single view's screen: in the grid and the canvas each tile takes keys of its own.
+  const single = !gridActive && !canvasActive;
+  const keysToDevice = useKeysToDevice(stageRef, {
+    ready: single && mirrorView.status === 'live' && Boolean(mirrorView.capabilities?.keyboard)
+      && stageMode === null,
+    captures: capturesKeyboard,
+  });
+  const session = single && selectedDevice ? {
+    keys: keysToDevice,
+    deviceName: selectedDevice.name,
+    decoding: decoding({
+      codec: mirrorView.deviceId === selectedDevice.id && mirrorView.status === 'live'
+        ? mirrorView.info?.codec ?? null : null,
+      preference: streamCodec,
+      secure: globalThis.isSecureContext !== false,
+      webCodecs: hasWebCodecs(),
+      decoderFailed: mirrorView.decoderFailed,
+      software: mirrorView.softwareDecoding,
+      fleet,
+    }),
+  } : null;
+
+  // One device plays at a time, the selected one, also when the page shows several.
+  const speaker = useSpeaker(
+    selectedDevice,
+    gridActive ? devices.length > 1 : canvasActive && canvas.members.length > 1,
+    showToast,
+  );
+
   const toolbar = (
     <Toolbar
+      microphoneStream={captureKey ? mirrorView.info?.streamId : undefined}
+      microphoneSession={captureKey}
+      speaker={speaker}
+      session={session}
       device={selectedDevice}
-      connected={connected}
+      // Someone else's device takes no action from this page, and its picture never starts.
+      connected={connected && (!selectedDevice || mayShow(sessionsSnapshot.byDevice.get(selectedDevice.id)))}
       mirrorStatus={mirrorView.status}
       mirrorDeviceId={mirrorView.deviceId}
       capabilities={activeCapabilities}
@@ -2289,11 +2724,13 @@ export function App() {
       canGoBack={canGoBack}
       recording={isRecordingSelected}
       recordingBusy={recordingBusy}
-      recordingStartedAt={recording?.startedAt ?? null}
+      recordingStartedAt={fleet ? browserRecording.startedAt : recording?.startedAt ?? null}
+      onDiscardRecording={fleet ? browserRecording.discard : undefined}
       onRetryMirror={selectDevice}
       onPressButton={pressButton}
       onGoBack={() => void goBack()}
       onScreenshot={takeScreenshot}
+      onOpenURL={canOpenURL ? showOpenURL : undefined}
       onToggleRecording={toggleRecording}
       onRotateLeft={() => rotateDevice('left')}
       onRotateRight={() => rotateDevice('right')}
@@ -2356,6 +2793,8 @@ export function App() {
 
         <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
           <Titlebar
+            repeatVolume={fleet && !canvasActive}
+            held={gridActive ? null : selectedHeld}
             gridActive={gridActive}
             devicesLayout={devicesLayout}
             onChooseView={chooseView}
@@ -2383,15 +2822,21 @@ export function App() {
             showsFrame={showsFrame}
             onToggleFrame={toggleFrame}
             showTouches={showTouches}
+            onCaptureFlow={captureKey && !captureSession ? () => setCaptureSession(captureKey) : undefined}
             onToggleShowTouches={toggleShowTouches}
             onImportMedia={mediaDeviceId && (connectionRef.current?.protocolVersion ?? 0) >= 5
               ? () => mediaInputRef.current?.click()
+              : undefined}
+            onAddApps={liveDevice && appInstall.available && !appInstall.busy
+              ? () => appInstall.choose(liveDevice)
               : undefined}
             onOpenTypeText={() => setTypeTextOpen(true)}
             canGoBack={canGoBack}
             onGoBack={() => void goBack()}
             canHideKeyboard={canHideKeyboard}
             onHideKeyboard={() => void hideKeyboard()}
+            canToggleKeyboard={keyboardTogglable}
+            onToggleKeyboard={toggleSoftwareKeyboard}
             canShake={canShakeSelected}
             onShake={() => void shake()}
             canTouchFingerprint={canTouchFingerprintSelected}
@@ -2403,8 +2848,8 @@ export function App() {
             muting={Boolean(selectedDevice && mutingIds.has(selectedDevice.id))}
             onToggleMute={() => void toggleMute()}
             onCopyScreen={() => void copyScreen()}
-            onSendClipboard={canSendClipboardNow ? () => void sendClipboard() : undefined}
-            onGetClipboard={canGetClipboardNow ? () => void getClipboard() : undefined}
+            onSendClipboard={canSendClipboardNow && clipboardDeviceId ? () => void sendClipboard() : undefined}
+            onGetClipboard={canGetClipboardNow && clipboardDeviceId ? () => void getClipboard() : undefined}
             canInspectViews={canInspect}
             onInspectViews={openViewInspector}
             onPressButton={pressButton}
@@ -2412,18 +2857,74 @@ export function App() {
             canShutdown={canShutdown}
             onBoot={(dev) => void bootDevice(dev)}
             onShutdown={askToShutDown}
+            onRestart={askCycle('restart')}
+            onErase={askCycle('erase')}
+            offline={offline.control}
+            // Never switched off: on a device someone else holds, choosing it says so.
+            onToggleOffline={selectedHeld ? () => showToast(selectedHeld) : offline.toggle}
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}
             onOpenSettings={() => setSettingsOpen(true)}
+            fleetHome={fleet ? { label: 'Back to Devices', href: FLEET_DEVICES_URL } : undefined}
           />
 
+          <SessionBar device={gridActive ? null : selectedDevice} onEnd={() => {
+            endReview();
+            setCaptureSession(null);
+            browserRecording.discard();
+            appInstall.cancelFleet();
+          }} />
+          {captureSession && captureSession === captureKey && mirrorView.info && liveDevice && connectionRef.current && (
+            <FlowCaptureLayer key={captureSession} connection={connectionRef.current} frame={captureFrame}
+              network={offline.replayNetwork}
+              kept={sessionsSnapshot.kept}
+              keyboardDevice={liveDevice.kind === 'emulator' && liveDevice.platform === 'android' ? 'android'
+                : liveDevice.kind === 'simulator' && (liveDevice.platform === 'ios' || liveDevice.platform === 'ipadOs') ? 'ios' : undefined}
+              screen={{ deviceId: liveDevice.id, streamId: mirrorView.info.streamId,
+                pointWidth: mirrorView.info.pointWidth, pointHeight: mirrorView.info.pointHeight,
+                orientation: mirrorView.orientation, displayRevision: mirrorView.posture?.displayRevision }}
+              canMatch={toolNameSet.has('describe_ui')} canReplay={toolNameSet.has('flow_step')
+                && (liveDevice.kind === 'simulator' || liveDevice.kind === 'emulator') && liveDevice.state === 'booted'}
+              build={buildId === null ? null : { bundleId: sharedBuild !== null ? build?.bundle_id : null }}
+              onClose={() => setCaptureSession(null)} />
+          )}
+          {fleetBuildId !== null && (
+            <FleetBuildBar
+              id={fleetBuildId}
+              details={buildId === null ? null : buildDetails}
+              refusal={installRefusal}
+              device={sharedBuild !== null && selectedDevice ? { hostName, name: selectedDevice.name } : null}
+              showReview={() => {
+                setReviewEnded(false);
+                setToolsOpen(true);
+                setToolsTabRequest({ id: 'review' });
+              }}
+              busy={appInstall.busy}
+              install={() => {
+                if (build && fleetTarget) void appInstall.install(fleetTarget, build);
+              }}
+            />
+          )}
           <Stage
             hidden={gridActive || canvasActive}
             connection={connectionRef.current}
             mediaDeviceId={mediaDeviceId}
             mediaInputRef={mediaInputRef}
+            installApps={(files, folders) => installApps(liveDevice?.id ?? null, files, folders)}
             stageRef={stageRef}
+            frameButtons={(
+              <SideButtons
+                store={sideButtonStore}
+                device={mirrorView.deviceId === selectedDevice?.id ? selectedDevice : null}
+                canHold={Boolean(selectedDevice && canHoldButtons(selectedDevice) && toolNameSet.has('press_button'))}
+                canMute={Boolean(selectedDevice && canMute(selectedDevice, toolNameSet))}
+                muted={Boolean(selectedDevice && mutedVolumes.has(selectedDevice.id))}
+                onPress={pressButton}
+                onHold={holdButton}
+                onToggleMute={() => void toggleMute()}
+              />
+            )}
             canvasRef={canvasRef}
             modelCanvasRef={modelCanvasRef}
             modelOverlayRef={modelOverlayRef}
@@ -2441,7 +2942,6 @@ export function App() {
             extraHighlights={extraHighlights}
             designTools={designTools}
             onStopMeasuring={stopMeasuring}
-            showTouches={showTouches}
             touches={touchStore}
             mode={stageMode}
             onInspectDown={handleInspectDown}
@@ -2527,6 +3027,7 @@ export function App() {
               stageMode={stageMode}
               mediaDeviceId={mediaDeviceId}
               mediaInputRef={mediaInputRef}
+              installApps={installApps}
               createInput={createCanvasInput}
               onSelect={chooseSelection}
               onDeselect={clearCanvasSelection}
@@ -2549,17 +3050,28 @@ export function App() {
           <div id="toast" className="toast" role="alert" hidden={!toastMessage}>
             {toastMessage}
           </div>
+          <AppInstallLayer apps={appInstall} />
+          <RecordingLayer recording={browserRecording} />
+          <SessionLayer />
         </main>
 
         <ToolsPanel
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
+          reviewBuildId={reviewEnded ? null : sharedBuild}
+          logHold={!fleet ? 'direct' : controlReady && !(reviewEnded && sharedBuild !== null) ? holder?.sinceMs ?? null : null}
+          reviewProcess={!reviewEnded && sharedBuild !== null ? buildProcess(build) : null}
+          reviewBundleID={!reviewEnded && sharedBuild === build?.id ? build.bundle_id ?? null : null}
+          waitingForBuild={buildId !== null && !build && !buildDetails.error}
+          uploadRevision={browserRecording.uploadRevision}
           selectedDevice={selectedDevice}
           device={liveDevice}
           connection={connectionRef.current}
+          appInstall={appInstall}
           mirrorView={mirrorView}
           statistics={statisticsStore}
-          booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'))}
+          booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
+            || cycles.has(selectedDevice.id)))}
           shuttingDown={Boolean(selectedDevice && shuttingDownIds.has(selectedDevice.id))}
           onReconnect={reconnectMirror}
           onBoot={(dev) => void bootDevice(dev)}
@@ -2603,6 +3115,13 @@ export function App() {
         />
       </div>
 
+      {import.meta.env.DEV && (
+        <StreamPerformance
+          streamId={session && mirrorView.status !== 'ended' ? mirrorView.info?.streamId ?? null : null}
+          decoder={session?.decoding.label}
+          bottomInspector={compact && inspectorShown}
+        />
+      )}
       {agentStore && <AgentSetupDialog store={agentStore} />}
 
       <PairDialog
@@ -2695,10 +3214,28 @@ export function App() {
         }}
       />
 
+      <PowerCycleDialog
+        device={cycleCandidate}
+        kind={cycleAsked?.kind ?? 'restart'}
+        onClose={() => setCycleAsked(null)}
+        onConfirm={(kind, device) => void runCycle(kind, device)}
+      />
+
       <ShutdownDialog
         device={shutdownCandidate}
         onClose={() => setShutdownAsked(null)}
         onConfirm={(device) => void shutdownDevice(device)}
+      />
+
+      <OpenURLDialog
+        device={openURLDevice}
+        onClose={() => {
+          setOpenURLDevice(null);
+          focusStage();
+        }}
+        onOpen={(device, url) => openURL(callDeviceTool, device.id, url)}
+        onOpened={(device) => showToast(openedMessage(device.name))}
+        onLateFailure={showToast}
       />
 
       <TypeTextDialog

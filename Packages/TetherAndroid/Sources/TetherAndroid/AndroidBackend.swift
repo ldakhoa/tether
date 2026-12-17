@@ -33,13 +33,14 @@ public final class AndroidBackend: DeviceBackend {
     private struct State {
         var sdk: Result<AndroidSDK, SetupFailure>?
         var booted: Set<Int32> = []
-        var booting: Set<String> = []
+        var booting: [String: LaunchPorts] = [:]
         /// AVDs being duplicated: not started, edited or duplicated again until the copy ends.
         var copying: Set<String> = []
         var pollTask: Task<Void, Never>?
     }
 
     private let sdkOverride: AndroidSDK?
+    private let idleExit: Bool
     private let consolePorts: [Int]
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
@@ -48,7 +49,12 @@ public final class AndroidBackend: DeviceBackend {
     ///   - sdk: The SDK to use; found from the environment by default.
     ///   - consolePorts: Console ports `boot` may start an emulator on (the adb port is one
     ///     higher). By default the range adb scans, 5554–5584, so other adb tools see it too.
-    public init(sdk: AndroidSDK? = nil, consolePorts: [Int] = Array(stride(from: 5554, through: 5584, by: 2))) {
+    ///   - idleExit: Ask the SDK to expire newly launched automation guests if this backend disappears.
+    public init(
+        sdk: AndroidSDK? = nil, consolePorts: [Int] = Array(stride(from: 5554, through: 5584, by: 2)),
+        idleExit: Bool = false
+    ) {
+        self.idleExit = idleExit
         self.sdkOverride = sdk
         self.consolePorts = consolePorts
     }
@@ -90,11 +96,17 @@ public final class AndroidBackend: DeviceBackend {
         }
     }
 
+    static func sharedEmulators(_ running: [RunningEmulator]) -> [RunningEmulator] {
+        running.filter { !DedicatedEmulator.isWorkerName($0.avdName) }
+    }
+
     public func devices() async throws -> [DeviceDescriptor] {
         let sdk = try sdkOrThrow()
-        let avds = sdk.avds()
-        let running = AndroidSDK.runningEmulators()
-        let bootingNames = state.withLock { $0.booting }
+        let avds = sdk.avds().filter(\.isShared)
+        // Filter before even probing boot status. Only DedicatedEmulator
+        // may attach to a private guest, after verifying its process.
+        let running = Self.sharedEmulators(AndroidSDK.runningEmulators())
+        let bootingNames = state.withLock { Set($0.booting.keys) }
 
         // Ask each running emulator that has not finished booting yet whether it has now.
         let unknown = running.filter { emulator in
@@ -130,9 +142,36 @@ public final class AndroidBackend: DeviceBackend {
                 DeviceDescriptor(
                     id: DeviceID(emulator.avdName), name: emulator.avdName.replacingOccurrences(of: "_", with: " "),
                     kind: .emulator, platform: .android, osVersion: "", modelName: "Android Emulator",
-                    state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID))
+                    state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID,
+                    inventoryCapabilities: Self.inventoryCapabilities(foldable: false)))
         }
         return descriptors
+    }
+
+    // The interactive UI may infer a posture from a name. Scheduling needs
+    // explicit hinge support and a known second screen or display region.
+    private static func hasFoldableHardware(_ avd: AVD) -> Bool {
+        guard avd.config["hw.sensor.hinge"]?.lowercased() == "yes",
+              let hinges = avd.config["hw.sensor.hinge.count"].flatMap(Int.init), hinges > 0,
+              let spec = avd.foldableSpec else { return false }
+        let sizes: [CGSize]
+        switch spec.layout {
+        case .dynamicPhysical: return false
+        case let .dualDisplay(inner, _, cover, _): sizes = [inner, cover]
+        case let .displayRegion(full, _, region): sizes = [full, region.size]
+        }
+        return sizes.allSatisfy { $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 }
+    }
+
+    // Location, multi-touch and emulator events require a live controller,
+    // console or agent. Foldability comes from the AVD configuration.
+    static func inventoryCapabilities(foldable: Bool) -> DeviceCapabilities {
+        var caps: DeviceCapabilities = [
+            .display, .touch, .keyboard, .hardwareButtons, .uiTree, .apps, .openURL, .systemActions, .logs, .rotation,
+            .settings, .diagnosticReports,
+        ]
+        if foldable { caps.insert(.foldable) }
+        return caps
     }
 
     static func descriptor(for avd: AVD, emulator: RunningEmulator?, isBooted: Bool, isStarting: Bool) -> DeviceDescriptor {
@@ -151,7 +190,8 @@ public final class AndroidBackend: DeviceBackend {
             id: DeviceID(avd.name), name: avd.displayName, kind: .emulator, platform: .android,
             osVersion: avd.apiLevel.map(AndroidParsing.androidVersion(apiLevel:)) ?? "",
             modelName: avd.modelName, modelIdentifier: avd.config["hw.device.name"], state: state,
-            backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor)
+            backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor,
+            inventoryCapabilities: inventoryCapabilities(foldable: hasFoldableHardware(avd)))
     }
 
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
@@ -197,11 +237,12 @@ public final class AndroidBackend: DeviceBackend {
     ///     Refused for an emulator that is already running.
     public func boot(_ id: DeviceID, consolePort: Int?, coldBoot: Bool = false, timeout: Duration = .seconds(300)) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Start it once the copy is done.")
         }
-        if let running = AndroidSDK.runningEmulators().first(where: { $0.avdName == avd.name }) {
+        let emulators = AndroidSDK.runningEmulators()
+        if let running = emulators.first(where: { $0.avdName == avd.name }) {
             if coldBoot {
                 throw DeviceError.operationFailed("\(avd.displayName) is already running. Shut it down first to start it with a cold boot.")
             }
@@ -212,17 +253,37 @@ public final class AndroidBackend: DeviceBackend {
         if descriptor.state == .unavailable {
             throw DeviceError.operationFailed("\(avd.displayName) cannot start: \(descriptor.unavailabilityReason ?? "unavailable").")
         }
-        guard let port = try consolePort ?? freeConsolePort() else {
-            throw DeviceError.operationFailed("Every emulator console port from \(consolePorts.first ?? 0) to \(consolePorts.last ?? 0) is taken.")
+        let base = ProcessInfo.processInfo.environment["TETHER_ANDROID_GRPC_PORT"]
+        let runningPorts = Set(emulators.flatMap { [$0.consolePort, $0.adbPort, $0.grpcPort].compactMap { $0 } })
+        let ports = try state.withLock { state in
+            guard state.booting[avd.name] == nil, !state.copying.contains(avd.name) else {
+                throw DeviceError.operationFailed("\(avd.displayName) is already starting or being duplicated.")
+            }
+            let occupied = runningPorts.union(state.booting.values.flatMap(\.all))
+            let ports = try LaunchPorts.select(
+                consoles: consolePort.map { [$0] } ?? consolePorts, grpcBase: base,
+                occupied: occupied, available: LoopbackSocket.canBind(port:))
+            state.booting[avd.name] = ports
+            return ports
         }
-        let grpcPort = EmulatorTransport.selected() == .adb ? nil : (port + 3000...port + 3100).first {
-            !LoopbackSocket.isListening(port: $0)
+        defer { state.withLock { $0.booting[avd.name] = nil } }
+
+        let port = ports.console
+        let grpc = EmulatorTransport.selected() == .adb ? nil : ports.grpc
+        guard !idleExit || grpc != nil else {
+            throw DeviceError.operationFailed("Emulator idle exit requires gRPC.")
         }
-
-        state.withLock { _ = $0.booting.insert(avd.name) }
-        defer { state.withLock { _ = $0.booting.remove(avd.name) } }
-
-        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: grpcPort, coldBoot: coldBoot)
+        let idleSeconds = idleExit ? 120 : nil
+        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: grpc,
+                                         coldBoot: coldBoot, idleSeconds: idleSeconds)
+        // Never adopt an existing guest. After a successful boot the task ends
+        // with the child or backend. Failed starts must also be able to expire.
+        let owner = OwnedEmulator(name: avd.name, process: process, ports: ports)
+        let heartbeat = idleSeconds.map { seconds in
+            DedicatedEmulator.startHeartbeat(owner, idleSeconds: seconds) { [weak self] in self != nil }
+        }
+        var ready = false
+        defer { if !ready { heartbeat?.cancel() } }
         let deadline = ContinuousClock.now + timeout
         // Wait for the emulator to announce itself, then for Android.
         var running: RunningEmulator?
@@ -235,13 +296,37 @@ public final class AndroidBackend: DeviceBackend {
             if running == nil { try await Task.sleep(for: .milliseconds(500)) }
         }
         try await waitUntilBooted(running!, name: avd.displayName, timeout: deadline - ContinuousClock.now)
+        if idleExit { try owner.verify(running!) }
+        ready = true
     }
 
-    private func freeConsolePort() throws -> Int? {
-        let used = Set(AndroidSDK.runningEmulators().flatMap { [$0.consolePort, $0.adbPort] })
-        return consolePorts.first { port in
-            !used.contains(port) && !used.contains(port + 1) && !LoopbackSocket.isListening(port: port)
-                && !LoopbackSocket.isListening(port: port + 1)
+    struct LaunchPorts: Sendable, Equatable {
+        let console: Int
+        let grpc: Int
+
+        var all: [Int] { [console, console + 1, grpc] }
+
+        static func select(consoles: [Int], grpcBase: String?, occupied: Set<Int>, available: (Int) -> Bool) throws -> Self {
+            let candidates = consoles.filter { (1024...65534).contains($0) }
+            func free(_ port: Int) -> Bool { !occupied.contains(port) && available(port) }
+            guard let console = candidates.first(where: { free($0) && free($0 + 1) }) else {
+                throw DeviceError.operationFailed("No emulator console and adb port pair is available.")
+            }
+            let base: Int
+            if let grpcBase {
+                guard let port = Int(grpcBase.trimmingCharacters(in: .whitespacesAndNewlines)), (1024...65535).contains(port) else {
+                    throw DeviceError.operationFailed("Set TETHER_ANDROID_GRPC_PORT to a port from 1024 to 65535.")
+                }
+                base = port
+            } else {
+                base = console + 3000
+            }
+            let reserved = Set(candidates.flatMap { [$0, $0 + 1] })
+            let choices = stride(from: base, through: min(base + 100, 65535), by: 2)
+            guard let grpc = choices.first(where: { !reserved.contains($0) && free($0) }) else {
+                throw DeviceError.operationFailed("No emulator gRPC port is available starting at \(base). Set TETHER_ANDROID_GRPC_PORT to another port.")
+            }
+            return Self(console: console, grpc: grpc)
         }
     }
 
@@ -258,11 +343,12 @@ public final class AndroidBackend: DeviceBackend {
         return arguments
     }
 
-    private func launchEmulator(sdk: AndroidSDK, avd: AVD, consolePort: Int, grpcPort: Int?, coldBoot: Bool) throws -> Process {
+    private func launchEmulator(sdk: AndroidSDK, avd: AVD, consolePort: Int, grpcPort: Int?, coldBoot: Bool, idleSeconds: Int?) throws -> Process {
         let process = Process()
         process.executableURL = sdk.emulatorURL
         process.arguments = Self.emulatorArguments(
             avdName: avd.name, consolePort: consolePort, grpcPort: grpcPort, coldBoot: coldBoot)
+        if let idleSeconds { process.arguments?.append(contentsOf: ["-idle-grpc-timeout", String(idleSeconds)]) }
         var environment = ProcessInfo.processInfo.environment
         environment["ANDROID_AVD_HOME"] = sdk.avdHome.path
         environment["ANDROID_SDK_ROOT"] = sdk.root.path
@@ -327,6 +413,7 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     public func shutdown(_ id: DeviceID) async throws {
+        guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
         guard let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue }) else { return }
         // The console's "kill" lets the emulator save its state and exit; SIGTERM is the fallback.
         if let console = try? EmulatorConsole(port: emulator.consolePort) {
@@ -354,13 +441,15 @@ public final class AndroidBackend: DeviceBackend {
 
     /// Like `openSession(for:)`, typed for callers that want Android specifics.
     public func openAndroidSession(for id: DeviceID) async throws -> AndroidSession {
+        guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        let backend = try AndroidSession.EmulatorBackend(setting: ProcessInfo.processInfo.environment["TETHER_ANDROID_BACKEND"])
         let descriptor = try await devices().first { $0.id == id }
         guard let descriptor else { throw DeviceError.deviceNotFound(id.rawValue) }
         guard descriptor.state == .booted,
             let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue })
         else { throw DeviceError.notBooted(descriptor.name) }
         let avd = try? sdkOrThrow().avd(named: id.rawValue)
-        return try await AndroidSession.open(device: descriptor, emulator: emulator, foldableSpec: avd?.foldableSpec)
+        return try await AndroidSession.open(device: descriptor, emulator: emulator, backend: backend, foldableSpec: avd?.foldableSpec)
     }
 
     // MARK: Creating and removing AVDs
@@ -463,10 +552,31 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
+        try createAVD(name: name, templateID: templateID, runtimeID: runtimeID, worker: false).device
+    }
+
+    /// Provision a fresh private guest without exposing it through the shared backend.
+    public func createWorker(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) throws -> DeviceDescriptor {
+        try provisionWorker(name: name, templateID: templateID, runtimeID: runtimeID).device
+    }
+
+    /// Keep the generated bytes independent of any later read from the AVD home.
+    public func provisionWorker(
+        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID
+    ) throws -> (device: DeviceDescriptor, config: Data, pointer: Data) {
+        try createAVD(name: name, templateID: templateID, runtimeID: runtimeID, worker: true)
+    }
+
+    private func createAVD(
+        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID, worker: Bool
+    ) throws -> (device: DeviceDescriptor, config: Data, pointer: Data) {
         let sdk = try sdkOrThrow()
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let avdID = AndroidAVDFiles.avdID(from: displayName) else {
             throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
+        }
+        guard DedicatedEmulator.isWorkerName(avdID) == worker else {
+            throw DeviceError.operationFailed("Only dedicated workers can use Fleet worker IDs.")
         }
         guard let image = sdk.systemImages().first(where: { $0.path == runtimeID }) else {
             throw DeviceError.operationFailed("No installed system image \(runtimeID).")
@@ -497,13 +607,14 @@ public final class AndroidBackend: DeviceBackend {
             throw DeviceError.operationFailed("Could not write the AVD: \(error.localizedDescription)")
         }
         guard let avd = sdk.avd(named: avdID) else { throw DeviceError.operationFailed("The new AVD could not be read back.") }
-        return Self.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false)
+        return (Self.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false),
+                Data(config.utf8), Data(pointer.utf8))
     }
 
     /// Removes the AVD's `<name>.ini` and the `.avd` folder it points to, and nothing else.
     public func deleteDevice(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Delete it once the copy is done.")
         }
@@ -524,9 +635,9 @@ public final class AndroidBackend: DeviceBackend {
     /// folder and any SD card stay. Refused while the emulator runs.
     public func wipeDeviceData(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name })
-            || state.withLock({ $0.booting.contains(avd.name) })
+            || state.withLock({ $0.booting[avd.name] != nil })
         {
             throw DeviceError.operationFailed("\(avd.displayName) is running. Shut it down before wiping its data.")
         }
@@ -547,7 +658,7 @@ public final class AndroidBackend: DeviceBackend {
     /// Refuses an AVD that is running, starting or being copied: its files are in use.
     private func checkStopped(_ avd: AVD, before action: String, allowingCopy: Bool = false) throws {
         let isRunning = AndroidSDK.runningEmulators().contains { $0.avdName == avd.name }
-        let (isStarting, isCopying) = state.withLock { ($0.booting.contains(avd.name), $0.copying.contains(avd.name)) }
+        let (isStarting, isCopying) = state.withLock { ($0.booting[avd.name] != nil, $0.copying.contains(avd.name)) }
         if let refusal = Self.busyRefusal(
             name: avd.displayName, action: action, isRunning: isRunning || isStarting, isCopying: isCopying && !allowingCopy)
         {
@@ -565,7 +676,7 @@ public final class AndroidBackend: DeviceBackend {
     /// The settings Edit… shows, read from the AVD's `config.ini`.
     public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         return AndroidAVDFiles.configuration(from: avd.config, name: avd.displayName)
     }
 
@@ -576,7 +687,7 @@ public final class AndroidBackend: DeviceBackend {
     /// runs, and for another internal storage size (see `EmulatorConfiguration`).
     public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         try checkStopped(avd, before: "editing it")
         let current = AndroidAVDFiles.configuration(from: avd.config, name: avd.displayName)
         var wanted = configuration
@@ -607,13 +718,16 @@ public final class AndroidBackend: DeviceBackend {
         _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> DeviceDescriptor {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         try checkStopped(avd, before: "duplicating it")
         let displayName = try AndroidAVDFiles.checkedDisplayName(name)
         guard let newID = AndroidAVDFiles.avdID(from: displayName) else {
             throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
         }
         let fileManager = FileManager.default
+        guard !DedicatedEmulator.isWorkerName(newID) else {
+            throw DeviceError.operationFailed("Choose a name outside the reserved Fleet worker namespace.")
+        }
         let ini = sdk.avdHome.appending(path: "\(newID).ini")
         let folder = sdk.avdHome.appending(path: "\(newID).avd", directoryHint: .isDirectory)
         let taken = sdk.avds().contains { $0.name.caseInsensitiveCompare(newID) == .orderedSame }
@@ -687,7 +801,7 @@ public final class AndroidBackend: DeviceBackend {
 
     /// The AVD's `.avd` folder, where its disk images, snapshots and `config.ini` live.
     public func deviceFolder(_ id: DeviceID) async -> URL? {
-        guard case .success(let sdk) = sdk(), let avd = sdk.avd(named: id.rawValue) else { return nil }
+        guard case .success(let sdk) = sdk(), let avd = sdk.sharedAVD(id) else { return nil }
         return FileManager.default.fileExists(atPath: avd.folderURL.path) ? avd.folderURL : nil
     }
 
@@ -697,7 +811,7 @@ public final class AndroidBackend: DeviceBackend {
     /// running emulator keeps running; the list shows the new name straight away.
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         let name = try AndroidAVDFiles.checkedDisplayName(name)
         let config = avd.folderURL.appending(path: "config.ini")
         let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
@@ -1000,5 +1114,21 @@ enum AndroidAVDFiles {
             }
         }
         return lines.map { "\($0.0)=\($0.1)" }.joined(separator: "\n") + "\n"
+    }
+}
+
+private extension AVD {
+    var isShared: Bool {
+        !DedicatedEmulator.isWorkerName(name)
+            && !DedicatedEmulator.isWorkerName(folderURL.deletingPathExtension().lastPathComponent)
+            && !DedicatedEmulator.isWorkerName(folderURL.resolvingSymlinksInPath().deletingPathExtension().lastPathComponent)
+    }
+}
+
+private extension AndroidSDK {
+    func sharedAVD(_ id: DeviceID) -> AVD? {
+        guard !id.rawValue.contains("/"), !DedicatedEmulator.isWorkerName(id.rawValue),
+              let avd = avd(named: id.rawValue), avd.isShared else { return nil }
+        return avd
     }
 }

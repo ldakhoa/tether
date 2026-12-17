@@ -9,6 +9,30 @@ struct SimulatorGuest: Sendable {
 
     static let accessibilityDomain = "com.apple.Accessibility"
 
+    private static let keyboardDomain = "com.apple.keyboard.preferences"
+    private static let recentKeyboard = "KeyboardLastUsed"
+
+    func hasRecentKeyboard() async throws -> Bool {
+        try Task.checkCancellation()
+        let domain = Self.keyboardDomain
+        let key = Self.recentKeyboard
+        let output = try await simctl.run(["spawn", udid, "defaults", "read", domain, key], timeout: .seconds(2))
+        if output.succeeded { return true }
+        let reason = output.standardError.trimmingCharacters(in: .whitespacesAndNewlines)
+        if reason.hasSuffix("The domain/default pair of (\(domain), \(key)) does not exist")
+            || reason == "Error: Domain '\(domain)' not found."
+            || reason == "Error: Could not find key '\(key)' in domain '\(domain)'." {
+            return false
+        }
+        throw DeviceError.operationFailed("Could not check the simulator keyboard language.")
+    }
+
+    func resetRecentKeyboard() async throws {
+        try Task.checkCancellation()
+        let output = try await simctl.run(["spawn", udid, "defaults", "delete", Self.keyboardDomain, Self.recentKeyboard], timeout: .seconds(2))
+        guard output.succeeded else { throw DeviceError.operationFailed("Could not reset the simulator keyboard language.") }
+    }
+
     /// Settings › General › AutoFill & Passwords › AutoFill Passwords and Passkeys, read by
     /// SafariFoundation's AutoFill feature manager. With it off, iOS neither offers a strong
     /// password in a sign-up form nor suggests saved passwords above the keyboard, and does not

@@ -172,12 +172,15 @@ fn a_paired_browser_wipes_only_through_the_tool_itself() {
         assert!(wipe.arguments.is_empty() && wipe.takes_device());
     }
     for remote in REMOTE_TOOLS.iter().chain(REMOTE_HOST_TOOLS.iter()) {
+        // `uninstall_app` erases too, and is put to the person at the Mac instead.
         assert!(
             !remote.tool.erases_data()
                 || matches!(
                     remote.tool,
                     Tool::WipeEmulatorData
+                        | Tool::EraseDevice
                         | Tool::EraseSimulator
+                        | Tool::UninstallApp
                         | Tool::DeleteSimulator
                         | Tool::ClearAppData
                         | Tool::ClearNotifications

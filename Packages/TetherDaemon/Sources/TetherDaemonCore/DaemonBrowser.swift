@@ -28,6 +28,8 @@ final class DaemonBrowser: AgentBrowserManager {
     private let registry: DeviceRegistry
     private let store: any RemoteSecureStore
     private let recency: DeviceRecency
+    private let approvals: DaemonApprovals
+    private let sessions: DeviceSessions?
     private let settings: DaemonAppControl
     private let jevKeys: JevAPIKeyStore
     private weak var agent: TetherAgentServer?
@@ -40,6 +42,7 @@ final class DaemonBrowser: AgentBrowserManager {
 
     init(
         options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency,
+        approvals: DaemonApprovals, sessions: DeviceSessions?,
         settings: DaemonAppControl, jevKeys: JevAPIKeyStore
     ) {
         self.settings = settings
@@ -47,8 +50,10 @@ final class DaemonBrowser: AgentBrowserManager {
         self.options = options
         self.registry = registry
         self.recency = recency
-        if options.sessionPair {
-            // A browser paired with this run must not be trusted by a later server.
+        self.approvals = approvals
+        self.sessions = sessions
+        if options.fleetAgentsOnly || options.sessionPair {
+            // Never restore credentials issued by an earlier run or shared developer host.
             store = MemorySecureStore()
         } else if options.keychain {
             store = KeychainSecureStore(service: RemoteControlServer.keychainService)
@@ -66,15 +71,21 @@ final class DaemonBrowser: AgentBrowserManager {
         self.agents = agents
     }
 
-    func stop() {
+    func stop() async {
         closed = true
         starting?.cancel()
+        await remote?.setDeviceSound(false)
         remote?.stop()
         remote = nil
     }
 
     func start() async throws -> Access {
         try await access(using: host())
+    }
+
+    /// The remote control server, made if it was not yet (for joining a fleet hub).
+    func remoteServer() throws -> RemoteControlServer {
+        try host()
     }
 
     /// True while a paired browser client is authenticated and connected to this daemon.
@@ -112,6 +123,9 @@ final class DaemonBrowser: AgentBrowserManager {
     }
 
     func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
+        guard !options.fleetAgentsOnly else {
+            throw DaemonOptionError(message: "This Mac is reserved for Fleet automation.")
+        }
         let added = BrowserHostList(parsing: request.allowHosts)
         if let bad = added.invalid.first {
             throw DaemonOptionError(message: "\(bad) is not a host name. Use the proxy host without a scheme or path.")
@@ -140,8 +154,10 @@ final class DaemonBrowser: AgentBrowserManager {
     private func host() throws -> RemoteControlServer {
         guard !closed, let agent else { throw CancellationError() }
         if let remote { return remote }
-        let runner = AgentToolRunner(server: agent)
-        let browserTools: any RemoteToolRunner = options.androidOnly ? runner : BrowserJevSettings(
+        let runner = AgentToolRunner(server: agent, approvals: approvals)
+        // A Fleet pairing must never grant authority over standalone
+        // host credentials or the scope of an external choice service.
+        let browserTools: any RemoteToolRunner = options.androidOnly || options.hub != nil ? runner : BrowserJevSettings(
             runner, keys: jevKeys, read: { [settings] in settings.jevScope },
             write: { [settings] in try settings.setJevEnabled($0) }
         )
@@ -151,7 +167,9 @@ final class DaemonBrowser: AgentBrowserManager {
             webRoot: options.webRoot ?? options.standaloneWebRoot,
             webAPIOnly: options.webAPIOnly,
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
-            allowsTailscale: options.tailscale, toolRunner: browserTools, agents: agents
+            allowsTailscale: options.tailscale, toolRunner: browserTools, agents: agents,
+            deviceSessions: sessions, allowsSimulatorNetwork: ProcessInfo.processInfo.environment["TETHER_SIMULATOR_NETWORK"] == "1",
+            deviceSound: options.deviceSound, browserMicrophone: options.browserMicrophone
         )
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)

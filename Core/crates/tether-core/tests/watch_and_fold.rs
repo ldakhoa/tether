@@ -240,6 +240,37 @@ fn posture_lines_show_the_hinge_angle() {
 }
 
 #[tokio::test]
+async fn a_fleet_device_can_change_posture_but_not_other_settings() {
+    let host = Harness::new(vec![]);
+    host.phone().set_posture_state(settable_foldable());
+    let lease = std::sync::Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+    let session = tether_core::tools::ToolSession::new(
+        host.host.clone(),
+        tether_core::host::AgentClient::new("Fleet agent"),
+    )
+    .pin_virtual_device("FAKE-IPHONE".into(), lease.clone());
+    let change = async |setting: &str, value: &str| {
+        let args = json!({"device":"FAKE-IPHONE", "setting":setting,"value":value});
+        session
+            .call("set_device_setting", args.as_object().unwrap())
+            .await
+    };
+    assert!(matches!(
+        change("hinge_angle", "90").await,
+        Err(ToolFailure::Denied(_))
+    ));
+    change("posture", "half_open").await.unwrap();
+    lease.hold_for_person("FAKE-IPHONE");
+    assert!(change("posture", "open").await.is_err());
+    assert_eq!(
+        host.phone().events(),
+        vec![FakeEvent::Fold(FoldRequest::Posture(
+            DevicePosture::HalfOpen
+        ))]
+    );
+}
+
+#[tokio::test]
 async fn set_device_setting_folds_a_foldable_to_a_posture() {
     let h = Harness::new(vec![]);
     h.phone().set_posture_state(settable_foldable());

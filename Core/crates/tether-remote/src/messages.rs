@@ -13,6 +13,13 @@
 //! Version 7 appended [`FoldableModelFrame::presentation_micros`], the time to show a 3D shell at.
 //! Version 8 appended [`HostMessage::InputRefused`]: why a device did not take a touch, a key or
 //! a button, since input messages carry no request to answer.
+//! Version 9 appended [`ClientMessage::AppUploadChunk`] and [`ClientMessage::CancelAppUpload`]:
+//! an app file a browser sends for the host to install.
+//! Version 10 appended device sessions, on a host that keeps one person per device:
+//! [`ClientMessage::ShowDevices`], [`ClientMessage::EndSession`] and [`ClientMessage::TakeOver`],
+//! and [`HostMessage::DeviceSessions`] and [`HostMessage::SessionEnded`]. An older client is
+//! refused a device someone else holds through the replies and [`HostMessage::InputRefused`] it
+//! already knows.
 //!
 //! Coordinates: touches carry **normalised native display coordinates**, 0…1 across the device's
 //! framebuffer in its native (portrait) orientation, origin top-left. The host multiplies by the
@@ -445,6 +452,105 @@ pub struct RemoteAgents {
     pub setup: Vec<RemoteAgentSetup>,
 }
 
+/// Who holds a device, as one client is told (version 10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteSessionHolder {
+    /// The person this client belongs to, from this or another of their browsers.
+    You,
+    /// Someone else: a fleet member by the name the hub gave, or someone who paired at the Mac by
+    /// the name of their pairing.
+    Person { name: String },
+    /// An agent, through the host's MCP server or the `tether` command. A host leaves `name` out;
+    /// it is there for telling agents apart later.
+    Agent { name: Option<String> },
+}
+
+/// One device's session (version 10). A device without one is free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDeviceSession {
+    pub device_id: String,
+    pub holder: RemoteSessionHolder,
+    /// When the session started or was taken over: milliseconds since 1970 on the host's clock.
+    pub since_ms: u64,
+    /// Set while the session waits for its person to come back: how many milliseconds it had
+    /// left when the host sent this. Anyone may take the device over meanwhile.
+    pub waiting_ms_left: Option<u64>,
+}
+
+/// Why a session ended without its person (version 10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteSessionEndReason {
+    /// Someone took the device over while the session waited.
+    TakenOver { by: String },
+    /// The person was away longer than the grace period.
+    Expired,
+    /// The pairing was removed, or the person's place in the fleet.
+    Revoked,
+    /// Tether on the Mac stopped.
+    Stopped,
+}
+
+/// A session of this client's person that ended while they were away (version 10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSessionEnded {
+    pub device_id: String,
+    pub device_name: String,
+    pub reason: RemoteSessionEndReason,
+    /// When it ended: milliseconds since 1970 on the host's clock.
+    pub at_ms: u64,
+}
+
+/// How a device's sound is compressed (version 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioCodec {
+    /// Opus packets of 20 ms, as WebCodecs' `opus` decoder takes them.
+    Opus,
+}
+
+/// Whether this client can hear a device, and why not (version 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundStatus {
+    /// It can be heard: nothing is captured or sent until the client listens.
+    Available,
+    /// It plays to this client: [`HostMessage::SoundPacket`]s follow while the device makes
+    /// sound, none while it is silent.
+    Playing {
+        codec: AudioCodec,
+        sample_rate: u32,
+        channels: u8,
+    },
+    /// This kind of device gives no sound to Tether, or this one cannot right now; the reason says
+    /// why, for people.
+    Unavailable { reason: String },
+    /// Someone else has the device on a host that keeps one person per device: only they hear it.
+    HeldByOther,
+    /// macOS has not let Tether record the device's sound; the reason says how to allow it.
+    PermissionMissing { reason: String },
+}
+
+/// What one client may hear of one device (version 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDeviceSound {
+    pub device_id: String,
+    pub status: SoundStatus,
+}
+
+/// A piece of a device's sound (version 11): one compressed packet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundPacket {
+    pub device_id: String,
+    /// Increases by one per packet of this device's sound to this client; a gap is a packet the
+    /// host dropped.
+    pub sequence: u64,
+    /// When the host captured the packet's first sample: host clock, microseconds, the clock of
+    /// [`VideoFrame::capture_time_us`].
+    pub capture_time_us: u64,
+    /// Samples per channel the packet decodes to.
+    pub frames: u32,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GoodbyeReason {
     /// The person turned remote control off on the Mac, or the app quit.
@@ -566,6 +672,70 @@ pub enum ClientMessage {
     },
     /// Asks for [`HostMessage::Agents`] now and after every change (version 6).
     SubscribeAgents,
+    /// One chunk of an app file a browser sends for the host to install (version 9), with the
+    /// file's name, which the host shows the person it asks. Offset zero starts a new upload.
+    /// Each chunk gets `Done` or `Failed`. The last chunk gets its reply once the app is
+    /// installed, or the install was refused or failed, which waits for that person.
+    AppUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_name: String,
+        offset: u32,
+        total_bytes: u32,
+        data: Vec<u8>,
+    },
+    /// Gives up the app upload to a device (version 9), also while the host still asks whether
+    /// to install it. It has no reply of its own: a request still waiting on the upload gets
+    /// `Failed`, or `Done` when the app was already being installed and that succeeded.
+    CancelAppUpload {
+        device_id: String,
+    },
+    /// The devices the client shows now, replacing the set it sent before (version 10). On a
+    /// host that keeps one person per device, a free device in it becomes this person's, and a
+    /// device of theirs that none of their connections shows any more waits for them for the
+    /// grace period. A host that keeps no sessions ignores it.
+    ShowDevices {
+        device_ids: Vec<String>,
+    },
+    /// Ends this person's session on a device, so it is free at once (version 10). Replied to with
+    /// `Done` or `Failed`.
+    EndSession {
+        request_id: u32,
+        device_id: String,
+    },
+    /// Legacy request (version 10). Current hosts must refuse this because it identifies
+    /// only a device. Never downgrade a `TakeOverExact` request to this variant.
+    TakeOver {
+        request_id: u32,
+        device_id: String,
+    },
+    /// The one device whose sound this client wants, or none (version 11). The first one also
+    /// asks for [`HostMessage::DeviceSound`] now and after every change; a host sends neither
+    /// that nor sound to a client that never sent it. A new one replaces the last.
+    Listen {
+        device_id: Option<String>,
+    },
+    Microphone {
+        stream_id: u32,
+        microphone_id: u32,
+        active: bool,
+    },
+    MicrophonePacket {
+        microphone_id: u32,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
+    ResumeSession {
+        request_id: u32,
+        device_id: String,
+        session_id: String,
+    },
+    /// Confirm takeover of the hold displayed to the user (version 14).
+    TakeOverExact {
+        request_id: u32,
+        device_id: String,
+        takeover_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -618,6 +788,43 @@ pub enum HostMessage {
         device_id: String,
         message: String,
     },
+    /// Who holds each device (version 10), sent after `Devices` on a host that keeps one person
+    /// per device, and again after every change. A device missing from it is free. A host that
+    /// keeps no sessions never sends it.
+    DeviceSessions {
+        sessions: Vec<RemoteDeviceSession>,
+    },
+    /// A session of this client's person ended without them (version 10). Sent once, to the
+    /// connections the person has when it ends, or to the first one after.
+    SessionEnded(RemoteSessionEnded),
+    /// What this client may hear of each device (version 11), sent only to a client that has sent
+    /// [`ClientMessage::Listen`], and again after every change. `enabled` is false while the
+    /// host's sound switch is off; `devices` is then empty.
+    DeviceSound {
+        enabled: bool,
+        devices: Vec<RemoteDeviceSound>,
+    },
+    /// A piece of the sound of the device the client listens to (version 11). The host sends it
+    /// only while the connection keeps up: under load it drops sound before it delays a frame.
+    SoundPacket(SoundPacket),
+    MicrophoneAvailable {
+        stream_id: u32,
+        available: bool,
+    },
+    MicrophoneState {
+        microphone_id: u32,
+        active: bool,
+        reason: String,
+    },
+    SessionLinks {
+        links: std::collections::HashMap<String, String>,
+    },
+    /// One snapshot pairs each eligible device with its opaque hold marker (version 14).
+    /// These markers grant no access and are independent of the holder's resume links.
+    DeviceSessionsExact {
+        sessions: Vec<RemoteDeviceSession>,
+        takeover_ids: std::collections::HashMap<String, String>,
+    },
 }
 
 impl ClientMessage {
@@ -629,6 +836,14 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::TakeOverExact { .. } => 14,
+            ClientMessage::ResumeSession { .. } => 13,
+            ClientMessage::Microphone { .. } | ClientMessage::MicrophonePacket { .. } => 12,
+            ClientMessage::Listen { .. } => 11,
+            ClientMessage::ShowDevices { .. }
+            | ClientMessage::EndSession { .. }
+            | ClientMessage::TakeOver { .. } => 10,
+            ClientMessage::AppUploadChunk { .. } | ClientMessage::CancelAppUpload { .. } => 9,
             ClientMessage::SubscribeAgents => 6,
             ClientMessage::MediaUploadChunk { .. } => 5,
             ClientMessage::ConfigureFoldableModel { .. }
@@ -644,6 +859,11 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::DeviceSessionsExact { .. } => 14,
+            HostMessage::SessionLinks { .. } => 13,
+            HostMessage::MicrophoneAvailable { .. } | HostMessage::MicrophoneState { .. } => 12,
+            HostMessage::DeviceSound { .. } | HostMessage::SoundPacket(_) => 11,
+            HostMessage::DeviceSessions { .. } | HostMessage::SessionEnded(_) => 10,
             HostMessage::InputRefused { .. } => 8,
             HostMessage::Agents(_) => 6,
             HostMessage::StreamFormat(info)
@@ -867,6 +1087,38 @@ mod tests {
     }
 
     #[test]
+    fn app_upload_messages_round_trip_after_every_older_variant() {
+        let messages = [
+            (
+                ClientMessage::AppUploadChunk {
+                    request_id: 1,
+                    device_id: "A".into(),
+                    file_name: "Sample App.apk".into(),
+                    offset: 0,
+                    total_bytes: 3,
+                    data: vec![0, 128, 255],
+                },
+                23,
+            ),
+            (
+                ClientMessage::CancelAppUpload {
+                    device_id: "A".into(),
+                },
+                24,
+            ),
+        ];
+        for (message, index) in messages {
+            assert_eq!(message.min_version(), 9);
+            let bytes = postcard::to_allocvec(&message).unwrap();
+            assert_eq!(bytes[0], index);
+            assert_eq!(
+                postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
+                message
+            );
+        }
+    }
+
+    #[test]
     fn tool_messages_round_trip() {
         let requests = vec![
             ClientMessage::ListTools { request_id: 4 },
@@ -1070,6 +1322,86 @@ mod tests {
             postcard::from_bytes::<HostMessage>(&bytes).unwrap(),
             message
         );
+    }
+
+    #[test]
+    fn session_messages_follow_every_older_variant() {
+        let client = [
+            (
+                ClientMessage::ShowDevices {
+                    device_ids: vec!["A".into(), "B".into()],
+                },
+                25,
+            ),
+            (
+                ClientMessage::EndSession {
+                    request_id: 1,
+                    device_id: "A".into(),
+                },
+                26,
+            ),
+            (
+                ClientMessage::TakeOver {
+                    request_id: 2,
+                    device_id: "A".into(),
+                },
+                27,
+            ),
+        ];
+        for (message, index) in client {
+            assert_eq!(message.min_version(), 10);
+            let bytes = postcard::to_allocvec(&message).unwrap();
+            assert_eq!(bytes[0], index);
+            assert_eq!(
+                postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
+                message
+            );
+        }
+        let host = [
+            (
+                HostMessage::DeviceSessions {
+                    sessions: vec![
+                        RemoteDeviceSession {
+                            device_id: "A".into(),
+                            holder: RemoteSessionHolder::Person { name: "Ana".into() },
+                            since_ms: 1_800_000_000_000,
+                            waiting_ms_left: Some(240_000),
+                        },
+                        RemoteDeviceSession {
+                            device_id: "B".into(),
+                            holder: RemoteSessionHolder::Agent { name: None },
+                            since_ms: 1_800_000_000_000,
+                            waiting_ms_left: None,
+                        },
+                        RemoteDeviceSession {
+                            device_id: "C".into(),
+                            holder: RemoteSessionHolder::You,
+                            since_ms: 1_800_000_000_000,
+                            waiting_ms_left: None,
+                        },
+                    ],
+                },
+                13,
+            ),
+            (
+                HostMessage::SessionEnded(RemoteSessionEnded {
+                    device_id: "A".into(),
+                    device_name: "Test iPhone".into(),
+                    reason: RemoteSessionEndReason::TakenOver { by: "Ben".into() },
+                    at_ms: 1_800_000_060_000,
+                }),
+                14,
+            ),
+        ];
+        for (message, index) in host {
+            assert_eq!(message.min_version(), 10);
+            let bytes = postcard::to_allocvec(&message).unwrap();
+            assert_eq!(bytes[0], index);
+            assert_eq!(
+                postcard::from_bytes::<HostMessage>(&bytes).unwrap(),
+                message
+            );
+        }
     }
 
     #[test]

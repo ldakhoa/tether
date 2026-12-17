@@ -288,7 +288,7 @@ const REFRESH_CAPACITY = 1 << 15;
 const EVENT_CAPACITY = 1 << 12;
 
 /** A list that keeps the newest `capacity` entries. */
-class Ring<T> {
+export class Ring<T> {
   readonly #capacity: number;
   #items: T[] = [];
   #start = 0;
@@ -373,7 +373,7 @@ function errorFigures(values: readonly number[]): { mean: number; p95: number; m
   return { mean: mean(values), p95: quantile(values, 0.95), max: Math.max(...values), samples: values.length };
 }
 
-function medianAndP95(values: readonly number[]): { median: number; p95: number } | null {
+export function medianAndP95(values: readonly number[]): { median: number; p95: number } | null {
   return values.length === 0 ? null : { median: quantile(values, 0.5), p95: quantile(values, 0.95) };
 }
 

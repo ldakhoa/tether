@@ -48,8 +48,13 @@ enum HostInputCoalescer {
 /// A native client keeps its single ordered queue. An empty batch means a device is
 /// being served, so new input joins that consumer even across a stream replacement.
 final class HostInputQueue: Sendable {
+    private struct Entry {
+        let message: ClientMessage
+        let grant: SessionAccessGrant?
+    }
+
     private struct State {
-        var pending: [String: [ClientMessage]] = [:]
+        var pending: [String: [Entry]] = [:]
         var waiting: [String] = []
         var running = 0
         var finished = false
@@ -66,19 +71,23 @@ final class HostInputQueue: Sendable {
     }
 
     /// Only the first message for an idle device needs to wake the dispatcher.
-    func send(_ message: ClientMessage, to deviceID: String = "") {
+    func send(_ message: ClientMessage, to deviceID: String = "", grant: SessionAccessGrant? = nil) {
         let target = parallelism == 1 ? "" : deviceID
         let queued = state.withLock { state in
             guard !state.finished else { return false }
             let first = state.pending[target] == nil
             if first { state.waiting.append(target) }
-            HostInputCoalescer.append(message, to: &state.pending[target, default: []])
+            if let last = state.pending[target]?.last, last.grant === grant,
+               HostInputCoalescer.isSuperseded(last.message, by: message) {
+                state.pending[target]?.removeLast()
+            }
+            state.pending[target, default: []].append(Entry(message: message, grant: grant))
             return first && state.running < parallelism
         }
         if queued { wake.yield() }
     }
 
-    func run(_ apply: @escaping @Sendable (ClientMessage) async -> Void) async {
+    func run(_ apply: @escaping @Sendable (ClientMessage, SessionAccessGrant?) async -> Void) async {
         await withDiscardingTaskGroup { group in
             for await _ in wakeups {
                 while let target = startNext() {
@@ -111,12 +120,12 @@ final class HostInputQueue: Sendable {
         }
     }
 
-    private func serve(_ target: String, _ apply: @Sendable (ClientMessage) async -> Void) async {
+    private func serve(_ target: String, _ apply: @Sendable (ClientMessage, SessionAccessGrant?) async -> Void) async {
         var served = false
         while !Task.isCancelled {
             // Retire the consumer under the same lock as send, so an arrival
             // during its last suspension can never get stranded or race it.
-            let (batch, notify) = state.withLock { state -> ([ClientMessage], Bool) in
+            let (batch, notify) = state.withLock { state -> ([Entry], Bool) in
                 let messages = state.pending[target] ?? []
                 if messages.isEmpty {
                     state.pending[target] = nil
@@ -135,9 +144,9 @@ final class HostInputQueue: Sendable {
                 return
             }
             served = true
-            for message in batch {
+            for entry in batch {
                 guard !Task.isCancelled else { return }
-                await apply(message)
+                await apply(entry.message, entry.grant)
             }
         }
     }

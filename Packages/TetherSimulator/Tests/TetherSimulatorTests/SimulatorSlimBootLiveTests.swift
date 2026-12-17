@@ -4,6 +4,41 @@ import TetherCore
 
 @testable import TetherSimulator
 
+@Suite(.enabled(if: LiveSimulator.enabled && ProcessInfo.processInfo.environment["TETHER_SIM_SERVICE_TESTS"] == "1"))
+struct SimulatorServiceTierLiveTests {
+    @Test func requestedServicesLastOnlyForTheCurrentBoot() async throws {
+        let id = DeviceID(try #require(LiveSimulator.udid))
+        let backend = SimulatorBackend(bootsSlim: { true })
+        let device = try #require(try await backend.devices().first { $0.id == id })
+        try #require(device.name.hasPrefix("TetherTest-Services-"))
+        try #require(ProcessInfo.processInfo.environment["TETHER_SIM_UDIDS"] == id.rawValue)
+        try #require(SimulatorServiceTier.supports(platform: device.platform, version: device.osVersion))
+        let store = SimulatorSlimBoot.storeURL(udid: id.rawValue)
+        let simctl = try await backend.simctlOrThrow()
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+        for tier in [SimulatorServiceTier(.slim, keep: [.push, .photos]), .init(.lean), .init(.stock)] {
+            try await registry.shutdown(id)
+            let original = FileManager.default.contents(atPath: store.path)
+            try await registry.boot(id, options: BootOptions(serviceTier: tier))
+            #expect(try await registry.serviceTierMatches(tier, on: id, running: true))
+            #expect(FileManager.default.contents(atPath: store.path) == original)
+            let current = try #require(try await SimulatorBackend().devices().first { $0.id == id })
+            #expect(current.isSlim == (tier.name != .stock))
+            #expect(current.serviceTier == (tier.name == .stock ? nil : tier))
+            let output = try await simctl.check(["spawn", id.rawValue, "launchctl", "print-disabled", "system"], operation: "launchctl").standardOutput
+            #expect(SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: output) == (tier.name != .stock))
+            let disabled = output.split(separator: "\n").filter { $0.contains("=> disabled") || $0.contains("=> true") }
+            for label in ["apsd", "assetsd", "storekitd", "contactsd", "siriactionsd", "triald"] {
+                let expected = SimulatorSlimBoot.services(for: tier).contains("com.apple.\(label)")
+                #expect(disabled.contains { $0.contains("\"com.apple.\(label)\"") } == expected, "\(tier.name) · \(label)")
+            }
+        }
+        try await registry.shutdown(id)
+        SimulatorBootState.shared.forget(id.rawValue)
+    }
+}
+
 /// Shuts the device in `TETHER_SIM_UDID` down and boots it slim, then full. The other live suites
 /// use the same device at the same time, so this one only runs with `TETHER_SIM_SLIM_TESTS=1` as
 /// well, on its own (`--filter SimulatorSlimBootLiveTests`). The device must be an iPhone on a

@@ -1,0 +1,118 @@
+use http::header::{self, HeaderValue};
+use http::{Response, StatusCode};
+
+use crate::http::{Body, full};
+
+const HTML: &str = include_str!("../web/fleet.html");
+const SCRIPT: &str = include_str!("../web/fleet.js");
+const STYLE: &str = include_str!("../web/fleet.css");
+
+fn file(text: impl Into<bytes::Bytes>, content_type: &'static str) -> Response<Body> {
+    let mut response = Response::new(full(text));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+pub fn html(account: bool, page: Option<&crate::webpage::WebPage>) -> Response<Body> {
+    let template = if account {
+        include_str!("../web/account.html")
+    } else {
+        HTML
+    };
+    dashboard(template, page)
+}
+
+pub fn watch(page: Option<&crate::webpage::WebPage>) -> Response<Body> {
+    dashboard(include_str!("../web/watch.html"), page)
+}
+
+pub fn watch_script() -> Response<Body> {
+    file(
+        include_str!("../web/watch.js"),
+        "text/javascript; charset=utf-8",
+    )
+}
+
+fn dashboard(template: &'static str, page: Option<&crate::webpage::WebPage>) -> Response<Body> {
+    let content_type = "text/html; charset=utf-8";
+    if let Some(page) = page.filter(|page| {
+        page.file("dashboard/ui.js").is_some() && page.file("dashboard/ui.css").is_some()
+    }) {
+        let theme = if page.file("dashboard/theme.js").is_some() {
+            r#"<script src="/dashboard/theme.js"></script>"#
+        } else {
+            ""
+        };
+        let assets = "<link rel=\"stylesheet\" href=\"/dashboard/ui.css\">\n\
+            <script type=\"module\" src=\"/dashboard/ui.js\"></script>\n</head>";
+        let html = template.replacen("</head>", &format!("{theme}{assets}"), 1);
+        return file(html, content_type);
+    }
+    file(template, content_type)
+}
+
+pub fn account_script() -> Response<Body> {
+    file(
+        include_str!("../web/account.js"),
+        "text/javascript; charset=utf-8",
+    )
+}
+
+pub fn script() -> Response<Body> {
+    file(SCRIPT, "text/javascript; charset=utf-8")
+}
+
+pub fn library_script() -> Response<Body> {
+    file(
+        include_str!("../web/library.js"),
+        "text/javascript; charset=utf-8",
+    )
+}
+
+pub fn runs_script() -> Response<Body> {
+    file(
+        concat!(
+            include_str!("../web/flow-video.js"),
+            "\n",
+            include_str!("../web/runs.js")
+        ),
+        "text/javascript; charset=utf-8",
+    )
+}
+
+pub fn style() -> Response<Body> {
+    file(STYLE, "text/css; charset=utf-8")
+}
+
+pub fn icon() -> Response<Body> {
+    file(&include_bytes!("../web/fleet-icon.png")[..], "image/png")
+}
+
+/// What a Mac's page address shows a browser that has not joined.
+pub fn not_member() -> Response<Body> {
+    let mut response = file(
+        "<!doctype html><meta charset=utf-8><title>Tether fleet</title>\
+         <p>Open the invite link you were given to join this fleet, then open the Mac from the \
+         <a href=\"/\">fleet page</a>.</p>\n",
+        "text/html; charset=utf-8",
+    );
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
+    response
+}
+
+/// What a Mac's address shows when the hub was started without the browser page.
+pub fn without_page() -> Response<Body> {
+    let mut response = file(
+        "<!doctype html><meta charset=utf-8><title>Tether fleet</title>\
+         <p>This hub was started without Tether's browser page, so it cannot open a Mac. \
+         Whoever runs the hub can build the page with <code>make standalone-web</code> in a \
+         checkout of Tether and start the hub with \
+         <code>--web-root build/standalone/web</code>.</p>\
+         <p><a href=\"/\">Back to the fleet</a></p>\n",
+        "text/html; charset=utf-8",
+    );
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    response
+}

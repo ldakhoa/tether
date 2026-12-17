@@ -6,7 +6,7 @@ import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
 
-/// `rotate`, `go_back`, `hide_keyboard`, `create_simulator`, `delete_simulator` and the new
+/// `rotate`, `go_back`, `hide_keyboard`, `toggle_keyboard`, `create_simulator`, `delete_simulator` and the new
 /// arguments of `launch_app` and `list_apps`, through the real core and the Swift adapters, on
 /// the fake devices.
 @Suite("Small tools")
@@ -86,6 +86,34 @@ struct SmallToolTests {
         let none = try await client.call("hide_keyboard")
         #expect(!none.isError, "\(none.text)")
         #expect(none.text.contains("No keyboard was showing"), "\(none.text)")
+    }
+
+    @Test func toggleKeyboardReachesTheSimulator() async throws {
+        let fixture = Fixture()
+        let client = try await fixture.started()
+        defer { client.close() }
+        let phone = try await fixture.phone()
+
+        let toggled = try await client.call("toggle_keyboard")
+        #expect(!toggled.isError, "\(toggled.text)")
+        #expect(phone.events.contains(.toggleKeyboard))
+    }
+
+    /// The clipboard tools reach the session through the bridge; the fake device's clipboard is
+    /// its own, never this Mac's.
+    @Test func theClipboardToolsReachTheSession() async throws {
+        let fixture = Fixture()
+        let client = try await fixture.started()
+        defer { client.close() }
+        _ = try await fixture.phone()
+
+        let set = try await client.call("set_clipboard", ["text": "Xin chào"])
+        #expect(!set.isError, "\(set.text)")
+        let copied = try await client.call("copy_selection", ["format": "json"])
+        #expect(!copied.isError, "\(copied.text)")
+        #expect(copied.text.contains("Lakeside Cabin"), "\(copied.text)")
+        let cut = try await client.call("copy_selection", ["cut": true])
+        #expect(cut.text == "Lakeside Cabin", "\(cut.text)")
     }
 
     @Test func listAppsCanShowOnlyTheRunningOnes() async throws {

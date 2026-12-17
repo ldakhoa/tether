@@ -307,15 +307,30 @@ async fn a_question_in_the_terminal_ends_with_the_call() {
 }
 
 /// A paired browser's calls never reach the caller-terminal path: a remote session has no
-/// terminal, and the tools that ask are not offered to it, so with a host that has nobody to ask
-/// nothing is put to anyone.
+/// terminal, `open_url` runs without asking for it, `uninstall_app` is refused when the host has
+/// nobody to ask, and the other tools that ask are not offered to it.
 #[tokio::test]
 async fn a_browser_never_reaches_the_terminal() {
     let h = detached(4);
     let remote = RemoteTools::new(h.host.clone());
+    let unanswered = remote
+        .call(
+            AgentClient::new("Test Browser"),
+            "FAKE-IPHONE",
+            "uninstall_app",
+            r#"{"bundle_id":"com.example.Notes"}"#,
+            Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(&unanswered, Err(ToolFailure::Failed(m)) if m.starts_with(NOBODY_HERE_PREFIX)),
+        "{unanswered:?}"
+    );
+    assert!(h.phone().events().is_empty(), "{:?}", h.phone().events());
+    // Put to the host, which had nobody.
+    h.approvals.asked.lock().unwrap().clear();
     for (tool, arguments) in [
-        ("open_url", r#"{"url":"https://example.com"}"#),
-        ("uninstall_app", r#"{"bundle_id":"com.example.Notes"}"#),
         ("request_user", r#"{"message":"Sign in"}"#),
         ("install_app", r#"{"path":"/Users/someone/Notes.app"}"#),
     ] {
@@ -336,6 +351,18 @@ async fn a_browser_never_reaches_the_terminal() {
     }
     assert!(h.approvals.asked.lock().unwrap().is_empty());
     assert!(opened(&h).is_empty());
+    let linked = remote
+        .call(
+            AgentClient::new("Test Browser"),
+            "FAKE-IPHONE",
+            "open_url",
+            r#"{"url":"https://example.com"}"#,
+            Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(linked.is_ok(), "{linked:?}");
+    assert!(h.approvals.asked.lock().unwrap().is_empty());
     assert!(
         remote
             .tools()

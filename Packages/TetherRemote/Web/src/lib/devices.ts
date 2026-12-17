@@ -85,6 +85,15 @@ export function describeState(device: Pick<Device, 'state'>): string {
 }
 
 /**
+ * What a device that is starting says in its place: on a Mac that starts one device at a time,
+ * why it waits for its turn ("Another device is starting on this Mac; yours is next."), which the
+ * Mac sends as the reason of a starting device; otherwise "Starting…".
+ */
+export function startingText(device: Pick<Device, 'state' | 'unavailabilityReason'>): string {
+  return (device.state === 'booting' && device.unavailabilityReason?.trim()) || 'Starting…';
+}
+
+/**
  * The status dot of a device, or null for none: `live` while this page shows its picture,
  * `connecting` while it starts, `needsAttention` or `failed` when it is unavailable with or
  * without a reason.

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../../TetherWebShared/*.tsx";
 
 /* Tether in a browser, styled after Tether's macOS Tahoe / Liquid Glass window:
    semantic tokens aligned with TetherTheme, Tailwind CSS v4 utilities, and Base UI primitives.
@@ -458,6 +459,33 @@
   .titlebar-capsule .capsule-button[aria-pressed="true"] {
     background: var(--selection);
     color: var(--primary-text);
+  }
+
+  /* The device is offline: it stays so until someone brings it back, so it must show. */
+  #button-offline[data-offline] {
+    background: var(--warning);
+    color: #fff;
+  }
+
+  #button-offline[data-offline]:hover {
+    color: #fff;
+  }
+
+  #button-offline[aria-disabled="true"] {
+    background: transparent;
+    color: var(--secondary-text);
+    opacity: 0.34;
+    transform: none;
+  }
+
+  #button-offline[aria-disabled="true"][data-offline] {
+    background: var(--warning);
+    color: #fff;
+    opacity: 0.6;
+  }
+
+  #button-offline[aria-busy="true"] .icon {
+    opacity: 0.5;
   }
 
   #button-frame-toggle[aria-pressed="true"] {
@@ -1090,6 +1118,32 @@
     }
   }
 
+  /* Touch: the page's buttons are at least 44 px to hit. The push buttons grow; the round ones keep
+     their look and take their hit area from a transparent ring around them. */
+  @media (pointer: coarse) {
+    .push-button {
+      min-height: 44px;
+    }
+
+    .glass-button,
+    .capsule-button {
+      position: relative;
+    }
+
+    .glass-button::after,
+    .capsule-button::after {
+      position: absolute;
+      inset: -6px;
+      content: "";
+    }
+
+    /* Side by side in a capsule, 2 px apart: the ring grows up and down only, or it would take the
+       edge of the button beside it. */
+    .capsule .capsule-button::after {
+      inset: -7px -1px;
+    }
+  }
+
   .status-dot {
     position: absolute;
     bottom: 0;
@@ -1354,6 +1408,15 @@
   .canvas-bar > #toolbar {
     padding: 0;
     overflow: visible;
+    container-type: normal;
+  }
+
+  /* A phone on its side has little height: the device screen gets what the bar's padding took. */
+  @media (max-height: 500px) and (pointer: coarse) {
+    #toolbar {
+      padding-top: 2px;
+      padding-bottom: 6px;
+    }
   }
 
   .stage {
@@ -1476,7 +1539,7 @@
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .stage[data-animating-zoom="true"] > :is(.device-body, .screen, .device-cutout, .device-hinge, .screen-overlay) {
+  .stage[data-animating-zoom="true"] > :is(.device-body, .screen, .device-cutout, .device-hinge, .screen-overlay, .side-button) {
     transition:
       left 220ms cubic-bezier(0.22, 1, 0.36, 1),
       top 220ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -1649,15 +1712,25 @@
 
   .touch-ring {
     position: absolute;
-    width: 34px;
-    height: 34px;
-    margin-top: -17px;
-    margin-left: -17px;
-    border: 2px solid color-mix(in srgb, var(--accent) 85%, white);
+    left: 0;
+    top: 0;
+    width: 30px;
+    height: 30px;
+    margin-top: -15px;
+    margin-left: -15px;
+    border: 2px solid rgb(255 255 255 / 90%);
     border-radius: 999px;
-    background: color-mix(in srgb, var(--accent) 26%, transparent);
-    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 40%, transparent);
+    background: rgb(255 255 255 / 18%);
+    box-shadow: 0 0 3px rgb(0 0 0 / 35%);
     pointer-events: none;
+  }
+
+  .touch-ring.lifted {
+    animation: touch-fade 400ms ease-out forwards;
+  }
+
+  @keyframes touch-fade {
+    to { opacity: 0; }
   }
 
   .measure-box {
@@ -1703,6 +1776,170 @@
 
   .status-pill[data-state="ended"] .status-pill-dot {
     background: var(--error);
+  }
+
+  /* A still screen: a ring where the live dot is filled. */
+  .status-pill[data-activity="idle"] .status-pill-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--success);
+  }
+
+  .status-pill[data-activity="stalled"] .status-pill-dot {
+    background: var(--warning);
+    box-shadow: none;
+  }
+
+  /* Each word keeps the same room, so nothing beside it moves when it changes. */
+  .session-activity {
+    display: inline-block;
+    min-width: 4ch;
+  }
+
+  .session-chip {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 22px;
+    margin-right: 4px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: var(--radius-capsule);
+    background: transparent;
+    color: var(--secondary-text);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .session-chip[data-on="true"] {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    color: var(--accent-text);
+  }
+
+  .session-word {
+    display: inline-block;
+    min-width: 6ch;
+  }
+
+  .session-codec {
+    min-width: 7ch;
+  }
+
+  .session-codec[data-fallback="true"] {
+    background: color-mix(in srgb, var(--warning) 18%, transparent);
+    color: var(--primary-text);
+    cursor: pointer;
+  }
+
+  .session-codec[data-software="true"] {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent-text);
+  }
+
+  /* The bar is measured by its own room, which a sidebar or the inspector takes from the window. In
+     the floating canvas bar it takes the width of its buttons and has no room to measure. */
+  #toolbar {
+    container: device-bar / inline-size;
+  }
+
+  /* Short of room, first the word beside the keyboard goes; then the dot alone says live or idle
+     and only the fallback names the decoder; at a phone's width the buttons close up too, so the bar
+     is no wider than without the indicators. The words stay for assistive technology. The widths are
+     the bar's without its padding. */
+  @container device-bar (max-width: 567px) {
+    .session-word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-width: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .session-chip {
+      min-width: 0;
+      margin-right: 2px;
+      padding: 0 5px;
+    }
+  }
+
+  @container device-bar (max-width: 507px) {
+    .session-activity {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-width: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .session-gap,
+    .session-codec:not([data-fallback="true"]) {
+      display: none;
+    }
+  }
+
+  @container device-bar (max-width: 407px) {
+    .capsule {
+      --capsule-button-size: 28px;
+    }
+
+    .session-chip {
+      margin-right: 0;
+      padding: 0 3px;
+    }
+  }
+
+  /* The buttons on the drawn device's sides, under the pointer a little past their edge. */
+  .side-button {
+    position: absolute;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: linear-gradient(170deg, var(--frame-metal-top), var(--frame-metal-bottom));
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  .side-button::before {
+    content: '';
+    position: absolute;
+    inset: -4px -2px;
+  }
+
+  .side-button[data-edge="left"]::before {
+    inset: -3px -2px -3px -10px;
+  }
+
+  .side-button[data-edge="right"]::before {
+    inset: -3px -10px -3px -2px;
+  }
+
+  .side-button[data-edge="top"]::before {
+    inset: -10px -3px -2px -3px;
+  }
+
+  .side-button[data-edge="bottom"]::before {
+    inset: -2px -3px -10px -3px;
+  }
+
+  .side-button:hover {
+    filter: brightness(1.25);
+  }
+
+  .side-button[data-pressed] {
+    filter: brightness(0.7);
+  }
+
+  .capsule-button[data-microphone="live"] {
+    background: color-mix(in srgb, var(--error) 15%, transparent);
+    color: var(--error);
+  }
+
+  .capsule-button[data-microphone="waiting"] {
+    color: var(--accent);
   }
 
   .record-button[data-recording="true"] {

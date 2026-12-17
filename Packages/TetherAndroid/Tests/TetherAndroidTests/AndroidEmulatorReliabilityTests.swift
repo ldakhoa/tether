@@ -5,19 +5,23 @@ import Testing
 @testable import TetherAndroid
 
 struct AndroidEmulatorReliabilityTests {
-    private final class BootTransport: AdbTransport {
+    private final class ScriptedTransport: AdbTransport {
         private let closed = Mutex(false)
-        private let replies = Mutex(["", "1\n"])
+        private let replies: Mutex<[(String, Data)]>
+
+        init(_ script: [(String, Data)]) {
+            replies = Mutex(script)
+        }
 
         var isClosed: Bool { closed.withLock { $0 } }
         func close() { closed.withLock { $0 = true } }
 
         func shell(_ command: String, timeout: Duration) async throws -> ShellResult {
-            #expect(command == "getprop sys.boot_completed")
-            guard let output = replies.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) else {
+            guard let (expected, output) = replies.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) else {
                 throw URLError(.networkConnectionLost)
             }
-            return ShellResult(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: 0)
+            #expect(command == expected)
+            return ShellResult(standardOutput: output, standardError: Data(), exitStatus: 0)
         }
 
         func open(
@@ -30,15 +34,15 @@ struct AndroidEmulatorReliabilityTests {
 
     @Test func bootPollsReuseTheSameConnectionUntilItFails() async throws {
         let emulator = RunningEmulator(listener: EmulatorListener(processID: 101, consolePort: 5610), avdName: "TetherTest-Fold")
-        let adb = BootTransport()
+        let adb = ScriptedTransport(["", "1\n"].map { ("getprop sys.boot_completed", Data($0.utf8)) })
         var connection: (any AdbTransport)? = adb
         let starting = await AndroidBackend.hasFinishedBooting(emulator, connection: &connection)
         #expect(!starting)
-        try #require(connection as? BootTransport === adb)
+        try #require(connection as? ScriptedTransport === adb)
         let booted = await AndroidBackend.hasFinishedBooting(emulator, connection: &connection)
         #expect(booted)
         #expect(!adb.isClosed)
-        try #require(connection as? BootTransport === adb)
+        try #require(connection as? ScriptedTransport === adb)
         let disconnected = await AndroidBackend.hasFinishedBooting(emulator, connection: &connection)
         #expect(!disconnected)
         #expect(adb.isClosed)
@@ -157,6 +161,56 @@ struct AndroidEmulatorReliabilityTests {
             let capture = AdbScreencap(displays: AdbScreencap.displays(listing), displayInfo: "")
             #expect(capture.command(png: false) == "screencap")
             #expect(capture.command(png: true) == "screencap -p")
+        }
+    }
+
+    @Test func pollingRefreshesThePanelAfterABrokenFrame() async throws {
+        let listing = "dumpsys SurfaceFlinger --display-id"
+        let info = "dumpsys display | grep -E 'DisplayDeviceInfo|mBaseDisplayInfo='"
+        let cover = Data("DisplayDeviceInfo{uniqueId=local:9300000000000000002, state ON}".utf8)
+        var frame = Data("[Warning] Multiple displays were found\n".utf8)
+        for value: UInt32 in [16, 32, 1, 0] { frame.appendLE(value) }
+        frame.append(Data(repeating: 0xff, count: 16 * 32 * 4))
+        let adb = ScriptedTransport([
+            (listing, Data()), ("screencap", frame.dropLast()),
+            (listing, Data(panels.utf8)), (info, cover), ("screencap -d 9300000000000000002", frame),
+        ])
+        let display = AdbPollingDisplay(adb: adb, info: .init(pixelSize: CGSize(width: 64, height: 64), scale: 2))
+        display.start()
+        defer { display.invalidate() }
+        let deadline = ContinuousClock.now + .seconds(4)
+        while display.latestFrame == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(display.latestFrame?.sequence == 1)
+        #expect(display.info.pixelSize == CGSize(width: 16, height: 32))
+    }
+
+    @Test func rawCaptureLocatesPixelsAfterDisplayWarnings() throws {
+        let warning = "[Warning] Multiple displays were found, but no display id was specified!"
+        let pixels = Data(repeating: 0xab, count: 10 * 2 * 4)
+        for prefix in ["", warning + "\n", warning + "\r\nUse -d.\r\nSee dumpsys SurfaceFlinger.\r\n"] {
+            for colorSpace in [false, true] {
+                var frame = Data(prefix.utf8)
+                frame.appendLE(UInt32(10))
+                frame.appendLE(UInt32(2))
+                frame.appendLE(UInt32(1))
+                if colorSpace { frame.appendLE(UInt32(0)) }
+                frame.append(pixels)
+                let layout = try #require(AdbScreencap.RawLayout(frame))
+                #expect(layout.width == 10)
+                #expect(layout.height == 2)
+                #expect(frame.dropFirst(layout.pixelOffset) == pixels)
+                #expect(AdbScreencap.RawLayout(frame.dropLast()) == nil)
+            }
+        }
+    }
+
+    @Test func rawCaptureRejectsMalformedFramesAndUnrelatedOutput() {
+        let warning = Data("[Warning] Multiple displays were found\n".utf8)
+        let frame = Data([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0])
+        for bad in [Data(), warning, Data(repeating: 0, count: 16), Data(repeating: 255, count: 16),
+            Data("failure\n".utf8) + frame, warning + Data([0, 10]) + frame,
+            warning + Data(repeating: 65, count: 4096) + Data([10]) + frame] {
+            #expect(AdbScreencap.RawLayout(bad) == nil)
         }
     }
 

@@ -8,7 +8,7 @@ use super::session::unless_cancelled;
 use super::{ToolFailure, ToolHost, settings};
 use crate::ax_refs;
 use crate::device::{DeviceSession, pause};
-use crate::model::{Point, UiElement};
+use crate::model::{Point, Rect, UiElement};
 use crate::ui::{self, ElementQuery};
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
@@ -97,14 +97,14 @@ pub(super) async fn known_button(
     Ok(None)
 }
 
-/// Where a ref's element is now, from the app's own elements and a live hit test on it. `None`
+/// Where a ref's element is now and the part of the screen it shows in, from the app's own elements and a live hit test on it. `None`
 /// when that does not prove it, for example for a web page or something covered: the caller
 /// then reads the whole screen.
 pub(super) async fn known_ref(
     host: &ToolHost,
     session: &dyn DeviceSession,
     id: u64,
-) -> Result<Option<UiElement>, ToolFailure> {
+) -> Result<Option<(UiElement, Rect)>, ToolFailure> {
     if !enabled(session) || session.display_still_for().is_none_or(|s| s < SETTLED) {
         return Ok(None);
     }
@@ -117,13 +117,17 @@ pub(super) async fn known_ref(
     let Some(target) = target else {
         return Ok(None);
     };
-    if super::navigation::keyboard_top(&tree).is_some()
+    if !target.is_enabled
+        || super::navigation::keyboard_top(&tree).is_some()
         || ui::contains_web_content(target)
         || !super::targeting::is_under_finger(session, &tree, target).await?
     {
         return Ok(None);
     }
-    Ok(Some(target.clone()))
+    let clip = ax_refs::clipped_elements(&tree)
+        .find_map(|(element, clip)| std::ptr::eq(element, target).then_some(clip))
+        .unwrap_or(tree.frame);
+    Ok(Some((target.clone(), clip)))
 }
 
 /// Whether live hit tests find the element where `tree` has it, at once and a moment after that

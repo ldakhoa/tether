@@ -42,6 +42,8 @@ public final class RemoteChannel: Sendable {
 
     private struct State {
         var queuedBytes = 0
+        // TCP may deliver its last bytes and EOF or a failure together.
+        var streamEnd: Result<Void, ChannelError>?
         var ready: CheckedContinuation<Void, any Error>?
         var isReady = false
         var closed = false
@@ -71,6 +73,17 @@ public final class RemoteChannel: Sendable {
         parameters.prohibitedInterfaceTypes = [.cellular]
         parameters.serviceClass = .interactiveVideo
         return parameters
+    }
+
+    /// On loopback a new listener can occupy a recent client's source port.
+    /// Without an explicit source Network.framework can reuse the accepted
+    /// connection's path and fail to connect with EADDRINUSE.
+    /// Keep the address family and ask for a fresh source port on each dial.
+    package static func outgoing(to endpoint: NWEndpoint, using parameters: NWParameters = RemoteChannel.parameters()) -> NWConnection {
+        if case .hostPort(let host, _) = endpoint, host == .ipv4(.loopback) || host == .ipv6(.loopback) {
+            parameters.requiredLocalEndpoint = .hostPort(host: host, port: .any)
+        }
+        return NWConnection(to: endpoint, using: parameters)
     }
 
     /// Starts the connection and returns once it can carry data.
@@ -150,67 +163,75 @@ public final class RemoteChannel: Sendable {
 
     public var isClosed: Bool { state.withLock { $0.closed } }
 
-    /// Chunks as they arrive; ends when the peer closes, throws when the connection fails (or,
-    /// over WebSocket, when the peer sends a text message).
+    /// One consumer reads ordered chunks. Only schedule a receive when it
+    /// requests the next chunk. An input handler waiting for device ownership
+    /// must not leave the network stack draining into an unbounded queue.
+    /// Cancelling a pending receive closes the channel and wakes the reader.
     public func incoming() -> AsyncThrowingStream<Data, any Error> {
-        switch framing {
-        case .stream: streamIncoming()
-        case .webSocket: webSocketIncoming()
-        }
-    }
-
-    private func streamIncoming() -> AsyncThrowingStream<Data, any Error> {
-        AsyncThrowingStream { continuation in
-            @Sendable func next() {
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 512 * 1024) { data, _, isComplete, error in
-                    if let data, !data.isEmpty {
-                        continuation.yield(data)
+        AsyncThrowingStream(unfolding: { [self] in
+            try await withTaskCancellationHandler {
+                while true {
+                    try Task.checkCancellation()
+                    let data: Data?
+                    switch framing {
+                    case .stream: data = try await readStream()
+                    case .webSocket: data = try await readWebSocket()
                     }
-                    if let error {
-                        continuation.finish(throwing: ChannelError.failed(error.localizedDescription))
-                    } else if isComplete {
-                        continuation.finish()
-                    } else {
-                        next()
-                    }
+                    try Task.checkCancellation()
+                    guard let data else { return nil }
+                    if !data.isEmpty { return data }
                 }
+            } onCancel: {
+                self.close()
             }
-            next()
-            continuation.onTermination = { _ in }
-        }
+        })
     }
 
-    /// Each binary message's payload, in order. Pings are answered by the WebSocket protocol
-    /// itself (`autoReplyPing`); the message size limit is the listener's.
-    private func webSocketIncoming() -> AsyncThrowingStream<Data, any Error> {
-        AsyncThrowingStream { continuation in
-            @Sendable func next() {
-                connection.receiveMessage { data, context, _, error in
-                    if let error {
-                        continuation.finish(throwing: ChannelError.failed(error.localizedDescription))
+    private func readStream() async throws -> Data? {
+        if let end = state.withLock({ $0.streamEnd }) {
+            try end.get()
+            return nil
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 512 * 1024) { [self] data, _, isComplete, error in
+                if let error {
+                    let failure = ChannelError.failed(error.localizedDescription)
+                    guard let data, !data.isEmpty else {
+                        continuation.resume(throwing: failure)
                         return
                     }
-                    let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-                    switch metadata?.opcode {
-                    case .binary, .cont:
-                        if let data, !data.isEmpty { continuation.yield(data) }
-                        next()
-                    case .text:
-                        continuation.finish(throwing: ChannelError.failed("The peer sent a text message; the protocol is binary."))
-                    case .close:
-                        continuation.finish()
-                    case .ping, .pong:
-                        next()
-                    case nil:
-                        // Not a WebSocket message: the connection ended underneath.
-                        continuation.finish()
-                    @unknown default:
-                        continuation.finish(throwing: ChannelError.failed("The peer sent an unknown WebSocket message."))
-                    }
+                    state.withLock { $0.streamEnd = .failure(failure) }
+                } else if isComplete {
+                    state.withLock { $0.streamEnd = .success(()) }
+                }
+                continuation.resume(returning: isComplete ? data : (data ?? Data()))
+            }
+        }
+    }
+
+    /// Pings are answered by Network.framework. An empty chunk asks the
+    /// caller to keep reading, while nil means the connection ended.
+    private func readWebSocket() async throws -> Data? {
+        try await withCheckedThrowingContinuation { continuation in
+            connection.receiveMessage { data, context, _, error in
+                if let error {
+                    continuation.resume(throwing: ChannelError.failed(error.localizedDescription))
+                    return
+                }
+                let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+                switch metadata?.opcode {
+                case .binary, .cont:
+                    continuation.resume(returning: data ?? Data())
+                case .text:
+                    continuation.resume(throwing: ChannelError.failed("The peer sent a text message; the protocol is binary."))
+                case .close, nil:
+                    continuation.resume(returning: nil)
+                case .ping, .pong:
+                    continuation.resume(returning: Data())
+                @unknown default:
+                    continuation.resume(throwing: ChannelError.failed("The peer sent an unknown WebSocket message."))
                 }
             }
-            next()
-            continuation.onTermination = { _ in }
         }
     }
 

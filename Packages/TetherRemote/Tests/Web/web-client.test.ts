@@ -65,7 +65,7 @@ check('makes identities with fresh 32-byte keys', () => {
 check('reads typed pairing codes', () => {
   assert.equal(protocol.normalizeCode(' 123 456 '), '123456');
   assert.equal(protocol.normalizeCode('123-456'), '123456');
-  assert.equal(protocol.protocolVersion(), 8);
+  assert.equal(protocol.protocolVersion(), 14);
 });
 
 /**
@@ -80,7 +80,7 @@ function assertClientHello(bytes) {
   const body = bytes.subarray(5);
   assert.deepEqual([...body.subarray(0, 4)], [...Buffer.from('TTHR')]);
   // Big-endian minimum and maximum versions: older hosts still pair without newer features.
-  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 8]);
+  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 14]);
 }
 
 check('a pairing client opens with the Tether hello', () => {
@@ -149,6 +149,11 @@ check('accepts every message the page sends, and refuses malformed ones', () => 
     { type: 'listTools', requestId: 5 },
     { type: 'mediaUploadChunk', requestId: 10, deviceId, fileExtension: 'png', offset: 0,
       totalBytes: 3, data: new Uint8Array([0, 128, 255]) },
+    { type: 'appUploadChunk', requestId: 11, deviceId, fileName: 'Sample.apk', offset: 0,
+      totalBytes: 3, data: new Uint8Array([80, 75, 3]) },
+    { type: 'cancelAppUpload', deviceId },
+    { type: 'takeOverExact', requestId: 12, deviceId, takeoverId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' },
+    { type: 'resumeSession', requestId: 0, deviceId, sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' },
     { type: 'callTool', requestId: 6, deviceId, tool: 'describe_ui', argumentsJson: '{"format":"json"}' },
     { type: 'setPosture', requestId: 7, deviceId, target: { type: 'posture', posture: 'halfOpen' } },
     { type: 'setPosture', requestId: 8, deviceId, target: { type: 'hingeAngle', degrees: 137.5 } },
@@ -157,6 +162,11 @@ check('accepts every message the page sends, and refuses malformed ones', () => 
     { type: 'configureFoldableModel', streamId: 1, enabled: true, viewWidth: 900, viewHeight: 700,
       pixelsPerPoint: 2, appearance: 'dark' },
     { type: 'foldableModelAck', streamId: 1, sequence: 12 },
+    { type: 'listen' },
+    { type: 'listen', deviceId },
+    { type: 'microphone', streamId: 1, microphoneId: 4, active: true },
+    { type: 'microphonePacket', microphoneId: 4, data: new Uint8Array(1920) },
+    { type: 'microphone', streamId: 1, microphoneId: 4, active: false },
     { type: 'goodbye', reason: 'clientLeaving' },
   ];
   const readError = (message) => {
@@ -174,8 +184,11 @@ check('accepts every message the page sends, and refuses malformed ones', () => 
   }
   for (const malformed of [
     { type: 'tap' },
+    { type: 'takeOverExact', requestId: 12, deviceId },
     { type: 'mediaUploadChunk', requestId: 10, deviceId, fileExtension: 'png', offset: 0,
       totalBytes: 3, data: { bytes: [1, 2, 3] } },
+    { type: 'appUploadChunk', requestId: 11, deviceId, offset: 0, totalBytes: 3, data: new Uint8Array([80]) },
+    { type: 'cancelAppUpload' },
     { type: 'button', deviceId, button: 'power' },
     { type: 'key', deviceId },
     { type: 'touches', deviceId, touches: [{ finger: 0, phase: 'down', x: 0, y: 0 }] },
@@ -642,14 +655,17 @@ check('accepts timed codes and reusable session links and clears their fragments
 
 check('connects to its own address at /ws, wss beside https', () => {
   const { webSocketURL, INSECURE_CONTEXT_MESSAGE } = transport;
-  assert.equal(webSocketURL({ protocol: 'http:', host: 'localhost:52800' }), 'ws://localhost:52800/ws');
-  // Through an SSH forward on another port of another machine.
-  assert.equal(webSocketURL({ protocol: 'http:', host: 'localhost:9000' }), 'ws://localhost:9000/ws');
+  assert.equal(webSocketURL('http://localhost:52800/'), 'ws://localhost:52800/ws');
+  // Through an SSH forward on another port of another machine, with a device in the address.
+  assert.equal(webSocketURL('http://localhost:9000/?device=A#pair=123456'), 'ws://localhost:9000/ws');
   // Behind an HTTPS proxy under its own name, on the default port or another.
-  assert.equal(webSocketURL({ protocol: 'https:', host: 'mac.example.ts.net' }), 'wss://mac.example.ts.net/ws');
-  assert.equal(webSocketURL({ protocol: 'https:', host: 'proxy.example.com:8443' }),
-    'wss://proxy.example.com:8443/ws');
-  assert.equal(webSocketURL({ protocol: 'http:', host: '[::1]:52800' }), 'ws://[::1]:52800/ws');
+  assert.equal(webSocketURL('https://mac.example.ts.net/'), 'wss://mac.example.ts.net/ws');
+  assert.equal(webSocketURL('https://proxy.example.com:8443/'), 'wss://proxy.example.com:8443/ws');
+  assert.equal(webSocketURL('http://[::1]:52800/'), 'ws://[::1]:52800/ws');
+  // Under a fleet hub, beside the page's own folder.
+  assert.equal(webSocketURL('https://fleet.example.com/h/studio-mac/?device=A'),
+    'wss://fleet.example.com/h/studio-mac/ws');
+  assert.equal(webSocketURL('http://localhost:48640/h/studio-mac/'), 'ws://localhost:48640/h/studio-mac/ws');
   assert.match(INSECURE_CONTEXT_MESSAGE, /localhost or https/);
 });
 

@@ -153,6 +153,7 @@ final class ApprovalPolicy {
         switch tool {
         case "paste_text": "Write to the device's pasteboard"
         case "get_pasteboard": "Read the device's pasteboard"
+        case "get_clipboard": "Read a device's clipboard"
         case "install_app": "Install apps"
         case "open_url": "Open links"
         case "download_app_data": "Download app data"

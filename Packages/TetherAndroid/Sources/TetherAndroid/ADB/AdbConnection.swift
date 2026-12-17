@@ -62,6 +62,15 @@ struct ShellResult: Sendable {
     }
 }
 
+protocol AdbSocket: Sendable {
+    func write(_ data: Data) throws
+    func readExactly(_ count: Int) throws -> Data
+    var isClosed: Bool { get }
+    func close()
+}
+
+extension LoopbackSocket: AdbSocket {}
+
 /// A direct connection to the adb daemon inside an emulator, on the emulator's adb port (the
 /// console port plus one), speaking the adb transport protocol itself.
 ///
@@ -83,12 +92,12 @@ final class AdbConnection: AdbTransport, Sendable {
         var failure: (any Error)?
     }
 
-    private let socket: LoopbackSocket
+    private let socket: any AdbSocket
     private let state = Mutex(State())
     let maxPayload: Int
     let banner: String
 
-    private init(socket: LoopbackSocket, maxPayload: Int, banner: String) {
+    init(socket: any AdbSocket, maxPayload: Int, banner: String) {
         self.socket = socket
         self.maxPayload = maxPayload
         self.banner = banner
@@ -142,7 +151,7 @@ final class AdbConnection: AdbTransport, Sendable {
         return connection
     }
 
-    private static func readMessage(_ socket: LoopbackSocket) throws -> AdbMessage {
+    private static func readMessage(_ socket: any AdbSocket) throws -> AdbMessage {
         var (message, length) = try AdbMessage.header(socket.readExactly(24))
         if length > 0 { message.payload = try socket.readExactly(length) }
         return message
@@ -172,6 +181,7 @@ final class AdbConnection: AdbTransport, Sendable {
         let remoteID = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt32, any Error>) in
             let failure = state.withLock { state -> (any Error)? in
                 if let failure = state.failure { return failure }
+                guard state.streams[localID] != nil else { return DeviceError.operationFailed("The adb stream closed.") }
                 state.streams[localID]?.opened = continuation
                 return nil
             }
@@ -182,8 +192,9 @@ final class AdbConnection: AdbTransport, Sendable {
             do {
                 try socket.write(AdbMessage(command: AdbMessage.open, arg0: localID, arg1: 0, payload: Data((service + "\0").utf8)).encoded())
             } catch {
-                state.withLock { $0.streams[localID]?.opened = nil }
-                continuation.resume(throwing: error)
+                // A concurrent reader may already have consumed the waiter on
+                // OKAY, CLSE or disconnect. Only its owner may resume it.
+                finish(localID: localID, error: error)
             }
         }
         return AdbStream(connection: self, localID: localID, remoteID: remoteID)
@@ -196,19 +207,18 @@ final class AdbConnection: AdbTransport, Sendable {
             offset += chunk.count
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 let ready = state.withLock { state -> Bool in
-                    guard state.streams[localID] != nil else { return false }
+                    guard let stream = state.streams[localID], stream.writeReady == nil else { return false }
                     state.streams[localID]?.writeReady = continuation
                     return true
                 }
                 guard ready else {
-                    continuation.resume(throwing: DeviceError.operationFailed("The adb stream closed."))
+                    continuation.resume(throwing: DeviceError.operationFailed("The adb stream closed or another write is pending."))
                     return
                 }
                 do {
                     try socket.write(AdbMessage(command: AdbMessage.write, arg0: localID, arg1: remoteID, payload: chunk).encoded())
                 } catch {
-                    state.withLock { $0.streams[localID]?.writeReady = nil }
-                    continuation.resume(throwing: error)
+                    finish(localID: localID, error: error)
                 }
             }
         }
@@ -247,7 +257,7 @@ final class AdbConnection: AdbTransport, Sendable {
         }
     }
 
-    private func handle(_ message: AdbMessage) {
+    func handle(_ message: AdbMessage) {
         let localID = message.arg1
         switch message.command {
         case AdbMessage.okay:

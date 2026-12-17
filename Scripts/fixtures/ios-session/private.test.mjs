@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict'
+import { existsSync, renameSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { emptySet, privateCommands, privateTarget } from './private.mjs'
+import { interruptSimulator, pinSimulator } from './interruption.mjs'
+import { checkLogin } from './probe.mjs'
+
+const id = '00000000-0000-0000-0000-000000000001'
+const name = 'Fleet-CI-00000000-0000-0000-0000-000000000002'
+function fixture(t) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'private-ios-')))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const set = join(root, 'daemon', 'FleetDevices')
+    const marker = join(set, '.tether-pending')
+    const dataPath = join(set, id, 'data')
+    mkdirSync(marker, { recursive: true })
+    mkdirSync(dataPath, { recursive: true })
+    const row = { name, udid: id, dataPath, state: 'Booted' }
+    return { root, set, marker, row }
+}
+
+test('private commands reject missing set, aliases, sibling paths and a lost marker', t => {
+    const { root, set, marker } = fixture(t)
+    const alias = join(root, 'alias')
+    symlinkSync(set, alias)
+    let calls = 0
+    const fake = () => calls++
+    for (const other of [undefined, '', alias, root]) assert.throws(() => privateCommands(other, root, fake))
+    const execute = privateCommands(set, root, fake)
+    rmSync(marker, { recursive: true })
+    assert.throws(() => execute('xcrun', ['simctl', 'install']))
+    symlinkSync(root, marker)
+    assert.throws(() => execute('xcrun', ['simctl', 'install']))
+    assert.equal(calls, 0)
+})
+
+test('private inventory rejects duplicate, wrong state, unowned or redirected storage', t => {
+    const { root, set, row } = fixture(t)
+    const target = (...rows) => privateTarget(set, name, { devices: { ios: rows } }, 'Booted')
+    assert.equal(target(row), row)
+    for (const rows of [[], [row, row], [{ ...row, state: 'Shutdown' }], [{ ...row, name: 'other' }],
+        [{ ...row, dataPath: root }], [{ ...row, udid: 'booted' }]]) {
+        assert.throws(() => target(...rows))
+    }
+    assert.equal(emptySet(set), false)
+    rmSync(join(set, id), { recursive: true })
+    assert.equal(emptySet(set), false)
+    rmSync(join(set, '.tether-pending'), { recursive: true })
+    assert.equal(emptySet(set), true)
+    symlinkSync(root, join(set, id))
+    assert.equal(emptySet(set), false)
+})
+
+function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'resumed-v2-cookie-private' } = {}) {
+    const { root, set, row } = fixture(t)
+    const cwd = process.cwd()
+    process.chdir(root)
+    t.after(() => process.chdir(cwd))
+    const sandbox = join(row.dataPath, 'Containers', 'Data', 'Application', 'sandbox')
+    mkdirSync(join(sandbox, 'Documents'), { recursive: true })
+    const commands = []
+    const launches = []
+    function execute(binary, args, options) {
+        if (binary === '/usr/bin/defaults') {
+            assert.deepEqual(args, ['read', 'com.apple.iphonesimulator', 'PasteboardAutomaticSync'])
+            assert.equal(options.timeout, 5000)
+            commands.push('sync')
+            return sync(launches.length)
+        }
+        const [tool, flag, path, command, target, , mode, marker] = args
+        assert.deepEqual([binary, tool, flag, path, target], ['xcrun', 'simctl', '--set', set, id])
+        commands.push(command)
+        if (command === 'get_app_container') return sandbox
+        if (command === 'launch') {
+            assert.equal(marker, 'private-pasteboard')
+            launches.push(mode)
+            writeFileSync(join(sandbox, 'Documents', mode), report(mode))
+        }
+        return ''
+    }
+    const run = now => checkLogin(id, name, { devices: { ios: [row] } }, execute, now, set)
+    return { commands, launches, run }
+}
+
+test('a slow sync check cannot extend the shared deadline or start the app', async t => {
+    let elapsed = 0
+    const { run, launches } = privateProbe(t, { sync: () => {
+        elapsed = 480_000
+        return '0'
+    } })
+    await assert.rejects(run(() => elapsed), { message: 'worker check: ios launch seed deadline' })
+    assert.deepEqual(launches, [])
+})
+
+test('private probe pins the set and checks sync before every launch through reinstall', async t => {
+    const { commands, launches, run } = privateProbe(t)
+    await run()
+    assert.deepEqual(launches, ['seed', 'resume', 'reinstall'])
+    assert.deepEqual(commands, ['bootstatus', 'install', 'get_app_container', 'sync', 'launch', 'terminate',
+        'privacy', 'privacy', 'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
+})
+
+for (const [name, sync, expected] of [
+    ['enabled', () => '1', []],
+    ['missing', () => { throw new Error('private path') }, []],
+    ['malformed', () => 'false', []],
+    ['enabled after seed', count => count ? '1' : '0', ['seed']],
+]) {
+    test('private probe stops before launch when sync is ' + name, async t => {
+        const { launches, run } = privateProbe(t, { sync })
+        await assert.rejects(run(), { message: 'worker check: ios pasteboard sync unsafe' })
+        assert.deepEqual(launches, expected)
+    })
+}
+
+for (const [name, report, failure] of [
+    ['stale pasteboard', () => 'pasteboard', 'pasteboard seed'],
+    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'pasteboard', 'pasteboard resume'],
+    ['inherited cookie', () => 'cookie', 'cookie seed'],
+    ['missing cookie after termination', mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'cookie', 'cookie resume'],
+    ['missing cookie after reinstall', mode => ({
+        seed: 'seeded-v2-cookie-private', resume: 'resumed-v2-cookie-private', reinstall: 'cookie',
+    })[mode], 'cookie reinstall'],
+    ['probe without cookie assertion', () => 'seeded-v2-private', 'unexpected status seed'],
+    ['camera-only probe', () => 'seeded-private', 'unexpected status seed'],
+    ['legacy probe', () => 'seeded-v2', 'unexpected status seed'],
+    ['untrusted result', () => 'private path', 'unexpected status seed'],
+]) {
+    test('private probe rejects ' + name + ' without logging contents', async t => {
+        const { run } = privateProbe(t, { report })
+        await assert.rejects(run(), { message: 'worker check: ios ' + failure })
+    })
+}
+
+function interrupted(t, mutate = () => {}) {
+    const { root, set, marker, row } = fixture(t)
+    row.state = 'Shutdown'
+    const calls = []
+    let present = true
+    const execute = (binary, [tool, scope, dir, command, idArg]) => {
+        assert.deepEqual([binary, tool, scope, dir], ['xcrun', 'simctl', '--set', set])
+        if (command === 'list') return JSON.stringify({ devices: { ios: present ? [row] : [] } })
+        assert.equal(idArg, id)
+        calls.push(command)
+        if (command === 'shutdown') {
+            row.state = 'Shutdown'
+            mutate(row)
+        } else {
+            assert.equal(command, 'delete')
+            present = false
+            rmSync(join(set, id), { recursive: true })
+        }
+    }
+    const pin = pinSimulator(root, set, row, execute)
+    row.state = 'Booted'
+    const dispose = fence => pin.dispose(async (_, check) => assert.ok(check()), fence)
+    return { pin, calls, row, set, marker, dispose }
+}
+
+test('interrupted simulator keeps its marker through the post-delete refusal check', async t => {
+    const { pin, calls, set, marker, dispose } = interrupted(t)
+    pin.booted()
+    let checked = false
+    await dispose(() => {
+        assert.deepEqual(calls, ['shutdown', 'delete'])
+        assert.equal(emptySet(set), false)
+        assert.ok(existsSync(marker))
+        checked = true
+    })
+    assert.ok(checked)
+    assert.ok(emptySet(set))
+})
+
+test('a missing restart refusal retains the marker after native removal', async t => {
+    const { marker, dispose } = interrupted(t)
+    await assert.rejects(dispose(() => { throw new Error('unexpected admission') }), /unexpected admission/)
+    assert.ok(existsSync(marker))
+})
+
+test('replacement of the marker during restart keeps the new fence', async t => {
+    const { marker, dispose } = interrupted(t)
+    await assert.rejects(dispose(() => {
+        renameSync(marker, marker + '-old')
+        mkdirSync(marker)
+    }))
+    assert.ok(existsSync(marker))
+})
+
+test('a driver that already exited cannot count as a daemon loss', async t => {
+    const { pin } = interrupted(t)
+    let signalled = false
+    await assert.rejects(interruptSimulator({
+        pin,
+        daemon: { kill() { signalled = true } },
+        checkActive() { throw new Error('driver exited') },
+    }), /driver exited/)
+    assert.ok(!signalled)
+})
+
+for (const part of ['data', 'marker', 'name', 'sibling', 'shutdown']) {
+    test('interrupted simulator refuses changed ' + part + ' before destructive cleanup', async t => {
+        const swap = path => {
+            renameSync(path, path + '-moved')
+            mkdirSync(path)
+        }
+        const { row, marker, set, calls, dispose } = interrupted(t, row => {
+            if (part === 'shutdown') swap(row.dataPath)
+        })
+        if (part === 'data') swap(row.dataPath)
+        if (part === 'marker') swap(marker)
+        if (part === 'name') row.name = 'other'
+        if (part === 'sibling') mkdirSync(join(set, '00000000-0000-0000-0000-000000000003'))
+        await assert.rejects(dispose(() => {}))
+        assert.deepEqual(calls, part === 'shutdown' ? ['shutdown'] : [])
+        assert.ok(existsSync(marker))
+    })
+}
+
+for (const failure of ['doctor', 'unreadable', 'restart', 'returned', 'none']) {
+    test('private host loss requires offline inventory and a fenced restart: ' + failure, async t => {
+        const { pin, calls } = interrupted(t)
+        let attempts = 0
+        const options = {
+            pin, directory: '/unused', checkActive() {},
+            daemon: { kill: signal => signal === 'SIGKILL', signalCode: 'SIGKILL', done: Promise.resolve() },
+            inventoryRows: async () => failure === 'returned' && attempts ? [{}] : [],
+            until: async (_, check) => assert.ok(await check()),
+            start: () => ({
+                exitCode: 1, output: JSON.stringify({ common: [
+                    { id: 'simulator_cleanup', status: failure === 'doctor' ? 'ok' : 'fail',
+                        message: failure === 'unreadable' ? 'Cannot verify' : 'Simulator work may be active or unfinished.' },
+                ] }),
+            }),
+            startDaemon: () => {
+                attempts++
+                return { exitCode: 1, output: '', errors: failure === 'restart' ? 'other failure' : 'Unconfirmed Fleet cleanup' }
+            },
+        }
+        if (failure !== 'none') {
+            await assert.rejects(interruptSimulator(options))
+            assert.deepEqual(calls, [])
+            return
+        }
+        const dispose = await interruptSimulator(options)
+        assert.equal(attempts, 1)
+        await dispose()
+        assert.equal(attempts, 2)
+        assert.deepEqual(calls, ['shutdown', 'delete'])
+    })
+}

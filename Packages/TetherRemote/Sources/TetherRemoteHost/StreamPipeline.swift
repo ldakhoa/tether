@@ -5,6 +5,14 @@ import Synchronization
 import TetherCore
 import TetherRemoteKit
 
+public protocol RevocableRemoteSession: DeviceSession {
+    var remoteAccessAllowed: Bool { get }
+}
+
+extension DeviceSession {
+    var remoteAccessEnded: Bool { (self as? any RevocableRemoteSession)?.remoteAccessAllowed == false }
+}
+
 /// Turns one device display into a video stream for one client.
 ///
 /// Pacing: `FramePacer` limits the sustained rate to `maxFPS` and allows for callback jitter.
@@ -39,6 +47,7 @@ actor StreamPipeline {
     private let link: HostLink
     private let maxFPS: Int
     private let maxLongSide: Int
+    private let jpegQuality: Double?
     private let bitrate: RemoteBitrateController
     private let allowsMjpeg: Bool
     private var codec: VideoCodec
@@ -69,6 +78,12 @@ actor StreamPipeline {
     private var clientDropped: UInt32 = 0
     private var tasks: [Task<Void, Never>] = []
     private var stopped = false
+
+    var microphoneProvider: (any DeviceMicrophoneProvider)? {
+        guard !stopped, !session.remoteAccessEnded, session.device.kind != .physical,
+              let provider = session as? any DeviceMicrophoneProvider, provider.supportsMicrophone else { return nil }
+        return provider
+    }
     private var allowsQueuedTouches = false
     // VideoToolbox can finish pending callbacks while its session is being invalidated.
     private let videoStopped = Mutex(false)
@@ -83,6 +98,7 @@ actor StreamPipeline {
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
         preferredCodec: VideoCodec, allowsMjpeg: Bool,
         reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
+        videoSettings: BrowserVideoSettings? = nil,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
         liveCounts: HostLiveCounts = .unowned
     ) {
@@ -98,15 +114,18 @@ actor StreamPipeline {
         self.reportsPosture = reportsPosture
         self.reportsFoldableModel = reportsFoldableModel && isApple
         self.link = link
-        let clampedFPS = min(max(maxFPS, 1), 60)
+        let platform = session.device.platform
+        let clampedFPS = min(max(videoSettings?.fps(maxFPS, on: platform) ?? maxFPS, 1), 60)
         self.maxFPS = clampedFPS
         self.pacer = FramePacer(fps: clampedFPS)
-        self.maxLongSide = maxLongSide
-        self.codec = preferredCodec
+        self.maxLongSide = videoSettings?.longSide(maxLongSide, on: platform) ?? maxLongSide
+        self.jpegQuality = videoSettings?.jpegQuality
+        self.codec = videoSettings?.codec(preferredCodec, allowsMjpeg: allowsMjpeg, on: platform) ?? preferredCodec
         self.allowsMjpeg = allowsMjpeg
         let size = display.latestFrame?.pixelSize ?? display.info.pixelSize
-        let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
+        let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: self.maxLongSide)
         self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(self.maxFPS))
+        if let ceiling = videoSettings?.bitrate(on: platform) { bitrate.setCeiling(bitrateBps: ceiling) }
         if let startBitrate { bitrate.startAt(bitrateBps: startBitrate) }
         liveCounts.add(.pipelines)
         liveCounts.add(.runningPipelines)
@@ -521,7 +540,7 @@ actor StreamPipeline {
             }
         }
         if codec == .mjpeg {
-            mjpegEncoder = MjpegEncoder(size: size, maxLongSide: maxLongSide)
+            mjpegEncoder = MjpegEncoder(size: size, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
         }
         sourceSize = size
         forceKeyframe = true
@@ -548,7 +567,7 @@ actor StreamPipeline {
         let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
         let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
         videoStopped.withLock { stopped in
-            guard !stopped else { return }
+            guard !stopped, !session.remoteAccessEnded else { return }
             statistics.update { counts in
                 counts.sent += 1
                 counts.bytes += size

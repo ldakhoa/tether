@@ -7,7 +7,6 @@ const hopHeaders = [
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade',
 ];
-const changedBodyHeaders = ['content-length', 'content-encoding', 'etag', 'last-modified', 'accept-ranges'];
 
 function isSafePath(path) {
   if (path.includes('//') || /[\\#\x00-\x20\x7f]|%(?:2f|5c|25)/i.test(path)) return false;
@@ -114,25 +113,6 @@ function upgradeError(socket, status, message) {
   socket.end(socketResponse(status, headers) + body);
 }
 
-function rewriteKind(path) {
-  if (path === '/' || path === '/index.html') return 'html';
-  if (path.startsWith('/assets/') && /\.m?js$/.test(path)) return 'js';
-  if (path.startsWith('/assets/') && path.endsWith('.css')) return 'css';
-  return undefined;
-}
-
-function mountedContent(text, kind, base) {
-  if (kind === 'html') {
-    return text.replace(/(\b(?:src|href)\s*=\s*["'])\/assets\//gi, (_, prefix) => `${prefix}${base}/assets/`);
-  }
-  const assets = text.replace(/(["'`(])\/assets\//g, (_, prefix) => `${prefix}${base}/assets/`);
-  if (kind === 'css') return assets;
-  // The browser client makes these URLs even though its built assets live in the same folder.
-  return assets
-    .replace(/(["'`])(\/(?:config\.json|ws))\1/g, (_, quote, path) => `${quote}${base}${path}${quote}`)
-    .replace(/(\$\{[^{}]+\})\/ws(?=`)/g, (_, expression) => `${expression}${base}/ws`);
-}
-
 function mountedPolicy(policy, address, target) {
   if (!policy || !address || address.hostname.startsWith('[')) return policy;
   const clientSocket = `${address.protocol === 'https:' ? 'wss' : 'ws'}://${address.host}`;
@@ -143,28 +123,10 @@ function mountedPolicy(policy, address, target) {
   });
 }
 
-async function sendMountedResponse(res, response, headers, method, kind, base) {
-  for (const name of changedBodyHeaders) delete headers[name];
-  let body;
-  if (method !== 'HEAD') {
-    const chunks = [];
-    for await (const chunk of response) chunks.push(chunk);
-    body = Buffer.from(mountedContent(Buffer.concat(chunks).toString('utf8'), kind, base));
-    headers['content-length'] = body.length;
-  } else {
-    response.resume();
-  }
-  res.writeHead(response.statusCode, headers);
-  res.end(body);
-}
-
-function proxyHttp(req, res, route, target, base, notReachable) {
+// The page's addresses are relative to the page, so it works under the mount path as served:
+// only the policy's WebSocket source changes, to the dev server's own address.
+function proxyHttp(req, res, route, target, notReachable) {
   const headers = requestHeaders(req, target);
-  const kind = base && rewriteKind(route.path);
-  if (kind) {
-    headers['accept-encoding'] = 'identity';
-    for (const name of ['if-none-match', 'if-modified-since', 'if-range', 'range']) delete headers[name];
-  }
   const fail = () => httpError(res, 502, notReachable);
   const upstream = openRequest(target, { method: req.method, path: route.path + route.query, headers });
   upstream.on('error', fail);
@@ -172,13 +134,6 @@ function proxyHttp(req, res, route, target, base, notReachable) {
     const replyHeaders = relayHeaders(response.headers);
     const policy = mountedPolicy(replyHeaders['content-security-policy'], publicAddress(req), target);
     if (policy) replyHeaders['content-security-policy'] = policy;
-    if (kind && response.statusCode === 200) {
-      if (replyHeaders['content-encoding'] && replyHeaders['content-encoding'] !== 'identity') {
-        response.destroy();
-        return httpError(res, 502, 'Tether returned an encoded response for a preview file that must be rewritten.');
-      }
-      return sendMountedResponse(res, response, replyHeaders, req.method, kind, base).catch(fail);
-    }
     response.on('error', () => res.destroy());
     res.writeHead(response.statusCode, replyHeaders);
     response.pipe(res);
@@ -287,7 +242,7 @@ export function tetherMiddleware({ basePath = '/.tether', target = defaultTarget
     if (!['GET', 'HEAD', 'POST'].includes(req.method)) {
       return httpError(res, 405, 'Unsupported Tether request method.', { Allow: 'GET, HEAD, POST' });
     }
-    proxyHttp(req, res, route, tether, base, notReachable);
+    proxyHttp(req, res, route, tether, notReachable);
   }
 
   middleware.handleUpgrade = (req, socket, head) => {

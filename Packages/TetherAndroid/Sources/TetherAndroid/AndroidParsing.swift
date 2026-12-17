@@ -112,8 +112,8 @@ public enum AndroidParsing {
     /// from older releases' "mRotation=1". (`dumpsys input` is no use: it lists a
     /// "SurfaceOrientation" per input device and the first ones stay 0 when the screen turns.)
     public static func displayRotation(_ text: String) -> Int? {
-        if let match = text.firstMatch(of: /mCurrentRotation=ROTATION_(\d+)/) { return Int(match.1).map { $0 / 90 } }
-        if let match = text.firstMatch(of: /mRotation=(\d)/) { return Int(match.1) }
+        if let match = text.firstMatch(of: /\bmCurrentRotation=ROTATION_(0|90|180|270)\b/) { return Int(match.1).map { $0 / 90 } }
+        if let match = text.firstMatch(of: /\bmRotation=([0-3])\b/) { return Int(match.1) }
         return nil
     }
 
@@ -384,6 +384,17 @@ public enum AndroidParsing {
         return Int(trimmed)
     }
 
+    /// Whether Wi-Fi is on, from the first line of `cmd wifi status` ("Wifi is enabled") or, on a
+    /// version without that command, the `wifi_on` setting, where 2 is Wi-Fi turned on again
+    /// while airplane mode is on.
+    public static func wifiIsOn(status: String?, setting: String?) -> Bool {
+        switch status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "wifi is enabled": true
+        case "wifi is disabled": false
+        default: settingInt(setting) == 2
+        }
+    }
+
     /// Extracts `-AppleLanguages (fr)` or `-AppleLocale fr_FR` from `LaunchOverrides`-style
     /// `AppLaunchOptions.arguments` into a BCP-47 tag suitable for Android 13+'s
     /// `cmd locale set-app-locales`.
@@ -434,18 +445,41 @@ public enum AndroidParsing {
         }
     }
 
-    /// Escapes text for `input text`, which splits on spaces and runs through the shell.
+    /// Text as `input text` takes it, which reads `%s` as a space. It still has to be quoted for
+    /// the device's shell (`shellQuoted`), and nothing in it is escaped besides: inside those
+    /// quotes a backslash would be typed.
     public static func inputTextArgument(_ text: String) -> String {
-        var escaped = ""
-        for character in text {
-            switch character {
-            case " ": escaped += "%s"
-            case "\\", "\"", "'", "`", "$", "&", "|", ";", "<", ">", "(", ")", "*", "?", "!", "#", "~", "[", "]", "{", "}":
-                escaped += "\\\(character)"
-            default: escaped.append(character)
+        text.replacingOccurrences(of: " ", with: "%s")
+    }
+
+    /// The `am` command that follows `url` as tapping a link does. `am` reads an intent URL
+    /// (`intent://…#Intent;…;end` or `android-app://…`) itself; such a link reaches only activities
+    /// that accept links from a browser, and one that names a component or a selector is refused,
+    /// so the device chooses the app.
+    static func openURLCommand(_ url: String) throws -> String {
+        let scheme = url.prefix { $0 != ":" }.lowercased()
+        guard scheme == "intent" || scheme == "android-app" else {
+            return "am start -a android.intent.action.VIEW -d \(shellQuoted(url))"
+        }
+        if let hash = url.lastIndex(of: "#") {
+            let fragment = url[hash...]
+            // `am` reads any other fragment in an older intent syntax with its own component key.
+            guard fragment.hasPrefix("#Intent;") else {
+                throw DeviceError.operationFailed("An intent URL's part after # must start with \"Intent;\".")
+            }
+            if fragment.split(separator: ";").contains(where: { $0.hasPrefix("component=") || $0 == "SEL" }) {
+                throw DeviceError.operationFailed(
+                    "An intent URL opened here cannot name a component or a selector: the device chooses the app.")
             }
         }
-        return escaped
+        return "am start -c android.intent.category.BROWSABLE \(shellQuoted(url))"
+    }
+
+    /// What `am start` said when it started nothing, or nil. It gives the reason on lines of their
+    /// own, which count even when it exits with status 0.
+    static func activityStartFailure(_ output: String) -> String? {
+        let errors = output.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Error:") }
+        return errors.isEmpty ? nil : errors.joined(separator: " ")
     }
 
     /// Quotes one argument for the device's `sh`.

@@ -55,6 +55,12 @@ public struct RemoteScreenshot: Sendable {
     public let orientation: RemoteOrientation
 }
 
+/// A paired spectator can confirm only the specific session they saw.
+public struct RemoteTakeoverOffer: Sendable {
+    public let session: RemoteDeviceSession
+    fileprivate let id: String
+}
+
 /// An encrypted, authenticated session with one Mac.
 ///
 /// Open one with `pair(code:at:credentials:)` the first time and `connect(to:at:credentials:)`
@@ -64,7 +70,7 @@ public final class RemoteSession: Sendable {
     public let mac: PairedMac
     /// The protocol version both ends agreed on.
     public let protocolVersion: UInt16
-    private let core: SessionCore
+    let core: SessionCore
 
     fileprivate init(mac: PairedMac, protocolVersion: UInt16, core: SessionCore) {
         self.mac = mac
@@ -101,7 +107,7 @@ public final class RemoteSession: Sendable {
         endpoint: NWEndpoint, connection: RemoteClientConnection, credentials: ClientCredentials, timeout: Duration,
         channel: RemoteChannel? = nil
     ) async throws -> RemoteSession {
-        let channel = channel ?? RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
+        let channel = channel ?? RemoteChannel(connection: RemoteChannel.outgoing(to: endpoint))
         try await channel.start(timeout: timeout)
         // The Mac admits a tailnet address only while it allows Tailscale; this side need not ask.
         guard let address = channel.remoteAddress,
@@ -154,6 +160,49 @@ public final class RemoteSession: Sendable {
     /// Input has no reply of its own, so this is where a tap that did nothing is explained.
     public func inputRefusals() -> AsyncStream<InputRefusal> {
         core.inputRefusals.stream()
+    }
+
+    /// Who holds each device, on a Mac that keeps one person per device (protocol version 10):
+    /// the list now, then every change. The stream stays empty on any other Mac. The app shows no
+    /// screens for it yet; a device someone else holds refuses its stream and input with a sentence.
+    public func deviceSessionUpdates() -> AsyncStream<[RemoteDeviceSession]> {
+        core.deviceSessions.stream()
+    }
+
+    /// Sessions of this device's person that ended without them, each told once (version 10).
+    public func sessionNotices() -> AsyncStream<RemoteSessionEnded> {
+        core.sessionNotices.stream()
+    }
+
+    /// Says which devices this client shows (version 10), replacing the set it sent before.
+    public func show(_ deviceIDs: [String]) {
+        core.send(.showDevices(deviceIds: deviceIDs))
+    }
+
+    /// Ends this person's session on a device (version 10).
+    public func endSession(on deviceID: String) async throws {
+        try expectDone(await core.request { .endSession(requestId: $0, deviceId: deviceID) })
+    }
+
+    /// Capture the offer before displaying a confirmation. Older hosts provide no offers.
+    public func takeoverOffer(for deviceID: String) -> RemoteTakeoverOffer? {
+        core.takeoverOffers.withLock { $0[deviceID] }
+    }
+
+    /// A device ID alone cannot identify the offer displayed for confirmation.
+    @available(*, deprecated, message: "Capture takeoverOffer(for:) before asking for confirmation, then pass that offer to takeOver(_:).")
+    public func takeOver(_ deviceID: String) async throws {
+        throw RemoteSessionError.failed(RemoteError(code: .unsupported, message: "Confirm the current session to take control."))
+    }
+
+    /// The Mac refuses this offer if the holder or waiting period has changed.
+    public func takeOver(_ offer: RemoteTakeoverOffer) async throws {
+        guard protocolVersion >= 14 else {
+            throw RemoteSessionError.failed(RemoteError(code: .unsupported, message: "Update the Mac to take control."))
+        }
+        try expectDone(await core.request {
+            .takeOverExact(requestId: $0, deviceId: offer.session.deviceId, takeoverId: offer.id)
+        })
     }
 
     /// The round trip to the Mac, once measured.
@@ -312,6 +361,12 @@ public struct InputRefusal: Sendable, Equatable {
     }
 }
 
+/// The host's answer about device sound (protocol version 11).
+struct DeviceSoundStatus: Sendable, Equatable {
+    let enabled: Bool
+    let devices: [RemoteDeviceSound]
+}
+
 struct Established: Sendable {
     let hostID: String
     let version: UInt16
@@ -325,6 +380,11 @@ final class SessionCore: Sendable {
     let devices = Fanout<[RemoteDevice]>()
     let agents = Fanout<RemoteAgents>(buffering: .unbounded)
     let inputRefusals = Fanout<InputRefusal>(buffering: .unbounded, replaysLatest: false)
+    let deviceSessions = Fanout<[RemoteDeviceSession]>()
+    let takeoverOffers = Mutex<[String: RemoteTakeoverOffer]>([:])
+    let sessionNotices = Fanout<RemoteSessionEnded>(buffering: .unbounded)
+    let deviceSound = Fanout<DeviceSoundStatus>(buffering: .unbounded)
+    let soundPackets = Fanout<SoundPacket>(buffering: .unbounded, replaysLatest: false)
     let states = Fanout<RemoteSessionState>(initial: .connected, buffering: .unbounded)
     let clock = RemoteClockSync()
 
@@ -522,6 +582,27 @@ final class SessionCore: Sendable {
             self.agents.send(agents)
         case .inputRefused(let deviceID, let message):
             inputRefusals.send(InputRefusal(deviceID: deviceID, message: message))
+        case .deviceSessions(let sessions):
+            takeoverOffers.withLock { $0.removeAll() }
+            deviceSessions.send(sessions)
+        case .deviceSessionsExact(let sessions, let ids):
+            var offers: [String: RemoteTakeoverOffer] = [:]
+            for row in sessions {
+                guard let id = ids[row.deviceId], !id.isEmpty else { continue }
+                offers[row.deviceId] = RemoteTakeoverOffer(session: row, id: id)
+            }
+            takeoverOffers.withLock { $0 = offers }
+            deviceSessions.send(sessions)
+        case .sessionEnded(let notice):
+            sessionNotices.send(notice)
+        case .deviceSound(let enabled, let devices):
+            // The app plays no sound yet and never sends `Listen`, so a host sends it neither
+            // this nor packets; tests that listen read them here.
+            deviceSound.send(DeviceSoundStatus(enabled: enabled, devices: devices))
+        case .soundPacket(let packet):
+            soundPackets.send(packet)
+        case .microphoneAvailable, .microphoneState, .sessionLinks:
+            break
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)
         case .pong(let nonce, let clientTime, let hostTime):

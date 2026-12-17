@@ -21,6 +21,8 @@
 @property (nonatomic, readwrite) BOOL webContentPending;
 @property (nonatomic, readwrite) BOOL partial;
 @property (nonatomic, readwrite, copy, nullable) NSString *placeholder;
+@property (nonatomic, readwrite) BOOL focused;
+@property (nonatomic, readwrite) BOOL verifiedFieldText;
 - (instancetype)initWithRole:(nullable NSString *)role subrole:(nullable NSString *)subrole label:(nullable NSString *)label value:(nullable NSString *)value identifier:(nullable NSString *)identifier help:(nullable NSString *)help frame:(CGRect)frame enabled:(BOOL)enabled selected:(BOOL)selected focused:(BOOL)focused pid:(int)pid children:(NSArray<TSBAXNode *> *)children;
 @end
 
@@ -279,7 +281,25 @@ static TSBAXNode *TSBAXReadElement(NSAccessibilityElement *element, NSString *to
             [children addObject:TSBAXReadElement(child, token, depth + 1, pid, walk, context)];
         }
     }
-    return TSBAXMakeNode(element, pid, children);
+    TSBAXNode *node = TSBAXMakeNode(element, pid, children);
+    if (TSBAXIsTextInputRole(node.role)) {
+        @try {
+            node.focused = element.isAccessibilityFocused;
+            if (node.focused && node.enabled && node.identifier.length && pid > 0 && [(id<TSBAXPTranslationObject>)translation pid] == pid &&
+                [node.role isEqualToString:NSAccessibilityTextFieldRole] && (!node.subrole || [node.subrole isEqualToString:NSAccessibilitySearchFieldSubrole])) {
+                NSInteger count = element.accessibilityNumberOfCharacters;
+                if (!node.value.length || [node.value isEqualToString:node.placeholder]) {
+                    node.verifiedFieldText = (count == 0 || count == (NSInteger)node.value.length) && element.isAccessibilityFocused;
+                } else if (node.value.length < 1000 && count == (NSInteger)node.value.length) {
+                    NSString *text = [element accessibilityStringForRange:NSMakeRange(0, node.value.length)];
+                    node.verifiedFieldText = [text isEqualToString:node.value] && element.isAccessibilityFocused;
+                }
+            }
+        } @catch (NSException *exception) {
+            node.verifiedFieldText = NO;
+        }
+    }
+    return node;
 }
 
 static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArray<TSBAXNode *> *children) {
@@ -293,6 +313,7 @@ static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArra
             placeholder = nil;
         }
     }
+    NSString *subrole = TSBAXString(element.accessibilitySubrole);
     NSString *value = TSBAXString(element.accessibilityValue);
     // iOS wheel pickers report a backing row index (e.g. 4998). Their value
     // description is the actual selected row, including its unit and locale.
@@ -310,9 +331,9 @@ static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArra
         }
     }
     TSBAXNode *node = [[TSBAXNode alloc] initWithRole:role
-                                   subrole:TSBAXString(element.accessibilitySubrole)
+                                   subrole:subrole
                                      label:TSBAXString(element.accessibilityLabel)
-                                     value:value
+                                     value:[subrole isEqualToString:NSAccessibilitySecureTextFieldSubrole] ? nil : value
                                 identifier:TSBAXString(element.accessibilityIdentifier)
                                       help:TSBAXString(element.accessibilityHelp)
                                      frame:frame
@@ -431,10 +452,10 @@ static const NSUInteger TSBAXPlacementAttempts = 3;
 /// read, with the number of failed attempts for a context not placed yet. When the element
 /// stays where it was reported in such a context, `unplacedSpace` names the context, so the
 /// element can be moved once a neighbour has placed it.
-static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsigned int displayID, NSPoint point, NSMutableDictionary<NSString *, id> *offsets, NSString *_Nullable *_Nullable unplacedSpace) {
+static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsigned int displayID, NSPoint point, NSMutableDictionary<NSString *, id> *offsets, NSString *_Nullable *_Nullable unplacedSpace, CGPoint (^_Nullable nativePoint)(CGPoint)) {
     if (unplacedSpace) *unplacedSpace = nil;
     unsigned contextID = 0;
-    TSBAXNode *node = TSBAXHit(translator, token, displayID, point, &contextID);
+    TSBAXNode *node = TSBAXHit(translator, token, displayID, nativePoint ? nativePoint(point) : point, &contextID);
     if (!node || node.frame.size.width <= 0 || node.frame.size.height <= 0) return node;
     NSString *space = [NSString stringWithFormat:@"%d/%u", node.pid, contextID];
     id offset = offsets[space];
@@ -450,7 +471,7 @@ static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsig
         BOOL placed = [TSBAccessibility placeFrame:node.frame
                                              hitAt:point
                                          elementAt:^BOOL(CGPoint at) {
-                                             TSBAXNode *other = TSBAXHit(translator, token, displayID, at, NULL);
+                                             TSBAXNode *other = TSBAXHit(translator, token, displayID, nativePoint ? nativePoint(at) : at, NULL);
                                              return other && [TSBAXKey(other.role, other.label, other.frame) isEqualToString:key];
                                          }
                                             offset:&found];
@@ -516,7 +537,7 @@ typedef NS_ENUM(NSInteger, TSBAXSample) {
 static TSBAXSample TSBAXProbePoint(TSBAXSampler *sampler, NSPoint point, TSBAXNode *_Nullable *_Nullable nodeOut) {
     sampler->probes += 1;
     NSString *unplacedSpace = nil;
-    TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context.displayID, point, sampler->offsets, &unplacedSpace);
+    TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context.displayID, point, sampler->offsets, &unplacedSpace, nil);
     if (nodeOut) *nodeOut = node;
     if (!node) return TSBAXSampleSilent;
     CGFloat area = node.frame.size.width * node.frame.size.height;
@@ -567,7 +588,7 @@ static void TSBAXLeaves(TSBAXNode *node, NSMutableArray<TSBAXNode *> *leaves) {
 /// What another process draws over the app at `point`, or nil: Notification Center and other
 /// SpringBoard overlays leave the app frontmost as far as accessibility goes.
 static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsigned int displayID, NSPoint point, int rootPID, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets) {
-    TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL);
+    TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL, nil);
     if (!hit || hit.pid == rootPID || hit.pid == 0) return nil;
     if ([keys containsObject:TSBAXKey(hit.role, hit.label, hit.frame)]) return nil;
     // A WebContent hit owns the input even if AX describes text next to it.
@@ -625,6 +646,7 @@ static TSBAXNode *TSBAXWithout(TSBAXNode *node, NSSet<TSBAXNode *> *removed) {
     TSBAXNode *copy = [[TSBAXNode alloc] initWithRole:node.role subrole:node.subrole label:node.label value:node.value identifier:node.identifier help:node.help
                                      frame:node.frame enabled:node.enabled selected:node.selected focused:node.focused pid:node.pid children:children];
     copy.placeholder = node.placeholder;
+    copy.verifiedFieldText = node.verifiedFieldText;
     return copy;
 }
 
@@ -650,7 +672,7 @@ static NSSet<TSBAXNode *> *TSBAXUnansweredLeaves(id translator, NSString *token,
     TSBAXFetchHits(context, @[], points);
     NSMutableSet<TSBAXNode *> *unanswered = [NSMutableSet set], *under = [NSMutableSet set];
     for (NSUInteger index = 0; index < count; index++) {
-        TSBAXNode *leaf = leaves[index], *hit = TSBAXHitPlaced(translator, token, context.displayID, points[index].pointValue, offsets, NULL);
+        TSBAXNode *leaf = leaves[index], *hit = TSBAXHitPlaced(translator, token, context.displayID, points[index].pointValue, offsets, NULL, nil);
         if (context.ended) return [NSSet set];
         if (!hit) {
             [unanswered addObject:leaf];
@@ -1153,7 +1175,7 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
                                     frame:CGRectMake(0, 0, size.width, size.height) enabled:YES selected:NO focused:NO pid:0 children:@[]];
 }
 
-+ (void)hitTestDevice:(TSBDevice *)device reader:(TSBAXReader *)reader displayID:(unsigned int)displayID point:(CGPoint)point timeout:(NSTimeInterval)timeout completion:(void (^)(TSBAXNode *, NSError *))completion {
++ (void)hitTestDevice:(TSBDevice *)device reader:(TSBAXReader *)reader displayID:(unsigned int)displayID interfacePoint:(CGPoint)point nativePoint:(CGPoint (^)(CGPoint))nativePoint timeout:(NSTimeInterval)timeout completion:(void (^)(TSBAXNode *, NSError *))completion {
     uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
     dispatch_async(TSBAXReadQueue(), ^{
         TSBAXDispatcher *dispatcher = nil;
@@ -1174,15 +1196,17 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
             [dispatcher setContext:context forToken:token];
             TSBAXNode *hit = nil;
             @try {
-                hit = TSBAXHitPlaced(translator, token, displayID, point, [NSMutableDictionary dictionary], NULL);
+                if (dispatch_time(DISPATCH_TIME_NOW, 0) < deadline) {
+                    hit = TSBAXHitPlaced(translator, token, displayID, point, [NSMutableDictionary dictionary], NULL, nativePoint);
+                }
             } @catch (NSException *exception) {
                 error = TSBErrorFromException(exception, @"Hit testing the accessibility element");
             } @finally {
                 [dispatcher setContext:nil forToken:token];
             }
             if (context.readerFailed) return NO;
-            if (context.timedOut) error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
-            completion(hit, error);
+            if (context.timedOut || dispatch_time(DISPATCH_TIME_NOW, 0) >= deadline) error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
+            completion(error ? nil : hit, error);
             return YES;
         });
     });

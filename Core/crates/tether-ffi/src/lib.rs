@@ -17,6 +17,10 @@
 //!   `set_tether_setting` and `export_diagnostics`; the app implements it over its models.
 //! - [`browser_host`] is remote control in a web browser, for `start_browser_pairing`; the app
 //!   implements it over its remote control server.
+//! - [`device_holds`] is one person per device for agents, implemented by the program serving
+//!   remote control over its device sessions.
+//! - [`hub_link::FfiHubLink`] is this Mac's link to a fleet hub (`tether-hub-link`), with the
+//!   foreign trait the program serving the browser page implements for it.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
 //! - [`accessibility`] is the Accessibility tab's audit and VoiceOver navigator, run on the app's
@@ -33,7 +37,9 @@ pub mod build;
 pub mod build_history;
 pub mod camera;
 pub mod crash;
+pub mod device_holds;
 pub mod hosts;
+pub mod hub_link;
 pub mod locale_files;
 pub mod lookin;
 pub mod net;

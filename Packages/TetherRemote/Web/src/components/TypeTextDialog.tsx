@@ -1,5 +1,5 @@
 // Modal sheet for typing or pasting a block of text on the device, matching Tether Mac's
-// TypeTextSheet: text the device cannot type is said here, and the sheet stays.
+// TypeTextSheet: it waits for the device's answer, says here why text was not typed, and stays.
 
 import { Keyboard, Send } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -9,8 +9,11 @@ interface TypeTextDialogProps {
   open: boolean;
   deviceName: string;
   onClose: () => void;
-  /** Sends the text, or says why it cannot be typed. */
-  onSend: (text: string) => string | null;
+  /**
+   * Sends the text and resolves when the device has answered, with why it was not typed. `keep`
+   * leaves the text in the box for another try.
+   */
+  onSend: (text: string) => Promise<{ refusal: string | null; keep: boolean }>;
 }
 
 export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDialogProps) {
@@ -18,10 +21,15 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState('');
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  // Each opening of the sheet: an answer that arrives after it closed changes nothing.
+  const openingRef = useRef(0);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    openingRef.current += 1;
+    setSending(false);
     if (open) {
       if (!dialog.open) dialog.showModal();
       requestAnimationFrame(() => inputRef.current?.focus());
@@ -31,18 +39,23 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
     }
   }, [open]);
 
-  function submit() {
-    if (!text) return;
-    const reason = onSend(text);
+  async function submit() {
+    if (!text || sending) return;
+    const opening = openingRef.current;
+    setSending(true);
+    setRefusal(null);
+    const { refusal: reason, keep } = await onSend(text);
+    if (opening !== openingRef.current) return;
+    setSending(false);
     setRefusal(reason);
     if (reason) return;
-    setText('');
+    if (!keep) setText('');
     onClose();
   }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    submit();
+    void submit();
   }
 
   return (
@@ -73,6 +86,8 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
           rows={4}
           value={text}
           placeholder="Enter or paste text…"
+          readOnly={sending}
+          aria-busy={sending}
           aria-describedby={refusal ? 'type-text-refusal' : undefined}
           onChange={(event) => {
             setText(event.target.value);
@@ -81,7 +96,7 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
               event.preventDefault();
-              submit();
+              void submit();
             }
           }}
           className="mac-textarea font-sans text-[12.5px] min-h-[100px]"
@@ -94,12 +109,14 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
         )}
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-tertiary">⌘↵ to send</span>
+          <span className="text-[11px] text-tertiary" role="status">
+            {sending ? `Typing on ${deviceName}…` : '⌘↵ to send'}
+          </span>
           <div className="flex items-center gap-2">
             <button type="button" className="push-button" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="push-button primary" disabled={!text}>
+            <button type="submit" className="push-button primary" disabled={!text || sending}>
               <Send className="w-3 h-3" strokeWidth={2} aria-hidden />
               Send
             </button>

@@ -8,6 +8,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
+const dedupe = ['react', 'react-dom', 'lucide-react', '@base-ui/react'];
 const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 /**
@@ -61,6 +62,7 @@ function hostPort(): number {
 export default defineConfig(({ command, mode }) => {
   if (mode === 'demo') {
     return {
+      resolve: { dedupe },
       plugins: [tailwindcss(), react(), demoHost()],
       // Relative addresses: the folder works from any path of any static host.
       base: './',
@@ -80,9 +82,12 @@ export default defineConfig(({ command, mode }) => {
   }
   const target = `http://localhost:${command === 'serve' ? hostPort() : 0}`;
   return {
+    resolve: { dedupe },
     plugins: [tailwindcss(), react()],
-    // The host's page server, WebClientServer, serves the built folder at its root.
-    base: '/',
+    // Every address in the built page is relative to the page, so the same files work where
+    // WebClientServer serves them, at the root, and under a prefix such as a fleet hub's
+    // `/h/<id>/`.
+    base: './',
     // Nothing is copied unprocessed: every file the page uses is imported and gets a hashed name.
     publicDir: false,
     build: {

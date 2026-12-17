@@ -18,13 +18,18 @@ struct Loopback {
     let endpoint: NWEndpoint
     let credentials: ClientCredentials
 
-    init(toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil) async throws {
-        backend = FakeBackend()
+    init(
+        toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil,
+        deviceSessions: ((DeviceRegistry) async -> DeviceSessions)? = nil,
+        deviceSound: Bool = false, devices: [DeviceDescriptor]? = nil
+    ) async throws {
+        backend = FakeBackend(devices: devices)
         registry = DeviceRegistry(backends: [backend])
         await registry.start()
         await registry.refresh()
         server = try RemoteControlServer(
-            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner, agents: agents
+            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner, agents: agents,
+            deviceSessions: await deviceSessions?(registry), deviceSound: deviceSound
         )
         server.useTailnetResolver(.fake(addresses: []))
         try await server.start()
@@ -45,7 +50,7 @@ struct Loopback {
     }
 
     func pairCore() async throws -> SessionCore {
-        let channel = RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
+        let channel = RemoteChannel(connection: RemoteChannel.outgoing(to: endpoint))
         try await channel.start(timeout: .seconds(5))
         let connection = try RemoteClientConnection.pair(config: credentials.config, code: openPairing())
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: credentials)
@@ -168,6 +173,9 @@ struct LoopbackTests {
         #expect(phone.platform == .ios)
         #expect(devices.first { $0.id == "FAKE-PHONE" }?.canBoot == false)
 
+        // didDisplay needs the clock offset at display time, before the rolling sample expires.
+        try await eventually("a round trip") { session.roundTrip != nil }
+
         // Video that decodes, at the device's size.
         let stream = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
         #expect(stream.info.width == 1206)
@@ -187,6 +195,7 @@ struct LoopbackTests {
                 decodedFrames += 1
             }
         }
+        #expect(stream.statistics().latencyMedianMs != nil)
         #expect(first?.keyframe == true)
         #expect(first?.parameterSets.count == 2)
 
@@ -260,10 +269,6 @@ struct LoopbackTests {
         let shot = try await session.screenshot(of: "FAKE-IPHONE")
         #expect(shot.png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
         #expect(shot.orientation == .landscapeLeft)
-
-        // Clock sync and frame statistics are measured.
-        try await eventually("a round trip") { session.roundTrip != nil }
-        #expect(stream.statistics().latencyMedianMs != nil)
     }
 
     /// A device restarted by a tool, not by the protocol's own Shut Down: the stream ends when it
@@ -272,13 +277,19 @@ struct LoopbackTests {
         let loop = try await Loopback()
         let session = try await loop.pair()
         defer { session.close() }
-        let devices = Mutex<[RemoteDevice]>([])
+        final class ObservedDevices: Sendable {
+            let latest = Mutex<[RemoteDevice]>([])
+
+            var state: RemoteDeviceState? {
+                latest.withLock { $0.first { $0.id == "FAKE-IPHONE" }?.state }
+            }
+        }
+        let devices = ObservedDevices()
         let watcher = Task {
-            for await list in session.deviceUpdates() { devices.withLock { $0 = list } }
+            for await list in session.deviceUpdates() { devices.latest.withLock { $0 = list } }
         }
         defer { watcher.cancel() }
-        func state() -> RemoteDeviceState? { devices.withLock { $0.first { $0.id == "FAKE-IPHONE" }?.state } }
-        try await eventually("the device list") { state() == .booted }
+        try await eventually("the device list") { devices.state == .booted }
 
         let first = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
         let before = try loop.session()
@@ -292,10 +303,10 @@ struct LoopbackTests {
         try await eventually("the stream to end") { ended.withLock { $0 } != nil }
         #expect(ended.withLock { $0 } == "Fake iPhone is not running.")
         try await eventually("the old session to close") { before.isInvalidated }
-        try await eventually("the device to stop") { state() == .shutdown }
+        try await eventually("the device to stop") { devices.state == .shutdown }
 
         try await loop.backend.boot(DeviceID("FAKE-IPHONE"))
-        try await eventually("the device to run again") { state() == .booted }
+        try await eventually("the device to run again") { devices.state == .booted }
         let second = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
         let after = try loop.session()
         #expect(after !== before)
@@ -397,7 +408,7 @@ struct LoopbackTests {
         let deviceID = "FAKE-IPHONE"
         let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
         let inner = FakeDisplay(pixelSize: CGSize(width: 600, height: 840), scale: 1, pictureOrientation: .landscapeRight)
-        let channel = RemoteChannel(connection: NWConnection(to: loop.endpoint, using: RemoteChannel.parameters()))
+        let channel = RemoteChannel(connection: RemoteChannel.outgoing(to: loop.endpoint))
         try await channel.start(timeout: .seconds(5))
         let connection = try RemoteClientConnection.pair(config: loop.credentials.config, code: loop.openPairing())
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: loop.credentials)
@@ -620,10 +631,11 @@ struct LoopbackTests {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(15)) }
         }
         try await eventually("the first fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
-        let second = Task {
+        // Submit the two slider values in order before awaiting either reply.
+        let second = Task.immediate {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(20)) }
         }
-        let third = Task {
+        let third = Task.immediate {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(25)) }
         }
         defer { [first, second, third].forEach { $0.cancel() } }

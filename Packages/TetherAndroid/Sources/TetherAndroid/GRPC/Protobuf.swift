@@ -104,7 +104,7 @@ struct ProtoReader {
                 fields.append((field, .fixed64(data[index..<index + 8].readLE(UInt64.self, at: 0))))
                 index += 8
             case 2:
-                guard let length = varint(), data.endIndex - index >= Int(length) else { return fields }
+                guard let length = varint(), length <= UInt64(data.endIndex - index) else { return fields }
                 // Zero-copy slice: avoids copying multi-megabyte image payloads on every scan.
                 fields.append((field, .bytes(data[index..<index + Int(length)])))
                 index += Int(length)

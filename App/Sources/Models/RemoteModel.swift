@@ -42,6 +42,11 @@ final class RemoteModel {
     /// Whether a paired browser may also start network capture and read what it records. On
     /// until the person turns it off; applies only while `allowsBrowserTools` is on.
     private(set) var allowsBrowserNetworkCapture: Bool
+    /// Whether a paired browser that asks hears the device it shows. Off until the person turns
+    /// it on; remembered in the live app and given to the service at once.
+    private(set) var allowsDeviceSound: Bool
+    private(set) var allowsBrowserMicrophone: Bool
+    private(set) var allowsSimulatorNetwork = false
     static let pairingDurations = [5, 15, 30, 60, 120, 240, 1440]
     private(set) var pairingMinutes: Int
 
@@ -78,7 +83,10 @@ final class RemoteModel {
     /// it instead of replacing it.
     @ObservationIgnored private var browserPairingCode: (code: String, expiresAt: Date)?
 
-    let service: any RemoteControlService
+    let fleet: FleetModel?
+    private let directService: any RemoteControlService
+    private(set) var service: any RemoteControlService
+    @ObservationIgnored private var deviceOrder: RemoteDeviceOrder?
     private let store: UserDefaults?
     /// Opens a URL in the default browser; replaced under tests.
     private let openURL: (URL) -> Void
@@ -94,8 +102,11 @@ final class RemoteModel {
         service: any RemoteControlService,
         store: UserDefaults?,
         enabled: Bool = false,
+        fleet: FleetModel? = nil,
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
     ) {
+        self.fleet = fleet
+        directService = service
         self.service = service
         self.store = store
         self.openURL = openURL
@@ -107,15 +118,29 @@ final class RemoteModel {
         allowsTailscale = store?.bool(forKey: Preferences.remoteTailscaleEnabled) ?? false
         allowsBrowserTools = store?.object(forKey: Preferences.remoteBrowserToolsEnabled) as? Bool ?? true
         allowsBrowserNetworkCapture = store?.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) as? Bool ?? true
+        allowsDeviceSound = store?.object(forKey: Preferences.remoteDeviceSoundEnabled) as? Bool ?? DeviceSoundHub.defaultEnabled
+        allowsBrowserMicrophone = store?.bool(forKey: Preferences.remoteBrowserMicrophone) ?? false
         status = .stopped
         pairing = .closed
         clients = []
         // Before the server starts, so it starts with them.
-        browserAllowedHosts = service.setBrowserAllowedHosts(BrowserHostList.entries(in: browserAllowedHostsText))
-        service.setAllowsBrowserNetwork(allowsBrowserNetwork)
-        service.setAllowsTailscale(allowsTailscale)
+        applyPolicy()
+    }
+
+    func setDeviceOrder(_ order: @escaping RemoteDeviceOrder) {
+        deviceOrder = order
+        service.setDeviceOrder(order)
+    }
+
+    private func applyPolicy() {
+        applyBrowserHosts()
+        service.setAllowsBrowserNetwork(servesBrowserNetwork)
+        service.setAllowsTailscale(servesTailscale)
         service.setAllowsBrowserTools(allowsBrowserTools)
         service.setAllowsBrowserNetworkCapture(allowsBrowserNetworkCapture)
+        service.setAllowsDeviceSound(allowsDeviceSound)
+        service.setAllowsBrowserMicrophone(allowsBrowserMicrophone)
+        if let deviceOrder { service.setDeviceOrder(deviceOrder) }
     }
 
     isolated deinit {
@@ -152,22 +177,22 @@ final class RemoteModel {
         let pairingUpdates = service.pairingUpdates()
         let clientUpdates = service.pairedClientUpdates()
         tasks.append(Task { [weak self] in
-            for await status in statusUpdates { self?.apply(status) }
+            for await status in statusUpdates where !Task.isCancelled { self?.apply(status) }
         })
         tasks.append(Task { [weak self] in
-            for await browser in browserUpdates { self?.apply(browser) }
+            for await browser in browserUpdates where !Task.isCancelled { self?.apply(browser) }
         })
         tasks.append(Task { [weak self] in
-            for await network in networkUpdates { self?.browserNetwork = network }
+            for await network in networkUpdates where !Task.isCancelled { self?.browserNetwork = network }
         })
         tasks.append(Task { [weak self] in
-            for await tailnet in tailnetUpdates { self?.tailnet = tailnet }
+            for await tailnet in tailnetUpdates where !Task.isCancelled { self?.tailnet = tailnet }
         })
         tasks.append(Task { [weak self] in
-            for await pairing in pairingUpdates { self?.apply(pairing) }
+            for await pairing in pairingUpdates where !Task.isCancelled { self?.apply(pairing) }
         })
         tasks.append(Task { [weak self] in
-            for await clients in clientUpdates { self?.clients = clients }
+            for await clients in clientUpdates where !Task.isCancelled { self?.clients = clients }
         })
     }
 
@@ -178,7 +203,43 @@ final class RemoteModel {
         // The person's choice replaces this run's.
         isOnForThisRun = false
         store?.set(enabled, forKey: Preferences.remoteControlEnabled)
+        if !enabled, fleet?.isEnabled == true { fleet?.setEnabled(false) }
         transition(to: enabled)
+    }
+
+    var canJoinFleet: Bool { isEnabled && !isOnForThisRun }
+    private var wantsFleet: Bool { canJoinFleet && fleet?.isEnabled == true }
+
+    @discardableResult
+    func joinFleet(address: String, token: String) -> Bool {
+        guard canJoinFleet, let fleet, !fleet.isEnabled, fleet.join(address: address, token: token) else { return false }
+        transition(to: true)
+        return true
+    }
+
+    func setFleetEnabled(_ enabled: Bool) {
+        guard let fleet, enabled != fleet.isEnabled, !enabled || (canJoinFleet && fleet.origin != nil) else { return }
+        fleet.setEnabled(enabled)
+        transition(to: isEnabled)
+    }
+
+    func setAllowsFleetAgents(_ allowed: Bool) {
+        guard !allowed || (wantsFleet && allowsBrowserTools) else { return }
+        fleet?.setAllowsAgents(allowed)
+    }
+
+    func setAllowsSimulatorNetwork(_ allowed: Bool) {
+        guard allowed != allowsSimulatorNetwork,
+              !allowed || (wantsFleet && service !== directService && allowsBrowserTools && service.status.isRunning) else { return }
+        allowsSimulatorNetwork = allowed
+        service.setAllowsSimulatorNetwork(allowed)
+    }
+
+    func leaveFleet() {
+        guard let fleet else { return }
+        let wasEnabled = fleet.isEnabled
+        fleet.leave()
+        if wasEnabled { transition(to: isEnabled) }
     }
 
     /// Opens pairing and shows the sheet. Waits for a start still under way.
@@ -273,12 +334,38 @@ final class RemoteModel {
     func setAllowsBrowserTools(_ allowed: Bool) {
         guard allowed != allowsBrowserTools else { return }
         allowsBrowserTools = allowed
+        if !allowed {
+            setAllowsFleetAgents(false)
+            setAllowsSimulatorNetwork(false)
+        }
         if allowed {
             store?.removeObject(forKey: Preferences.remoteBrowserToolsEnabled)
         } else {
             store?.set(false, forKey: Preferences.remoteBrowserToolsEnabled)
         }
         service.setAllowsBrowserTools(allowed)
+    }
+
+    /// Lets paired browsers hear the devices they show, or stops it, remembers the choice and
+    /// applies it at once: off stops every capture, and a simulator plays on this Mac again.
+    /// Only a change from the default is kept.
+    func setAllowsDeviceSound(_ allowed: Bool) {
+        guard allowed != allowsDeviceSound else { return }
+        allowsDeviceSound = allowed
+        if allowed == DeviceSoundHub.defaultEnabled {
+            store?.removeObject(forKey: Preferences.remoteDeviceSoundEnabled)
+        } else {
+            store?.set(allowed, forKey: Preferences.remoteDeviceSoundEnabled)
+        }
+        service.setAllowsDeviceSound(allowed)
+    }
+
+    func setAllowsBrowserMicrophone(_ allowed: Bool) {
+        guard allowed != allowsBrowserMicrophone else { return }
+        allowsBrowserMicrophone = allowed
+        if allowed { store?.set(true, forKey: Preferences.remoteBrowserMicrophone) }
+        else { store?.removeObject(forKey: Preferences.remoteBrowserMicrophone) }
+        service.setAllowsBrowserMicrophone(allowed)
     }
 
     /// Allows or stops a paired browser capturing network traffic, remembers the choice and
@@ -514,7 +601,14 @@ final class RemoteModel {
 
     /// Stops the server, before the app quits.
     func stop() {
+        setAllowsSimulatorNetwork(false)
         service.stop()
+        let previous = lastTransition
+        lastTransition = Task { [weak self] in
+            await previous?.value
+            self?.service.stop()
+            await self?.fleet?.stop()
+        }
     }
 
     // MARK: Status
@@ -654,25 +748,64 @@ final class RemoteModel {
     }
 
     private func transition(to enabled: Bool) {
+        setAllowsSimulatorNetwork(false)
         // Chain transitions so a quick off-on cannot run stop after start.
         let previous = lastTransition
-        let service = service
-        if enabled { load() }
+        let useFleet = enabled && wantsFleet
+        if enabled, !useFleet, service === directService { load() }
         lastTransition = Task { [weak self] in
             await previous?.value
-            if enabled {
+            guard let self, !useFleet || wantsFleet else { return }
+            if let fleet, useFleet, service === directService {
+                service.stop()
                 do {
-                    try await service.start()
-                    if self?.isLoaded == true { self?.failure = nil }
+                    switchHost(to: try await fleet.prepare())
                 } catch {
-                    self?.failure = "Could not start: \(error.localizedDescription)"
+                    failure = error.localizedDescription
+                    return
+                }
+            } else if let fleet, !useFleet, service !== directService {
+                await fleet.stop()
+                switchHost(to: directService)
+            }
+            if enabled {
+                guard isEnabled, useFleet == wantsFleet else { return }
+                do {
+                    load()
+                    try await service.start()
+                    if isLoaded { failure = nil }
+                    if useFleet, wantsFleet { fleet?.start() }
+                } catch {
+                    if useFleet, let fleet {
+                        await fleet.stop()
+                        switchHost(to: directService)
+                        fleet.startFailed()
+                    }
+                    failure = "Could not start: \(error.localizedDescription)"
                 }
             } else {
-                self?.isPairing = false
+                isPairing = false
                 service.stop()
-                if self?.isLoaded == true { self?.failure = nil }
+                if isLoaded { failure = nil }
             }
         }
+    }
+
+    private func switchHost(to next: any RemoteControlService) {
+        for task in tasks { task.cancel() }
+        tasks = []
+        isLoaded = false
+        isPairing = false
+        lastPaired = nil
+        browserPairingCode = nil
+        status = .stopped
+        browser = .off
+        browserNetwork = .off
+        clients = []
+        pairing = .closed
+        service = next
+        applyPolicy()
+        load()
     }
 }
 

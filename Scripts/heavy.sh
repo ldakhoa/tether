@@ -30,6 +30,14 @@ if [ "${1:-}" = "--inside-lock" ]; then
         sleep 5
         waited=$((waited + 5))
     done
+    # Hosted Fleet tests run the hub, daemon and lease monitor under this
+    # lock. Inherit runner priority so a busy guest does not get a ten-point
+    # advantage over the processes responsible for enforcing its lease.
+    if [[ ${TETHER_HEAVY_INHERIT_PRIORITY:-0} == 1 && ${GITHUB_ACTIONS:-} == true &&
+          ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+        echo "heavy.sh: inheriting GitHub runner priority inside the lock." >&2
+        exec "$@"
+    fi
     exec nice -n 10 "$@"
 fi
 

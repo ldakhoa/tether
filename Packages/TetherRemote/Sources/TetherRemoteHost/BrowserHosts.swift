@@ -283,6 +283,10 @@ enum BrowserHosts {
     /// network listener, which serves HTTPS only) it names `wss://` to the request's own host and
     /// nothing else. (CSP has no syntax for IPv6 addresses, so a page opened as `[::1]` relies on
     /// `'self'`.)
+    ///
+    /// A fleet hub serves the same page under its own policy, `page_policy` in
+    /// `Core/crates/tether-hub/src/http.rs`: the two must allow the same page, so change them
+    /// together.
     static func contentSecurityPolicy(host: Authority?, extra: [BrowserHostName], secureOnly: Bool = false) -> String {
         var connect = ["'self'"]
         if let host, !host.host.hasPrefix("[") {

@@ -123,6 +123,37 @@ import TetherCoreTesting
 }
 
 @Suite struct DeviceRegistryTests {
+    private final class Listener: DeviceLifecycleObserver {
+        let events = Mutex<[(devices: [DeviceID], closing: DeviceID?)]>([])
+
+        func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?) {
+            events.withLock { $0.append((devices.map(\.id), closing)) }
+        }
+    }
+
+    @Test func lifecycleListenersSeeEveryAppliedChangeAndAreNotRetained() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let original = await registry.refresh()
+        let ids = original.map(\.id)
+        weak var weakListener: Listener?
+        do {
+            let listener = Listener()
+            weakListener = listener
+            await registry.observeLifecycle(listener)
+            _ = try await registry.session(for: ids[0])
+            await registry.closeSession(for: ids[0])
+            backend.setDevices([])
+            await registry.refresh()
+            backend.setDevices(original)
+            await registry.refresh()
+            await registry.refresh()
+            #expect(listener.events.withLock { $0.map(\.devices) } == [ids, ids, [], ids])
+            #expect(listener.events.withLock { $0.compactMap(\.closing) } == [ids[0]])
+        }
+        #expect(weakListener == nil)
+    }
+
     @Test func resolvesByIDNameAndSoleBootedDevice() async throws {
         let registry = DeviceRegistry(backends: [FakeBackend()])
         await registry.refresh()
@@ -954,9 +985,11 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
 
     @Test func fakeReportsAndEnforcesUnsupportedSettings() async throws {
         let session = FakeSession(device: FakeBackend.sampleDevices()[0])
-        // A sample iPhone simulator changes everything but an emulator's battery and network link.
+        // A sample iPhone simulator changes everything but an emulator's battery and network link,
+        // and Android's airplane mode.
         #expect(await session.settingsSupport().supportedKeys
-            == DeviceSettingKey.allCases.filter { !DeviceSettingsSupport.emulatorOnlyKeys.contains($0) })
+            == DeviceSettingKey.allCases.filter { !DeviceSettingsSupport.emulatorOnlyKeys.contains($0) && $0 != .airplaneMode })
+        await #expect(throws: DeviceError.unsupported(FakeSession.noAirplaneModeReason)) { try await session.apply(.airplaneMode(true)) }
         session.setUnsupportedSettings([.volume: "No volume here."])
         #expect(try await session.settings().volume == nil)
         #expect(await session.settingsSupport().reason(for: .volume) == "No volume here.")

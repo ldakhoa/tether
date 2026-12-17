@@ -3,6 +3,7 @@
 import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
 import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
+import { clipboardChord, hasCommandKey } from './clipboard.ts';
 import { elementRect } from './tools.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
@@ -91,6 +92,19 @@ export interface InputControllerOptions {
   /** Pasted text as it is to be typed, or null when the device cannot type it. */
   prepareText?: (text: string) => string | null;
   /**
+   * Takes ⌘C or ⌘X to bring what the device copies to this computer; `press` sends the key after
+   * all. False leaves the key to go to the device as any other (see `DeviceCopier`).
+   */
+  copy?: (deviceId: string, cut: boolean, press: () => void) => boolean;
+  /**
+   * What a copy from a device that is still on its way will put on this computer's clipboard
+   * (`DeviceCopier.pending`). A paste waits for it and types that text instead of what the
+   * browser's clipboard held when the paste began.
+   */
+  pendingCopy?: () => Promise<string | null> | null;
+  /** Whether this computer's keyboard has a ⌘ key; without one Control copies and pastes. */
+  commandKey?: boolean;
+  /**
    * How to turn the device's Digital Crown, or null when it has none (only an Apple Watch does).
    * Scrolling over its screen, and ⌘↑ or ⌘↓, then turn the crown; ⌥-scroll still drags.
    */
@@ -98,14 +112,19 @@ export interface InputControllerOptions {
 }
 
 export class InputController {
+  recordingTouches: { set(touches: TouchIndicator[]): void } | null = null;
   #protocol: Protocol;
   #connection: Connection;
   #mirror: Mirror;
   #stage: HTMLElement;
   #touchVisuals: InputControllerOptions['touchVisuals'];
   #prepareText?: (text: string) => string | null;
+  #copy: InputControllerOptions['copy'];
+  #pendingCopy: InputControllerOptions['pendingCopy'];
+  #commandKey: boolean;
   #crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
   #capturesKeyboard = false;
+  #keyboardSession = 0;
   #keyboardActive = true;
   #held = false;
   #pointers = new Map<number, TrackedPointer>();
@@ -115,10 +134,21 @@ export class InputController {
   #wheelTimer: ReturnType<typeof setTimeout> | undefined;
   #homeWheel: HomeWheel | null = null;
   #pinch: Pinch | null = null;
+  /** Where the mouse is over the stage, and whether Option (Alt) is held. */
+  #over: Pick<MouseEvent, 'clientX' | 'clientY'> | null = null;
+  #option = false;
+  /** Whether the marks shown last include an Option pinch's fingers. */
+  #optionMarked = false;
   #cleanups: Array<() => void> = [];
 
-  constructor({ protocol, connection, mirror, stage, touchVisuals, prepareText, crownFor }: InputControllerOptions) {
+  constructor({
+    protocol, connection, mirror, stage, touchVisuals, prepareText, copy, pendingCopy, commandKey = hasCommandKey(),
+    crownFor,
+  }: InputControllerOptions) {
     this.#prepareText = prepareText;
+    this.#copy = copy;
+    this.#pendingCopy = pendingCopy;
+    this.#commandKey = commandKey;
     this.#crownFor = crownFor;
     this.#protocol = protocol;
     this.#connection = connection;
@@ -140,6 +170,8 @@ export class InputController {
     listen<PointerEvent>(stage, 'pointerdown', (event) => this.#down(event));
     listen<PointerEvent>(stage, 'pointermove', (event) => this.#move(event));
     listen<PointerEvent>(stage, 'pointerleave', () => {
+      this.#over = null;
+      if (this.#optionMarked) this.#emitTouchVisuals();
       this.#stage.dataset.overButton = 'false';
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
@@ -150,6 +182,9 @@ export class InputController {
     listen<GestureLikeEvent>(stage, 'gesturechange', (event) => this.#gestureChange(event), { passive: false });
     listen<GestureLikeEvent>(stage, 'gestureend', (event) => this.#gestureEnd(event), { passive: false });
     listen(window, 'blur', () => {
+      this.#keyboardSession++;
+      // The key's release would go to another window.
+      this.#releaseOption();
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
       this.#finishPinch('cancelled');
@@ -160,7 +195,11 @@ export class InputController {
     listen<MouseEvent>(stage, 'contextmenu', (event) => {
       if (this.#mirror.capabilities?.touch) event.preventDefault();
     });
-    listen<KeyboardEvent>(stage, 'keydown', (event) => this.#key(event, false));
+    listen<KeyboardEvent>(stage, 'keydown', (event) => {
+      // Space and Return on a button drawn on the stage press that button.
+      if (event.target !== stage && isButton(event.target)) return;
+      this.#key(event, false);
+    });
     listen<KeyboardEvent>(window, 'keydown', (event) => {
       if (!this.#capturesKeyboard) return;
       if (event.target === this.#stage) return;
@@ -168,10 +207,20 @@ export class InputController {
       this.#key(event, true);
     });
     listen<ClipboardEvent>(document, 'paste', (event) => this.#paste(event));
+    // Option marks where a pinch's two fingers would go down, and letting go of it ends the pinch.
+    listen<KeyboardEvent>(window, 'keydown', (event) => {
+      if (event.key !== 'Alt' || this.#option) return;
+      this.#option = true;
+      if (this.#over) this.#emitTouchVisuals();
+    });
+    listen<KeyboardEvent>(window, 'keyup', (event) => {
+      if (event.key === 'Alt') this.#releaseOption();
+    });
   }
 
   /** An unselected Canvas stage can still have DOM focus after a sidebar selection. */
   setCapturesKeyboard(enabled: boolean, active = true): void {
+    if ((this.#capturesKeyboard && !enabled) || (this.#keyboardActive && !active)) this.#keyboardSession++;
     this.#capturesKeyboard = Boolean(enabled);
     this.#keyboardActive = active;
   }
@@ -186,6 +235,7 @@ export class InputController {
     // Fingers already down lift first, while the device can still be told.
     if (held) this.cancelAll();
     this.#held = held;
+    if (this.#optionMarked || this.#option) this.#emitTouchVisuals();
   }
 
   destroy(): void {
@@ -196,6 +246,7 @@ export class InputController {
 
   /** Lets go of every finger, e.g. when the stream stops. */
   cancelAll(): void {
+    this.#keyboardSession++;
     this.#finishTap('cancelled');
     this.#finishWheel('cancelled');
     this.#resetHomeWheel();
@@ -304,6 +355,9 @@ export class InputController {
     const capabilities = this.#mirror.capabilities;
     if (this.#held) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    // A button drawn on the frame has its own click: it neither touches the screen nor takes the
+    // keyboard.
+    if ((event.target as Element | null)?.closest?.('.side-button')) return;
     if (this.#mirror.isModel3D && capabilities?.buttons && this.#mirror.deviceId) {
       const view = this.#viewPoint(event);
       const hitButton = this.#mirror.model3DHitButton(view.x, view.y);
@@ -386,8 +440,18 @@ export class InputController {
       this.#stage.dataset.overButton = 'false';
       return;
     }
+    if (event.pointerType !== 'touch') {
+      this.#over = { clientX: event.clientX, clientY: event.clientY };
+      this.#option = Boolean(event.altKey);
+    }
     const pointer = this.#pointers.get(event.pointerId);
+    // Option was let go of where the page did not hear of it, as over another window.
+    if (pointer?.fingers.length === 2 && !event.altKey) {
+      this.#releaseOption();
+      return;
+    }
     if (!pointer) {
+      if (this.#option || this.#optionMarked) this.#emitTouchVisuals();
       const view = this.#viewPoint(event);
       if (this.#wheel && !this.#normalised(view, false)) {
         this.#finishWheel('cancelled');
@@ -427,6 +491,26 @@ export class InputController {
     this.#emitTouchVisuals();
   }
 
+  /** Ends an Option pinch where its fingers are, and takes its marks away. */
+  #releaseOption(): void {
+    this.#option = false;
+    for (const [pointerId, pointer] of this.#pointers) {
+      if (pointer.fingers.length !== 2) continue;
+      this.#pointers.delete(pointerId);
+      this.#sendLast(pointer, 'ended');
+    }
+    this.#emitTouchVisuals();
+  }
+
+  /** Where the first of Option's two fingers would go down, while nothing is pressed yet. */
+  #optionHint(): Point | null {
+    if (!this.#option || !this.#over || this.#held || this.#pointers.size || this.#pinch) return null;
+    const capabilities = this.#mirror.capabilities;
+    if (!capabilities?.touch || !capabilities.multiTouch || !this.#mirror.touchTarget) return null;
+    const view = this.#viewPoint(this.#over as MouseEvent);
+    return this.#normalised(view, false) ? view : null;
+  }
+
   #sendPointer(event: PointerEvent, pointer: TrackedPointer, phase: TouchPhase): void {
     const view = this.#viewPoint(event);
     pointer.viewX = view.x;
@@ -440,20 +524,35 @@ export class InputController {
 
   #emitTouchVisuals(): void {
     const visuals = this.#touchVisuals;
-    if (!visuals?.enabled) return;
+    if (!visuals && !this.recordingTouches) return;
+    const hint = this.#optionHint();
+    const option = hint !== null
+      || [...this.#pointers.values()].some((pointer) => pointer.fingers.length === 2);
+    // With Show Touches off, only an Option pinch's fingers are marked, and then taken away.
+    const show = visuals?.enabled || option || this.#optionMarked;
+    if (!show && !this.recordingTouches) return;
+    this.#optionMarked = option;
     const active: TouchIndicator[] = [];
     const screen = this.#mirror.frame;
+    const mirrored = ({ x, y }: Point): Point | null => screen
+      ? { x: 2 * screen.x + screen.width - x, y: 2 * screen.y + screen.height - y }
+      : null;
     for (const [id, pointer] of this.#pointers) {
-      active.push({ id: id * 2, x: pointer.viewX, y: pointer.viewY });
-      if (pointer.fingers.length === 2 && screen) {
-        const cx = screen.x + screen.width / 2;
-        const cy = screen.y + screen.height / 2;
-        active.push({ id: id * 2 + 1, x: 2 * cx - pointer.viewX, y: 2 * cy - pointer.viewY });
-      }
+      const paired = pointer.fingers.length === 2;
+      const at = { x: pointer.viewX, y: pointer.viewY };
+      active.push({ id: id * 2, ...at, ...(paired && { option: true }) });
+      const other = paired ? mirrored(at) : null;
+      if (other) active.push({ id: id * 2 + 1, ...other, option: true });
     }
-    // Negative, so a pinch's rings are never taken for a pointer's.
+    // Negative, so these rings are never taken for a pointer's.
     this.#pinch?.fingers?.forEach((finger, index) => active.push({ id: -1 - index, ...finger.view }));
-    visuals.set(active);
+    const other = hint && mirrored(hint);
+    if (hint && other) {
+      active.push({ id: -10, ...hint, option: true, hover: true });
+      active.push({ id: -11, ...other, option: true, hover: true });
+    }
+    if (show) visuals?.set(active);
+    this.recordingTouches?.set(active);
   }
 
   #sendLast(pointer: TrackedPointer, phase: TouchPhase): void {
@@ -799,6 +898,13 @@ export class InputController {
 
   // MARK: Keyboard
 
+  #keyboardTarget(deviceId: string) {
+    const session = this.#keyboardSession;
+    const focus = document.activeElement;
+    return () => session === this.#keyboardSession && !this.#held && deviceId === this.#mirror.deviceId
+      && this.#mirror.capabilities?.keyboard && document.activeElement === focus;
+  }
+
   #key(event: KeyboardEvent, captured: boolean): void {
     const deviceId = this.#mirror.deviceId;
     if (this.#held || !this.#keyboardActive || !deviceId) return;
@@ -811,14 +917,27 @@ export class InputController {
         return;
       }
     }
+    const chord = clipboardChord(event, this.#commandKey);
+    // ⌘C with text selected on the page copies that text, whatever has the keyboard.
+    if ((chord === 'copy' || (event.metaKey && event.code === 'KeyC'))
+      && globalThis.getSelection?.()?.toString()) return;
     if (!this.#mirror.capabilities?.keyboard) return;
+    // Left to the browser, whose paste event brings this computer's text (see `#paste`).
+    if (chord === 'paste') return;
     if (event.isComposing || event.key === 'Process') return;
     if (!captured && event.code === 'Tab') return;
     const usage = usageForCode(event.code);
     if (usage === undefined || isModifierUsage(usage)) return;
     if (event.metaKey && !captured && !DEVICE_COMMAND_KEYS.has(event.code)) return;
     event.preventDefault();
-    this.#send({ type: 'key', deviceId, usage, modifiers: modifierBits(event) });
+    const message = { type: 'key', deviceId, usage, modifiers: modifierBits(event) };
+    if ((chord === 'copy' || chord === 'cut') && this.#copy) {
+      // A held key copies once.
+      if (event.repeat) return;
+      const current = this.#keyboardTarget(deviceId);
+      if (this.#copy(deviceId, chord === 'cut', () => { if (current()) this.#send(message); })) return;
+    }
+    this.#send(message);
   }
 
   #paste(event: ClipboardEvent): void {
@@ -828,10 +947,21 @@ export class InputController {
       return;
     }
     const text = event.clipboardData?.getData('text/plain');
-    if (!text) return;
+    const pending = this.#pendingCopy?.();
+    if (!text && !pending) return;
     event.preventDefault();
-    const typed = this.#prepareText ? this.#prepareText(text) : text;
-    if (typed !== null) this.#send({ type: 'text', deviceId, text: typed });
+    const type = (value: string | null | undefined) => {
+      if (!value || this.#held) return;
+      const typed = this.#prepareText ? this.#prepareText(value) : value;
+      if (typed !== null) this.#send({ type: 'text', deviceId, text: typed });
+    };
+    if (!pending) {
+      type(text);
+      return;
+    }
+    // The copy bounds its own wait; whatever it brings is what this paste means.
+    const current = this.#keyboardTarget(deviceId);
+    void pending.then((copied) => { if (current()) type(copied ?? text); });
   }
 }
 
@@ -863,7 +993,12 @@ function sameTarget(a: TouchTarget, b: TouchTarget | null): boolean {
   return b.type === 'foldableTouches' && a.streamId === b.streamId && a.displayRevision === b.displayRevision;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isButton(target: EventTarget | null): boolean {
+  return typeof HTMLElement === 'function' && target instanceof HTMLElement && target.closest('button') !== null;
+}
+
+/** Whether what has the focus takes typing of its own, so the device must not have it. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.closest('dialog[open]')) return true;
   const tag = target.tagName;

@@ -1,0 +1,768 @@
+//! `status`: what the hub knows about its Macs, for the person who runs it.
+//!
+//! A running hub answers `status` over a Unix socket in its state folder, `hub.sock`, and
+//! nowhere else. That keeps the question on the hub's own machine and with the owner of the
+//! state folder: the folder is readable by its owner only, the socket is too, and the hub also
+//! checks that the program on the other end runs as the same user as the hub. A web page in a
+//! browser cannot open a Unix socket, so nothing a page does reaches it, and the hub's HTTP
+//! address answers no `status` at all (its `Host` and `Origin` checks are unchanged).
+//!
+//! When no hub answers, `status` says so and prints what the state folder knows: the Macs, when
+//! each was last seen and its last minute of load.
+//!
+//! The answer is JSON (`status --json` prints it as it comes):
+//!
+//! ```json
+//! {
+//!   "hub": { "running": true, "version": "…", "listen": "127.0.0.1:48640", "started_at": 0,
+//!            "database": { "path": "…/hub.sqlite3", "bytes": 0 } },
+//!   "hosts": [ { "id": "studio-mac", "name": "Studio Mac", "connected": true,
+//!                "tether_version": "…", "last_seen": 0, "level": "calm",
+//!                "load": { "cpu": 12.5, "memory": 61.0, "memory_total_bytes": 0,
+//!                          "starting_device": false, "reported_at": 0, "stale": false },
+//!                "free": 2, "total": 4, "sessions": true,
+//!                "devices": [ { "id": "…", "name": "…", "kind": "simulator", "platform": "iOS",
+//!                               "os_version": "26.0", "state": "booted",
+//!                               "session": { "state": "held", "holder": "member",
+//!                                            "member": { "id": "m_…", "name": "…" },
+//!                                            "since": 0 } } ] } ]
+//! }
+//! ```
+//!
+//! `sessions` says whether the Mac keeps one person per device. On such a Mac a device without
+//! `session` is free; a session's `state` is `held` or `waiting` (with `until`), and its
+//! `holder` is `member` (with `member`), `local` (someone who paired at that Mac, never named) or
+//! `agent`. A Mac from before sessions says nothing about them.
+
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::fleet::{Shared, now};
+use crate::history::History;
+use crate::store::StateDir;
+use crate::{StartError, log};
+
+/// The socket's file name in the state folder.
+pub const SOCKET_FILE: &str = "hub.sock";
+/// The longest path a Unix socket may have, with room for the terminating zero (macOS's limit
+/// is the lower of the two systems').
+const MAX_SOCKET_PATH: usize = 103;
+/// How long `status` waits for the hub.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The socket's path for a state folder.
+pub fn socket_path(state: &Path) -> PathBuf {
+    state.join(SOCKET_FILE)
+}
+
+/// What the hub says about itself in `status`.
+#[derive(Debug, Clone)]
+pub struct HubInfo {
+    pub listen: std::net::SocketAddr,
+    pub public_origin: Option<String>,
+    pub started_at: i64,
+}
+
+/// Binds the status socket in `state`. A socket left by a hub that ended without cleaning up is
+/// replaced; one a hub still answers on means two hubs would share the state folder, which is
+/// refused. None, after a line in the log, when the folder's path is too long for a socket.
+pub fn bind(state: &Path) -> Result<Option<UnixListener>, StartError> {
+    let path = socket_path(state);
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        log(&format!(
+            "the state folder's path is too long for the status socket ({} bytes; at most {MAX_SOCKET_PATH}), so `status` cannot reach this hub",
+            path.as_os_str().len()
+        ));
+        return Ok(None);
+    }
+    if path.exists() {
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            return Err(StartError::Config(format!(
+                "Another hub is running with the state folder {}. Stop it first, or give this one a folder of its own.",
+                state.display()
+            )));
+        }
+        std::fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(Some(listener))
+}
+
+/// Answers `status` on `listener` until the hub shuts down.
+pub async fn serve(shared: Arc<Shared>, listener: UnixListener, info: HubInfo) {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let owner = unsafe { libc::geteuid() };
+    let info = Arc::new(info);
+    loop {
+        let stream = tokio::select! {
+            () = shared.shutdown.cancelled() => return,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            },
+        };
+        // The folder already keeps others out; this keeps out anyone it lets through.
+        if stream.peer_cred().map(|peer| peer.uid()).ok() != Some(owner) {
+            continue;
+        }
+        let shared = shared.clone();
+        let info = info.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+                let shared = shared.clone();
+                let info = info.clone();
+                async move { Ok::<_, std::convert::Infallible>(answer(&shared, &info, &request)) }
+            });
+            let connection = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service);
+            let _ = tokio::time::timeout(STATUS_TIMEOUT * 2, connection).await;
+        });
+    }
+}
+
+fn answer<B>(shared: &Shared, info: &HubInfo, request: &Request<B>) -> Response<Full<Bytes>> {
+    let (status, body) = match (request.method(), request.uri().path()) {
+        (&Method::GET, "/v1/status") => (StatusCode::OK, live(shared, info)),
+        _ => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+    };
+    let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// The running hub's answer.
+fn live(shared: &Shared, info: &HubInfo) -> Value {
+    let grace = *shared.disconnect_grace.borrow();
+    json!({
+        "hub": {
+            "running": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "listen": info.listen.to_string(),
+            "public_origin": info.public_origin,
+            "started_at": info.started_at,
+            // How long a device session waits for a holder who went away, on every Mac.
+            "session_grace_seconds": grace.unwrap_or(shared.session_grace.as_secs()),
+            "default_grace_seconds": shared.session_grace.as_secs(),
+            // Above this share of processor or memory use a Mac hands out no free device; null
+            // is no limit. The agents' cap per Mac; null lets each Mac work it out.
+            "load_limit_percent": shared.load_limit,
+            "agent_devices": shared.agent_devices,
+            "database": {
+                "path": shared.history.path().display().to_string(),
+                "bytes": shared.history.size_bytes(),
+            },
+        },
+        "hosts": shared.listing(),
+    })
+}
+
+/// What the state folder knows when no hub runs.
+pub fn offline(state: &StateDir) -> Result<Value, String> {
+    let fleet = state.load().map_err(|error| error.to_string())?;
+    let history = History::open_to_read(state.path()).map_err(|error| {
+        format!(
+            "Could not read the hub's database in {}: {error}",
+            state.path().display()
+        )
+    })?;
+    let last_seen = history.as_ref().map(History::last_seen).unwrap_or_default();
+    let hosts: Vec<Value> = fleet
+        .hosts
+        .iter()
+        .map(|record| {
+            let latest = history
+                .as_ref()
+                .and_then(|history| history.latest(&record.id).ok().flatten());
+            json!({
+                "id": record.id,
+                "name": record.name,
+                "connected": false,
+                "tether_version": null,
+                "last_seen": last_seen.get(&record.id),
+                "level": "unknown",
+                "load": null,
+                "last_sample": latest.map(|sample| json!({
+                    "at": sample.at,
+                    "cpu": crate::fleet::round1(sample.cpu),
+                    "memory": crate::fleet::round1(sample.memory),
+                    "memory_total_bytes": sample.memory_total_bytes,
+                })),
+                "free": null,
+                "total": null,
+                "devices": [],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "hub": {
+            "running": false,
+            "database": history.as_ref().map(|history| json!({
+                "path": history.path().display().to_string(),
+                "bytes": history.size_bytes(),
+            })),
+        },
+        "hosts": hosts,
+    }))
+}
+
+/// Why a running hub's answer could not be had.
+#[derive(Debug)]
+pub enum AskError {
+    /// No hub answers on the socket (there is none, or it is left from a hub that ended).
+    NotRunning(String),
+    /// A hub answered, but not as expected.
+    Failed(String),
+}
+
+/// Asks the hub running with state folder `state` for its status.
+pub async fn ask(state: &Path) -> Result<Value, AskError> {
+    let path = socket_path(state);
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        return Err(AskError::NotRunning(format!(
+            "the state folder's path is too long for the status socket ({} bytes; at most {MAX_SOCKET_PATH})",
+            path.as_os_str().len()
+        )));
+    }
+    let exchange = async {
+        let stream = UnixStream::connect(&path).await.map_err(|error| {
+            AskError::NotRunning(format!("nothing answers on {}: {error}", path.display()))
+        })?;
+        let failed = |error: hyper::Error| AskError::Failed(error.to_string());
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(failed)?;
+        tokio::spawn(connection);
+        let request = Request::get("/v1/status")
+            .header(http::header::HOST, "localhost")
+            .body(Empty::<Bytes>::new())
+            .expect("a valid request");
+        let response = sender.send_request(request).await.map_err(failed)?;
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(failed)?
+            .to_bytes();
+        if status != StatusCode::OK {
+            return Err(AskError::Failed(format!("the hub answered {status}")));
+        }
+        serde_json::from_slice(&body).map_err(|error| AskError::Failed(error.to_string()))
+    };
+    match tokio::time::timeout(STATUS_TIMEOUT, exchange).await {
+        Ok(result) => result,
+        Err(_) => Err(AskError::Failed(format!(
+            "the hub did not answer within {} seconds",
+            STATUS_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// Runs `status` for the state folder: the running hub's answer, or what the folder knows, as a
+/// table or as JSON.
+pub async fn run(state: &StateDir, json_output: bool, out: &mut impl Write) -> Result<(), String> {
+    let (status, why_offline) = match ask(state.path()).await {
+        Ok(status) => (status, None),
+        Err(AskError::NotRunning(why)) => (offline(state)?, Some(why)),
+        Err(AskError::Failed(why)) => {
+            return Err(format!(
+                "The hub with the state folder {} did not answer: {why}.",
+                state.path().display()
+            ));
+        }
+    };
+    let written = if json_output {
+        writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&status).unwrap_or_default()
+        )
+    } else {
+        write_table(&status, state.path(), why_offline.as_deref(), now(), out)
+    };
+    written.map_err(|error| error.to_string())
+}
+
+/// The status as text: a line about the hub, a table of the Macs, and each connected Mac's
+/// devices.
+pub fn write_table(
+    status: &Value,
+    state: &Path,
+    why_offline: Option<&str>,
+    now: i64,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let hub = &status["hub"];
+    let database = match (
+        hub["database"]["path"].as_str(),
+        hub["database"]["bytes"].as_u64(),
+    ) {
+        (Some(path), Some(bytes)) => format!("Load history: {} in {path}.", size(bytes)),
+        _ => "No load history yet.".to_owned(),
+    };
+    if hub["running"] == true {
+        writeln!(
+            out,
+            "The hub is running on {}, started {}. {database}",
+            hub["listen"].as_str().unwrap_or("?"),
+            ago(hub["started_at"].as_i64(), now),
+        )?;
+    } else {
+        writeln!(
+            out,
+            "No hub is running with the state folder {} ({}). What the folder knows:",
+            state.display(),
+            why_offline.unwrap_or("no answer"),
+        )?;
+        writeln!(out, "{database}")?;
+    }
+    let hosts = status["hosts"].as_array().cloned().unwrap_or_default();
+    writeln!(out)?;
+    if hosts.is_empty() {
+        writeln!(out, "No Macs. Add one with: host add <name>")?;
+        return Ok(());
+    }
+    let mut from_history = false;
+    let mut rows = vec![[
+        "MAC".to_owned(),
+        "NAME".to_owned(),
+        "CONNECTED".to_owned(),
+        "LOAD".to_owned(),
+        "CPU".to_owned(),
+        "MEMORY".to_owned(),
+        "FREE".to_owned(),
+        "LAST SEEN".to_owned(),
+    ]];
+    for host in &hosts {
+        let connected = host["connected"] == true;
+        let load = &host["load"];
+        let fresh = load.is_object() && load["stale"] != true;
+        let (level, cpu, memory) = if fresh {
+            (
+                host["level"].as_str().unwrap_or("unknown").to_owned(),
+                percent(&load["cpu"]),
+                format!(
+                    "{} of {}",
+                    percent(&load["memory"]),
+                    size(load["memory_total_bytes"].as_u64().unwrap_or(0))
+                ),
+            )
+        } else if let Some(sample) = host["last_sample"].as_object() {
+            from_history = true;
+            (
+                "-".to_owned(),
+                percent(&sample["cpu"]),
+                percent(&sample["memory"]),
+            )
+        } else if connected && load.is_object() {
+            (
+                "no recent report".to_owned(),
+                "-".to_owned(),
+                "-".to_owned(),
+            )
+        } else if connected {
+            ("not reported".to_owned(), "-".to_owned(), "-".to_owned())
+        } else {
+            ("-".to_owned(), "-".to_owned(), "-".to_owned())
+        };
+        let free = match (host["free"].as_u64(), host["total"].as_u64()) {
+            (Some(free), Some(total)) if connected => format!("{free}/{total}"),
+            _ => "-".to_owned(),
+        };
+        rows.push([
+            host["id"].as_str().unwrap_or_default().to_owned(),
+            host["name"].as_str().unwrap_or_default().to_owned(),
+            if connected { "yes" } else { "no" }.to_owned(),
+            level,
+            cpu,
+            memory,
+            free,
+            if connected {
+                "now".to_owned()
+            } else {
+                ago(host["last_seen"].as_i64(), now)
+            },
+        ]);
+    }
+    write_rows(&rows, "", out)?;
+    if from_history {
+        writeln!(
+            out,
+            "\nCPU and MEMORY without a load: each Mac's last minute in the load history."
+        )?;
+    }
+    for host in hosts.iter().filter(|host| host["connected"] == true) {
+        let devices = host["devices"].as_array().cloned().unwrap_or_default();
+        writeln!(out)?;
+        writeln!(
+            out,
+            "{} ({}):",
+            plain(host["name"].as_str().unwrap_or_default()),
+            plain(host["id"].as_str().unwrap_or_default())
+        )?;
+        if devices.is_empty() {
+            writeln!(out, "  No devices.")?;
+            continue;
+        }
+        let sessions = host["sessions"] == true;
+        let mut rows = vec![[
+            "DEVICE".to_owned(),
+            "PLATFORM".to_owned(),
+            "KIND".to_owned(),
+            "STATE".to_owned(),
+            if sessions { "SESSION" } else { "" }.to_owned(),
+        ]];
+        for device in devices {
+            let platform = [&device["platform"], &device["os_version"]]
+                .iter()
+                .filter_map(|value| value.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            rows.push([
+                device["name"].as_str().unwrap_or_default().to_owned(),
+                platform,
+                device["kind"].as_str().unwrap_or_default().to_owned(),
+                device["state"].as_str().unwrap_or_default().to_owned(),
+                if sessions {
+                    session_text(&device["session"], now)
+                } else {
+                    String::new()
+                },
+            ]);
+        }
+        write_rows(&rows, "  ", out)?;
+    }
+    Ok(())
+}
+
+/// Who holds a device, for the status table: `free`, `Test team, for 12 min`, `an agent, for
+/// 3 min`, `someone at that Mac, for 1 h 5 min`, or `waiting for Test team, 4 min left`.
+pub fn session_text(session: &Value, now: i64) -> String {
+    if !session.is_object() {
+        return "free".to_owned();
+    }
+    let holder = match session["holder"].as_str() {
+        Some("member") => session["member"]["name"]
+            .as_str()
+            .unwrap_or("a member")
+            .to_owned(),
+        Some("local") => "someone at that Mac".to_owned(),
+        Some("agent") => "an agent".to_owned(),
+        _ => "someone".to_owned(),
+    };
+    match (session["state"].as_str(), session["until"].as_i64()) {
+        (Some("waiting"), Some(until)) => {
+            format!("waiting for {holder}, {} left", span(until - now))
+        }
+        _ => {
+            let since = session["since"].as_i64().unwrap_or(now);
+            format!("{holder}, for {}", span(now - since))
+        }
+    }
+}
+
+/// A span of seconds as people read it: `under a minute`, `12 min`, `1 h 5 min`.
+fn span(seconds: i64) -> String {
+    let minutes = seconds.max(0) / 60;
+    match minutes {
+        0 => "under a minute".to_owned(),
+        1..60 => format!("{minutes} min"),
+        _ if minutes % 60 == 0 => format!("{} h", minutes / 60),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
+/// `text` as it is safe to print: a Mac names its devices, and a name may hold characters that
+/// move the cursor, clear the screen or otherwise drive the terminal of whoever reads `status`.
+/// Each such character is printed as `?`.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                '?'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn write_rows<const N: usize>(
+    rows: &[[String; N]],
+    indent: &str,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let rows: Vec<[String; N]> = rows
+        .iter()
+        .map(|row| row.each_ref().map(|cell| plain(cell)))
+        .collect();
+    let rows = &rows;
+    let widths: Vec<usize> = (0..N)
+        .map(|column| {
+            rows.iter()
+                .map(|row| row[column].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    for row in rows {
+        let mut line = indent.to_owned();
+        for (column, cell) in row.iter().enumerate() {
+            if column + 1 == N {
+                line.push_str(cell);
+            } else {
+                line.push_str(&format!("{cell:<width$}  ", width = widths[column]));
+            }
+        }
+        writeln!(out, "{}", line.trim_end())?;
+    }
+    Ok(())
+}
+
+fn percent(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "-".to_owned(), |value| format!("{value:.0}%"))
+}
+
+/// A size in bytes as people read it: `4.2 MB`, `32 GB`.
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 10.0 || value.fract() < 0.05 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// A time in UTC, to the minute.
+fn clock(at: Option<i64>) -> String {
+    at.and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        .map_or_else(
+            || "-".to_owned(),
+            |at| at.format("%Y-%m-%d %H:%M UTC").to_string(),
+        )
+}
+
+/// How long ago `at` was, with the time itself past an hour: `5 min ago`,
+/// `2026-12-13 08:12 UTC (3 h ago)`.
+fn ago(at: Option<i64>, now: i64) -> String {
+    let Some(at) = at else {
+        return "never".to_owned();
+    };
+    let seconds = (now - at).max(0);
+    match seconds {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86_400 => format!("{} ({} h ago)", clock(Some(at)), seconds / 3600),
+        _ => format!("{} ({} days ago)", clock(Some(at)), seconds / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_797_156_000;
+
+    fn table(status: &Value, why: Option<&str>) -> String {
+        let mut out = Vec::new();
+        write_table(status, Path::new("/Users/someone/hub"), why, NOW, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn prints_a_running_hubs_macs_and_devices() {
+        let status = json!({
+            "hub": { "running": true, "listen": "127.0.0.1:48640", "started_at": NOW - 120,
+                     "database": { "path": "/Users/someone/hub/hub.sqlite3", "bytes": 4_411_392 } },
+            "hosts": [
+                { "id": "studio-mac", "name": "Studio Mac", "connected": true, "last_seen": NOW,
+                  "level": "busy",
+                  "load": { "cpu": 72.4, "memory": 61.0, "memory_total_bytes": 34_359_738_368u64,
+                            "stale": false },
+                  "free": 1, "total": 2,
+                  "devices": [
+                    { "name": "Test iPhone", "platform": "iOS", "os_version": "26.0",
+                      "kind": "simulator", "state": "booted" },
+                    { "name": "Test Pixel", "platform": "android", "kind": "emulator",
+                      "state": "shutdown" } ] },
+                { "id": "lab-mac", "name": "Lab Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 0, "total": 0, "devices": [] },
+                { "id": "spare-mac", "name": "Spare Mac", "connected": false,
+                  "last_seen": NOW - 3 * 3600, "level": "unknown", "load": null,
+                  "devices": [] },
+            ],
+        });
+        let text = table(&status, None);
+        assert_eq!(
+            text,
+            "\
+The hub is running on 127.0.0.1:48640, started 2 min ago. Load history: 4.2 MB in /Users/someone/hub/hub.sqlite3.
+
+MAC         NAME        CONNECTED  LOAD          CPU  MEMORY        FREE  LAST SEEN
+studio-mac  Studio Mac  yes        busy          72%  61% of 32 GB  1/2   now
+lab-mac     Lab Mac     yes        not reported  -    -             0/0   now
+spare-mac   Spare Mac   no         -             -    -             -     2026-12-13 07:00 UTC (3 h ago)
+
+Studio Mac (studio-mac):
+  DEVICE       PLATFORM  KIND       STATE
+  Test iPhone  iOS 26.0  simulator  booted
+  Test Pixel   android   emulator   shutdown
+
+Lab Mac (lab-mac):
+  No devices.
+"
+        );
+    }
+
+    #[test]
+    fn says_who_holds_each_device_of_a_mac_that_keeps_sessions() {
+        let status = json!({
+            "hub": { "running": true, "listen": "127.0.0.1:48640", "started_at": NOW,
+                     "database": null },
+            "hosts": [
+                { "id": "studio-mac", "name": "Studio Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 1, "total": 4, "sessions": true,
+                  "devices": [
+                    { "name": "Test iPhone", "platform": "iOS", "kind": "simulator",
+                      "state": "booted",
+                      "session": { "state": "held", "holder": "member", "since": NOW - 720,
+                                   "member": { "id": "m_1", "name": "Test team" } } },
+                    { "name": "Test iPad", "platform": "iPadOS", "kind": "simulator",
+                      "state": "booted",
+                      "session": { "state": "waiting", "holder": "member", "since": NOW - 3900,
+                                   "until": NOW + 250,
+                                   "member": { "id": "m_2", "name": "Other team" } } },
+                    { "name": "Test Pixel", "platform": "android", "kind": "emulator",
+                      "state": "booted",
+                      "session": { "state": "held", "holder": "agent", "since": NOW - 30 } },
+                    { "name": "Spare iPhone", "platform": "iOS", "kind": "simulator",
+                      "state": "shutdown" } ] },
+                { "id": "lab-mac", "name": "Lab Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 1, "total": 1,
+                  "devices": [ { "name": "Lab iPhone", "platform": "iOS", "kind": "simulator",
+                                 "state": "shutdown" } ] },
+            ],
+        });
+        let text = table(&status, None);
+        assert!(
+            text.ends_with(
+                "\
+Studio Mac (studio-mac):
+  DEVICE        PLATFORM  KIND       STATE     SESSION
+  Test iPhone   iOS       simulator  booted    Test team, for 12 min
+  Test iPad     iPadOS    simulator  booted    waiting for Other team, 4 min left
+  Test Pixel    android   emulator   booted    an agent, for under a minute
+  Spare iPhone  iOS       simulator  shutdown  free
+
+Lab Mac (lab-mac):
+  DEVICE      PLATFORM  KIND       STATE
+  Lab iPhone  iOS       simulator  shutdown
+"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            session_text(
+                &json!({ "state": "held", "holder": "local", "since": NOW - 3900 }),
+                NOW
+            ),
+            "someone at that Mac, for 1 h 5 min"
+        );
+    }
+
+    #[test]
+    fn says_when_no_hub_runs_and_prints_what_the_folder_knows() {
+        let status = json!({
+            "hub": { "running": false, "database": null },
+            "hosts": [
+                { "id": "studio-mac", "name": "Studio Mac", "connected": false,
+                  "last_seen": NOW - 600, "load": null,
+                  "last_sample": { "at": NOW - 660, "cpu": 12.0, "memory": 40.0 },
+                  "devices": [] },
+            ],
+        });
+        let text = table(
+            &status,
+            Some("nothing answers on /Users/someone/hub/hub.sock"),
+        );
+        assert!(
+            text.starts_with(
+                "No hub is running with the state folder /Users/someone/hub (nothing answers on /Users/someone/hub/hub.sock). What the folder knows:\nNo load history yet.\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("studio-mac  Studio Mac  no         -     12%  40%     -     10 min ago"),
+            "{text}"
+        );
+        assert!(
+            text.contains("each Mac's last minute in the load history"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn prints_nothing_that_drives_the_terminal() {
+        // A Mac names its devices: a name with an escape sequence must not reach the terminal.
+        let status = json!({
+            "hub": { "running": true, "listen": "127.0.0.1:48640", "started_at": NOW },
+            "hosts": [
+                { "id": "studio-mac", "name": "Studio Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 0, "total": 1,
+                  "devices": [
+                    { "name": "Test\u{1b}[2J\u{1b}]0;title\u{7} iPhone\r\n", "platform": "iOS",
+                      "os_version": "26.0\u{9b}1A", "kind": "simulator", "state": "booted" } ] },
+            ],
+        });
+        let text = table(&status, None);
+        assert!(
+            text.chars()
+                .all(|character| character == '\n' || !character.is_control()),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("  Test?[2J?]0;title? iPhone??  iOS 26.0?1A  simulator  booted\n"),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn writes_sizes_and_times_as_people_read_them() {
+        assert_eq!(size(512), "512 bytes");
+        assert_eq!(size(4_411_392), "4.2 MB");
+        assert_eq!(size(34_359_738_368), "32 GB");
+        assert_eq!(ago(Some(NOW - 30), NOW), "just now");
+        assert_eq!(
+            ago(Some(NOW - 2 * 86_400), NOW),
+            "2026-12-11 10:00 UTC (2 days ago)"
+        );
+        assert_eq!(ago(None, NOW), "never");
+    }
+}

@@ -219,6 +219,24 @@ fn json_tree(
     serde_json::Value::Object(object)
 }
 
+pub(crate) fn checked_state(element: &UiElement, role: &str) -> Option<bool> {
+    if element.traits.iter().any(|name| name == "checked") {
+        return Some(true);
+    }
+    let state = match element.value.as_deref()? {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => return None,
+    };
+    let toggle = |kind: &str| {
+        matches!(
+            kind,
+            "switch" | "toggle" | "checkbox" | "radiobutton" | "checkable"
+        )
+    };
+    (toggle(role) || element.traits.iter().any(|name| toggle(&role_key(name)))).then_some(state)
+}
+
 fn json_element(element: &UiElement) -> serde_json::Map<String, serde_json::Value> {
     use serde_json::json;
     let mut object = serde_json::Map::new();
@@ -244,6 +262,9 @@ fn json_element(element: &UiElement) -> serde_json::Map<String, serde_json::Valu
         }),
     );
     object.insert("enabled".into(), json!(element.is_enabled));
+    if let Some(checked) = checked_state(element, &role_key(&element.role)) {
+        object.insert("checked".into(), json!(checked));
+    }
     object.insert("traits".into(), json!(element.traits));
     object
 }
@@ -797,6 +818,11 @@ mod tests {
             serde_json::json!({"x": 24.0, "y": 270.0, "width": 354.0, "height": 50.0})
         );
         assert_eq!(button["enabled"], true);
+        assert!(button.get("checked").is_none());
+        let toggle = UiElement::new("Button", screen.frame)
+            .traits(&["switch"])
+            .value("0");
+        assert_eq!(json_element(&toggle)["checked"], false);
         assert_eq!(button["children"], serde_json::json!([]));
 
         let flat: serde_json::Value =

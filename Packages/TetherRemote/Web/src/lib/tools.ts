@@ -70,7 +70,8 @@ export interface InstalledAppEntry {
 
 export type LogEntry =
   | { note: true; text: string; time?: undefined; level?: undefined; process?: undefined; pid?: undefined; subsystem?: undefined; message?: undefined }
-  | { note?: undefined; time: string; level: string; process: string; pid: number | undefined; subsystem: string | undefined; message: string; text: string };
+  | { note?: undefined; time: string; level: string; process: string; pid: number | undefined; subsystem: string | undefined; message: string; text: string;
+      event?: 'running' | 'started' | 'exited'; source?: { subsystem: string | null; category: string | null } };
 
 export function canReadReports(names: ReadonlySet<string>): boolean {
   return names.has('list_crash_reports') && names.has('read_crash_report');
@@ -298,18 +299,24 @@ export function filterReports(reports: DiagnosticReportSummary[], query: string)
 /**
  * `describe_ui` with `format: "json"`: `{ screen: { width, height }, root, omitted }`.
  */
-export function parseTree(result: RemoteResult): ElementTree {
+export function parseTree(result: RemoteResult, { requireCount = false } = {}): ElementTree {
   const tree = parseJSON<{ screen?: Size; root?: TreeElement; omitted?: number }>(result, 'element tree');
-  if (!tree || typeof tree !== 'object' || !tree.root || !tree.screen) {
+  if (!tree || typeof tree !== 'object' || !tree.root || !tree.screen
+    || (requireCount && tree.omitted === undefined)
+    || (tree.omitted !== undefined && (!Number.isSafeInteger(tree.omitted) || tree.omitted < 0))) {
     throw new Error('Tether sent an element tree the page cannot read.');
   }
   const mark = (element: TreeElement, path: string): void => {
+    if (!element || typeof element !== 'object' || Array.isArray(element)
+      || (element.children !== undefined && !Array.isArray(element.children))) {
+      throw new Error('Tether sent an element tree the page cannot read.');
+    }
     element.path = path;
-    element.children = Array.isArray(element.children) ? element.children : [];
+    element.children ??= [];
     element.children.forEach((child, index) => mark(child, `${path}.${index}`));
   };
   mark(tree.root, '0');
-  return { screen: tree.screen, root: tree.root, omitted: Number(tree.omitted) || 0 };
+  return { screen: tree.screen, root: tree.root, omitted: tree.omitted ?? 0 };
 }
 
 /** The tree in reading order, each element with its depth, for the outline. */
@@ -386,7 +393,7 @@ export function parseApps(result: RemoteResult): InstalledAppEntry[] {
       || String(a.name).localeCompare(String(b.name)));
 }
 
-const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?) (\w+) (\S+?)(?:\[(\d+)\])?(?: \(([^)]*)\))? (.*)$/s;
+const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?) (\w+) (?:([^\[\]\r\n]{1,255}?)\[(\d+)\]|(\S+))(?: \(([^)]*)\))? (.*)$/s;
 
 /**
  * One line of `read_logs`.
@@ -394,8 +401,8 @@ const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?) (\w+) (\S+?)(?:\[(\d+)\])?(?: \((
 export function parseLogLine(text: string): LogEntry {
   const match = LOG_LINE.exec(text);
   if (!match) return { note: true, text };
-  const [, time, level, process, pid, subsystem, message] = match;
-  return { time, level, process, pid: pid ? Number(pid) : undefined, subsystem, message, text };
+  const [, time, level, namedProcess, pid, bareProcess, subsystem, message] = match;
+  return { time, level, process: namedProcess ?? bareProcess, pid: pid ? Number(pid) : undefined, subsystem, message, text };
 }
 
 /** The lines of a `read_logs` reply. */

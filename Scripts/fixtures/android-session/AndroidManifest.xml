@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.tether.sessionprobe">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <application android:allowBackup="false" android:debuggable="true" />
+    <instrumentation android:name=".SessionProbe" android:targetPackage="dev.tether.sessionprobe" />
+</manifest>

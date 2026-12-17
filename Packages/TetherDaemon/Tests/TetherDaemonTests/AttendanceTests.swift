@@ -53,6 +53,28 @@ private var terminal: [String: Any] { ["experimental": ["tether/terminal": [Stri
     try await daemon.stop()
 }
 
+@Test(.timeLimit(.minutes(1))) func clearingAppDataAlwaysAsksEvenWithAllowAll() async throws {
+    let daemon = try TestDaemon(arguments: ["--allow", "all"])
+    _ = try await daemon.event("started")
+    let arguments = ["bundle_id": "com.example.Notes", "device": "FAKE-IPHONE"]
+    let agent = try TestMCP(socket: daemon.socket)
+    _ = try agent.initialize()
+    let unattended = try agent.call("clear_app_data", arguments: arguments)
+    #expect(unattended["isError"] as? Bool == true)
+    #expect(text(unattended).contains("Only a person can allow this, each time"))
+
+    let cli = try TestMCP(socket: daemon.socket)
+    _ = try cli.initialize(capabilities: terminal)
+    let approved = try cli.call("clear_app_data", arguments: arguments, answer: "yes")
+    #expect(approved["isError"] as? Bool != true, "\(text(approved))")
+    let rejected = try cli.call("clear_app_data", arguments: arguments, answer: "no")
+    #expect(rejected["isError"] as? Bool == true)
+    #expect(text(rejected).contains("declined"))
+    #expect(cli.questions.count == 2)
+    #expect(cli.questions.allSatisfy { ($0["title"] as? String)?.contains("com.example.Notes") == true })
+    try await daemon.stop()
+}
+
 @Test func anAllowedToolDoesNotAskTheCallersTerminal() async throws {
     let daemon = try TestDaemon(arguments: ["--allow", "open_url"])
     _ = try await daemon.event("started")

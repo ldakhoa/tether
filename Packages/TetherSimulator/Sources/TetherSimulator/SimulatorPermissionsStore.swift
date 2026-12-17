@@ -234,8 +234,10 @@ struct SimulatorPermissionsStore: Sendable {
 
     @discardableResult
     private func sqlite(_ sql: String, readOnly: Bool = false) async throws -> ProcessOutput {
-        let arguments = ["-batch", "-bail", "-noinit", "-ifexists", "-json", "-cmd", ".timeout 5000"]
-            + (readOnly ? ["-readonly"] : []) + [tccDatabase.path, sql]
+        // macOS 26's sqlite3 has neither -noinit nor -ifexists: an empty file stands in for
+        // ~/.sqliterc, and the mode keeps a missing database from being created.
+        let database = tccDatabase.absoluteString + (readOnly ? "?mode=ro" : "?mode=rw")
+        let arguments = ["-init", "/dev/null", "-batch", "-bail", "-json", "-cmd", ".timeout 5000", database, sql]
         let result = try await Subprocess.run(URL(filePath: "/usr/bin/sqlite3"), arguments: arguments, timeout: .seconds(15))
         guard result.succeeded else {
             throw DeviceError.operationFailed("Could not \(readOnly ? "read" : "update") the simulator TCC database: \(result.failureMessage)")

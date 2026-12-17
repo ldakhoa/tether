@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>Pulse</string>
+    <key>CFBundleIdentifier</key><string>dev.tether.pulse</string>
+    <key>CFBundleName</key><string>Pulse</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>UIApplicationSceneManifest</key><dict>
+        <key>UISceneConfigurations</key><dict>
+            <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+                <key>UISceneDelegateClassName</key><string>Pulse</string>
+            </dict></array>
+        </dict>
+    </dict>
+    <key>UILaunchScreen</key><dict/>
+</dict></plist>

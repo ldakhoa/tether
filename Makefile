@@ -62,13 +62,12 @@ doctor: ## Check that Xcode, Tuist and Rust are installed
 	need tuist "see https://tuist.dev"; \
 	need cargo "install Rust from https://rustup.rs"; \
 	if command -v rustup >/dev/null; then \
+		source Scripts/lib/rust-bindings.sh; \
 		installed="$$(rustup target list --installed)"; \
-		for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown; do \
+		for target in "$$MAC_TARGET" aarch64-apple-ios "$$SIM_TARGET" wasm32-unknown-unknown; do \
 			if grep -qx "$$target" <<<"$$installed"; then printf '  ok       %s\n' "$$target"; \
-			elif [[ $$target == aarch64-apple-darwin ]]; then \
-				printf '  missing  %s: rustup target add %s\n' "$$target" "$$target"; ok=0; \
 			else \
-				printf '  missing  %s (only for the iOS app): rustup target add %s\n' "$$target" "$$target"; \
+				printf '  missing  %s: rustup target add %s\n' "$$target" "$$target"; ok=0; \
 			fi; \
 		done; \
 	fi; \
@@ -119,6 +118,31 @@ web-demo: remote-core ## Build the browser page's demo (made-up devices) into bu
 install-cli: standalone-cli ## Install the CLI and MCP tools into PREFIX (default ~/.local)
 	$(HEAVY) Scripts/install-standalone.sh --prefix "$(PREFIX)"
 
+FLEET_HEAVY := $(if $(filter Darwin,$(shell uname -s)),$(HEAVY))
+ifeq ($(origin FLEET_TARGET),command line)
+FLEET_TARGET_ARG := --target "$(FLEET_TARGET)"
+FLEET_TARGET_PATH := $(FLEET_TARGET)/
+FLEET_OUT := build/fleet/$(FLEET_TARGET)
+else
+FLEET_TARGET = $(shell rustc -vV | awk '/^host:/ {print $$2}')
+FLEET_OUT := build/fleet
+endif
+.PHONY: fleet-cli install-fleet-cli package-fleet-cli
+fleet-cli: ## Build just the remote Fleet client (macOS or Linux)
+	RUSTFLAGS="$${RUSTFLAGS:-} --remap-path-prefix=$${CARGO_HOME:-$$HOME/.cargo}=/cargo --remap-path-prefix=$${RUSTUP_HOME:-$$HOME/.rustup}=/rustup" \
+		$(FLEET_HEAVY) cargo build --manifest-path Core/Cargo.toml --target-dir Core/target --locked -j $(JOBS) -p tether-fleet $(FLEET_TARGET_ARG) $(if $(DEBUG),,--release)
+	mkdir -p "$(FLEET_OUT)/bin"
+	install -m 755 "Core/target/$(FLEET_TARGET_PATH)$(if $(DEBUG),debug,release)/tether-fleet" "$(FLEET_OUT)/bin/tether-fleet"
+
+install-fleet-cli: fleet-cli ## Install only tether-fleet into PREFIX (default ~/.local)
+	mkdir -p "$(PREFIX)/bin"
+	install -m 755 "$(FLEET_OUT)/bin/tether-fleet" "$(PREFIX)/bin/tether-fleet"
+
+package-fleet-cli: fleet-cli ## Package the Fleet client for this host or FLEET_TARGET, with license and Rust notices
+	$(FLEET_HEAVY) node Tools/tether-distribution/rust-notices.mjs Core/Cargo.toml fleet "$(FLEET_TARGET)" > "$(FLEET_OUT)/RUST-NOTICES.txt"
+	cp LICENSE "$(FLEET_OUT)/"
+	COPYFILE_DISABLE=1 tar -czf "build/tether-fleet-$(FLEET_TARGET).tar.gz" -C "$(FLEET_OUT)" bin/tether-fleet LICENSE RUST-NOTICES.txt
+
 .PHONY: clean
 clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
 	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \
@@ -129,14 +153,52 @@ clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
 ##@ Check
 
 .PHONY: check
-check: bindings test-core lint test-packages test-web generate test-app ## Everything a commit must pass
+check: bindings test-core lint test-packages test-web test-flow-fleet generate test-app ## Everything a commit must pass
 
 .PHONY: test
-test: test-core test-packages test-web test-app ## All tests: Rust, Swift packages, browser and Mac apps
+test: test-core test-packages test-web test-flow-fleet test-app ## All tests: Rust, Swift packages, browser, fleet and Mac apps
 
 .PHONY: test-core
 test-core: ## Rust tests
 	cd Core && ../$(HEAVY) cargo test -j $(JOBS) --workspace
+
+.PHONY: test-flow-fleet test-flow-ios test-flow-keyboard test-flow-flutter test-flow-flutter-android test-flow-react-native test-flow-react-native-android test-flow-services test-flow-android test-android-network test-android-display test-android-clipboard
+test-flow-fleet: standalone-cli fleet-cli ## Exercise both CLIs and the hub with isolated demo hosts
+	$(HEAVY) /usr/bin/python3 -B Scripts/fixtures/test_flow_simulator.py
+	$(HEAVY) node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs Scripts/test-flow-fleet.mjs
+
+test-flow-ios: bindings ## Exercise the CLI on a disposable iPhone simulator (FLOW_IOS=26-3)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh ios
+
+test-flow-keyboard: ## Check replay keyboard reset on a disposable iPhone simulator (FLOW_IOS=26-3)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh keyboard
+
+test-flow-flutter: ## Check direct typing on an iPhone simulator with the Flutter SDK on PATH
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh flutter
+
+test-flow-flutter-android: ## Check Flutter field replacement on a disposable Android emulator
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh flutter-android
+
+test-flow-react-native: ## Check React Native fields on a disposable iPhone simulator
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh react-native
+
+test-flow-react-native-android: ## Check React Native fields on a disposable Android emulator
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh react-native-android
+
+test-flow-services: ## Check simulator service tiers on a disposable simulator (FLOW_IOS=26-3)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh services
+
+test-flow-android: bindings ## Exercise the CLI on a disposable Android emulator (FLOW_ANDROID_API=35)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh android
+
+test-android-clipboard: bindings ## Check clipboard isolation across disposable Android workers (FLOW_ANDROID_API=35)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh android-clipboard
+
+test-android-network: bindings ## Check browser replay on a disposable offline Android emulator (FLOW_ANDROID_API=35)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh network
+
+test-android-display: ## Exercise gRPC recovery and H.264 on a disposable emulator (FLOW_ANDROID_API=35)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh display
 
 .PHONY: test-packages
 test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
@@ -150,9 +212,17 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
 
-.PHONY: test-web
+.PHONY: fleet-web test-fleet-web test-web
+fleet-web: ## Build only the Fleet dashboard with Node
+	$(FLEET_HEAVY) npm --prefix Fleet/Web ci --no-audit --no-fund
+	$(FLEET_HEAVY) npm --prefix Fleet/Web run build
+
+test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
+	$(FLEET_HEAVY) npm --prefix Fleet/Web test
+
 test-web: remote-core ## Build and test the browser client
 	$(HEAVY) node --test Packages/TetherRemote/Tests/Web/
+	$(HEAVY) npm --prefix Fleet/Web test
 	$(HEAVY) node --test Tools/tether-middleware/test/
 
 .PHONY: bench-web

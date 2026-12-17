@@ -49,6 +49,17 @@ pub trait FfiDeviceHost: Send + Sync {
     async fn devices(&self, refresh: bool) -> Result<Vec<FfiDevice>, FfiDeviceError>;
     /// Returns once the device is booted.
     async fn boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn services_match(
+        &self,
+        device_id: String,
+        profile: String,
+        running: bool,
+    ) -> Result<bool, FfiDeviceError>;
+    async fn boot_with_services(
+        &self,
+        device_id: String,
+        profile: String,
+    ) -> Result<(), FfiDeviceError>;
     /// Starts a stopped Android emulator without its saved state and returns once it is booted.
     async fn cold_boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
     async fn shutdown(&self, device_id: String) -> Result<(), FfiDeviceError>;
@@ -269,12 +280,19 @@ pub trait FfiSessionHost: Send + Sync {
     async fn send_key(&self, key: u16, phase: FfiKeyPhase) -> Result<(), FfiDeviceError>;
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
+    async fn replace_text(&self, text: String) -> Result<(), FfiDeviceError>;
+    async fn ime_action(&self) -> Result<(), FfiDeviceError>;
+    async fn ime_layout(&self) -> Result<FfiKeyboardLayout, FfiDeviceError>;
     async fn press_button(&self, button: FfiHardwareButton) -> Result<(), FfiDeviceError>;
     /// The system Back: Android's Back key. Unsupported elsewhere.
     async fn system_back(&self) -> Result<(), FfiDeviceError>;
     /// Hides the on-screen keyboard without the app's help (Android). True when one was showing
     /// and is gone, false when none was showing; unsupported where the device cannot do it.
     async fn hide_keyboard(&self) -> Result<bool, FfiDeviceError>;
+    /// Shows or hides the on-screen keyboard of a simulator; unsupported elsewhere.
+    async fn toggle_keyboard(&self) -> Result<(), FfiDeviceError>;
+    async fn has_recent_keyboard(&self) -> Result<bool, FfiDeviceError>;
+    async fn reset_recent_keyboard(&self) -> Result<(), FfiDeviceError>;
     /// Presses `button`, holds it for `duration`, then releases it.
     async fn hold_button(
         &self,
@@ -295,6 +313,8 @@ pub trait FfiSessionHost: Send + Sync {
     async fn native_tap_tree(&self) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
     async fn choose_tap(&self, intent: String, controls: Vec<String>) -> FfiTapDecision;
 
+    async fn accessibility_hit(&self, at: FfiPoint) -> Result<Option<FfiUiNode>, FfiDeviceError>;
+
     async fn installed_apps(&self) -> Result<Vec<FfiApp>, FfiDeviceError>;
     /// Bundle identifiers of the apps running now; unsupported where the device cannot tell.
     async fn running_apps(&self) -> Result<Vec<String>, FfiDeviceError>;
@@ -307,6 +327,7 @@ pub trait FfiSessionHost: Send + Sync {
     async fn terminate_app(&self, bundle_id: String) -> Result<(), FfiDeviceError>;
     async fn install_app(&self, path: String) -> Result<(), FfiDeviceError>;
     async fn uninstall_app(&self, bundle_id: String) -> Result<(), FfiDeviceError>;
+    async fn clear_app_data(&self, bundle_id: String) -> Result<(), FfiDeviceError>;
     async fn open_url(&self, url: String) -> Result<(), FfiDeviceError>;
     /// Copies the app's data into `directory` and returns the path of the copy.
     async fn download_app_data(
@@ -372,6 +393,12 @@ pub trait FfiSessionHost: Send + Sync {
     async fn send_emulator_event(&self, event: FfiEmulatorEvent) -> Result<(), FfiDeviceError>;
     async fn add_media(&self, paths: Vec<String>) -> Result<(), FfiDeviceError>;
     async fn paste_text(&self, text: String, insert: bool) -> Result<(), FfiDeviceError>;
+    /// Why the device's clipboard cannot be reached; `None` where it can.
+    fn clipboard_unavailable(&self) -> Option<String>;
+    async fn clipboard_text(&self) -> Result<String, FfiDeviceError>;
+    async fn set_clipboard_text(&self, text: String) -> Result<(), FfiDeviceError>;
+    /// Presses Copy or Cut; the text that put on the clipboard, `None` when nothing was copied.
+    async fn copy_selection(&self, cut: bool) -> Result<Option<String>, FfiDeviceError>;
     /// The device pasteboard's text, `None` when it holds none.
     async fn pasteboard_text(&self) -> Result<Option<String>, FfiDeviceError>;
     /// A running emulator's snapshots, newest first, without its Quick Boot state.
@@ -480,6 +507,17 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
         Ok(self.0.boot(id.to_owned()).await?)
+    }
+
+    async fn services_match(&self, id: &str, profile: &str, running: bool) -> DeviceResult<bool> {
+        Ok(self
+            .0
+            .services_match(id.into(), profile.into(), running)
+            .await?)
+    }
+
+    async fn boot_with_services(&self, id: &str, profile: &str) -> DeviceResult<()> {
+        Ok(self.0.boot_with_services(id.into(), profile.into()).await?)
     }
 
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
@@ -662,6 +700,24 @@ impl DeviceSession for SessionAdapter {
         Ok(self.0.type_text(text.to_owned()).await?)
     }
 
+    async fn replace_text(&self, text: &str) -> DeviceResult<()> {
+        Ok(self.0.replace_text(text.to_owned()).await?)
+    }
+
+    async fn ime_action(&self) -> DeviceResult<()> {
+        Ok(self.0.ime_action().await?)
+    }
+
+    async fn ime_layout(&self) -> DeviceResult<KeyboardLayout> {
+        let layout = self.0.ime_layout().await?;
+        let bounds = |rect: FfiRect| Rect::new(rect.x, rect.y, rect.width, rect.height);
+        Ok(KeyboardLayout {
+            screen: Size::new(layout.width, layout.height),
+            keyboard: layout.keyboard.map(bounds),
+            action: layout.action.map(bounds),
+        })
+    }
+
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         let _span = trace::span("input_dispatch");
         Ok(self.0.press_button(button.into()).await?)
@@ -678,6 +734,18 @@ impl DeviceSession for SessionAdapter {
         } else {
             KeyboardDismissal::NotShown
         })
+    }
+
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        Ok(self.0.toggle_keyboard().await?)
+    }
+
+    async fn has_recent_keyboard(&self) -> DeviceResult<bool> {
+        Ok(self.0.has_recent_keyboard().await?)
+    }
+
+    async fn reset_recent_keyboard(&self) -> DeviceResult<()> {
+        Ok(self.0.reset_recent_keyboard().await?)
     }
 
     async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
@@ -747,6 +815,14 @@ impl DeviceSession for SessionAdapter {
         }
     }
 
+    async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
+        self.0
+            .accessibility_hit(at.into())
+            .await?
+            .map(|node| ui_tree_from_nodes(vec![node]))
+            .transpose()
+    }
+
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
         Ok(self
             .0
@@ -786,6 +862,10 @@ impl DeviceSession for SessionAdapter {
 
     async fn uninstall_app(&self, bundle_id: &str) -> DeviceResult<()> {
         Ok(self.0.uninstall_app(bundle_id.to_owned()).await?)
+    }
+
+    async fn clear_app_data(&self, bundle_id: &str) -> DeviceResult<()> {
+        Ok(self.0.clear_app_data(bundle_id.to_owned()).await?)
     }
 
     async fn open_url(&self, url: &str) -> DeviceResult<()> {
@@ -926,6 +1006,22 @@ impl DeviceSession for SessionAdapter {
 
     async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
         Ok(self.0.paste_text(text.into(), insert).await?)
+    }
+
+    fn clipboard_unavailable(&self) -> Option<String> {
+        self.0.clipboard_unavailable()
+    }
+
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        Ok(self.0.clipboard_text().await?)
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> DeviceResult<()> {
+        Ok(self.0.set_clipboard_text(text.into()).await?)
+    }
+
+    async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
+        Ok(self.0.copy_selection(cut).await?)
     }
 
     async fn pasteboard_text(&self) -> DeviceResult<Option<String>> {

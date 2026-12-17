@@ -4,8 +4,9 @@ import TetherCore
 
 /// Adds host operations only to the paired browser's tool list. An MCP caller
 /// cannot authorize its own requests through the general settings tools.
-public struct BrowserJevSettings: RemoteToolRunner {
-    private let base: any RemoteToolRunner
+public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAppInstaller {
+    public typealias Runner = RemoteAppLogRunner & RemoteFlowRunner & RemoteAppInstaller
+    private let base: any Runner
     private let keys: JevAPIKeyStore
     private let read: @MainActor @Sendable () -> JevScope
     private let write: @MainActor @Sendable (Bool) throws -> Void
@@ -14,7 +15,7 @@ public struct BrowserJevSettings: RemoteToolRunner {
     private static let key = "set_jev_api_key"
 
     public init(
-        _ base: any RemoteToolRunner,
+        _ base: any Runner,
         keys: JevAPIKeyStore,
         read: @escaping @MainActor @Sendable () -> JevScope,
         write: @escaping @MainActor @Sendable (Bool) throws -> Void
@@ -45,6 +46,20 @@ public struct BrowserJevSettings: RemoteToolRunner {
 
     public func hostTools() async -> Set<String> {
         await base.hostTools().union([Self.get, Self.set, Self.key])
+    }
+
+    public func askingTools() async -> Set<String> { await base.askingTools() }
+
+    public func validateLogDevice(_ deviceID: String) async throws {
+        try await base.validateLogDevice(deviceID)
+    }
+
+    public func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
+        try await base.replay(call, permitted: permitted)
+    }
+
+    public func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {
+        try await base.installUploadedApp(clientID: clientID, clientName: clientName, deviceID: deviceID, file: file)
     }
 
     public func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {

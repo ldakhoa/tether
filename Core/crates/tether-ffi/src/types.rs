@@ -175,6 +175,14 @@ pub struct FfiRect {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiKeyboardLayout {
+    pub width: f64,
+    pub height: f64,
+    pub keyboard: Option<FfiRect>,
+    pub action: Option<FfiRect>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct FfiDisplayInfo {
     pub pixel_width: f64,
@@ -658,6 +666,7 @@ impl From<FfiApp> for model::AppInfo {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLaunchOptions {
     pub arguments: Vec<String>,
+    pub android_extras: Vec<String>,
     pub environment: HashMap<String, String>,
     pub terminate_running: bool,
 }
@@ -666,6 +675,7 @@ impl From<&model::AppLaunchOptions> for FfiLaunchOptions {
     fn from(o: &model::AppLaunchOptions) -> Self {
         Self {
             arguments: o.arguments.clone(),
+            android_extras: o.android_extras.clone(),
             environment: o.environment.iter().cloned().collect(),
             terminate_running: o.terminate_running,
         }

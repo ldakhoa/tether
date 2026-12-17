@@ -45,8 +45,8 @@ public protocol DeviceBackend: AnyObject, Sendable {
     func eraseSimulator(_ id: DeviceID) async throws
     /// Deletes the device and its data, shutting it down first when it is running.
     func deleteDevice(_ id: DeviceID) async throws
-    /// Erases a stopped Android emulator's apps and data so it starts as new, keeping the
-    /// emulator and its settings. Refuses a running one.
+    /// Erases a stopped simulator's or Android emulator's apps and data so it starts as new,
+    /// keeping the device itself. Refuses a running one.
     func wipeDeviceData(_ id: DeviceID) async throws
     /// The folder on this Mac that holds the device's files (an Android emulator's `.avd`
     /// folder), for Show in Finder; nil when the backend has none to show.

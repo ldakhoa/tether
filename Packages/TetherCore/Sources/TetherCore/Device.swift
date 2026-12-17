@@ -73,6 +73,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     public var connection: DeviceConnection?
     /// True while the device runs without its optional background services (`BootOptions.slim`).
     public var isSlim: Bool
+    public var serviceTier: SimulatorServiceTier?
     /// True for a simulator an agent made for its own session (`create_simulator` with
     /// `temporary`), which Tether deletes when that agent disconnects or Tether quits.
     public var isTemporary: Bool
@@ -83,6 +84,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// The device's form factor when the backend knows it (Android tablets and foldables).
     /// Nil lets the UI infer the shape from `platform`, `modelIdentifier` and `modelName`.
     public var formFactor: DeviceFormFactor?
+    /// A conservative subset of session features the backend can announce
+    /// without booting the device or opening a transport. Nil on older snapshots.
+    public var inventoryCapabilities: DeviceCapabilities?
 
     public init(
         id: DeviceID,
@@ -97,9 +101,11 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         unavailabilityReason: String? = nil,
         connection: DeviceConnection? = nil,
         isSlim: Bool = false,
+        serviceTier: SimulatorServiceTier? = nil,
         isTemporary: Bool = false,
         serialNumber: String? = nil,
-        formFactor: DeviceFormFactor? = nil
+        formFactor: DeviceFormFactor? = nil,
+        inventoryCapabilities: DeviceCapabilities? = nil
     ) {
         self.id = id
         self.name = name
@@ -113,9 +119,11 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.unavailabilityReason = unavailabilityReason
         self.connection = connection
         self.isSlim = isSlim
+        self.serviceTier = serviceTier
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
         self.formFactor = formFactor
+        self.inventoryCapabilities = inventoryCapabilities
     }
 
     public var isBooted: Bool { state == .booted }

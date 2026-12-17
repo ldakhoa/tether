@@ -69,15 +69,35 @@ final class LoopbackSocket: Sendable {
         (try? LoopbackSocket(port: port, timeout: .milliseconds(500))) != nil
     }
 
+    static func canBind(port: Int) -> Bool {
+        guard let number = UInt16(exactly: port), number != 0 else { return false }
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard socket >= 0 else { return false }
+        defer { Darwin.close(socket) }
+        var reuse: Int32 = 1
+        guard setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = number.bigEndian
+        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+    }
+
     func write(_ data: Data) throws {
         try writeLock.withLock { _ in
+            guard !isClosed else { throw CancellationError() }
             try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
                 guard var pointer = buffer.baseAddress else { return }
                 var remaining = buffer.count
                 while remaining > 0 {
                     let written = Darwin.send(descriptor, pointer, remaining, 0)
-                    if written < 0 {
-                        if errno == EINTR { continue }
+                    if written <= 0 {
+                        if written < 0, errno == EINTR { continue }
                         throw DeviceError.operationFailed("The connection to the emulator closed (\(String(cString: strerror(errno)))).")
                     }
                     remaining -= written
@@ -132,7 +152,7 @@ final class LoopbackSocket: Sendable {
         }
         guard shouldClose else { return }
         Darwin.shutdown(descriptor, SHUT_RDWR)
-        Darwin.close(descriptor)
+        _ = writeLock.withLock { _ in Darwin.close(descriptor) }
     }
 
     var isClosed: Bool { closed.withLock { $0 } }

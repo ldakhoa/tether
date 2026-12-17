@@ -94,6 +94,17 @@ private struct DeviceSettingsContent: View {
                         if !model.availableSoundFields.isEmpty {
                             InspectorCard { soundRows }
                         }
+                        if !model.availableConnectionFields.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                InspectorCard {
+                                    toggleRow(model.title(for: .airplaneMode), systemImage: "airplane", keyPath: \.airplaneMode,
+                                              field: .airplaneMode, apply: DeviceSetting.airplaneMode)
+                                }
+                                footnote(model.state?.wifiOnInAirplaneMode == true
+                                    ? "Wi-Fi is on, so the device is still on the network."
+                                    : "Takes the device off the network, and stays on through a restart.")
+                            }
+                        }
                         if let simulator = model.session.simulatorUtilities {
                             if !simulator.biometricSensors.isEmpty {
                                 BiometricsCard(session: model.session, sensors: simulator.biometricSensors)

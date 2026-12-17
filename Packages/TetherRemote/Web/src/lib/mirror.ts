@@ -32,11 +32,21 @@ import {
 import type { FoldableModelFrame, RenderedFoldFrame } from './foldable3d.ts';
 import { androidFoldPose } from './androidFold3d.ts';
 import { bench, measureSharpness } from './bench.ts';
+import type { CaptureScreen } from './flowCapture.ts';
 import { Presenter } from './presenter.ts';
 import type { QueuedFrame } from './presenter.ts';
-import { decodeJpeg, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import { decodeJpeg, forceSoftware, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import { streamLatency } from './streamLatency.ts';
+import { SoftwareVideoDecoder } from './softwareVideo.ts';
+import { placeSideButtons, sideButtons } from './frameButtons.ts';
+import type { PlacedButton } from './frameButtons.ts';
+import type { LiveStore } from './liveStore.ts';
 import type { DecodedPicture, StreamCodecPreference } from './streamCodec.ts';
 import type { Connection, VideoFrameMessage } from './connection.ts';
+import { streamLongSide } from './transport.ts';
+import { FleetQuality } from './fleetQuality.ts';
+import { stall } from './sessionStatus.ts';
+import type { Stall } from './sessionStatus.ts';
 import type {
   Device,
   DeviceCapabilities,
@@ -84,7 +94,7 @@ export function resizedLongSide({
   encoded: number;
 }): number | null {
   if (!(wanted > 0 && encoded > 0)) return null;
-  const atDeviceResolution = encoded < requested - 2;
+  const atDeviceResolution = requested === 0 || encoded < requested - 2;
   if (wanted > encoded * 1.15 && !atDeviceResolution) return wanted;
   if (wanted * 1.25 < encoded) return wanted;
   return null;
@@ -131,6 +141,8 @@ export interface MirrorFrameParts {
   homeButton?: HTMLElement | null;
   hinge?: HTMLElement | null;
   foldPanels?: HTMLElement | null;
+  /** Where the buttons on the drawn device's sides are, for the page to make them work. */
+  sideButtons?: LiveStore<PlacedButton[]>;
 }
 
 export interface MirrorOptions {
@@ -232,6 +244,9 @@ export class Mirror {
   #zoomAnimTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   readonly #maxFps: number;
   #displayScale: number;
+  /** The frame rate the running stream was asked for. */
+  #streamFps = 0;
+  #quality: FleetQuality | null = null;
 
   deviceId: string | null = null;
   info: StreamInfo | null = null;
@@ -245,8 +260,13 @@ export class Mirror {
   #pendingStart: AbortController | null = null;
   #pendingResize: AbortController | null = null;
   #requestedLongSide = 0;
+  #drawnStreamId: number | null = null;
+  #drawnRevision: number | null | undefined = null;
+  #recording: { longSide: number; ready: () => void; fail: (reason: unknown) => void } | null = null;
   #codecPreference: StreamCodecPreference;
   #switchingToMjpeg = false;
+  /** The browser's H.264 decoder gave up on this device's screen, so it comes as JPEG. */
+  #decoderGaveUp = false;
   #lastScreenLength = 0;
   /**
    * A foldable's two screens are shown at different sizes. The stream asks for the larger of the
@@ -259,10 +279,13 @@ export class Mirror {
   /** A picture of the screen the stream now shows has been drawn (false right after a fold). */
   #displayDrawn = false;
   #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** The first frame of a stream that has arrived since one was last drawn. */
+  #undrawn: { streamId: number; sinceMs: number } | null = null;
   #hiddenTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   /** Set while the stream is given back because the page is hidden; it restarts when shown. */
   #released = false;
-  #decoder: VideoDecoder | null = null;
+  #decoder: VideoDecoder | SoftwareVideoDecoder | null = null;
+  #useSoftware = false;
   #jpegDecode: AbortController | null = null;
   #pendingJpeg: VideoFrameMessage | null = null;
   #config: DecoderConfig | null = null;
@@ -352,6 +375,7 @@ export class Mirror {
       this.#cleanups.push(() => scheme.removeEventListener('change', onScheme));
     }
     const onVisibility = () => {
+      this.#quality?.resetSamples();
       if (document.visibilityState !== 'visible') {
         this.#cancelEarlyPaint();
         this.#scheduleRelease();
@@ -446,12 +470,78 @@ export class Mirror {
       || withinScreen(x, y, this.#screenRect, this.#foldableCorners);
   }
 
+  get decoderFailed(): boolean {
+    return this.#decoderGaveUp;
+  }
+
+  get softwareDecoding(): boolean {
+    return this.info?.codec === 'h264' && this.#useSoftware;
+  }
+
   get isModel3D(): boolean {
     return Boolean(this.#showsFrame && !this.#model3dUnavailable && this.#foldable3D?.hasFrame);
   }
 
   get showsFrame(): boolean {
     return this.#showsFrame;
+  }
+
+  async prepareRecording(signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    const platform = this.#device?.platform;
+    if (this.#preview || this.isModel3D || (platform !== 'ios' && platform !== 'ipadOs' && platform !== 'android')) return false;
+    if (this.#recording || !this.recordingFrame()) throw new Error('Wait for a live picture before recording.');
+    const longSide = streamLongSide(this.#connection.config, platform, platform === 'android' ? 4096 : 0);
+    await new Promise<void>((ready, fail) => {
+      const recording = { longSide, ready, fail };
+      this.#quality?.resetSamples();
+      this.#recording = recording;
+      signal.addEventListener('abort', () => {
+        fail(signal.reason);
+        if (this.#recording !== recording) return;
+        this.#recording = null;
+        if (!this.#switchingToMjpeg) {
+          this.#cancelResize();
+          this.#checkSize(true);
+        }
+      }, { once: true });
+      if (this.#requestedLongSide === longSide && this.#streamFps === this.#maxFps && !this.#switchingToMjpeg) {
+        this.#cancelResize();
+        if (this.#drawnStreamId === this.#streamId) ready();
+        return;
+      }
+      const preference = this.#switchingToMjpeg || this.info?.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
+      void this.#replaceStream(longSide, streamCodecs(preference, this.#connection.protocolVersion));
+    });
+    signal.throwIfAborted();
+    return true;
+  }
+
+  captureFrame(screen: CaptureScreen): HTMLCanvasElement | null {
+    if (this.#preview || this.status !== 'live' || this.isModel3D || this.#canvas.hidden || !this.#screenRect
+      || screen.deviceId !== this.deviceId || screen.streamId !== this.#streamId || screen.streamId !== this.#drawnStreamId
+      || screen.orientation !== this.orientation || this.#drawnTurns !== this.#protocol.quarterTurns(screen.orientation)
+      || screen.displayRevision !== this.posture?.displayRevision || screen.displayRevision !== this.#drawnRevision
+      || screen.pointWidth !== this.info?.pointWidth || screen.pointHeight !== this.info.pointHeight) return null;
+    return this.#canvas;
+  }
+
+  recordingFrame() {
+    if (this.status !== 'live') return null;
+    if (this.isModel3D) {
+      const model = this.#foldable3D;
+      const frame = model?.currentFrame;
+      if (!model?.hasLiveVideo || !frame || !this.#modelCanvas) return null;
+      model.paint();
+      const bounds = { ...this.#modelOffset, width: frame.viewWidth, height: frame.viewHeight };
+      return { image: this.#modelCanvas, bounds, frame: null };
+    }
+    if (this.#canvas.hidden || !this.#screenRect) return null;
+    return {
+      image: this.#canvas,
+      bounds: this.#screenRect,
+      frame: this.#showsFrame ? this.screenshotFrame(this.orientation) : null,
+    };
   }
 
   setShowsFrame(shows: boolean): void {
@@ -641,7 +731,10 @@ export class Mirror {
   async show(deviceId: string, device: Device | null = null): Promise<void> {
     const switching = deviceId !== this.deviceId;
     this.#switchingDevice = switching && this.status === 'live' && this.#stage.id === 'stage';
-    this.stop();
+    if (this.#recording && deviceId === this.deviceId) this.#releaseStream();
+    else this.stop();
+    this.#useSoftware = forceSoftware || !hasWebCodecs();
+    this.#decoderGaveUp = false;
     if (switching) {
       this.#foldableLongSides = {};
       this.#lastScreenLength = 0;
@@ -650,13 +743,14 @@ export class Mirror {
     this.#displayDrawn = false;
     this.deviceId = deviceId;
     this.#device = device;
+    this.#quality = !this.#preview && this.#connection.config?.fleetHub ? new FleetQuality() : null;
     this.status = 'starting';
     this.reason = '';
     this.#changed();
     const codecs = streamCodecs(this.#codecPreference, this.#connection.protocolVersion);
     if (codecs.length === 0) {
       this.#end(this.#codecPreference === 'h264'
-        ? 'H.264 needs WebCodecs. Choose Auto or MJPEG in More Actions.'
+        ? 'This browser cannot decode H.264. Choose Auto or MJPEG in Settings ▸ General.'
         : 'This screen needs MJPEG decoding. Update Tether on the Mac to enable it.');
       return;
     }
@@ -670,10 +764,12 @@ export class Mirror {
       : null;
     const length = this.#lastScreenLength || (estimate ? Math.max(estimate.width, estimate.height)
       : Math.max(this.#stage.clientWidth, this.#stage.clientHeight));
-    const maxLongSide = this.#preview?.maxLongSide
+    const wanted = this.#preview?.maxLongSide
       ?? wantedLongSide(length * this.#displayScale, globalThis.devicePixelRatio);
+    const maxLongSide = this.#recording?.longSide ?? streamLongSide(this.#connection.config, device?.platform, wanted);
     const start = this.#pendingStart = new AbortController();
     this.#requestedLongSide = maxLongSide;
+    this.#streamFps = this.#maxFps;
     try {
       await this.#connection.startStream(
         { deviceId, maxFps: this.#maxFps, maxLongSide, codecs },
@@ -688,6 +784,8 @@ export class Mirror {
   }
 
   stop(): void {
+    this.#recording?.fail(new Error('Recording discarded because the session ended.'));
+    this.#recording = null;
     this.#releaseStream();
     this.deviceId = null;
     this.#device = null;
@@ -697,6 +795,7 @@ export class Mirror {
 
   /** Ends the stream and everything decoding or drawing it, keeping which device is shown. */
   #releaseStream(): void {
+    this.#quality = null;
     const streamId = this.#streamId;
     clearTimeout(this.#hiddenTimer);
     this.#released = false;
@@ -747,6 +846,7 @@ export class Mirror {
   }
 
   #format(info: StreamInfo): void {
+    this.#quality?.resetSamples();
     const codecChanged = info.codec !== this.info?.codec;
     const displayChanged = Boolean(this.posture) || info.pointWidth !== this.info?.pointWidth
       || info.pointHeight !== this.info?.pointHeight;
@@ -773,6 +873,7 @@ export class Mirror {
 
   #resized(info: StreamInfo): boolean {
     if (this.#streamId === null || info.deviceId !== this.deviceId) return false;
+    this.#quality?.resetSamples();
     const previousStreamId = this.#streamId;
     const sameDisplay = Boolean(
       this.info
@@ -818,9 +919,9 @@ export class Mirror {
     this.#resizeTimer = setTimeout(() => this.#checkSize(), RESIZE_DELAY_MS);
   }
 
-  #checkSize(): void {
+  #checkSize(restore = false, previousQuality?: number): void {
     const screen = this.#screenRect;
-    if (this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
+    if (this.#recording || this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
     let wanted = wantedLongSide(Math.max(screen.width, screen.height) * this.#displayScale, globalThis.devicePixelRatio);
     let bothScreens = false;
     if (this.posture) {
@@ -830,48 +931,70 @@ export class Mirror {
       bothScreens = other !== undefined;
       wanted = Math.max(wanted, other ?? 0);
     }
+    wanted = streamLongSide(this.#connection.config, this.#device?.platform, wanted);
+    if (this.#quality) wanted = this.#quality.longSide(wanted);
     const sizes = { wanted, requested: this.#requestedLongSide, encoded: Math.max(this.info.width, this.info.height) };
-    const resized = bothScreens
+    const recover = previousQuality !== undefined && wanted > sizes.requested && wanted > sizes.encoded + 2;
+    const resized = (restore && wanted < sizes.encoded) || recover ? wanted : bothScreens
       ? foldableLongSide({ ...sizes, sizedForBoth: this.#sizedForBothScreens, screenShown: this.#displayDrawn })
       : resizedLongSide(sizes);
     if (resized === 'later') {
       this.#scheduleResize();
       return;
     }
-    if (resized === null || !this.deviceId) return;
-    this.#sizedForBothScreens = bothScreens;
+    // A new frame rate keeps the size asked for before.
+    const next = resized ?? (this.#streamFps !== this.#targetFps() ? this.#requestedLongSide : null);
+    if (next === null || !this.deviceId) return;
+    // Asked again at the old size for a new frame rate, the stream still has the old one's sizing.
+    if (resized !== null) this.#sizedForBothScreens = bothScreens;
     const preference = this.info.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
-    void this.#replaceStream(resized, streamCodecs(preference, this.#connection.protocolVersion));
+    void this.#replaceStream(next, streamCodecs(preference, this.#connection.protocolVersion), previousQuality);
   }
 
-  async #replaceStream(maxLongSide: number, codecs: VideoCodec[]): Promise<void> {
+  #targetFps() {
+    return this.#quality && !this.#recording ? this.#quality.fps(this.#maxFps) : this.#maxFps;
+  }
+
+  async #replaceStream(maxLongSide: number, codecs: VideoCodec[], previousQuality?: number): Promise<void> {
     const deviceId = this.deviceId;
     if (!deviceId || codecs.length === 0) return;
     this.#pendingResize?.abort();
     const resize = this.#pendingResize = new AbortController();
-    this.#requestedLongSide = maxLongSide;
+    const maxFps = this.#targetFps();
     try {
-      await this.#connection.startStream({ deviceId, maxFps: this.#maxFps, maxLongSide, codecs },
-        resize.signal, (info) => this.#resized(info));
+      await this.#connection.startStream({ deviceId, maxFps, maxLongSide, codecs }, resize.signal, (info) => {
+        if (resize.signal.aborted || !this.#resized(info)) return false;
+        this.#requestedLongSide = maxLongSide;
+        this.#streamFps = maxFps;
+        return true;
+      });
     } catch (error) {
-      if (!resize.signal.aborted && this.#switchingToMjpeg) {
-        this.#endDecoding(error);
+      if (!resize.signal.aborted) {
+        if (previousQuality !== undefined) this.#quality?.rejected(previousQuality, performance.now());
+        if (this.#switchingToMjpeg) this.#endDecoding(error);
+        else this.#recording?.fail(error);
       }
     } finally {
       if (this.#pendingResize === resize) this.#pendingResize = null;
     }
   }
 
+  #cancelResize(): void {
+    this.#pendingResize?.abort();
+    this.#pendingResize = null;
+  }
+
   #cancelStreamRequests(): void {
     this.#pendingStart?.abort();
     this.#pendingStart = null;
-    this.#pendingResize?.abort();
-    this.#pendingResize = null;
+    this.#cancelResize();
     this.#switchingToMjpeg = false;
     clearTimeout(this.#resizeTimer);
   }
 
   #end(reason: string): void {
+    this.#recording?.fail(new Error(reason));
+    this.#recording = null;
     clearTimeout(this.#hiddenTimer);
     this.#released = false;
     this.#resetDecoder();
@@ -1015,6 +1138,7 @@ export class Mirror {
       bench?.modelFrameAcknowledged(streamId, applied.sequence);
       renderer.setVisible(this.status === 'live');
       if (!was3D) {
+        this.#drawnRevision = null;
         this.#changed();
       }
     });
@@ -1064,6 +1188,7 @@ export class Mirror {
     const size = frame.data.byteLength;
     const counters = this.#counters;
     counters.received += 1;
+    if (this.#undrawn?.streamId !== frame.streamId) this.#undrawn = { streamId: frame.streamId, sinceMs: performance.now() };
     if (frame.keyframe) counters.keyframes += 1;
     if (this.#switchingToMjpeg) {
       this.#connection.frameSkipped(frame.streamId, size);
@@ -1072,6 +1197,7 @@ export class Mirror {
     if (this.info?.codec === 'mjpeg') {
       if (this.#jpegDecode) {
         if (this.#pendingJpeg) {
+          this.#quality?.missed();
           this.#connection.frameSkipped(frame.streamId, this.#pendingJpeg.data.byteLength);
           bench?.frameSkipped(this.#pendingJpeg.captureTimeUs);
         }
@@ -1098,6 +1224,7 @@ export class Mirror {
       if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
         if (!frame.keyframe) {
           counters.droppedQueue += 1;
+          this.#quality?.missed();
           bench?.frameDropped(frame.captureTimeUs, 'queue');
           this.#drop(size);
           return;
@@ -1108,11 +1235,15 @@ export class Mirror {
         this.#discardDecoding();
         if (this.#config) decoder.configure(this.#decoderOptions(this.#config));
       }
-      decoder.decode(new EncodedVideoChunk({
-        type: frame.keyframe ? 'key' : 'delta',
-        timestamp: frame.captureTimeUs,
-        data: frame.data,
-      }));
+      if (decoder instanceof SoftwareVideoDecoder) {
+        decoder.decode(frame.data, frame.captureTimeUs);
+      } else {
+        decoder.decode(new EncodedVideoChunk({
+          type: frame.keyframe ? 'key' : 'delta',
+          timestamp: frame.captureTimeUs,
+          data: frame.data,
+        }));
+      }
     } catch (error) {
       bench?.frameDropped(frame.captureTimeUs, 'error');
       this.#decoderFailed(error, size);
@@ -1188,7 +1319,22 @@ export class Mirror {
         && sameBytes(this.#config.description, config.description)) {
       return;
     }
-    if (!this.#decoder || this.#decoder.state === 'closed') {
+    if (this.#useSoftware) {
+      if (!this.#decoder || this.#decoder.state === 'closed') {
+        const decoder = new SoftwareVideoDecoder({
+          output: (timestamp, picture) => {
+            if (this.#decoder === decoder) this.#decoded(timestamp, picture);
+            else picture.close();
+          },
+          error: (error) => {
+            if (this.#decoder === decoder) this.#decoderFailed(error);
+          },
+        });
+        this.#decoder = decoder;
+      } else {
+        this.#discardDecoding();
+      }
+    } else if (!this.#decoder || this.#decoder.state === 'closed') {
       const decoder = new VideoDecoder({
         output: (picture) => {
           if (this.#decoder === decoder) {
@@ -1219,9 +1365,17 @@ export class Mirror {
     this.#failures += 1;
     const unsupported = error instanceof Error && error.name === 'NotSupportedError';
     if (unsupported || this.#failures >= MAX_DECODER_FAILURES) {
+      if (!this.#useSoftware && hasSoftwareH264()) {
+        this.#useSoftware = true;
+        this.#failures = 0;
+        this.#drop(size);
+        this.#changed();
+        return;
+      }
       if (this.#codecPreference === 'auto' && this.#connection.protocolVersion >= MJPEG_PROTOCOL_VERSION) {
         this.#switchingToMjpeg = true;
-        void this.#replaceStream(this.#requestedLongSide, ['mjpeg']);
+        this.#decoderGaveUp = true;
+        void this.#replaceStream(this.#recording?.longSide ?? this.#requestedLongSide, ['mjpeg']);
       } else {
         this.#endDecoding(error);
       }
@@ -1236,6 +1390,8 @@ export class Mirror {
   }
 
   #resetDecoder(): void {
+    this.#drawnStreamId = null;
+    this.#drawnRevision = null;
     this.#cancelEarlyPaint();
     this.#finishPresentation(false);
     if (this.#decoder && this.#decoder.state !== 'closed') {
@@ -1269,7 +1425,7 @@ export class Mirror {
     // A simulator or emulator can deliver a full 60 fps in bursts around the browser refresh.
     // Cover recurring late frames during gestures too, without slowing the input path.
     const kind = this.#device?.kind;
-    const paced = (kind === 'simulator' || kind === 'emulator') && this.info?.codec === 'h264' && this.#maxFps === 60;
+    const paced = (kind === 'simulator' || kind === 'emulator') && this.info?.codec === 'h264' && this.#streamFps === 60;
     this.#presenter.interacted(performance.now(), paced ? 5 : undefined);
   }
 
@@ -1289,6 +1445,7 @@ export class Mirror {
     }
     this.#failures = 0;
     const now = performance.now();
+    streamLatency?.decoded(streamId, captureUs, now);
     const entry = this.#sizes.get(captureUs);
     this.#sizes.delete(captureUs);
     if (entry && this.#countingPresented) this.#counters.decodeUs.push(now * 1000 - entry.receivedUs);
@@ -1307,6 +1464,14 @@ export class Mirror {
     this.#skip(pushedOut);
     if (!hidden) this.#paintEarly(now);
     this.#schedulePresent();
+    if (entry && this.#quality && !hidden && !this.#recording && !this.#pendingResize && !this.#switchingToMjpeg
+      && this.status === 'live' && this.#drawnStreamId === streamId && this.#screenRect && !this.posture && !this.isModel3D) {
+      const received = entry.receivedUs / 1000;
+      const captured = this.#connection.hostTimeToPageMs(captureUs);
+      const transit = captured === undefined ? undefined : received - captured - (this.#connection.roundTripMs() ?? 0) / 2;
+      const previous = this.#quality.level;
+      if (this.#quality.decoded(now, now - received, transit, this.#maxFps)) this.#checkSize(true, previous);
+    }
   }
 
   #cancelEarlyPaint(): void {
@@ -1316,7 +1481,7 @@ export class Mirror {
   }
 
   #paintEarly(now: number, afterRefresh = false): void {
-    if (!this.#context || this.status !== 'live' || this.#earlyTimer !== undefined || this.#maxFps !== 60
+    if (!this.#context || this.status !== 'live' || this.#earlyTimer !== undefined || this.#streamFps !== 60
       || this.info?.codec !== 'h264' || this.posture || this.isModel3D
       || (this.#device?.kind !== 'simulator' && this.#device?.kind !== 'emulator')) return;
     const wait = this.#presenter.earlyDelayMs(now);
@@ -1384,6 +1549,7 @@ export class Mirror {
       const turns = this.#protocol.quarterTurns(this.orientation);
       const { width, height, source } = picture;
       const using3D = this.isModel3D;
+      if (using3D) this.#drawnRevision = null;
       const info = this.info;
       const aspectMismatch = Boolean(
         info && info.pointWidth > 0 && info.pointHeight > 0 && width > 0 && height > 0
@@ -1418,10 +1584,18 @@ export class Mirror {
         }
         this.#paintPanels();
         this.#drawnTurns = turns;
+        streamLatency?.drawn(streamId, frame.captureUs, performance.now());
+        this.#drawnRevision = this.posture?.displayRevision;
+        if (this.#drawnStreamId !== streamId) {
+          this.#drawnStreamId = streamId;
+          if (this.#recording?.longSide === this.#requestedLongSide) this.#recording.ready();
+        }
       }
       this.#switchingDevice = false;
       const counters = this.#counters;
       counters.drawn += 1;
+      if (using3D && this.#foldable3D?.hasLiveVideo) streamLatency?.drawn(streamId, frame.captureUs, performance.now());
+      this.#undrawn = null;
       bench?.frameDrawn(frame.captureUs, timestamp, delayMs);
       counters.width = width;
       counters.height = height;
@@ -1482,6 +1656,7 @@ export class Mirror {
       this.#bodyRect = null;
       this.#hasHomeButton = false;
       for (const part of [body, cutout, homeButton, hinge]) if (part) part.hidden = true;
+      this.#parts.sideButtons?.set([]);
       return;
     }
     const turns = this.#protocol.quarterTurns(this.orientation);
@@ -1498,6 +1673,7 @@ export class Mirror {
       this.#screenRect = null;
       this.#bodyRect = null;
       this.#hasHomeButton = false;
+      this.#parts.sideButtons?.set([]);
       return;
     }
     this.#currentScale = layout.scale;
@@ -1560,6 +1736,11 @@ export class Mirror {
           x: layout.homeButton.x - layout.body.x, y: layout.homeButton.y - layout.body.y });
       }
     }
+    // None on a device that takes no buttons, or folded, where the body is drawn bent.
+    this.#parts.sideButtons?.set(live && drawsBody && !this.#bend && this.capabilities?.buttons
+      ? placeSideButtons(sideButtons(shape, info.pointWidth, info.pointHeight), shape,
+        info.pointWidth, info.pointHeight, layout)
+      : []);
   }
 
   #layoutPanels(layout: FrameLayout): void {
@@ -1626,6 +1807,7 @@ export class Mirror {
     latencyP95Ms?: number;
     bitrateMbps: number;
     roundTripMs?: number;
+    stall: Stall | null;
   } | null {
     if (this.#streamId === null || this.status !== 'live') return null;
     const stats = this.#connection.statistics(this.#streamId);
@@ -1646,7 +1828,15 @@ export class Mirror {
       latencyP95Ms: stats.latencyP95Ms,
       bitrateMbps,
       roundTripMs: roundTrip,
+      stall: stall({ unansweredPings: this.#connection.unansweredPings(), undrawnMs: this.#undrawnMs() }),
     };
+  }
+
+  /** How long a frame of this stream has waited to be drawn. A hidden page draws nothing, which
+   *  is no fault. */
+  #undrawnMs(): number {
+    if (globalThis.document?.visibilityState === 'hidden') this.#undrawn = null;
+    return this.#undrawn?.streamId === this.#streamId ? performance.now() - this.#undrawn.sinceMs : 0;
   }
 }
 

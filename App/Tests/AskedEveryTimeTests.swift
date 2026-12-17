@@ -219,6 +219,8 @@ struct AskedEveryTimePolicyTests {
 
     @Test func theSafetyPaneSaysWhatIsAskedEveryTime() {
         let text = SafetySettingsSection.askedEveryTime
+        #expect(text.contains("clearing app data"))
+        #expect(SafetySettingsSection.turnOffMessage.contains("clearing app data"))
         #expect(text.contains("web view"))
         #expect(text.contains("copying a file from this Mac into an app"))
         #expect(text.contains("Don\u{2019}t ask again"))

@@ -6,11 +6,17 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/actions/fleet-flow/**"
       - "Core/**"
+      - "Tools/tether-distribution/rust-notices.mjs"
+      - "Makefile"
       - ".github/workflows/core.yml"
   pull_request:
     paths:
+      - ".github/actions/fleet-flow/**"
       - "Core/**"
+      - "Tools/tether-distribution/rust-notices.mjs"
+      - "Makefile"
       - ".github/workflows/core.yml"
   workflow_dispatch:
 
@@ -28,6 +34,50 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  fleet-linux:
+    name: Standalone Fleet client on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Test without the Mac CLI or hub
+        run: cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet-client -p tether-fleet
+      - name: Check the Fleet action against a loopback hub
+        run: python3 .github/actions/fleet-flow/test.py Core/target/debug/tether-fleet
+      - name: Build and check the independent archive
+        run: |
+          make package-fleet-cli JOBS=4
+          mkdir -p "$RUNNER_TEMP/fleet"
+          tar -xzf build/tether-fleet-*.tar.gz -C "$RUNNER_TEMP/fleet"
+          "$RUNNER_TEMP/fleet/bin/tether-fleet" --version
+          test -s "$RUNNER_TEMP/fleet/RUST-NOTICES.txt"
+
+  fleet-hub-linux:
+    name: Fleet hub and host protocol on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: Core
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Check workspace formatting
+        run: cargo fmt --all --check
+      - name: Lint the Linux hub and protocol
+        run: cargo clippy --locked -j 4 -p tether-hub -p tether-hub-link --all-targets -- -D warnings
+      - name: Test the Linux hub and protocol
+        run: cargo test --locked -j 4 -p tether-hub -p tether-hub-link
+
   check:
     name: Format, Clippy and tests
     runs-on: macos-26

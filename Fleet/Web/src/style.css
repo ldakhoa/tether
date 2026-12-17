@@ -1,0 +1,278 @@
+@import "tailwindcss" source(none);
+@source "./";
+@source "../../../Packages/TetherWebShared/*.tsx";
+
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--highlight);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--overloaded);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-separator: var(--border);
+  --color-accent-text: var(--accent);
+  --color-hover: var(--highlight);
+  --color-selection: var(--selection);
+  --color-pressed: var(--selection);
+  --color-elevated: var(--card);
+  --color-error: var(--overloaded);
+  --color-warning: var(--busy);
+}
+
+:root[data-fleet-theme="light"] { color-scheme: light; }
+:root[data-fleet-theme="dark"] { color-scheme: dark; }
+
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#fff, #101113);
+  --foreground: light-dark(#22242a, #edeef1);
+  --sidebar: light-dark(#f7f8fa, #151619);
+  --card: light-dark(#fff, #16171a);
+  --popover: light-dark(#fff, #202125);
+  /* Web Remote blues. Use the deeper shades behind small white labels. */
+  --primary: #006ee6;
+  --primary-hover: #0066d6;
+  --primary-foreground: #fff;
+  --muted: light-dark(#f6f7f9, #1b1c20);
+  --muted-foreground: light-dark(#60636e, #a4a6b0);
+  --highlight: light-dark(#eff0f4, #26272d);
+  --selection: light-dark(#e7e8ee, #2a2b32);
+  --border: light-dark(#e6e7eb, #2a2b31);
+  --input: light-dark(#d9dbe2, #383a42);
+  --ring: light-dark(#007aff, #0a84ff);
+  --text: var(--foreground);
+  --secondary: var(--muted-foreground);
+  --separator: var(--border);
+  --accent: light-dark(#0066d6, #4da3ff);
+  --grid: var(--border);
+  --cpu: var(--ring);
+  --memory: light-dark(#0a8d88, #54c5be);
+  --online: light-dark(#138057, #54c398);
+  --calm: var(--online);
+  --busy: light-dark(#996000, #f2b860);
+  --overloaded: light-dark(#bc3046, #ff8894);
+}
+
+body {
+  min-height: 100dvh;
+  background: var(--background);
+  color: var(--foreground);
+  font: 13px/1.45 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+button:enabled, select:enabled, summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+input, progress { accent-color: var(--ring); }
+:where(a, summary, button, input, select, textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+:where(article, [role="listitem"]):has([data-list-item]:focus-visible) { background: var(--selection); }
+.thin-scroll { scrollbar-width: thin; }
+
+body[data-dashboard] { padding: 0; }
+body.watch-page { height: 100dvh; overflow: hidden; }
+body[data-dashboard] > header,
+body[data-dashboard] #macs > :not(#fleet-overview),
+body[data-dashboard] #ranges,
+body[data-dashboard] :is(#app-list, #build-list, #build-pages, #build-summary),
+#fleet-review:has(.fleet-review-panel) ~ section,
+body[data-dashboard] #releases > .finder,
+body[data-dashboard] #run-filters,
+#run-controls:has(+ #run-filters[hidden]) { display: none; }
+
+body[data-dashboard="workspace"] {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  align-items: start;
+}
+
+body[data-dashboard="workspace"] > #fleet-shell {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: 100dvh;
+  overflow-y: auto;
+  padding: 15px 12px 12px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--separator);
+}
+
+body[data-dashboard] > main {
+  width: 100%;
+  min-width: 0;
+  max-width: 1260px;
+  padding: 24px clamp(20px, 3vw, 44px) 48px;
+}
+
+body.account[data-dashboard] > main { max-width: 780px; }
+body[data-dashboard="entry"] { padding: min(15vh, 110px) 16px 32px; }
+body[data-dashboard="entry"] > main { max-width: 396px; padding: 20px 0; }
+body[data-dashboard="entry"] #message, #account-link { text-align: center; }
+body.account[data-dashboard] #access { margin: 0; padding: 22px; box-shadow: 0 6px 24px #00000008; }
+
+.fleet-nav { @apply flex flex-col gap-0.5; }
+.fleet-link {
+  @apply flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-foreground no-underline transition-colors;
+}
+.fleet-link svg { color: var(--secondary); }
+.fleet-link:hover { background: var(--highlight); }
+.fleet-link[aria-current="page"] { background: var(--selection); }
+.fleet-link[aria-current="page"] svg { color: var(--ring); }
+.fleet-heading { @apply mb-2 px-1 text-xs font-medium text-muted-foreground; }
+.fleet-dot { @apply mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground; }
+[data-tone="free"] .fleet-dot { background: var(--online); }
+[data-tone="mine"] .fleet-dot { background: var(--accent); }
+[data-tone="held"] .fleet-dot { background: var(--busy); }
+[data-tone="off"] .fleet-dot { background: var(--overloaded); }
+
+.fleet-card, main section {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+main section { padding: 16px 18px; }
+main section h2 { font-size: 15px; font-weight: 600; }
+main section h3 { font-size: 13px; font-weight: 600; }
+main .toolbar > h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.025em; }
+main #app-title { font-size: 15px; }
+main #message:not(:empty) { padding: 10px 14px; background: var(--muted); border-radius: 8px; margin-bottom: 16px; }
+#account-link { display: block; color: var(--accent); }
+main .detail { font-size: 12px; line-height: 1.55; }
+main .actions { flex-wrap: wrap; }
+main .toolbar { gap: 10px; }
+main li { padding: 11px 0; }
+main .chart .grid { display: inline; }
+main .chart { height: 180px; }
+main :is(#run-controls, #resource-controls) { margin: 12px 0; }
+main #resource-controls { display: flex; flex: 1 1 100%; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+main #run-controls:empty { display: none; }
+main #apps-panel { padding: 8px; }
+.fleet-app-picker { display: none; }
+.fleet-review-status { margin-right: 4px; }
+#fleet-releases [data-status="Done"], #fleet-review [data-status="Done"] { color: var(--online); }
+#fleet-releases [data-status="Rejected"], #fleet-review [data-status="Rejected"] { color: var(--overloaded); }
+:is(#fleet-overview, #fleet-releases) summary::-webkit-details-marker { display: none; }
+#fleet-releases .group { display: block; }
+main :is(.run-state, .review-state) { font-size: 12px; font-weight: 500; }
+main :is(input:not([type="checkbox"], [type="radio"], [data-slot]), textarea, select:not([data-slot])) {
+  @apply min-h-8 min-w-0 rounded-md border border-input bg-card px-2.5 py-1 text-[13px] text-foreground shadow-xs disabled:opacity-50;
+}
+main input[type="file"] { @apply border-dashed p-3; }
+main input[type="file"]::file-selector-button { @apply mr-2 rounded bg-muted px-2 py-1 font-medium; }
+
+dialog {
+  margin: auto;
+  border-radius: 12px;
+  background: var(--popover);
+  box-shadow: 0 20px 70px #0003;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+dialog::backdrop { background: #07081166; }
+button:is(:not([class]), [class=""], .primary, .failure, .destructive), .push-button {
+  @apply inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-card px-3 py-1 text-xs font-medium text-foreground no-underline shadow-xs transition-colors;
+}
+button:is(:not([class]), [class=""], .failure, .destructive):enabled:hover, .push-button:hover { background: var(--highlight); }
+button.primary, main form button[type="submit"]:not(.destructive, .failure), main #entry button {
+  @apply border-transparent bg-primary text-primary-foreground;
+}
+main #entry button:enabled:hover, main button:is(.primary, [type="submit"]):enabled:hover { background: var(--primary-hover); }
+main button:is(.failure, .destructive) { color: var(--overloaded); }
+main button:disabled { opacity: 0.5; }
+main #entry button { width: 100%; margin-top: 4px; }
+.fleet-review-panel .text-primary { color: var(--foreground); }
+.mac-segmented { @apply flex rounded-lg border border-border bg-muted p-0.5; }
+.mac-segmented-item { @apply h-7 flex-1 rounded-md px-2 text-xs font-medium text-muted-foreground; }
+.mac-segmented-item[aria-pressed="true"] { @apply bg-card text-foreground shadow-xs; }
+.mac-tooltip { @apply rounded-md bg-foreground text-background shadow-md; }
+.fleet-outcome[data-state="failed"] { color: var(--overloaded); }
+.fleet-outcome[data-state="environment"], .fleet-outcome[data-state="flaky"] { color: var(--busy); }
+.fleet-outcome[data-state="passed"] { color: var(--online); }
+.fleet-outcome[data-state="running"] { color: var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition: none; animation: none; }
+}
+
+@media (min-width: 768px) {
+  body[data-dashboard="workspace"] {
+    grid-template-columns: clamp(200px, 20vw, 244px) minmax(0, 1fr);
+    background: light-dark(#f7f8fa, #0d0e10);
+    padding: 0 8px 8px 0;
+  }
+  body[data-dashboard="workspace"] > #fleet-shell {
+    background: transparent;
+    border: 0;
+    height: calc(100dvh - 8px);
+    padding: 10px 12px 4px;
+  }
+  body[data-dashboard="workspace"] > main {
+    margin-top: 8px;
+    min-height: calc(100dvh - 16px);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px clamp(16px, 2vw, 28px) 40px;
+  }
+  .fleet-nav { gap: 1px; }
+  .fleet-link { min-height: 28px; padding: 4px 8px; border-radius: 8px; }
+  #fleet-shell [data-compact="true"] .fleet-title { flex-direction: column; }
+  body[data-dashboard="workspace"]:has(> #fleet-shell > [data-compact="true"]) { grid-template-columns: 64px minmax(0, 1fr); }
+  #fleet-shell [data-compact="true"] :is(.fleet-brand, .fleet-link span, .fleet-member, .fleet-account > svg) { display: none; }
+  #fleet-shell [data-compact="true"] .fleet-link { justify-content: center; padding: 10px; }
+  #fleet-shell [data-compact="true"] .fleet-account { padding: 3px; }
+  #fleet-shell [data-compact="true"] .fleet-reminder { justify-content: center; }
+  #fleet-shell [data-compact="true"] .fleet-reminder span { display: none; }
+}
+
+@media (max-width: 767px) {
+  body[data-dashboard="workspace"] { display: block; }
+  body[data-dashboard="workspace"] > #fleet-shell {
+    height: auto;
+    padding: 12px 12px 9px;
+    background: var(--sidebar);
+    border: 0;
+    border-bottom: 1px solid var(--separator);
+  }
+  body[data-dashboard] > main { padding: 18px 12px 32px; }
+  .fleet-nav { flex-direction: row; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+  .fleet-reminder { background: var(--highlight); }
+  .fleet-reminder > span:first-of-type { display: flex; gap: 8px; }
+  .fleet-reminder > span:first-of-type > :first-child { flex-shrink: 0; }
+  .fleet-link { gap: 6px; padding: 6px 9px; font-size: 12px; }
+  main section { padding: 13px; }
+  main .toolbar > h2 { font-size: 19px; }
+}
+
+@media (max-width: 560px) {
+  .fleet-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; }
+  .fleet-link { flex-direction: column; justify-content: center; gap: 3px; padding: 5px 1px; font-size: 11px; }
+  .fleet-link span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .fleet-nav:has(> :nth-child(6)) .fleet-link { font-size: 10px; }
+  .fleet-nav:has(.fleet-link[href="#sessions"]) { grid-auto-columns: minmax(max-content, 1fr); }
+  [role="search"] > div:has(input[type="search"]) { flex-basis: 100%; }
+  #resource-controls [role="group"] { width: 100%; }
+  #resource-controls button { flex: 1; padding-inline: 4px; }
+}
+
+@media (max-width: 940px) {
+  body[data-dashboard] #catalog { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  body[data-dashboard] #apps-panel { display: flex; align-items: center; gap: 4px; }
+  .fleet-app-list { display: none; }
+  .fleet-app-picker { display: flex; min-width: 0; }
+  #fleet-apps { flex: 1; min-width: 0; }
+}

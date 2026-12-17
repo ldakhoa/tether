@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Tether fleet</title>
+<link rel="icon" type="image/png" href="/fleet-icon.png">
+<link rel="stylesheet" href="/fleet.css">
+<script src="/fleet.js" defer></script>
+<script src="/library.js" defer></script>
+<script src="/runs.js" defer></script>
+</head>
+<body>
+<div id="fleet-shell"></div>
+<header>
+  <h1 id="workspace">Tether fleet</h1>
+  <nav id="views" aria-label="Views" hidden>
+    <a id="tab-macs" href="#macs" aria-current="page">Macs</a>
+    <a id="tab-sessions" href="#sessions">Sessions</a>
+    <a id="tab-builds" href="#builds" hidden>Builds</a>
+    <a id="tab-runs" href="/#runs" hidden>Runs</a>
+    <a id="tab-resources" href="#resources">Resources</a>
+    <a id="settings-link" href="/account" hidden>Settings</a>
+  </nav>
+  <p id="member" hidden><span id="member-name"></span> <button id="leave" type="button">Leave</button></p>
+</header>
+<main>
+  <p id="message" role="status"></p>
+  <a id="account-link" href="/account" hidden>Sign in or set up this fleet</a>
+  <div id="macs" hidden>
+    <div id="fleet-overview"></div>
+    <section id="waiting" aria-labelledby="waiting-title" hidden>
+      <h2 id="waiting-title">Waiting for you</h2>
+      <p class="detail">Your sessions on devices you left. Resume opens the device again; End frees it now.</p>
+      <ul id="waiting-list"></ul>
+    </section>
+    <h2 class="heading">Devices</h2>
+    <div class="finder" role="search" aria-label="Devices">
+      <label>Find <input id="search" type="search" placeholder="Name, model, system or Mac" autocomplete="off" spellcheck="false"></label>
+      <label>System <select id="version"><option value="">Any version</option></select></label>
+      <label>Status <select id="availability"></select></label>
+      <label>Form factor <select id="device-factor"></select></label>
+      <label id="favorite-filter" hidden><input type="checkbox" id="favorites-only">Favorites only</label>
+      <label>Group by <select id="group-by"></select></label>
+      <label id="visibility" hidden><input type="checkbox" id="show-hidden">Show hidden</label>
+    </div>
+    <p id="found" class="detail" role="status"></p>
+    <div id="devices"></div>
+    <h2 class="heading">Macs</h2>
+    <div id="hosts"></div>
+  </div>
+  <div id="sessions" hidden>
+    <div id="fleet-sessions"></div>
+    <div id="session-list"></div>
+  </div>
+  <div id="builds" hidden>
+    <div class="toolbar">
+      <h2 id="library-title">Builds</h2>
+      <div class="actions">
+        <button type="button" id="reload-library">Refresh</button>
+        <button type="button" id="add-app" hidden>Add App…</button>
+        <button type="button" id="upload-build" class="primary" hidden>Upload Build…</button>
+      </div>
+    </div>
+    <p class="detail" role="status" id="library-message"></p>
+    <div id="fleet-waiting"></div>
+    <div id="catalog">
+      <section id="apps-panel" aria-label="Apps">
+        <h3>Apps</h3>
+        <div id="fleet-apps"></div>
+        <div id="app-list"></div>
+      </section>
+      <div id="releases">
+        <div class="toolbar"><h2 id="app-title"></h2><button id="manage-app" hidden>Manage App…</button></div>
+        <div id="build-controls"></div>
+        <div class="finder" role="search" aria-label="Builds">
+          <label>Find <input id="release-search" type="search" maxlength="100" placeholder="Version or label" autocomplete="off"></label>
+          <label>Status <select id="review-filter"><option value="">All</option></select></label>
+        </div>
+        <div id="build-list"></div>
+        <div class="actions" id="build-pages"></div>
+        <div id="fleet-releases"></div>
+      </div>
+    </div>
+    <div id="review" hidden>
+      <div id="fleet-review"></div>
+      <section id="build-summary"></section>
+      <section>
+        <h2>Recordings</h2>
+        <div id="recording-list"></div>
+      </section>
+      <section>
+        <h2>Comments</h2>
+        <div id="comment-list"></div>
+        <form id="comment-form">
+          <label>New comment<textarea name="body" maxlength="10000" rows="3" placeholder="What did you notice?"></textarea></label>
+          <label>Attach an image (up to 5 MB)<input type="file" name="attachment" accept="image/png,image/jpeg,image/webp"></label>
+          <div class="toolbar"><p role="status" class="detail" id="comment-message"></p><button type="submit">Post Comment</button></div>
+        </form>
+      </section>
+    </div>
+    <dialog id="library-dialog" aria-labelledby="library-dialog-title">
+      <form id="library-form">
+        <h2 id="library-dialog-title"></h2>
+        <div id="library-scroll"><fieldset id="library-fields"></fieldset></div>
+        <div id="build-filename" dir="auto" hidden></div>
+        <div id="build-transfer" hidden>
+          <progress id="build-progress" aria-label="Build upload" max="100"></progress>
+          <span id="build-percent"></span>
+        </div>
+        <p class="detail" role="status" id="library-feedback"></p>
+        <div class="actions"><button type="button" id="library-cancel">Cancel</button><button type="submit" class="primary" id="library-submit">Save</button></div>
+      </form>
+    </dialog>
+  </div>
+  <div id="runs" hidden>
+    <div class="toolbar"><h2 id="runs-title">Flow Runs</h2><div class="actions"><a id="all-runs" href="/#runs" hidden>All Runs</a><button type="button" id="refresh-runs">Refresh</button></div></div>
+    <div id="run-controls"></div>
+    <div class="finder" role="search" id="run-filters" aria-label="Flow runs">
+      <label>Find <input type="search" id="flow-name" placeholder="Flow name" maxlength="500" autocomplete="off"></label>
+      <label>Run <input type="search" id="run-context" placeholder="Branch, commit, app, author or ID" maxlength="500" autocomplete="off"></label>
+      <label>Source <select id="run-source"><option value="">All</option><option value="1">CI</option><option value="0">Local</option></select></label>
+      <label>Status <select id="run-status"><option value="">All</option><option value="running">Running</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="aborted">Stopped</option></select></label>
+      <label>Run cause <select id="run-cause"><option value="">All</option><option value="product">Product failures</option><option value="environment">Environment problems</option></select></label>
+      <label>Flow cause <select id="flow-cause"><option value="">All</option><option value="product">Product in flow</option><option value="environment">Environment in flow</option></select></label>
+      <label>Selector patches <select id="run-patch"><option value="">All</option><option value="1">With selector patches</option><option value="0">Without selector patches</option></select></label>
+      <label>Flaky flows <select id="run-flaky"><option value="">All</option><option value="1">With flaky flows</option><option value="0">Without flaky flows</option></select></label>
+    </div>
+    <p id="runs-message" class="detail" role="status"></p>
+    <div id="run-results"></div>
+    <div id="run-content"></div>
+    <div id="run-pages" class="actions"></div>
+  </div>
+  <div id="resources" hidden>
+    <div class="toolbar">
+      <div id="resource-controls"></div>
+      <div id="ranges" role="group" aria-label="Time range"></div>
+      <p class="detail">Averages over each point. Dashed lines: busy from 70%, overloaded above 80%.</p>
+    </div>
+    <div id="charts"></div>
+  </div>
+  <dialog id="flow-video" aria-labelledby="movie-title"></dialog>
+  <dialog id="edit-device" aria-labelledby="edit-title">
+    <form id="edit-device-form" method="post">
+      <h2 id="edit-title">Device details</h2>
+      <p class="detail" id="edit-original"></p>
+      <label>Fleet name<input name="alias" maxlength="60" autocomplete="off"></label>
+      <label>Form factor<select name="factor"></select></label>
+      <label><input type="checkbox" name="concealed">Hide from the fleet list</label>
+      <p class="detail">The original name still works in commands and flows. Hiding a device doesn’t restrict access to it.</p>
+      <div class="actions"><button type="button" id="edit-cancel">Cancel</button><button type="submit">Save</button></div>
+    </form>
+  </dialog>
+</main>
+</body>
+</html>

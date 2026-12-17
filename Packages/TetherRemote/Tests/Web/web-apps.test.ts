@@ -9,12 +9,15 @@ import test from 'node:test';
 import {
   appScopeOptions,
   appsInList,
+  canUninstall,
   defaultTarget,
   parseForegroundApp,
   parseForegroundAppName,
   payloadTarget,
   readPayloadFile,
   targetAppGroups,
+  uninstalledMessage,
+  uninstallWaitingMessage,
 } from '../../Web/src/lib/apps.ts';
 import type { InstalledAppEntry } from '../../Web/src/lib/tools.ts';
 
@@ -117,4 +120,20 @@ test('a payload that names an installed app picks it as the target', () => {
   assert.equal(payloadTarget('{"aps":{}}', APPS), null);
   assert.equal(payloadTarget('not JSON', APPS), null);
   assert.equal(payloadTarget('null', APPS), null);
+});
+
+test('only an app the person installed can be uninstalled, on a host that can', () => {
+  const offered = new Set(['uninstall_app']);
+  assert.deepEqual(APPS.filter((entry) => canUninstall(entry, offered)).map((entry) => entry.bundleId), [
+    'com.example.Notes10', 'com.example.Notes9',
+  ]);
+  // An app the device says it cannot remove is not offered either.
+  assert.equal(canUninstall(app('Kept', 'com.example.Kept'), offered), false);
+  // A host from before the list had the tool.
+  assert.equal(APPS.some((entry) => canUninstall(entry, new Set(['launch_app']))), false);
+});
+
+test('the wait for the person at the host is said, and then the result', () => {
+  assert.equal(uninstallWaitingMessage('Notes'), 'Uninstalling Notes: allow it on the Mac.');
+  assert.equal(uninstalledMessage('Notes'), 'Uninstalled Notes.');
 });

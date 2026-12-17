@@ -65,9 +65,10 @@ fn the_actions_that_erase_data_are_these_and_all_of_them_ask() {
     assert_eq!(
         erasing,
         [
+            Tool::EraseDevice,
             Tool::UninstallApp,
-            Tool::ResetKeychain,
             Tool::ClearAppData,
+            Tool::ResetKeychain,
             Tool::ClearContacts,
             Tool::ClearPhotos,
             Tool::ClearNotifications,
@@ -82,6 +83,90 @@ fn the_actions_that_erase_data_are_these_and_all_of_them_ask() {
     for tool in erasing {
         assert!(tool.needs_approval(), "{tool:?} must ask");
     }
+}
+
+#[tokio::test]
+async fn clear_requires_an_exact_running_virtual_device_and_cannot_hide_in_a_batch() {
+    let harness = Harness::new(vec![]);
+    let app = "com.example.Notes";
+    let tool = "clear_app_data";
+    for device in [
+        "",
+        "Fake iPhone",
+        "FAKE-IPAD",
+        "FAKE-PHONE",
+        "fake-iphone",
+        "FAKE-IPHONE ",
+    ] {
+        assert!(
+            harness
+                .call(tool, json!({"device":device,"bundle_id":app}))
+                .await
+                .is_err()
+        );
+    }
+    for args in [
+        json!({"bundle_id":app}),
+        json!({"device":"FAKE-IPHONE", "name":"Notes"}),
+        json!({"device":"FAKE-IPHONE","bundle_id":app,"all":true}),
+    ] {
+        assert!(harness.call(tool, args).await.is_err());
+    }
+    assert!(harness.call("batch", json!({"device":"FAKE-IPHONE","steps":[{"tool":tool,"arguments":{"bundle_id":app}}]})).await.is_err());
+    assert!(harness.approvals.asked_titles().is_empty());
+    assert!(harness.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn clear_keeps_the_binary_shared_data_and_other_apps_and_never_remembers_consent() {
+    use tether_core::app_files::AppContainer;
+    use tether_core::device::DeviceSession;
+    let harness = Harness::new(vec![
+        Some(ApprovalDecision::AllowAlways),
+        Some(ApprovalDecision::Deny),
+    ]);
+    let app = "com.example.Notes";
+    let other = "com.example.Other";
+    let group = AppContainer::Group("group.example".into());
+    let session = harness.phone();
+    let apps = session.installed_apps().await.unwrap();
+    for (owner, container) in [
+        (app, &AppContainer::Data),
+        (app, &group),
+        (other, &AppContainer::Data),
+    ] {
+        session.add_app_file(owner, container, "note", b"test");
+    }
+    let args = json!({"device":"FAKE-IPHONE","bundle_id":app});
+    harness.text("clear_app_data", args.clone()).await;
+    assert_eq!(session.installed_apps().await.unwrap(), apps);
+    assert!(
+        session
+            .app_file_now(app, &AppContainer::Data, "note")
+            .is_none()
+    );
+    assert!(session.app_file_now(app, &group, "note").is_some());
+    assert!(
+        session
+            .app_file_now(other, &AppContainer::Data, "note")
+            .is_some()
+    );
+    session.add_app_file(app, &AppContainer::Data, "second", b"kept");
+    assert!(matches!(
+        harness.call("clear_app_data", args).await,
+        Err(ToolFailure::Denied(_))
+    ));
+    assert!(
+        session
+            .app_file_now(app, &AppContainer::Data, "second")
+            .is_some()
+    );
+    let asked = harness.approvals.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|request| request.erases_data
+        && request.asked_every_time
+        && !request.can_stop_asking
+        && request.title.contains(app)));
 }
 
 #[tokio::test]

@@ -148,6 +148,18 @@ check('says plainly when the tree failed, was cut or is not JSON', () => {
   assert.throws(() => tools.parseTree({ type: 'screenshot' }), /no element tree/);
 });
 
+check('flow reads need explicit omission counts and reject malformed subtrees', () => {
+  const parse = tree => tools.parseTree(reply(JSON.stringify(tree)), { requireCount: true });
+  for (const omitted of [undefined, null, '0', false, -1, 0.2, 2 ** 54]) {
+    assert.throws(() => parse({ ...TREE, omitted }), /cannot read/);
+  }
+  for (const children of [{}, [null], [false], [[]]]) {
+    assert.throws(() => parse({ ...TREE, root: { children } }), /cannot read/);
+  }
+  assert.equal(parse({ ...TREE, omitted: 3 }).omitted, 3);
+  assert.equal(tools.parseTree(reply(JSON.stringify({ ...TREE, omitted: undefined }))).omitted, 0);
+});
+
 check('places a frame over the picture and maps a click back to tree points', () => {
   const screen = { width: 400, height: 800 };
   // The picture at 2× its points, 100 px from the stage's left edge.

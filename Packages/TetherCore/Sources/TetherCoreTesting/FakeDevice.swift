@@ -52,6 +52,7 @@ public final class FakeBackend: DeviceBackend {
     private let simulatorAppActions: AppActionKinds
     private let makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)?
     private let deviceCatalog: DeviceCatalog
+    private let useSimulatorUUIDs: Bool
 
     /// `simulatorAppActions` is what the sessions of its simulators offer as app actions (see
     /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do. `catalog` is
@@ -59,10 +60,12 @@ public final class FakeBackend: DeviceBackend {
     public init(
         id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil,
         simulatorAppActions: AppActionKinds = [], catalog: DeviceCatalog = FakeBackend.sampleCatalog,
+        useSimulatorUUIDs: Bool = false,
         makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)? = nil
     ) {
         let devices = devices ?? Self.sampleDevices(backendID: id)
         self.deviceCatalog = catalog
+        self.useSimulatorUUIDs = useSimulatorUUIDs
         self.id = id
         self.displayName = displayName
         self.simulatorAppActions = simulatorAppActions
@@ -122,7 +125,8 @@ public final class FakeBackend: DeviceBackend {
         try update(id) { device in
             device.state = .booted
             device.unavailabilityReason = nil
-            device.isSlim = options.slim
+            device.serviceTier = options.serviceTier
+            device.isSlim = options.serviceTier.map { $0.name != .stock } ?? options.slim
         }
     }
 
@@ -131,6 +135,7 @@ public final class FakeBackend: DeviceBackend {
             device.state = .shutdown
             device.unavailabilityReason = nil
             device.isSlim = false
+            device.serviceTier = nil
         }
         state.withLock { _ = $0.sessions.removeValue(forKey: id) }
     }
@@ -188,8 +193,9 @@ public final class FakeBackend: DeviceBackend {
                 throw DeviceError.operationFailed("An Android emulator with the AVD ID \(avdID) already exists. Choose another name.")
             }
             state.createdCount += 1
+            let simulatorID = useSimulatorUUIDs ? UUID().uuidString : "FAKE-NEW-\(state.createdCount)"
             let device = DeviceDescriptor(
-                id: DeviceID(isAndroid ? avdID : "FAKE-NEW-\(state.createdCount)"), name: name,
+                id: DeviceID(isAndroid ? avdID : simulatorID), name: name,
                 kind: isAndroid ? .emulator : .simulator, platform: template.platform,
                 osVersion: runtime.version, modelName: template.shortName, modelIdentifier: template.modelIdentifier,
                 state: .shutdown, backendID: id
@@ -410,7 +416,20 @@ public final class FakeBackend: DeviceBackend {
 }
 
 /// Records everything it is asked to do and draws touches on its fake screen.
-public final class FakeSession: DeviceSession, DeviceAudioPreview {
+public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceAudioPreview, AppProcessReporting {
+    private let microphoneFactory = Mutex<(@Sendable () async throws -> any DeviceMicrophone)?>(nil)
+
+    public func setMicrophone(_ factory: @escaping @Sendable () async throws -> any DeviceMicrophone) {
+        microphoneFactory.withLock { $0 = factory }
+    }
+
+    public var supportsMicrophone: Bool { microphoneFactory.withLock { $0 != nil } }
+
+    public func openMicrophone() async throws -> any DeviceMicrophone {
+        guard let factory = microphoneFactory.withLock({ $0 }) else { throw DeviceError.unsupported("microphone") }
+        return try await factory()
+    }
+
     public enum Event: Hashable, Sendable {
         case touch(TouchPhase, CGPoint)
         /// A touch from any finger but the first.
@@ -431,6 +450,8 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         /// The system Back (Android's Back key).
         case systemBack
         case hideKeyboard
+        case toggleKeyboard
+        case resetRecentKeyboard
         case setting(DeviceSetting)
         /// Nil clears the simulated location.
         case location(GeoLocation?)
@@ -439,6 +460,7 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         case terminate(String)
         case install(URL)
         case uninstall(String)
+        case clearAppData(String)
         case openURL(URL)
         /// A push notification's payload, and the app it was for.
         case push(Data, bundleID: String)
@@ -472,6 +494,9 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         var orientation: DeviceOrientation = .portrait
         /// Whether the keyboard is up, for `hideKeyboard`.
         var keyboardShown = false
+        var recentKeyboard = false
+        /// The made-up clipboard of this device: no clipboard of the Mac's is read or written.
+        var clipboard = ""
         /// Set by `refuseInput`: what touches, keys and buttons throw instead of arriving.
         var inputRefusal: DeviceError?
         /// Bundle ids running now, for `runningApps`; nil is a device that cannot tell.
@@ -541,6 +566,7 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
 
     public init(device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3) {
         self.device = device
+        self.sound = FakeSoundCapture(mutesTheMac: device.kind == .simulator)
         self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
         var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
@@ -556,6 +582,9 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
             state.settings.cellularData = .home
             state.settings.cellularVoice = .home
             state.settings.signalStrength = CellularState.signalStrengths.upperBound
+        }
+        if device.platform == .android {
+            state.settings.airplaneMode = false
         }
         self.state = Mutex(state)
     }
@@ -664,6 +693,7 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
 
     public func setUITree(_ tree: UIElement) { state.withLock { $0.uiTree = tree } }
     public func setKeyboardShown(_ shown: Bool) { state.withLock { $0.keyboardShown = shown } }
+    public func setRecentKeyboard(_ recent: Bool) { state.withLock { $0.recentKeyboard = recent } }
     /// Makes touches, keys and buttons throw `error` instead of arriving, as a real device
     /// without its input driver does; nil takes them again.
     public func refuseInput(_ error: DeviceError?) { state.withLock { $0.inputRefusal = error } }
@@ -746,6 +776,47 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         )
     }
 
+    // MARK: Sound
+
+    /// The device's sound: a simulator's is muted on the Mac while captured, an emulator's never
+    /// plays there. A real device gives none.
+    public let sound: FakeSoundCapture
+
+    public var soundUnavailable: String? {
+        device.kind == .physical ? "Tether does not capture the sound of a real device." : nil
+    }
+
+    public func makeSoundCapture() -> (any DeviceSoundCapture)? {
+        device.kind == .physical ? nil : sound
+    }
+
+    // MARK: Clipboard
+
+    /// What `copySelection` copies here: the fake screen has no selection of its own.
+    public static let selectedText = "Lakeside Cabin"
+
+    public var clipboardUnavailable: String? {
+        switch (device.platform, device.kind) {
+        case (.iOS, .simulator), (.iPadOS, .simulator), (.android, .emulator): nil
+        default: "Tether cannot reach this device's clipboard."
+        }
+    }
+
+    public func clipboardText() async throws -> String {
+        if let reason = clipboardUnavailable { throw DeviceError.operationFailed(reason) }
+        return state.withLock { $0.clipboard }
+    }
+
+    public func setClipboardText(_ text: String) async throws {
+        if let reason = clipboardUnavailable { throw DeviceError.operationFailed(reason) }
+        state.withLock { $0.clipboard = text }
+    }
+
+    public func copySelection(cut: Bool) async throws -> String? {
+        try await setClipboardText(Self.selectedText)
+        return Self.selectedText
+    }
+
     // MARK: DeviceSession
 
     /// How the picture is turned: the way the device is held, turned a quarter turn clockwise
@@ -799,6 +870,9 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
+    /// Why a fake that is not an Android device has no airplane mode.
+    public static let noAirplaneModeReason = "Only an Android device has airplane mode to set."
+
     public func settingsSupport() async -> DeviceSettingsSupport {
         let reasons = state.withLock { $0.unsupportedSettings }
         var support = DeviceSettingsSupport()
@@ -809,6 +883,9 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         for key in DeviceSettingsSupport.emulatorOnlyKeys where reasons[key] == nil && !reported.reports(key) {
             support[key] = .unsupported(reason: DeviceSettingsSupport.noEmulatedBatteryReason)
         }
+        if reasons[.airplaneMode] == nil, !reported.reports(.airplaneMode) {
+            support[.airplaneMode] = .unsupported(reason: Self.noAirplaneModeReason)
+        }
         return support
     }
 
@@ -818,6 +895,9 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         }
         if DeviceSettingsSupport.emulatorOnlyKeys.contains(setting.key), !state.withLock({ $0.settings.reports(setting.key) }) {
             throw DeviceError.unsupported(DeviceSettingsSupport.noEmulatedBatteryReason)
+        }
+        if setting.key == .airplaneMode, !state.withLock({ $0.settings.reports(.airplaneMode) }) {
+            throw DeviceError.unsupported(Self.noAirplaneModeReason)
         }
         state.withLock { state in
             state.events.append(.setting(setting))
@@ -898,6 +978,22 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
+    public func hasRecentKeyboard() async throws -> Bool { state.withLock { $0.recentKeyboard } }
+
+    public func resetRecentKeyboard() async throws {
+        state.withLock { state in
+            state.events.append(.resetRecentKeyboard)
+            state.recentKeyboard = false
+        }
+    }
+
+    public func toggleKeyboard() async throws {
+        state.withLock { state in
+            state.events.append(.toggleKeyboard)
+            state.keyboardShown.toggle()
+        }
+    }
+
     public func runningApps() async throws -> [String] {
         guard let running = state.withLock({ $0.running }) else { throw DeviceError.unsupported("telling which apps run") }
         return running
@@ -966,6 +1062,10 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         state.withLock { $0.uiTree }
     }
 
+    public func appProcessID(bundleID: String, process: String) async throws -> Int32? {
+        state.withLock { $0.apps.first { $0.bundleID == bundleID }?.processID }
+    }
+
     public func installedApps() async throws -> [AppInfo] {
         state.withLock { $0.apps }
     }
@@ -1007,6 +1107,17 @@ public final class FakeSession: DeviceSession, DeviceAudioPreview {
         state.withLock { state in
             state.events.append(.uninstall(bundleID))
             state.apps.removeAll { $0.bundleID == bundleID }
+        }
+    }
+
+    public func clearAppData(bundleID: String) async throws {
+        try state.withLock { state in
+            guard device.kind != .physical, state.apps.contains(where: { $0.bundleID == bundleID && $0.isDeveloperApp && !$0.isSystemApp }) else {
+                throw DeviceError.operationFailed("Not an installed test app.")
+            }
+            state.events.append(.clearAppData(bundleID))
+            state.running?.removeAll { $0 == bundleID }
+            if state.foregroundBundleID == bundleID { state.foregroundBundleID = nil }
         }
     }
 
@@ -1447,6 +1558,7 @@ extension DeviceSettingsState {
         case .cellularData: copy.cellularData = nil
         case .cellularVoice: copy.cellularVoice = nil
         case .signalStrength: copy.signalStrength = nil
+        case .airplaneMode: copy.airplaneMode = nil
         case .simulatedLocation: copy.simulatedLocation = nil
         }
         return copy

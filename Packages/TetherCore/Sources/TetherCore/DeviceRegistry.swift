@@ -1,14 +1,52 @@
 import Foundation
+import Synchronization
+
+public protocol DeviceLifecycleObserver: AnyObject, Sendable {
+    func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?)
+}
 
 /// The one place the app and the MCP server go for devices. It merges every backend's device
 /// list and hands out one shared `DeviceSession` per booted device.
 public actor DeviceRegistry {
     private let backends: [any DeviceBackend]
     private var snapshots: [String: [DeviceDescriptor]] = [:]
+    private var inventory: [DeviceDescriptor] = []
+    // A new object marks each uninterrupted period of unambiguous ownership.
+    // Keep entries only for visible devices. Suspended callers retain their own token.
+    private final class Presence: Sendable {
+        // A state change retires a pending proof, but not the registration
+        // used for ownership and cleanup across a normal boot.
+        final class Report: Sendable {
+            let state: DeviceState
+            init(_ state: DeviceState) { self.state = state }
+        }
+
+        let report: Mutex<Report?>
+        let token = UUID()
+        let id: String
+        let backendID: String
+        let kind: DeviceKind
+
+        init(_ device: DeviceDescriptor) {
+            id = device.id.rawValue
+            backendID = device.backendID
+            kind = device.kind
+            report = Mutex(Report(device.state))
+        }
+    }
+    private var presence: [DeviceID: Presence] = [:]
+    private var conflicts: Set<String> = []
+    private var starting: Set<String> = []
+    private var maintenance: Set<String> = []
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
     private var refreshing: Task<Void, Never>?
     private var revisions: [String: UInt] = [:]
+    private var closing: [DeviceID: Task<Void, Never>] = [:]
     private var observers: [Task<Void, Never>] = []
+    private struct Listener {
+        weak var observer: (any DeviceLifecycleObserver)?
+    }
+    private var listeners: [Listener] = []
     private let updates = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
     private let closings = Broadcaster<DeviceID>(delivery: .everyValue, replaysLatest: false)
 
@@ -36,8 +74,28 @@ public actor DeviceRegistry {
     }
 
     /// Devices from the most recent snapshots, ordered by backend then name.
+    /// A device with a conflicting ID stays hidden until its owner is unambiguous.
     public func devices() -> [DeviceDescriptor] {
-        backends.flatMap { snapshots[$0.id] ?? [] }
+        inventory
+    }
+
+    /// An ID may be reused after disappearing or conflicting. These process-local
+    /// tokens let a caller pin later cleanup to one continuous registration.
+    public func registeredDevices() -> [(device: DeviceDescriptor, token: UUID, current: @Sendable () -> Bool)] {
+        inventory.compactMap { device in
+            guard let entry = presence[device.id] else { return nil }
+            return (device, entry.token, { @Sendable in entry.report.withLock { $0 != nil } })
+        }
+    }
+
+    /// Check a pinned virtual device against the same conflict-free inventory
+    /// as devices(). The check stays false after any change of state or owner.
+    public func virtualDeviceCheck(_ id: String, state: DeviceState) -> (@Sendable () -> Bool)? {
+        guard state == .booted || state == .shutdown,
+              let entry = exactPresence(DeviceID(id)),
+              entry.kind == .simulator || entry.kind == .emulator,
+              let observed = entry.report.withLock({ $0 }), observed.state == state else { return nil }
+        return { entry.report.withLock { $0 === observed } }
     }
 
     /// Fetch independent inventories in parallel. Overlapping callers can share the same work,
@@ -77,6 +135,19 @@ public actor DeviceRegistry {
         updates.stream()
     }
 
+    public func observeLifecycle(_ observer: any DeviceLifecycleObserver) {
+        listeners.removeAll { $0.observer == nil || $0.observer === observer }
+        listeners.append(Listener(observer: observer))
+        observer.devicesChanged(devices(), closing: nil)
+    }
+
+    private func notifyListeners(closing: DeviceID? = nil) {
+        listeners.removeAll { $0.observer == nil }
+        guard !listeners.isEmpty else { return }
+        let current = devices()
+        for listener in listeners { listener.observer?.devicesChanged(current, closing: closing) }
+    }
+
     public func availability() async -> [(backend: String, availability: BackendAvailability)] {
         var result: [(backend: String, availability: BackendAvailability)] = []
         for backend in backends {
@@ -102,6 +173,8 @@ public actor DeviceRegistry {
             return booted[0]
         }
 
+        // A conflicting ID must never fall through to an unrelated device name.
+        try checkIdentity(query)
         if let byID = all.first(where: { $0.id.rawValue.caseInsensitiveCompare(query) == .orderedSame }) {
             return byID
         }
@@ -113,15 +186,75 @@ public actor DeviceRegistry {
         throw DeviceError.ambiguousDevice(query, matches: byName.map { "\($0.name) (\($0.osVersion)) \($0.id)" })
     }
 
+    public func serviceTierMatches(_ tier: SimulatorServiceTier, on id: DeviceID, running: Bool) async throws -> Bool {
+        let backend = try await backend(owning: id)
+        let current = try await backend.devices().filter { $0.id.rawValue.caseInsensitiveCompare(id.rawValue) == .orderedSame }
+        guard current.count == 1, let device = current.first, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8), device.kind == .simulator,
+              device.state == (running ? .booted : .shutdown),
+              SimulatorServiceTier.supports(platform: device.platform, version: device.osVersion) else {
+            throw DeviceError.operationFailed("The simulator is unavailable or its state changed.")
+        }
+        guard running else { return false }
+        if tier.name == .stock { return !device.isSlim }
+        return device.isSlim && device.serviceTier == tier
+    }
+
     public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
-        try await backend(owning: id).boot(id, options: options)
+        let owner = try await backend(owning: id)
+        let key = id.rawValue.lowercased()
+        try checkNotStarting(key)
+        starting.insert(key)
+        defer { starting.remove(key) }
+        try await owner.boot(id, options: options)
         await refreshAfterChange()
     }
 
-    public func shutdown(_ id: DeviceID) async throws {
+    // A backend may publish a streamable device before boot returns. Permit
+    // sessions, but keep another start or teardown from racing that boot.
+    private func checkNotStarting(_ key: String) throws {
+        if starting.contains(key) {
+            throw DeviceError.operationFailed("The device is still starting. Wait for it to finish.")
+        }
+    }
+
+    // Closing can suspend while an open finishes. Never redirect maintenance
+    // to a replacement provider or operate over a newly opened session.
+    private func performMaintenance(
+        _ id: DeviceID, requiring token: UUID? = nil, operation: @Sendable (any DeviceBackend) async throws -> Void
+    ) async throws {
+        let owner = try await backend(owning: id)
+        let key = id.rawValue.lowercased()
+        try checkNotStarting(key)
+        maintenance.insert(key)
+        defer { maintenance.remove(key) }
+        guard let original = exactPresence(id), original.backendID == owner.id,
+              token == nil || token == original.token else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
         await closeSession(for: id)
-        try await backend(owning: id).shutdown(id)
+        try checkIdentity(id.rawValue)
+        guard presence[id] === original else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        guard sessions[id] == nil, closing[id] == nil else {
+            throw DeviceError.operationFailed("The device session changed while closing.")
+        }
+        try await operation(owner)
         await refreshAfterChange()
+    }
+
+    private func checkMaintenance(_ id: DeviceID) throws {
+        if maintenance.contains(id.rawValue.lowercased()) {
+            throw DeviceError.operationFailed("Device maintenance is in progress. Wait for it to finish.")
+        }
+    }
+
+    public func shutdown(_ id: DeviceID) async throws {
+        try await performMaintenance(id) { try await $0.shutdown(id) }
+    }
+
+    public func shutdown(_ id: DeviceID, requiring token: UUID) async throws {
+        try await performMaintenance(id, requiring: token) { try await $0.shutdown(id) }
     }
 
     // MARK: Creating and removing devices
@@ -192,25 +325,16 @@ public actor DeviceRegistry {
     }
 
     public func eraseSimulator(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
-        try await backend.eraseSimulator(id)
-        await refreshAfterChange()
+        try await performMaintenance(id) { try await $0.eraseSimulator(id) }
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
-        try await backend.deleteDevice(id)
-        await refreshAfterChange()
+        try await performMaintenance(id) { try await $0.deleteDevice(id) }
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
     public func wipeDeviceData(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
-        try await backend.wipeDeviceData(id)
-        await refreshAfterChange()
+        try await performMaintenance(id) { try await $0.wipeDeviceData(id) }
     }
 
     /// The settings Edit… shows for a stopped Android emulator.
@@ -242,22 +366,50 @@ public actor DeviceRegistry {
     /// Closes the device's session, then asks its backend to unpair it, so nothing is using the
     /// device when it stops trusting this Mac.
     public func unpairDevice(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
-        try await backend.unpairDevice(id)
-        await refreshAfterChange()
+        try await performMaintenance(id) { try await $0.unpairDevice(id) }
+    }
+
+    // A Swift dictionary key can match a canonically equivalent ID. A pinned
+    // session and any later cleanup must still use the registered bytes.
+    private func exactPresence(_ id: DeviceID) -> Presence? {
+        guard let entry = presence[id], entry.id.utf8.elementsEqual(id.rawValue.utf8) else { return nil }
+        return entry
     }
 
     /// The shared session for a booted device, opened on first use.
     public func session(for id: DeviceID) async throws -> any DeviceSession {
-        if let existing = sessions[id] {
-            return try await existing.value
+        try checkMaintenance(id)
+        if let previous = closing[id] {
+            try checkIdentity(id.rawValue)
+            guard let original = exactPresence(id) else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            await previous.value
+            try checkMaintenance(id)
+            guard presence[id] === original else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
         }
-        let backend = try await backend(owning: id)
-        let task = Task { try await backend.openSession(for: id) }
-        sessions[id] = task
+        let task: Task<any DeviceSession, any Error>
+        if let existing = sessions[id] {
+            guard exactPresence(id) != nil else { throw DeviceError.deviceNotFound(id.rawValue) }
+            task = existing
+        } else {
+            let backend = try await backend(owning: id)
+            guard closing[id] == nil, let registration = exactPresence(id), registration.backendID == backend.id else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            task = sessions[id] ?? Task {
+                // The task may first run after the registration was retired.
+                guard self.presence[id] === registration else { throw DeviceError.deviceNotFound(id.rawValue) }
+                return try await backend.openSession(for: id)
+            }
+            sessions[id] = task
+        }
         do {
-            return try await task.value
+            let session = try await task.value
+            guard sessions[id] == task else { throw DeviceError.deviceNotFound(id.rawValue) }
+            return session
         } catch {
             if sessions[id] == task { sessions[id] = nil }
             throw error
@@ -267,16 +419,26 @@ public actor DeviceRegistry {
     /// The device's shared session when one is open or opening, without opening one: for
     /// reading its state.
     public func openedSession(for id: DeviceID) async -> (any DeviceSession)? {
-        guard let task = sessions[id] else { return nil }
-        return try? await task.value
+        guard exactPresence(id) != nil, let task = sessions[id],
+              let session = try? await task.value, sessions[id] == task else { return nil }
+        return session
     }
 
     public func closeSession(for id: DeviceID) async {
+        if exactPresence(id) != nil { beginClose(id) }
+        await closing[id]?.value
+    }
+
+    // Detach in the same actor turn as the inventory change. A delayed close
+    // must invalidate only the retired session, never its replacement.
+    private func beginClose(_ id: DeviceID) {
         guard let task = sessions.removeValue(forKey: id) else { return }
-        if let session = try? await task.value {
-            await session.invalidate()
+        notifyListeners(closing: id)
+        closing[id] = Task {
+            if let session = try? await task.value { await session.invalidate() }
+            closing[id] = nil
+            closings.send(id)
         }
-        closings.send(id)
     }
 
     /// Each device whose shared session was closed from now on: it stopped, or Tether reopened
@@ -287,28 +449,68 @@ public actor DeviceRegistry {
         closings.stream()
     }
 
+    private func checkIdentity(_ id: String) throws {
+        if conflicts.contains(id.lowercased()) {
+            throw DeviceError.operationFailed("More than one device reports this ID. Resolve the conflict before continuing.")
+        }
+    }
+
     private func backend(owning id: DeviceID) async throws -> any DeviceBackend {
+        try checkIdentity(id.rawValue)
         var device = devices().first { $0.id == id }
         if device == nil {
             device = await refresh().first { $0.id == id }
+            try checkIdentity(id.rawValue)
         }
-        guard let device, let backend = backends.first(where: { $0.id == device.backendID }) else {
+        try checkMaintenance(id)
+        guard let device, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8),
+              let backend = backends.first(where: { $0.id == device.backendID }) else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         return backend
     }
 
     private func apply(_ devices: [DeviceDescriptor], from backendID: String) {
-        guard snapshots[backendID] != devices else { return }
+        // Swift String equality treats canonically equivalent IDs as equal.
+        // A byte-level ID change still replaces a pinned registration.
+        if let previous = snapshots[backendID], previous == devices,
+           zip(previous, devices).allSatisfy({ a, b in a.id.rawValue.utf8.elementsEqual(b.id.rawValue.utf8) }) {
+            return
+        }
         snapshots[backendID] = devices
         revisions[backendID, default: 0] &+= 1
-
-        // A session is only valid while its device stays booted.
-        let known = Set(self.devices().map(\.id))
-        let booted = Set(self.devices().filter(\.isBooted).map(\.id))
-        for id in sessions.keys where known.contains(id) && !booted.contains(id) {
-            Task { await self.closeSession(for: id) }
+        // IDs are case-insensitive in lookup and are the key for both session
+        // caches and Fleet holds. Suppress every conflicting row, in any order.
+        let rows = backends.flatMap { snapshots[$0.id] ?? [] }
+        let groups = Dictionary(grouping: rows) { $0.id.rawValue.lowercased() }
+        conflicts = Set(groups.compactMap { $0.value.count > 1 ? $0.key : nil })
+        inventory = rows.filter { !conflicts.contains($0.id.rawValue.lowercased()) }
+        var current: [DeviceID: Presence] = [:]
+        for device in inventory {
+            if let previous = presence[device.id], previous.backendID == device.backendID,
+               previous.id.utf8.elementsEqual(device.id.rawValue.utf8), previous.kind == device.kind {
+                previous.report.withLock { report in
+                    if report?.state != device.state { report = Presence.Report(device.state) }
+                }
+                current[device.id] = previous
+            } else {
+                current[device.id] = Presence(device)
+            }
         }
-        updates.send(self.devices())
+        // Revoke stale snapshots before publishing the replacement. Consumers
+        // may be blocked while their asynchronous inventory stream catches up.
+        for (id, old) in presence where current[id] !== old {
+            old.report.withLock { $0 = nil }
+        }
+        let previous = presence
+        presence = current
+        notifyListeners()
+        // A replacement can already be booted. Detach both ready and opening
+        // sessions before another caller can observe the new registration.
+        let booted = Set(inventory.filter(\.isBooted).map(\.id))
+        for id in sessions.keys where !booted.contains(id) || previous[id] !== current[id] {
+            beginClose(id)
+        }
+        updates.send(inventory)
     }
 }

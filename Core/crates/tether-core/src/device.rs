@@ -212,7 +212,7 @@ pub trait DeviceSession: Send + Sync {
 
     async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
         self.send_touch(TouchPhase::Began, from).await?;
-        if let Err(error) = move_finger(self, from, to, duration).await {
+        if let Err(error) = move_finger(self, from, to, duration, std::convert::identity).await {
             let _ = self.send_touch(TouchPhase::Cancelled, to).await;
             return Err(error);
         }
@@ -351,6 +351,18 @@ pub trait DeviceSession: Send + Sync {
         Ok(())
     }
 
+    async fn replace_text(&self, _text: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("replacing focused text".into()))
+    }
+
+    async fn ime_action(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("the keyboard action".into()))
+    }
+
+    async fn ime_layout(&self) -> DeviceResult<KeyboardLayout> {
+        Err(DeviceError::Unsupported("the keyboard layout".into()))
+    }
+
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         Err(DeviceError::Unsupported(format!(
             "the {} button",
@@ -369,6 +381,25 @@ pub trait DeviceSession: Send + Sync {
     /// keys in the UI tree.
     async fn hide_keyboard(&self) -> DeviceResult<KeyboardDismissal> {
         Err(DeviceError::Unsupported("hiding the keyboard".into()))
+    }
+
+    /// Shows the on-screen keyboard of a simulator if it is hidden, and hides it if it shows.
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "showing and hiding the keyboard".into(),
+        ))
+    }
+
+    async fn has_recent_keyboard(&self) -> DeviceResult<bool> {
+        Err(DeviceError::Unsupported(
+            "checking the simulator keyboard language".into(),
+        ))
+    }
+
+    async fn reset_recent_keyboard(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "resetting the simulator keyboard language".into(),
+        ))
     }
 
     /// Presses `button`, holds it for `duration`, then releases it. A watch's side button held
@@ -428,6 +459,10 @@ pub trait DeviceSession: Send + Sync {
     /// Accessibility tree of what is on screen. The root covers the whole display.
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         Err(DeviceError::Unsupported("reading the UI tree".into()))
+    }
+
+    async fn accessibility_hit(&self, _at: Point) -> DeviceResult<Option<UiElement>> {
+        Err(DeviceError::Unsupported("accessibility hit testing".into()))
     }
 
     /// Fresh tree for locating a gesture target. A backend may narrow its hit tests on
@@ -490,6 +525,10 @@ pub trait DeviceSession: Send + Sync {
 
     async fn uninstall_app(&self, _bundle_id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("removing apps".into()))
+    }
+
+    async fn clear_app_data(&self, _bundle_id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("clearing app data".into()))
     }
 
     async fn open_url(&self, _url: &str) -> DeviceResult<()> {
@@ -649,6 +688,29 @@ pub trait DeviceSession: Send + Sync {
 
     async fn paste_text(&self, _text: &str, _insert: bool) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("pasting text".into()))
+    }
+
+    // MARK: Clipboard
+
+    /// Why the device's clipboard cannot be reached, in a sentence for a person.
+    fn clipboard_unavailable(&self) -> Option<String> {
+        Some("Tether cannot reach this device's clipboard.".into())
+    }
+
+    /// The text on the device's clipboard, empty when it holds none.
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        Err(DeviceError::Unsupported("reading the clipboard".into()))
+    }
+
+    /// Puts `text` on the device's clipboard without pasting it.
+    async fn set_clipboard_text(&self, _text: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("writing the clipboard".into()))
+    }
+
+    /// Presses Copy, or Cut, on the device and returns what that put on its clipboard, never
+    /// what was there before; `None` when nothing was copied.
+    async fn copy_selection(&self, _cut: bool) -> DeviceResult<Option<String>> {
+        Err(DeviceError::Unsupported("copying".into()))
     }
 
     /// The text on the device's pasteboard (clipboard on Android), or `None` when it holds none.
@@ -833,12 +895,46 @@ async fn hold_touch<S: DeviceSession + ?Sized>(
     session.send_touch(TouchPhase::Ended, at).await
 }
 
+pub(crate) async fn controlled_swipe(
+    session: &dyn DeviceSession,
+    from: Point,
+    to: Point,
+    duration: Duration,
+) -> DeviceResult<()> {
+    let check = || match current_cancellation() {
+        Some(token) if token.is_cancelled() => Err(DeviceError::Cancelled),
+        _ => Ok(()),
+    };
+    check()?;
+    match session.send_touch(TouchPhase::Began, from).await {
+        Err(DeviceError::Unsupported(_)) => {
+            check()?;
+            return session.swipe(from, to, duration).await;
+        }
+        result => result?,
+    }
+    let movement = async {
+        move_finger(session, from, to, duration, |elapsed| {
+            1.0 - (1.0 - elapsed).powi(3)
+        })
+        .await?;
+        pause(Duration::from_millis(150)).await?;
+        check()
+    };
+    if let Err(error) = movement.await {
+        let _ = session.send_touch(TouchPhase::Cancelled, to).await;
+        return Err(error);
+    }
+    session.send_touch(TouchPhase::Ended, to).await
+}
+
 /// Moves finger 0 from `from` to `to` over `duration`, in steps of [`MOVE_INTERVAL`].
 async fn move_finger<S: DeviceSession + ?Sized>(
     session: &S,
     from: Point,
     to: Point,
     duration: Duration,
+    progress: fn(f64) -> f64,
 ) -> DeviceResult<()> {
     let steps = step_count(duration);
     for step in 1..=steps {
@@ -846,7 +942,7 @@ async fn move_finger<S: DeviceSession + ?Sized>(
         session
             .send_touch(
                 TouchPhase::Moved,
-                lerp(from, to, step as f64 / steps as f64),
+                lerp(from, to, progress(step as f64 / steps as f64)),
             )
             .await?;
     }
@@ -934,6 +1030,19 @@ pub trait DeviceBackend: Send + Sync {
     /// Returns once the device is booted and ready for `open_session`.
     async fn boot(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("booting".into()))
+    }
+
+    async fn services_match(
+        &self,
+        _id: &str,
+        _profile: &str,
+        _running: bool,
+    ) -> DeviceResult<bool> {
+        Err(DeviceError::Unsupported("simulator service tiers".into()))
+    }
+
+    async fn boot_with_services(&self, _id: &str, _profile: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("simulator service tiers".into()))
     }
 
     /// Starts a stopped Android emulator without its saved state (a cold boot) and returns once
@@ -1034,21 +1143,35 @@ impl DeviceRegistry {
 
     /// Devices of every backend, in backend order. A backend that fails is left out.
     pub async fn devices(&self, refresh: bool) -> Vec<DeviceDescriptor> {
-        self.devices_by_backend(refresh)
-            .await
-            .into_iter()
-            .map(|(_, device)| device)
-            .collect()
-    }
-
-    async fn devices_by_backend(&self, refresh: bool) -> Vec<(usize, DeviceDescriptor)> {
         let mut all = Vec::new();
-        for (index, backend) in self.backends.iter().enumerate() {
+        for backend in &self.backends {
             if let Ok(devices) = backend.devices(refresh).await {
-                all.extend(devices.into_iter().map(|device| (index, device)));
+                all.extend(devices);
             }
         }
         all
+    }
+
+    // Discovery tolerates incomplete inventories. A pinned action cannot
+    // prove uniqueness if one of the providers failed to report.
+    async fn unique_owner(
+        &self,
+        id: &str,
+        refresh: bool,
+    ) -> DeviceResult<Option<(usize, DeviceDescriptor)>> {
+        let key = id.to_lowercase();
+        let mut owner = None;
+        for (index, backend) in self.backends.iter().enumerate() {
+            for device in backend.devices(refresh).await? {
+                if device.id.to_lowercase() == key {
+                    if owner.is_some() {
+                        return Err(conflicting_id());
+                    }
+                    owner = Some((index, device));
+                }
+            }
+        }
+        Ok(owner.filter(|(_, device)| device.id == id))
     }
 
     /// Finds one device, the way `DeviceRegistry.resolve` does in Swift:
@@ -1064,8 +1187,32 @@ impl DeviceRegistry {
         resolve_in(&all, query)
     }
 
+    pub async fn exact_virtual_device(&self, id: &str) -> Option<DeviceDescriptor> {
+        let (_, device) = self.unique_owner(id, false).await.ok()??;
+        matches!(device.kind, DeviceKind::Simulator | DeviceKind::Emulator).then_some(device)
+    }
+
     pub async fn boot(&self, id: &str) -> DeviceResult<()> {
         self.backend_owning(id).await?.boot(id).await
+    }
+
+    pub(crate) async fn services_match(
+        &self,
+        id: &str,
+        profile: &str,
+        running: bool,
+    ) -> DeviceResult<bool> {
+        self.backend_owning(id)
+            .await?
+            .services_match(id, profile, running)
+            .await
+    }
+
+    pub(crate) async fn boot_with_services(&self, id: &str, profile: &str) -> DeviceResult<()> {
+        self.backend_owning(id)
+            .await?
+            .boot_with_services(id, profile)
+            .await
     }
 
     pub async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
@@ -1164,22 +1311,21 @@ impl DeviceRegistry {
     }
 
     async fn backend_owning(&self, id: &str) -> DeviceResult<Arc<dyn DeviceBackend>> {
-        let mut owner = self
-            .devices_by_backend(false)
-            .await
-            .into_iter()
-            .find(|(_, d)| d.id == id);
-        if owner.is_none() {
-            owner = self
-                .devices_by_backend(true)
-                .await
-                .into_iter()
-                .find(|(_, d)| d.id == id);
+        // Lookup and dispatch can see different inventories. Recheck uniqueness
+        // on the snapshot used for dispatch, including a refresh on a cache miss.
+        for refresh in [false, true] {
+            if let Some((index, _)) = self.unique_owner(id, refresh).await? {
+                return Ok(self.backends[index].clone());
+            }
         }
-        owner
-            .map(|(index, _)| self.backends[index].clone())
-            .ok_or_else(|| DeviceError::DeviceNotFound(id.to_owned()))
+        Err(DeviceError::DeviceNotFound(id.to_owned()))
     }
+}
+
+fn conflicting_id() -> DeviceError {
+    DeviceError::OperationFailed(
+        "More than one device reports this ID. Resolve the conflict before continuing.".into(),
+    )
 }
 
 /// The resolution rule on a fixed list (see [`DeviceRegistry::resolve`]).
@@ -1195,7 +1341,11 @@ pub fn resolve_in(all: &[DeviceDescriptor], query: Option<&str>) -> DeviceResult
         };
     };
     let lowered = query.to_lowercase();
-    if let Some(by_id) = all.iter().find(|d| d.id.to_lowercase() == lowered) {
+    let mut ids = all.iter().filter(|d| d.id.to_lowercase() == lowered);
+    if let Some(by_id) = ids.next() {
+        if ids.next().is_some() {
+            return Err(conflicting_id());
+        }
         return Ok(by_id.clone());
     }
     let by_name: Vec<&DeviceDescriptor> = all
@@ -1225,6 +1375,163 @@ pub fn resolve_in(all: &[DeviceDescriptor], query: Option<&str>) -> DeviceResult
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    struct ScrollProbe {
+        fail: Option<TouchPhase>,
+        cancel_on_begin: bool,
+        contacts: std::sync::Mutex<Vec<(TouchPhase, Point, tokio::time::Instant)>>,
+        flings: std::sync::Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl DeviceSession for ScrollProbe {
+        fn device(&self) -> DeviceDescriptor {
+            device("test", "Test phone", DeviceState::Booted)
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::TOUCH
+        }
+
+        async fn send_touch(&self, phase: TouchPhase, point: Point) -> DeviceResult<()> {
+            self.contacts
+                .lock()
+                .unwrap()
+                .push((phase, point, tokio::time::Instant::now()));
+            if self.cancel_on_begin && phase == TouchPhase::Began {
+                current_cancellation().unwrap().cancel();
+            }
+            if self.fail == Some(phase) {
+                Err(DeviceError::Unsupported("touch".into()))
+            } else {
+                Ok(())
+            }
+        }
+
+        async fn swipe(&self, _: Point, _: Point, _: Duration) -> DeviceResult<()> {
+            *self.flings.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_controlled_scroll_rests_before_lift_and_cancels_during_that_rest() {
+        let start = Point::new(20.0, 90.0);
+        let end = Point::new(20.0, 10.0);
+        for cancel in [false, true] {
+            let probe = ScrollProbe::default();
+            let token = CancellationToken::new();
+            if cancel {
+                let trigger = token.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    trigger.cancel();
+                });
+            }
+            let result = with_cancellation(
+                token,
+                controlled_swipe(&probe, start, end, Duration::from_millis(60)),
+            )
+            .await;
+            let touches = probe.contacts.lock().unwrap();
+            assert_eq!(touches[0].0, TouchPhase::Began);
+            assert_eq!(touches[0].1, start);
+            let moved = touches[touches.len() - 2];
+            let last = touches.last().unwrap();
+            assert_eq!((moved.0, moved.1), (TouchPhase::Moved, end));
+            assert_eq!(last.1, end);
+            if cancel {
+                assert_eq!(result, Err(DeviceError::Cancelled));
+                assert_eq!(last.0, TouchPhase::Cancelled);
+            } else {
+                result.unwrap();
+                assert_eq!(last.0, TouchPhase::Ended);
+                assert!(last.2 - moved.2 >= Duration::from_millis(150));
+            }
+            assert_eq!(*probe.flings.lock().unwrap(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_drag_slows_before_it_stops_in_both_axes() {
+        for (start, end) in [
+            (Point::new(200.0, 600.0), Point::new(200.0, 200.0)),
+            (Point::new(100.0, 400.0), Point::new(300.0, 400.0)),
+        ] {
+            let probe = ScrollProbe::default();
+            controlled_swipe(&probe, start, end, Duration::from_millis(400))
+                .await
+                .unwrap();
+            let contacts = probe.contacts.lock().unwrap();
+            let strides = contacts
+                .windows(2)
+                .map(|pair| distance(pair[0].1, pair[1].1))
+                .collect::<Vec<_>>();
+            assert!(strides.windows(2).all(|pair| pair[0] > pair[1]));
+            assert!(strides[strides.len() - 2] < 0.1);
+            assert_eq!(contacts.last().unwrap().1, end);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_before_contact_or_fallback_never_sends_a_swipe() {
+        for cancel_on_begin in [true, false] {
+            let probe = ScrollProbe {
+                fail: Some(TouchPhase::Began),
+                cancel_on_begin,
+                ..Default::default()
+            };
+            let token = CancellationToken::new();
+            if !cancel_on_begin {
+                token.cancel();
+            }
+            let result = with_cancellation(
+                token,
+                controlled_swipe(
+                    &probe,
+                    Point::new(10.0, 40.0),
+                    Point::new(10.0, 5.0),
+                    Duration::from_millis(80),
+                ),
+            )
+            .await;
+            assert_eq!(result, Err(DeviceError::Cancelled));
+            assert_eq!(
+                probe.contacts.lock().unwrap().len(),
+                usize::from(cancel_on_begin)
+            );
+            assert_eq!(*probe.flings.lock().unwrap(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_unsupported_initial_contact_falls_back_to_a_swipe() {
+        for phase in [TouchPhase::Began, TouchPhase::Moved, TouchPhase::Ended] {
+            let probe = ScrollProbe {
+                fail: Some(phase),
+                ..Default::default()
+            };
+            let result = controlled_swipe(
+                &probe,
+                Point::new(10.0, 40.0),
+                Point::new(10.0, 5.0),
+                Duration::from_millis(80),
+            )
+            .await;
+            assert_eq!(result.is_ok(), phase == TouchPhase::Began);
+            assert_eq!(
+                *probe.flings.lock().unwrap(),
+                usize::from(phase == TouchPhase::Began)
+            );
+            if phase == TouchPhase::Moved {
+                assert_eq!(
+                    probe.contacts.lock().unwrap().last().unwrap().0,
+                    TouchPhase::Cancelled
+                );
+            }
+        }
+    }
+
     fn device(id: &str, name: &str, state: DeviceState) -> DeviceDescriptor {
         DeviceDescriptor {
             id: id.into(),
@@ -1237,6 +1544,63 @@ mod tests {
             state,
             backend_id: "fake".into(),
             unavailability_reason: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn conflicting_device_ids_block_selection_and_dispatch() {
+        struct Source(&'static str);
+        #[async_trait]
+        impl DeviceBackend for Source {
+            async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+                Ok(vec![device(self.0, "Tablet", DeviceState::Shutdown)])
+            }
+
+            async fn boot(&self, _: &str) -> DeviceResult<()> {
+                Ok(())
+            }
+
+            async fn open_session(&self, _: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+                unreachable!()
+            }
+        }
+
+        for also in ["ID", "id"] {
+            let registry =
+                DeviceRegistry::new(vec![Arc::new(Source("ID")), Arc::new(Source(also))]);
+            assert!(registry.exact_virtual_device("ID").await.is_none());
+            assert!(registry.boot("ID").await.is_err());
+            assert!(registry.resolve(Some("ID")).await.is_err());
+        }
+        let registry = DeviceRegistry::new(vec![Arc::new(Source("ID")), Arc::new(Source("other"))]);
+        assert_eq!(registry.resolve(Some("id")).await.unwrap().id, "ID");
+        registry.boot("ID").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_provider_cannot_prove_a_device_id_is_unique() {
+        struct Inventory(bool);
+        #[async_trait]
+        impl DeviceBackend for Inventory {
+            async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+                if self.0 {
+                    return Err(DeviceError::OperationFailed("offline".into()));
+                }
+                Ok(vec![device("A", "Phone", DeviceState::Booted)])
+            }
+            async fn open_session(&self, _: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+                unreachable!()
+            }
+        }
+
+        for offline_first in [true, false] {
+            let registry = DeviceRegistry::new(vec![
+                Arc::new(Inventory(offline_first)),
+                Arc::new(Inventory(!offline_first)),
+            ]);
+            assert_eq!(registry.devices(false).await.len(), 1);
+            assert!(registry.exact_virtual_device("A").await.is_none());
+            assert!(registry.backend_owning("A").await.is_err());
         }
     }
 

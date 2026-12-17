@@ -1,0 +1,56 @@
+name: Fleet hub image
+
+on:
+  pull_request:
+    paths:
+      - "Tools/tether-distribution/hub/**"
+      - "Tools/tether-distribution/rust-notices.mjs"
+      - "Fleet/Web/**"
+      - "Packages/TetherWebShared/**"
+      - "Packages/TetherRemote/Web/**"
+      - "Core/crates/tether-hub/**"
+      - ".github/workflows/fleet-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the self-hosted image from a clean checkout
+        run: docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub:test .
+      - name: Check the nonroot hub and packaged browser assets
+        run: |
+          set -euo pipefail
+          id=$(docker run -d -p 127.0.0.1:48640:48640 \
+            -e TETHER_HUB_PUBLIC_ORIGIN=https://fleet.example.org tether-hub:test)
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.Config.User}}' "$id")" = 65532:65532
+          base=http://127.0.0.1:48640
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$base/healthz" | grep -qx ok
+          docker exec "$id" /usr/local/bin/tether-hub health
+          for route in / /watch /dashboard/{ui.js,ui.css,selectorReview.js,THIRD-PARTY-LICENSES.txt}; do
+            curl -fsS -H 'Host: fleet.example.org' "$base$route" -o "$RUNNER_TEMP/response"
+            test -s "$RUNNER_TEMP/response"
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Verify local setup, Web Remote and authenticated watch on a fresh volume
+        run: |
+          set -euo pipefail
+          id=$(docker run -d --network host -e TETHER_HUB_LISTEN=127.0.0.1:48641 tether-hub:test)
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:48641/healthz | grep -qx ok
+          node --test Tools/tether-distribution/hub/smoke.mjs

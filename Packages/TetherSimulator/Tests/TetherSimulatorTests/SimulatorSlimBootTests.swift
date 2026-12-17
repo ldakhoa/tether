@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TetherCore
 
 @testable import TetherSimulator
 
@@ -82,5 +83,107 @@ struct SimulatorSlimBootTests {
         #expect(SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: "\tdisabled services = {\n\t\t\"com.apple.triald\" => disabled\n\t}"))
         #expect(!SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: "\tdisabled services = {\n\t\t\"com.apple.triald\" => enabled\n\t}"))
         #expect(!SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: ""))
+    }
+
+    @Test func explicitServiceTiersAreIndependentOfTheLegacyPreference() throws {
+        for platform in [DevicePlatform.iOS, .iPadOS] {
+            for version in ["18.5", "18.5.1", "18.10", "19.0", "26.3"] {
+                #expect(SimulatorServiceTier.supports(platform: platform, version: version))
+            }
+        }
+        for platform in [DevicePlatform.android, .tvOS, .watchOS, .visionOS] {
+            #expect(!SimulatorServiceTier.supports(platform: platform, version: "26.3"))
+        }
+        for version in [nil, "18.4.99", "17.9", "26", "bad", "18..5", "18.5.1.2", "18.5-beta", "18.+6"] {
+            #expect(!SimulatorServiceTier.supports(platform: .iOS, version: version))
+        }
+        let old = try JSONDecoder().decode(BootOptions.self, from: Data(#"{"slim":true}"#.utf8))
+        #expect(old == BootOptions(slim: true))
+        let requested = BootOptions(serviceTier: .init(.slim, keep: [.push, .appStore]))
+        #expect(try JSONDecoder().decode(BootOptions.self, from: JSONEncoder().encode(requested)) == requested)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SimulatorServiceTier.self, from: Data(#"{"name":"slim","keep":["com.apple.triald"]}"#.utf8))
+        }
+    }
+
+    @Test func eachFeatureExemptsItsServicesAndNeverAddsNewDisables() {
+        let stock = SimulatorSlimBoot.services(for: .init(.stock))
+        let lean = Set(SimulatorSlimBoot.services(for: .init(.lean)))
+        let slim = Set(SimulatorSlimBoot.services(for: .init(.slim)))
+        #expect(stock.isEmpty)
+        #expect(lean.isStrictSubset(of: slim))
+        #expect(lean.contains("com.apple.siriactionsd"))
+        for label in ["apsd", "storekitd", "contactsd", "chronod", "healthd", "swcd", "cloudd", "akd", "searchd", "assetsd", "passd"] {
+            #expect(!lean.contains("com.apple.\(label)"))
+            #expect(slim.contains("com.apple.\(label)"))
+        }
+        for feature in SimulatorServiceTier.Feature.allCases {
+            let keeping = SimulatorSlimBoot.services(for: .init(.slim, keep: [feature]))
+            #expect(Set(keeping).isStrictSubset(of: slim))
+            #expect(keeping.contains(SimulatorSlimBoot.canary))
+            #expect(keeping == Set(keeping).sorted())
+        }
+        let keeping = SimulatorSlimBoot.services(for: .init(.slim, keep: [.appStore, .reminders, .homekit]))
+        for label in ["storekitd", "appstored", "passd", "apsd", "calaccessd", "remindd", "homed", "cdpd", "cloudd"] {
+            #expect(!keeping.contains("com.apple.\(label)"))
+        }
+        #expect(keeping.contains("com.apple.contactsd"))
+        #expect(!slim.contains("com.apple.SpringBoard"))
+    }
+
+    @Test func preparingAnotherProfileAfterInterruptionUsesTheOriginalStore() throws {
+        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
+        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
+        try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original = try PropertyListSerialization.data(fromPropertyList: ["other": true, "com.apple.apsd": false], format: .binary, options: 0)
+        try original.write(to: store)
+        for tier in [SimulatorServiceTier(.slim), .init(.slim, keep: [.push]), .init(.lean)] {
+            try SimulatorSlimBoot.prepare(udid: "U", services: SimulatorSlimBoot.services(for: tier), storeRoot: root, pending: pending)
+            let entries = try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: store), format: nil) as? [String: Bool])
+            #expect(entries["other"] == true)
+            #expect(entries["com.apple.apsd"] == (tier.name == .slim && tier.keep.isEmpty))
+        }
+        #expect(SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        #expect(try Data(contentsOf: store) == original)
+        let malformed = try PropertyListSerialization.data(fromPropertyList: ["unexpected"], format: .binary, options: 0)
+        try malformed.write(to: store)
+        #expect(throws: (any Error).self) { try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending) }
+        #expect(try Data(contentsOf: store) == malformed)
+        try Data().write(to: store)
+        #expect(throws: (any Error).self) { try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending) }
+        #expect(try Data(contentsOf: store).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
+    }
+
+    @Test func failedRestorationKeepsTheBackupForRecovery() throws {
+        let root = try temporaryDirectory(), pending = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
+        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
+        let backup = pending.appending(path: "U.plist")
+        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
+        try FileManager.default.removeItem(at: store)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: false)
+        let unrelated = store.appending(path: "unrelated")
+        try Data([1, 2, 3]).write(to: unrelated)
+        #expect(!SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        #expect(try Data(contentsOf: unrelated) == Data([1, 2, 3]))
+        #expect(FileManager.default.fileExists(atPath: backup.path))
+        try FileManager.default.removeItem(at: store)
+        SimulatorSlimBoot.recoverInterruptedBoots(pending: pending, storeRoot: root)
+        #expect(!FileManager.default.fileExists(atPath: backup.path))
+        #expect(!FileManager.default.fileExists(atPath: store.path))
+    }
+
+    @Test func bootIdentityForgetsPreviousExemptions() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SimulatorBootState(directory: root)
+        let profile = SimulatorServiceTier(.slim, keep: [.push, .photos])
+        store.update(udid: "U", bootTime: "old") { $0.slim = true; $0.serviceTier = profile }
+        #expect(SimulatorBootState(directory: root).record(udid: "U", bootTime: "old")?.serviceTier == profile)
+        #expect(store.record(udid: "U", bootTime: "new") == nil)
+        store.update(udid: "U", bootTime: "new") { $0.slim = true }
+        #expect(store.record(udid: "U", bootTime: "new")?.serviceTier == nil)
     }
 }

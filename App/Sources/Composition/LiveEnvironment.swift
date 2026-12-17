@@ -24,7 +24,9 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     // Real iPhones and iPads get the test runner only after the person sets up control.
     let consent = DriverConsentStore()
     let physical = PhysicalDeviceBackend(options: LiveServices.physicalOptions(consent: consent, projectCopy: .live()))
-    let registry = DeviceRegistry(backends: liveBackends(physical: physical))
+    let backends = liveBackends(physical: physical)
+    let registry = DeviceRegistry(backends: backends)
+    let fleet = FleetHost()
     // A Tether that crashed, or was killed, left its temporary simulators on the record: delete them
     // now, by id. A running Tether's are never touched (the record names who made each).
     Task.detached { await TemporarySimulatorRecord.standard.deleteLeftovers(using: registry) }
@@ -100,6 +102,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             app: appControl,
             // start_browser_pairing turns remote control in a web browser on for this run.
             browser: appControl,
+            deviceHolds: fleet,
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
             headless: LaunchOptions.current.headless != nil,
             screenGate: automation,
@@ -131,6 +134,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
+        await fleet.stop(quitting: true)
         await rollingBuffer.stopAll()
         // Takes simulators off the proxy, so none is left pointing at a port that is gone.
         if let network { _ = await network.stopAllCaptures() }
@@ -175,6 +179,10 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         networkCapture: network,
         lookin: lookin,
         remoteControl: remote,
+        fleet: .live(
+            host: fleet, backends: backends.filter { $0 is SimulatorBackend || $0 is AndroidBackend },
+            registry: registry, server: server
+        ),
         agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
         allowsAutomaticClipboard: true,

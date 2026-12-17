@@ -1,7 +1,7 @@
 //! A one-step intent may select an existing control. Only the normal tap path sends input.
 use std::time::Duration;
 
-use super::{ToolFailure, navigation, session::unless_cancelled, targeting};
+use super::{ToolFailure, navigation, reach::Rest, session::unless_cancelled, targeting};
 use crate::ax_refs::{RefElement, RefState, SnapshotFilter};
 use crate::device::{DeviceSession, TapDecision, current_cancellation};
 use crate::model::Point;
@@ -35,6 +35,7 @@ async fn choose<'a>(
     session: &dyn DeviceSession,
     intent: &str,
     elements: &'a [RefElement],
+    allow_remote: bool,
 ) -> Result<(&'a RefElement, Route), ToolFailure> {
     let goal = ui::fold(intent);
     let mut exact = elements.iter().filter(|e| {
@@ -51,6 +52,15 @@ async fn choose<'a>(
             return Err(handoff("wait", "The matching control is disabled."));
         }
         return Ok((target, Route::Local));
+    }
+
+    // Fleet credentials authorize local device work only. An app's
+    // standalone choice setting must not expose another member's labels.
+    if !allow_remote {
+        return Err(handoff(
+            "plan",
+            "Use an exact label, identifier or ref for this device session.",
+        ));
     }
 
     // Never forward fields, values, identifiers, geometry or the full tree. Never
@@ -133,7 +143,8 @@ async fn choose<'a>(
 pub(super) async fn resolve(
     session: &dyn DeviceSession,
     intent: &str,
-) -> Result<(Point, String, String), ToolFailure> {
+    allow_remote: bool,
+) -> Result<(Point, String, String, bool), ToolFailure> {
     let tree = unless_cancelled(session.ui_tree()).await??;
     // These internal refs must never displace the caller's last snapshot or diff.
     let mut refs = RefState::default();
@@ -144,12 +155,13 @@ pub(super) async fn resolve(
             include_offscreen: false,
         },
     );
-    let (target, route) = choose(session, intent, &snapshot.elements).await?;
+    let (target, route) = choose(session, intent, &snapshot.elements, allow_remote).await?;
     let id = refs.check(&target.reference).map_err(|_| changed())?;
     if route == Route::Jev && unless_cancelled(session.ui_tree()).await?? != tree {
         return Err(changed());
     }
-    let element = refs.resolve(id, &tree).map_err(|_| changed())?;
+    let target = refs.resolve(id, &tree).map_err(|_| changed())?;
+    let element = target.element;
     let center = element.center();
     if navigation::keyboard_top(&tree).is_some_and(|top| center.y >= top) {
         return Err(handoff(
@@ -157,7 +169,10 @@ pub(super) async fn resolve(
             "Hide the keyboard and inspect fresh refs.",
         ));
     }
-    targeting::check_point(session, &tree, element, center).await?;
+    // Reachable points are confirmed against a second full tree and hit.
+    let (point, verified) =
+        super::reach::touch(session, element, target.clip, center, Rest::Unmoved).await?;
+    targeting::check_point(session, &tree, element, point).await?;
     if current_cancellation().is_some_and(|token| token.is_cancelled()) {
         return Err(ToolFailure::Cancelled);
     }
@@ -165,5 +180,5 @@ pub(super) async fn resolve(
         Route::Local => " Route: local.",
         Route::Jev => " Route: Jev.",
     };
-    Ok((center, ui::display_name(element), note.to_owned()))
+    Ok((point, ui::display_name(element), note.to_owned(), verified))
 }

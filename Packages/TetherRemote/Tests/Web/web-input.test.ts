@@ -169,6 +169,23 @@ test('browser zoom, off-screen wheel and an empty mirror stay available to the b
   assert.deepEqual(f.sent, []);
 });
 
+test('pressing a button drawn on the frame touches nothing and takes no keyboard', (t) => {
+  const f = fixture(t);
+  let focused = 0;
+  f.stage.focus = () => { focused += 1; };
+  // On the chin, where a press that reached the stage would start the Home gesture.
+  const event = Object.assign(new Event('pointerdown', { cancelable: true }), {
+    button: 0, pointerType: 'mouse', pointerId: 1, clientX: 170, clientY: 295,
+  });
+  Object.defineProperty(event, 'target', {
+    value: { closest: (selector: string) => (selector === '.side-button' ? {} : null) },
+  });
+  f.stage.dispatchEvent(event);
+  f.refresh();
+  assert.equal(focused, 0);
+  assert.deepEqual(f.sent, []);
+});
+
 test('leaving the screen cancels an active drag and discards unflushed movement', (t) => {
   const f = fixture(t);
   f.wheel();
@@ -234,6 +251,69 @@ test('Alt-drag can take over from wheel input and continues to send a two-finger
   assert.deepEqual(f.sent.map(({ touches }) => touches.map(({ phase }) => phase)), [
     ['began'], ['moved'], ['cancelled'], ['began', 'began'], ['moved', 'moved'], ['ended', 'ended'],
   ]);
+});
+
+test('Option marks a pinch before it starts, mirrored about the screen, and letting go ends it', (t) => {
+  const f = fixture(t);
+  const key = (type: string) => window.dispatchEvent(Object.assign(new Event(type), { key: 'Alt' }));
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: true };
+  // The screen is 100 by 200 at (20, 40), so its middle is (70, 140).
+  const hover = [
+    { id: -10, x: 70, y: 100, option: true, hover: true },
+    { id: -11, x: 70, y: 180, option: true, hover: true },
+  ];
+  f.dispatch('pointermove', { ...pointer, clientY: 150, altKey: false });
+  assert.deepEqual(f.rings, []);
+  key('keydown');
+  assert.deepEqual(f.rings.at(-1), hover);
+  key('keyup');
+  assert.deepEqual(f.rings.at(-1), []);
+  assert.deepEqual(f.sent, []);
+
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointermove', { ...pointer, clientX: 180 });
+  assert.deepEqual(f.rings.at(-1), [
+    { id: 2, x: 80, y: 140, option: true }, { id: 3, x: 60, y: 140, option: true },
+  ]);
+  key('keyup');
+  assert.deepEqual(f.sent.at(-1)!.touches.map(({ finger: at, phase, x, y }) => [at, phase, x, y]),
+    [[0, 'ended', 0.6, 0.5], [1, 'ended', 0.4, 0.5]]);
+  assert.deepEqual(f.rings.at(-1), []);
+  const count = f.sent.length;
+  f.dispatch('pointermove', { ...pointer, clientX: 190, altKey: false });
+  f.dispatch('pointerup', { ...pointer, clientX: 190, altKey: false });
+  assert.equal(f.sent.length, count);
+});
+
+test('a pinch also ends when the pointer says Option is no longer held, and on blur', (t) => {
+  const f = fixture(t);
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: true };
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointermove', { ...pointer, clientX: 180, altKey: false });
+  assert.deepEqual(f.sent.map(({ touches }) => touches.map(({ phase }) => phase)), [['began', 'began'], ['ended', 'ended']]);
+
+  f.sent.length = 0;
+  f.dispatch('pointerdown', pointer);
+  window.dispatchEvent(new Event('blur'));
+  assert.deepEqual(f.sent.map(({ touches }) => touches.map(({ phase }) => phase)), [['began', 'began'], ['ended', 'ended']]);
+});
+
+test('Option marks nothing on a device with one finger or while a tool holds the screen', (t) => {
+  const f = fixture(t);
+  const hover = () => f.dispatch('pointermove',
+    { pointerType: 'mouse', pointerId: 1, clientX: 170, clientY: 150, altKey: true });
+  f.mirror.capabilities = { touch: true, multiTouch: false };
+  hover();
+  assert.deepEqual(f.rings.flat(), []);
+  f.mirror.capabilities = { touch: true, multiTouch: true };
+  f.input.setHeld(true);
+  hover();
+  assert.deepEqual(f.rings.at(-1), []);
+  f.input.setHeld(false);
+  hover();
+  assert.equal(f.rings.at(-1)!.length, 2);
+  f.dispatch('pointerleave');
+  assert.deepEqual(f.rings.at(-1), []);
 });
 
 test('scrolling up from the bottom Home strip or chin triggers Home and absorbs trackpad momentum', (t) => {
@@ -586,6 +666,91 @@ test('pasted text is prepared before it is typed, and dropped when the device ca
   assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'YES' }]);
 });
 
+test('a paste that starts while a copy is on its way types what that copy brings', async (t) => {
+  const f = fixture(t);
+  f.input.destroy();
+  const sent = [];
+  let pending: Promise<string | null> | null = null;
+  const input = new InputController({
+    protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror: f.mirror, stage: f.stage,
+    pendingCopy: () => pending,
+  } as any);
+  t.after(() => input.destroy());
+  f.mirror.capabilities = { keyboard: true };
+  (globalThis as any).document.activeElement = f.stage;
+  const paste = () => {
+    const event = Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => 'old' } });
+    (globalThis as any).document.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  let arrive: (text: string | null) => void;
+  pending = new Promise((resolve) => { arrive = resolve; });
+  assert.equal(paste(), true);
+  assert.deepEqual(sent, []);
+  arrive!('new');
+  await pending;
+  assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'new' }]);
+  // A copy that brought nothing leaves the paste what the browser held.
+  pending = Promise.resolve(null);
+  paste();
+  await pending;
+  await Promise.resolve();
+  assert.deepEqual(sent.at(-1), { type: 'text', deviceId: 'test-phone', text: 'old' });
+  // With no copy on its way the paste goes at once.
+  pending = null;
+  paste();
+  assert.equal(sent.length, 3);
+});
+
+for (const change of ['device', 'held', 'disconnect', 'destroy', 'blur', 'focus', 'keyboard', 'capture', 'none']) {
+  test(`pending paste and cut fallback stay with their keyboard target: ${change}`, async context => {
+    const view = fixture(context);
+    view.input.destroy();
+    const sent: unknown[] = [];
+    let fallback: () => void;
+    const pending = Promise.resolve('pending selection');
+    const input = new InputController({
+      protocol: wasm, connection: { send: (message: unknown) => sent.push(message) }, mirror: view.mirror, stage: view.stage,
+      pendingCopy: () => pending, copy: (_device: string, _cut: boolean, press: () => void) => { fallback = press; return true; },
+    } as never);
+    context.after(() => input.destroy());
+    view.mirror.capabilities = { keyboard: true };
+    Object.assign(document, { activeElement: view.stage });
+    input.setCapturesKeyboard(true);
+    view.dispatch('keydown', { code: 'KeyX', key: 'x', metaKey: true });
+    document.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), {
+      clipboardData: { getData: () => 'previous text' },
+    }));
+    switch (change) {
+      case 'device': view.mirror.deviceId = 'other'; break;
+      case 'held': input.setHeld(true); input.setHeld(false); break;
+      case 'disconnect': input.cancelAll(); break;
+      case 'destroy': input.destroy(); break;
+      case 'blur': window.dispatchEvent(new Event('blur')); break;
+      case 'focus': Object.assign(document, { activeElement: new Stage() }); break;
+      case 'keyboard': view.mirror.capabilities.keyboard = false; break;
+      case 'capture': input.setCapturesKeyboard(false); break;
+    }
+    fallback!();
+    await pending;
+    assert.equal(sent.length, change === 'none' ? 2 : 0);
+  });
+}
+
+test('⌘C copies the page’s selected text, and goes to the device without one', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities = { keyboard: true };
+  let selected = 'a log line';
+  Object.assign(globalThis, { getSelection: () => ({ toString: () => selected }) });
+  t.after(() => Reflect.deleteProperty(globalThis, 'getSelection'));
+  const copy = { code: 'KeyC', key: 'c', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+  assert.equal(f.dispatch('keydown', copy), false);
+  assert.equal(f.sent.length, 0);
+  selected = '';
+  assert.equal(f.dispatch('keydown', copy), true);
+  assert.equal(f.sent.length, 1);
+});
+
 test('Show Touches is told where the fingers are, and while it is off nothing is worked out', (t) => {
   const f = fixture(t);
   // The rings are the only extra reader of the picture's frame, so its reads show what they cost.
@@ -612,6 +777,21 @@ test('Show Touches is told where the fingers are, and while it is off nothing is
   assert.deepEqual(f.rings, []);
   // The device still gets every finger.
   assert.equal(f.touches().filter(({ phase }) => phase === 'moved').length, 4);
+});
+
+test('a recording gets clicks and drags without turning Show Touches on', (context) => {
+  const { input, visuals, rings, dispatch } = fixture(context);
+  visuals.enabled = false;
+  const recorded = [];
+  input.recordingTouches = { set: (touches) => recorded.push(touches) };
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
+  dispatch('pointerdown', pointer);
+  dispatch('pointermove', { ...pointer, clientX: 180 });
+  dispatch('pointerup', { ...pointer, clientX: 180 });
+  input.recordingTouches = null;
+  dispatch('pointerdown', pointer);
+  assert.deepEqual(recorded, [[{ id: 2, x: 70, y: 140 }], [{ id: 2, x: 80, y: 140 }], []]);
+  assert.deepEqual(rings, []);
 });
 
 test('a raw drag start beats the next animation frame without duplicating coalesced motion', (t) => {
@@ -715,4 +895,46 @@ test('a tap the page makes goes where the element is, however the screen is turn
   f.input.setHeld(true);
   assert.equal(f.input.tapAt({ x: 1, y: 1 }, { width: 200, height: 100 }), false);
   assert.equal(f.sent.length, 0);
+});
+
+test('⌘C and ⌘X are taken for the clipboard, and ⌘V is left for the browser to paste', (t) => {
+  const taken: string[] = [];
+  let takes = true;
+  const sent: any[] = [];
+  Object.assign(globalThis, { window: new EventTarget(), document: new EventTarget() });
+  const stage = new Stage();
+  const input = new InputController({
+    protocol: wasm, connection: { send: (message: unknown) => sent.push(message) },
+    mirror: { deviceId: 'test-phone', capabilities: { keyboard: true }, inputSent() {} },
+    stage, commandKey: false,
+    copy: (deviceId: string, cut: boolean) => {
+      taken.push(`${deviceId} ${cut ? 'cut' : 'copy'}`);
+      return takes;
+    },
+  } as never);
+  t.after(() => input.destroy());
+  const press = (letter: string, fields = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: `Key${letter.toUpperCase()}`, key: letter, isComposing: false, repeat: false,
+      metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, ...fields,
+    });
+    stage.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  assert.equal(press('c'), true);
+  assert.equal(press('x', { ctrlKey: false, metaKey: true }), true);
+  // A held key copies once.
+  assert.equal(press('c', { repeat: true }), true);
+  assert.deepEqual(taken, ['test-phone copy', 'test-phone cut']);
+  assert.deepEqual(sent, []);
+  // Left alone, so that the browser fires its paste event.
+  assert.equal(press('v'), false);
+  input.setCapturesKeyboard(true);
+  assert.equal(press('v', { ctrlKey: false, metaKey: true }), false);
+  assert.deepEqual(sent, []);
+  // Where nothing takes the key it goes to the device as before.
+  takes = false;
+  assert.equal(press('c'), true);
+  assert.deepEqual(sent.map((message) => message.type), ['key']);
 });

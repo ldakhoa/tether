@@ -1,0 +1,374 @@
+pub mod browser;
+mod condition;
+pub mod format;
+mod search;
+pub mod selector;
+
+use crate::orientation::DeviceOrientation;
+use crate::tools::{Tool, navigation::orientation_name, reach};
+use condition::Condition;
+use format::{Action, Step, Target};
+use selector::{Selector, Snapshot};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+const PASTE_UNCHANGED: &str =
+    "The focused field did not change after Paste. Check the field before trying again.";
+const TYPING_UNCHANGED: &str =
+    "The focused field did not change after typing. Check the field before trying again.";
+const DIRECT_FOCUS: &str = "Focus a field in an app enabled for direct typing on this Mac.";
+const DIRECT_UNSUPPORTED: &str = "Direct typing requires a native text field or text view.";
+const DIRECT_UNAVAILABLE: &str =
+    "Launch the app through Tether and focus an editable field for direct typing.";
+const DIRECT_UNKNOWN: &str =
+    "Direct typing was not confirmed. Check the field before trying again.";
+
+pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
+    match (tool, message) {
+        ("type_text", PASTE_UNCHANGED) => Some(PASTE_UNCHANGED),
+        ("type_text", TYPING_UNCHANGED) => Some(TYPING_UNCHANGED),
+        ("type_text", DIRECT_FOCUS) => Some(DIRECT_FOCUS),
+        ("type_text", DIRECT_UNSUPPORTED) => Some(DIRECT_UNSUPPORTED),
+        ("type_text", DIRECT_UNAVAILABLE) => Some(DIRECT_UNAVAILABLE),
+        ("type_text", DIRECT_UNKNOWN) => Some(DIRECT_UNKNOWN),
+        _ => None,
+    }
+}
+
+#[derive(Serialize)]
+pub struct Problem {
+    pub kind: &'static str,
+    #[serde(skip)]
+    pub before_touch: bool,
+    pub message: String,
+    pub suggestions: Vec<Value>,
+    #[serde(skip)]
+    unmet_indices: Vec<usize>,
+}
+
+impl Problem {
+    pub fn environment(message: impl Into<String>) -> Self {
+        Self {
+            kind: "environment",
+            before_touch: false,
+            message: message.into(),
+            suggestions: Vec::new(),
+            unmet_indices: Vec::new(),
+        }
+    }
+
+    pub fn product(message: impl Into<String>) -> Self {
+        Self {
+            kind: "product",
+            ..Self::environment(message)
+        }
+    }
+
+    pub fn before_touch(reason: &'static str) -> Self {
+        Self {
+            before_touch: true,
+            ..Self::product(reason)
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub struct Evidence {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expectations: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<&'static str>,
+}
+
+pub trait Driver {
+    const CAN_BATCH: bool = false;
+    fn send(&mut self, tool: Tool, args: Value) -> Result<String, Problem>;
+    fn cancelled(&self) -> bool;
+    fn secret(&self, _name: &str) -> Option<&str> {
+        None
+    }
+    fn before_read(&mut self) {}
+    fn touched(&mut self, _snapshot: &Snapshot, _point: &Value) {}
+    fn scrolled(&mut self, _args: &Value) {}
+}
+
+pub struct Runner<'a, Control> {
+    pub driver: &'a mut Control,
+    pub within: Duration,
+    pub private: bool,
+}
+
+impl<Control: Driver> Runner<'_, Control> {
+    fn call(&mut self, tool: Tool, args: Value) -> Result<String, Problem> {
+        if self.driver.cancelled() {
+            return Err(Problem::environment("Replay cancelled."));
+        }
+        self.driver.send(tool, args)
+    }
+
+    fn snapshot(&mut self) -> Result<Snapshot, Problem> {
+        self.driver.before_read();
+        let result = self.call(Tool::DescribeUi, json!({"refs":true, "format":"json"}))?;
+        let snapshot: Snapshot = serde_json::from_str(&result).map_err(|_| {
+            Problem::environment("expected an accessibility snapshot with element refs")
+        })?;
+        if snapshot.screen.width <= 0.0 || snapshot.screen.height <= 0.0 {
+            return Err(Problem::environment("invalid screen dimensions"));
+        }
+        Ok(snapshot)
+    }
+
+    fn wait_until(&self, until: Instant) -> Result<(), Problem> {
+        loop {
+            if self.driver.cancelled() {
+                return Err(Problem::environment("Replay cancelled."));
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
+    }
+
+    fn still_screen(&mut self) -> Result<Snapshot, Problem> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut previous = self.snapshot()?;
+        while Instant::now() < deadline {
+            self.wait_until((Instant::now() + Duration::from_millis(150)).min(deadline))?;
+            if Instant::now() >= deadline {
+                break;
+            }
+            let current = self.snapshot()?;
+            if current.same_layout(&previous) {
+                return Ok(current);
+            }
+            previous = current;
+        }
+        Ok(previous)
+    }
+
+    pub fn perform(
+        &mut self,
+        step: &Step,
+        viewport: Option<[f64; 2]>,
+        evidence: &mut Evidence,
+    ) -> Result<(), Problem> {
+        match &step.action {
+            Action::Call { tool, args, secret } => {
+                let mut args = args.clone();
+                if let Some(name) = secret {
+                    args["text"] = json!(
+                        self.driver
+                            .secret(name)
+                            .ok_or_else(|| Problem::environment("Missing private input."))?
+                    );
+                }
+                if matches!(tool, Tool::WaitFor | Tool::Rotate) && args["timeout_ms"].is_null() {
+                    args["timeout_ms"] = json!(self.within.as_millis());
+                }
+                if *tool == Tool::Rotate {
+                    let requested = args["orientation"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let reply = self.call(*tool, args)?;
+                    if !rotation_confirmed(&requested, &reply) {
+                        return Err(Problem::environment(
+                            "The host did not confirm the requested orientation. Check the app and host version before replaying.",
+                        ));
+                    }
+                } else if *tool == Tool::TypeText {
+                    self.call(*tool, args).inspect_err(|problem| {
+                        evidence.message = paste_warning(tool.name(), &problem.message);
+                    })?;
+                } else {
+                    self.call(*tool, args)?;
+                }
+            }
+            Action::Assert(condition) => self.wait(condition)?,
+            Action::Touch {
+                tool, target, args, ..
+            } => {
+                let deadline = Instant::now()
+                    + match target {
+                        Target::Element(selector) => selector.timeout(self.within),
+                        Target::Point(_) => Duration::ZERO,
+                    };
+                loop {
+                    let mut args = args.clone();
+                    let snapshot = match target {
+                        Target::Point(point) => {
+                            let snapshot = self.still_screen()?;
+                            let [horizontal, vertical] = screen_point(&snapshot, viewport, *point)?;
+                            args["x"] = json!(horizontal);
+                            args["y"] = json!(vertical);
+                            snapshot
+                        }
+                        Target::Element(selector) => {
+                            self.resolve(selector, *tool, &mut args, deadline)?
+                        }
+                    };
+                    if let Some(condition) = &step.expect {
+                        match condition.check(&snapshot) {
+                            Ok(()) => {
+                                if !self.private {
+                                    evidence.expectations = condition.failure_positions(None);
+                                }
+                                evidence.effect = Some("failed");
+                                evidence.message =
+                                    Some("The expected change was already true before the touch.");
+                                return Err(Problem::product(
+                                    "the expected change was already true before the touch",
+                                ));
+                            }
+                            Err(problem) if problem.kind == "product" => (),
+                            Err(problem) => return Err(problem),
+                        }
+                    }
+                    let mut location = args.clone();
+                    let result = match self.call(*tool, args) {
+                        Err(problem) if problem.before_touch && retry(deadline) => continue,
+                        other => other?,
+                    };
+                    let receipt = reach::receipt(&result);
+                    if let Some(record) = &receipt
+                        && record["point"].is_array()
+                    {
+                        location = json!({"x":record["point"][0], "y":record["point"][1]});
+                    }
+                    self.driver.touched(&snapshot, &location);
+                    evidence.reach = Some(match target {
+                        Target::Point(_) => "delivered",
+                        Target::Element(_) if receipt.is_some() => "verified",
+                        Target::Element(_) => "unchecked",
+                    });
+                    break;
+                }
+                if let Some(condition) = &step.expect {
+                    if let Err(problem) = self.wait(condition) {
+                        if problem.kind == "product" {
+                            if !self.private {
+                                evidence.expectations =
+                                    condition.failure_positions(Some(&problem.unmet_indices));
+                            }
+                            evidence.effect = Some("failed");
+                            evidence.message =
+                                Some("The expected screen change did not occur in time.");
+                        }
+                        return Err(problem);
+                    }
+                    evidence.effect = Some("confirmed");
+                }
+            }
+            Action::Swipe(swipe) => {
+                let snapshot = self.still_screen()?;
+                let [from_x, from_y] = screen_point(&snapshot, viewport, swipe.from)?;
+                let [to_x, to_y] = screen_point(&snapshot, viewport, swipe.to)?;
+                self.call(Tool::Swipe, json!({"from_x":from_x,"from_y":from_y,"to_x":to_x,"to_y":to_y,"duration_ms":swipe.duration_ms}))?;
+                evidence.reach = Some("delivered");
+            }
+            Action::Scroll { args, until: None } => {
+                self.still_screen()?;
+                self.call(Tool::Scroll, args.clone())?;
+                self.driver.scrolled(args);
+                evidence.reach = Some("delivered");
+            }
+            Action::Scroll {
+                args,
+                until: Some(selector),
+            } => self.scroll_until(args, selector, evidence)?,
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self, condition: &Condition) -> Result<(), Problem> {
+        let deadline = Instant::now() + condition.timeout(self.within);
+        loop {
+            match condition.check(&self.snapshot()?) {
+                Err(_) if retry(deadline) => continue,
+                result => return result,
+            }
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        selector: &Selector,
+        tool: Tool,
+        args: &mut Value,
+        deadline: Instant,
+    ) -> Result<Snapshot, Problem> {
+        loop {
+            let snapshot = self.snapshot()?;
+            let matched = selector.matches(&snapshot);
+            let reason = match matched.as_slice() {
+                [element] if element.enabled => {
+                    if tool == Tool::Pinch && !snapshot.pinch_ref {
+                        args["x"] = json!(element.center.horizontal);
+                        args["y"] = json!(element.center.vertical);
+                    } else {
+                        args["ref"] = json!(element.reference);
+                    }
+                    return Ok(snapshot);
+                }
+                [] | [_] if retry(deadline) => continue,
+                [] => "no visible element matched".to_owned(),
+                [_] => return Err(Problem::product("the matching element is disabled")),
+                many => format!("{} elements matched; narrow the selector", many.len()),
+            };
+            let mut problem = Problem::product(reason);
+            if !self.private {
+                problem.suggestions = selector.repairs(&snapshot);
+            }
+            return Err(problem);
+        }
+    }
+}
+
+fn rotation_confirmed(requested: &str, reply: &str) -> bool {
+    let Ok(report) = serde_json::from_str::<Value>(reply) else {
+        return false;
+    };
+    let Some(before) = DeviceOrientation::ALL
+        .into_iter()
+        .find(|side| report["before"] == orientation_name(*side))
+    else {
+        return false;
+    };
+    let wanted = match requested {
+        "left" => orientation_name(before.rotated_left()),
+        "right" => orientation_name(before.rotated_right()),
+        other => other,
+    };
+    report["orientation"] == wanted
+}
+
+fn retry(deadline: Instant) -> bool {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return false;
+    }
+    std::thread::sleep(remaining.min(Duration::from_millis(200)));
+    Instant::now() < deadline
+}
+
+fn screen_point(
+    snapshot: &Snapshot,
+    viewport: Option<[f64; 2]>,
+    point: [f64; 2],
+) -> Result<[f64; 2], Problem> {
+    let size = [snapshot.screen.width, snapshot.screen.height];
+    if viewport.is_some_and(|expected| expected != size) {
+        return Err(Problem::environment(format!(
+            "viewport mismatch: the screen is {} by {} points",
+            size[0], size[1]
+        )));
+    }
+    Ok([point[0] * size[0], point[1] * size[1]])
+}

@@ -669,6 +669,7 @@ static NSError *TSBInvalidatedError(void) {
             case TSBButtonVolumeDown: usage = 0xEA; break;  // Volume Decrement
             case TSBButtonSide: usage = 0x95; break;        // Help, Carousel's side button
             case TSBButtonAction: page = 0xFF01; usage = 0x200; break;
+            case TSBButtonKeyboard: usage = 0xB8; break;    // Eject, which iOS reads as the toggle
         }
         [self enqueueDTUHID:^xpc_object_t {
             return TSBDTUHIDButtonMessage(page, usage, down);
@@ -694,6 +695,7 @@ static NSError *TSBInvalidatedError(void) {
             // Volume has no legacy source: send HID consumer-page usages to the digitizer service.
             case TSBButtonVolumeUp: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xE9, direction);
             case TSBButtonVolumeDown: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xEA, direction);
+            case TSBButtonKeyboard: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xB8, direction);
             case TSBButtonSide:
             case TSBButtonAction: return NULL;  // refused above
         }

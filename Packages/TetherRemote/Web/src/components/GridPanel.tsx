@@ -4,9 +4,11 @@ import type { Connection } from '../lib/connection.ts';
 import { describeSystem, inDisplayOrder } from '../lib/devices.ts';
 import { GRID_PREVIEW, gridPage } from '../lib/grid.ts';
 import { Mirror } from '../lib/mirror.ts';
+import { sessionAccess, sessionLabel } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Protocol } from '../types.ts';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
+import { useSessionClock, useSessions } from './Sessions.tsx';
 
 interface GridPanelProps {
   devices: Device[];
@@ -39,11 +41,17 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
   const [view, setView] = useState<{ status: MirrorStatus; reason: string }>({
     status: 'starting', reason: '',
   });
+  // On a Mac that keeps one person per device the Grid draws only devices this person may already
+  // see, so opening it takes no free device; Focus opens one.
+  const sessions = useSessions();
+  const access = sessionAccess(sessions.byDevice.get(id));
+  const streams = !sessions.kept || access === 'yours' || access === 'watch';
+  const sessionText = sessionLabel(sessions, id, useSessionClock(sessions));
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
-    if (!stage || !canvas) return;
+    if (!stage || !canvas || !streams) return;
     let mounted = true;
     const mirror = new Mirror({
       protocol, connection, stage, canvas, preview: GRID_PREVIEW, codecPreference,
@@ -53,16 +61,17 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
         setView((old) => old.status === status && old.reason === reason ? old : { status, reason });
       },
     });
-    void mirror.show(id);
+    void mirror.show(id, device);
     return () => {
       mounted = false;
       mirror.destroy();
     };
-  }, [connection, protocol, codecPreference, id]);
+  }, [connection, protocol, codecPreference, id, device.platform, streams]);
 
-  const live = view.status === 'live';
+  const live = streams && view.status === 'live';
   const status = shuttingDown ? 'Shutting down…'
-    : live ? 'Live' : view.status === 'ended' ? 'Unavailable' : 'Connecting…';
+    : !streams ? sessionText ?? ''
+      : live ? 'Live' : view.status === 'ended' ? 'Unavailable' : 'Connecting…';
 
   return (
     <article className="relative flex min-w-0 flex-col rounded-2xl border border-card-border bg-card p-2.5 hover:border-strong-separator">
@@ -76,7 +85,7 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
             <div className="h-12 w-12 shrink-0">
               <DeviceGlyph device={device} />
             </div>
-            {view.status === 'ended' && <span>{view.reason}</span>}
+            {streams && view.status === 'ended' && <span>{view.reason}</span>}
           </div>
         )}
       </div>
@@ -86,6 +95,9 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
           <p className="mt-1 inline-flex rounded-full bg-control px-2 py-0.5 text-[11px] text-secondary">
             {describeSystem(device)}
           </p>
+          {streams && sessionText && sessionText !== 'Free' && (
+            <p className="mt-1 text-[11px] text-secondary" data-session-label={id}>{sessionText}</p>
+          )}
         </div>
         <p className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11px] text-secondary">
           <span className={`h-1.5 w-1.5 rounded-full ${live && !shuttingDown ? 'bg-success' : 'bg-tertiary'}`} aria-hidden="true" />

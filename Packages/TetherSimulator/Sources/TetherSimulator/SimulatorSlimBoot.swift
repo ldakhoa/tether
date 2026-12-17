@@ -118,40 +118,57 @@ public enum SimulatorSlimBoot {
     }
 
     /// The store with every service in `disabledServices` set to disabled, other entries kept.
-    static func slimmed(_ original: Data?) throws -> Data {
+    static func slimmed(_ original: Data?, services: [String] = disabledServices) throws -> Data {
         var entries: [String: Any] = [:]
         if let original, !original.isEmpty {
-            entries = (try PropertyListSerialization.propertyList(from: original, format: nil) as? [String: Any]) ?? [:]
+            guard let dictionary = try PropertyListSerialization.propertyList(from: original, format: nil) as? [String: Any] else {
+                throw CocoaError(.propertyListReadCorrupt)
+            }
+            entries = dictionary
         }
-        for label in disabledServices { entries[label] = true }
+        for label in services { entries[label] = true }
         return try PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
     }
 
     /// Writes the slim store for a shut-down device and remembers how to undo it.
-    static func prepare(udid: String, storeRoot: URL? = nil, pending: URL = pendingDirectory) throws {
+    static func prepare(udid: String, services: [String] = disabledServices, storeRoot: URL? = nil, pending: URL = pendingDirectory) throws {
         let store = storeRoot.map { storeURL(udid: udid, root: $0) } ?? storeURL(udid: udid)
-        let original = FileManager.default.contents(atPath: store.path)
         let backup = pending.appending(path: "\(udid).plist")
+        let source = FileManager.default.fileExists(atPath: backup.path) ? backup : store
+        let original = FileManager.default.fileExists(atPath: source.path) ? try Data(contentsOf: source) : nil
+        if source == store, original?.isEmpty == true { throw CocoaError(.propertyListReadCorrupt) }
+        let overrides = try slimmed(original, services: services)
         try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
         // A backup left by an interrupted boot already holds the bytes from before it.
         if !FileManager.default.fileExists(atPath: backup.path) {
             try (original ?? Data()).write(to: backup, options: .atomic)
         }
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try slimmed(original).write(to: store, options: .atomic)
+        try overrides.write(to: store, options: .atomic)
     }
 
     /// Puts the store back as it was before `prepare`; does nothing when no boot is pending.
-    static func restore(udid: String, storeRoot: URL? = nil, pending: URL = pendingDirectory) {
+    @discardableResult
+    static func restore(udid: String, storeRoot: URL? = nil, pending: URL = pendingDirectory) -> Bool {
         let store = storeRoot.map { storeURL(udid: udid, root: $0) } ?? storeURL(udid: udid)
         let backup = pending.appending(path: "\(udid).plist")
-        guard let original = FileManager.default.contents(atPath: backup.path) else { return }
-        if original.isEmpty {
-            try? FileManager.default.removeItem(at: store)
-        } else {
-            do { try original.write(to: store, options: .atomic) } catch { return }  // keep the backup to retry
+        guard FileManager.default.fileExists(atPath: backup.path) else { return true }
+        do {
+            let original = try Data(contentsOf: backup)
+            if original.isEmpty {
+                var directory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: store.path, isDirectory: &directory) {
+                    guard !directory.boolValue else { return false }
+                    try FileManager.default.removeItem(at: store)
+                }
+            } else {
+                try original.write(to: store, options: .atomic)
+            }
+            try FileManager.default.removeItem(at: backup)
+            return true
+        } catch {
+            return false
         }
-        try? FileManager.default.removeItem(at: backup)
     }
 
     /// Restores the store of every device whose slim boot a dead process left half done. Call it

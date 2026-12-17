@@ -1,0 +1,324 @@
+//! The hub's state folder: the Macs and invites (`hub.json`, changed by the `host` and `invite`
+//! commands, read by a running hub whenever it changes) and the members' sessions
+//! (`sessions.json`, written by the running hub only).
+//!
+//! The folder is readable by its owner only (0700) and so are the files (0600). Every write goes
+//! to a temporary file that is then renamed over the old one, so a reader never sees half a
+//! file, and writers of `hub.json` take an exclusive lock on `hub.lock` first.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+const FLEET_FILE: &str = "hub.json";
+const SESSIONS_FILE: &str = "sessions.json";
+const LOCK_FILE: &str = "hub.lock";
+
+/// The Macs and invites of a fleet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fleet {
+    #[serde(default, skip_serializing_if = "crate::accounts::Team::is_empty")]
+    pub(crate) team: crate::accounts::Team,
+    #[serde(default)]
+    pub hosts: Vec<HostRecord>,
+    #[serde(default)]
+    pub invites: Vec<InviteRecord>,
+    /// The origin the hub last served under, for links the commands print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<String>,
+}
+
+impl Fleet {
+    pub fn has_accounts(&self) -> bool {
+        !self.team.is_empty()
+    }
+
+    pub(crate) fn identities(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.team.identities().chain(
+            self.invites
+                .iter()
+                .filter(|_| !self.has_accounts())
+                .map(|invite| (invite.secret_hash.as_str(), invite.name.as_str())),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRecord {
+    /// The name in addresses, `/h/<id>/`: lowercase letters, digits and dashes.
+    pub id: String,
+    /// The name as given.
+    pub name: String,
+    /// SHA-256 of the host token.
+    pub token_hash: String,
+    /// Seconds since 1970.
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteRecord {
+    pub id: String,
+    pub name: String,
+    /// SHA-256 of the invite secret.
+    pub secret_hash: String,
+    pub created_at: i64,
+}
+
+/// A member's browser session, as kept across restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    /// SHA-256 of the session cookie's value.
+    pub hash: String,
+    /// The invite the session was opened with; removing the invite ends the session.
+    pub invite: String,
+    /// Seconds since 1970.
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Sessions {
+    #[serde(default)]
+    sessions: Vec<SessionRecord>,
+}
+
+/// What identifies one version of `hub.json`: a rename gives a new inode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fingerprint {
+    inode: u64,
+    modified: i64,
+    modified_nanos: i64,
+    length: u64,
+}
+
+/// The state folder.
+#[derive(Debug, Clone)]
+pub struct StateDir {
+    path: PathBuf,
+}
+
+impl StateDir {
+    /// Opens the folder, creating it (0700) if it does not exist, and makes it private to its
+    /// owner if it is not.
+    pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
+        let path = path.into();
+        fs::create_dir_all(&path)?;
+        let permissions = fs::metadata(&path)?.permissions();
+        if permissions.mode() & 0o077 != 0 {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The fleet as `hub.json` holds it now (empty when there is no file yet).
+    pub fn load(&self) -> io::Result<Fleet> {
+        read_json(&self.path.join(FLEET_FILE))
+    }
+
+    /// The fleet and the fingerprint of the file it was read from.
+    pub fn load_with_fingerprint(&self) -> io::Result<(Fleet, Option<Fingerprint>)> {
+        // Read the fingerprint first: a change between the two reads is seen on the next check.
+        let fingerprint = self.fingerprint();
+        Ok((self.load()?, fingerprint))
+    }
+
+    /// The fingerprint of `hub.json` now, or None when there is none.
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        let metadata = fs::metadata(self.path.join(FLEET_FILE)).ok()?;
+        Some(Fingerprint {
+            inode: metadata.ino(),
+            modified: metadata.mtime(),
+            modified_nanos: metadata.mtime_nsec(),
+            length: metadata.len(),
+        })
+    }
+
+    /// Reads, changes and writes `hub.json` under the lock, so that two commands run at once do
+    /// not lose each other's changes. Nothing is written when `change` fails.
+    pub fn update<T, E: From<io::Error>>(
+        &self,
+        change: impl FnOnce(&mut Fleet) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let _lock = Lock::take(&self.path.join(LOCK_FILE))?;
+        let mut fleet = self.load()?;
+        let result = change(&mut fleet)?;
+        write_json(&self.path.join(FLEET_FILE), &fleet)?;
+        Ok(result)
+    }
+
+    pub fn load_sessions(&self) -> io::Result<Vec<SessionRecord>> {
+        Ok(read_json::<Sessions>(&self.path.join(SESSIONS_FILE))?.sessions)
+    }
+
+    pub fn save_sessions(&self, sessions: Vec<SessionRecord>) -> io::Result<()> {
+        write_json(&self.path.join(SESSIONS_FILE), &Sessions { sessions })
+    }
+}
+
+fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} is not valid: {error}", path.display()),
+            )
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes `value` to a temporary file beside `path` (0600), syncs it and renames it over `path`.
+fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("state");
+    let temporary = folder.join(format!(
+        ".{name}.{}.{}",
+        std::process::id(),
+        crate::secrets::random_secret().get(..8).unwrap_or("tmp")
+    ));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        // The rename itself is durable once the folder is synced.
+        File::open(folder)?.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// An exclusive `flock` on the lock file, released when dropped.
+struct Lock(File);
+
+impl Lock {
+    fn take(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        // SAFETY: flock on a descriptor this function owns; it only blocks until the lock is free.
+        let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // SAFETY: unlocks the descriptor this value owns.
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+/// `name` as an id for addresses: lowercase ASCII letters and digits, runs of anything else as
+/// one dash, at most 32 characters. None when nothing is left.
+pub fn slug(name: &str) -> Option<String> {
+    let mut slug = String::new();
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 32 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-').to_owned();
+    (!slug.is_empty()).then_some(slug)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "tether-hub-store-{name}-{}-{}",
+            std::process::id(),
+            &crate::secrets::random_secret()[..8]
+        ));
+        let _ = fs::remove_dir_all(&path);
+        path
+    }
+
+    #[test]
+    fn writes_privately_and_atomically() {
+        let path = scratch("write");
+        let state = StateDir::open(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(state.load().unwrap(), Fleet::default());
+        assert_eq!(state.fingerprint(), None);
+        state
+            .update(|fleet| {
+                fleet.hosts.push(HostRecord {
+                    id: "studio".into(),
+                    name: "Studio".into(),
+                    token_hash: "x".into(),
+                    created_at: 0,
+                });
+                Ok::<_, io::Error>(())
+            })
+            .unwrap();
+        let first = state.fingerprint().unwrap();
+        let file = fs::metadata(path.join(FLEET_FILE)).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        assert_eq!(state.load().unwrap().hosts.len(), 1);
+        // A failed change writes nothing.
+        let failed: Result<(), io::Error> = state.update(|fleet| {
+            fleet.hosts.clear();
+            Err(io::Error::other("no"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(state.load().unwrap().hosts.len(), 1);
+        state.update(|_| Ok::<_, io::Error>(())).unwrap();
+        assert_ne!(state.fingerprint().unwrap(), first);
+        // No temporary files are left behind.
+        let names: Vec<_> = fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(names.is_empty(), "{names:?}");
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn makes_slugs() {
+        assert_eq!(slug("Studio Mac").as_deref(), Some("studio-mac"));
+        assert_eq!(slug("  QA / Lab #2 ").as_deref(), Some("qa-lab-2"));
+        assert_eq!(slug("ü").as_deref(), None);
+        assert_eq!(slug(&"a".repeat(40)).unwrap().len(), 32);
+    }
+}

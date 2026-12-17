@@ -260,7 +260,7 @@ export function SettingsDialog({
                   </SettingRow>
                   <SettingRow
                     title="Stream Codec"
-                    detail="How the screen is sent to this browser. Auto uses H.264 when the browser can decode it, and MJPEG otherwise."
+                    detail="Auto tries H.264 with the browser’s decoder, then software decoding, then MJPEG."
                   >
                     <div className="w-[190px]">
                       <MacSegmentedControl

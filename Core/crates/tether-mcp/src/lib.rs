@@ -49,6 +49,20 @@ pub mod failure {
         )
     }
 
+    const ELSEWHERE: &str = "Nothing answers at ";
+
+    /// Nothing answers at a socket named for this run, and the app would listen elsewhere.
+    pub fn elsewhere(socket: &std::path::Path) -> String {
+        format!(
+            "{ELSEWHERE}{}, and the Tether this command would start listens at its own socket, so it was not started. Start the server for that socket, or leave out --socket and TETHER_MCP_SOCKET.",
+            socket.display()
+        )
+    }
+
+    pub fn is_elsewhere(message: &str) -> bool {
+        message.starts_with(ELSEWHERE)
+    }
+
     pub fn launch_disabled() -> String {
         format!(
             "Tether is not accepting connections and starting it automatically is disabled ({NO_LAUNCH_KEY} is set). Open Tether and turn on Settings → MCP, then reconnect."
@@ -184,8 +198,44 @@ pub fn parse_arguments(arguments: &[String]) -> Result<bool, String> {
     Ok(headless)
 }
 
-/// Opens the app bundle at the given path in the background.
-pub type Launcher = Box<dyn Fn(&Path) -> Result<(), String>>;
+/// Starts Tether for the helper at the given executable path, to listen at the given socket.
+pub type Launcher = Box<dyn Fn(&Path, &Path) -> Result<(), String>>;
+
+/// How the helper starts something to listen at a socket nobody answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchRoute {
+    /// The standalone daemon, told to listen at that socket.
+    Daemon(PathBuf),
+    /// The app, through `open`.
+    Open,
+    /// Nothing: the app `open` would start listens elsewhere, so starting it cannot help, and it
+    /// would be a Tether the caller never asked for.
+    Refused,
+}
+
+/// Chooses how to start Tether for `socket`. `app_socket` is where the app `open` starts
+/// listens; a socket named somewhere else (`--socket`, `TETHER_MCP_SOCKET`) is never answered
+/// by it, so only a standalone daemon, or an `open` command the caller named, is used for one.
+pub fn launch_route(
+    socket: &Path,
+    app_socket: &Path,
+    daemon: Option<&Path>,
+    prefer_daemon: bool,
+    explicit_open: bool,
+) -> LaunchRoute {
+    if let Some(daemon) = daemon
+        && prefer_daemon
+    {
+        return LaunchRoute::Daemon(daemon.to_path_buf());
+    }
+    if explicit_open || socket == app_socket {
+        return LaunchRoute::Open;
+    }
+    match daemon {
+        Some(daemon) => LaunchRoute::Daemon(daemon.to_path_buf()),
+        None => LaunchRoute::Refused,
+    }
+}
 
 /// Everything the helper needs from the outside world, so its decisions can be tested.
 pub struct Context {
@@ -235,30 +285,43 @@ impl Context {
                         .is_some_and(|dir| path.parent() == Some(dir.as_path()))
             });
         let state_socket = socket_path.clone();
-        let launch_socket = socket_path.clone();
+        let app_socket = identity.socket_path(Path::new(
+            &environment("HOME").unwrap_or_else(|| "/".into()),
+        ));
         Self {
             launch_disabled: environment(NO_LAUNCH_KEY).is_some_and(|v| !v.is_empty()),
             headless,
             host_state: Box::new(move || host_state(&state_socket)),
-            launch: Box::new(move |executable| {
-                if prefer_daemon && let Some(daemon) = &daemon {
-                    return spawn_standalone_daemon(daemon, &launch_socket);
-                }
-                // `open` must not touch the protocol: no stdin, and its stdout goes nowhere.
-                let status = std::process::Command::new(&open)
-                    .args(open_arguments_for(executable, &identity, headless))
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .status()
-                    .map_err(|e| format!("could not run {open}: {e}"))?;
-                if status.success() {
-                    Ok(())
-                } else if explicit_open.is_none()
-                    && let Some(daemon) = &daemon
-                {
-                    spawn_standalone_daemon(daemon, &launch_socket)
-                } else {
-                    Err(format!("open exited with {status}"))
+            launch: Box::new(move |executable, socket| {
+                let route = launch_route(
+                    socket,
+                    &app_socket,
+                    daemon.as_deref(),
+                    prefer_daemon,
+                    explicit_open.is_some(),
+                );
+                match route {
+                    LaunchRoute::Daemon(daemon) => spawn_standalone_daemon(&daemon, socket),
+                    LaunchRoute::Refused => Err(failure::elsewhere(socket)),
+                    LaunchRoute::Open => {
+                        // `open` must not touch the protocol: no stdin, and its stdout goes
+                        // nowhere.
+                        let status = std::process::Command::new(&open)
+                            .args(open_arguments_for(executable, &identity, headless))
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .status()
+                            .map_err(|e| format!("could not run {open}: {e}"))?;
+                        if status.success() {
+                            Ok(())
+                        } else if explicit_open.is_none()
+                            && let Some(daemon) = &daemon
+                        {
+                            spawn_standalone_daemon(daemon, socket)
+                        } else {
+                            Err(format!("open exited with {status}"))
+                        }
+                    }
                 }
             }),
             socket_path,
@@ -301,7 +364,13 @@ pub fn connect(context: &Context) -> Result<UnixStream, String> {
         }
         HostState::Starting => wait_for_startup(context),
         HostState::NotRunning => {
-            (context.launch)(&context.executable).map_err(|e| failure::could_not_start(&e))?;
+            (context.launch)(&context.executable, &context.socket_path).map_err(|e| {
+                if failure::is_elsewhere(&e) {
+                    e
+                } else {
+                    failure::could_not_start(&e)
+                }
+            })?;
             wait_for_startup(context)
         }
     }

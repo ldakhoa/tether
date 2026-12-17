@@ -8,7 +8,7 @@ import TetherRemoteKit
 /// same JSON shapes as the Mac app so the page can be tried on its own.
 final class DemoToolRunner: RemoteToolRunner {
     private let registry: DeviceRegistry
-    private let logs: Mutex<[String]>
+    private let logs: Mutex<[LogEntry]>
     /// The apps launched here and not quit since: the fake devices do not track what runs.
     private let launched = Mutex<Set<String>>([])
     private let network = DemoNetwork()
@@ -20,12 +20,17 @@ final class DemoToolRunner: RemoteToolRunner {
         self.registry = registry
         let start = Date()
         logs = Mutex([
-            Self.line(start.addingTimeInterval(-30), "notice", "NotesDemo", 4120, "com.example.Notes/app", "Launched"),
-            Self.line(start.addingTimeInterval(-20), "info", "NotesDemo", 4120, "com.example.Notes/sync", "Fetched 3 notes from example.com"),
-            Self.line(start.addingTimeInterval(-10), "error", "NotesDemo", 4120, "com.example.Notes/sync", "Request timed out; retrying in 5 s"),
-            Self.line(start.addingTimeInterval(-5), "notice", "SpringBoard", 61, nil, "Foreground app is now com.example.Notes"),
+            Self.line(start.addingTimeInterval(-30), .notice, "NotesDemo", 4120, "com.example.Notes/app", "Launched"),
+            Self.line(start.addingTimeInterval(-20), .info, "NotesDemo", 4120, "com.example.Notes/sync", "Fetched 3 notes from example.com"),
+            Self.line(start.addingTimeInterval(-10), .error, "NotesDemo", 4120, "com.example.Notes/sync", "Request timed out; retrying in 5 s"),
+            Self.line(start.addingTimeInterval(-5), .notice, "SpringBoard", 61, nil, "Foreground app is now com.example.Notes"),
         ])
     }
+
+    /// The buttons of `press_button`, by the names it takes.
+    private static let buttons: [String: HardwareButton] = [
+        "home": .home, "lock": .lock, "volume_up": .volumeUp, "volume_down": .volumeDown,
+    ]
 
     func tools() async -> [RemoteTool] {
         [
@@ -43,6 +48,9 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "read_crash_report", title: "Read crash report"),
             RemoteTool(name: "system_action", title: "System action"),
             RemoteTool(name: "rotate_crown", title: "Turn the Digital Crown"),
+            RemoteTool(name: "press_button", title: "Press button"),
+            RemoteTool(name: "copy_selection", title: "Copy the selection"),
+            RemoteTool(name: "type_text", title: "Type text"),
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
             RemoteTool(name: "set_location", title: "Set location"),
@@ -157,17 +165,26 @@ final class DemoToolRunner: RemoteToolRunner {
             if call.tool == "launch_app" {
                 try await session.launchApp(bundleID: bundleID, options: AppLaunchOptions())
                 launched.withLock { _ = $0.insert(bundleID) }
-                append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Launched \(bundleID) for \(call.clientName)"))
+                append(Self.line(Date(), .notice, "SpringBoard", 61, nil, "Launched \(bundleID) for \(call.clientName)"))
                 return RemoteToolOutput(text: "Launched \(bundleID).")
             }
             try await session.terminateApp(bundleID: bundleID)
             launched.withLock { _ = $0.remove(bundleID) }
-            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Terminated \(bundleID) for \(call.clientName)"))
+            append(Self.line(Date(), .notice, "SpringBoard", 61, nil, "Terminated \(bundleID) for \(call.clientName)"))
             return RemoteToolOutput(text: "Terminated \(bundleID).")
         case "read_logs":
-            let text = (arguments["text"] as? String)?.lowercased()
-            let lines = logs.withLock { $0 }.filter { text == nil || $0.lowercased().contains(text!) }
-            return RemoteToolOutput(text: lines.isEmpty ? "No log lines match in the last 60 seconds." : lines.joined(separator: "\n"))
+            let level = arguments["level"] as? String ?? "notice"
+            guard let minimum = LogLevel.allCases.first(where: { String(describing: $0) == level }) else {
+                throw RemoteToolRefusal("Choose a log level.")
+            }
+            let filter = LogFilter(
+                process: arguments["process"] as? String, subsystem: arguments["subsystem"] as? String,
+                messageContains: arguments["text"] as? String, minimumLevel: minimum)
+            let seconds = min(max(arguments["last_seconds"] as? Int ?? 300, 1), 86_400)
+            let limit = min(max(arguments["limit"] as? Int ?? 100, 1), 1000)
+            let since = Date().addingTimeInterval(-Double(seconds))
+            let lines = logs.withLock { $0 }.filter { $0.date >= since && filter.matches($0) }.suffix(limit).map(Self.format)
+            return RemoteToolOutput(text: lines.isEmpty ? "No log lines match in the last \(seconds) seconds." : lines.joined(separator: "\n"))
         case "list_crash_reports":
             let kind = arguments["kind"] as? String ?? "all"
             let app = arguments["app"] as? String
@@ -210,11 +227,20 @@ final class DemoToolRunner: RemoteToolRunner {
                     isError: true)
             }
             try await session.perform(entry.0)
-            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "\(name) for \(call.clientName)"))
+            append(Self.line(Date(), .notice, "SpringBoard", 61, nil, "\(name) for \(call.clientName)"))
             return RemoteToolOutput(text: entry.1)
+        case "copy_selection":
+            // Made up: the demo's devices have no selection, and no clipboard of the Mac's is used.
+            let text = "Lakeside Cabin"
+            let answer = arguments["format"] as? String == "json" ? Self.json(DemoCopy(copied: true, text: text)) : text
+            return RemoteToolOutput(text: answer)
+        case "type_text":
+            let text = arguments["text"] as? String ?? ""
+            try await session.typeText(text)
+            return RemoteToolOutput(text: "Typed \(text.count) characters.")
         case "simulate_memory_warning":
             // The fake devices run no apps that could receive one, so the demo only logs it.
-            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
+            append(Self.line(Date(), .notice, "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
             return RemoteToolOutput(text: "Sent a memory warning.")
         case "incoming_call", "incoming_sms":
             return try await emulatorEvent(call, arguments: arguments, session: session)
@@ -236,6 +262,19 @@ final class DemoToolRunner: RemoteToolRunner {
             }
         case "lookin_status", "lookin_hierarchy", "lookin_view_attributes", "lookin_view_image":
             return try await lookin(call, arguments: arguments, session: session)
+        case "press_button":
+            // The page calls it to hold a button; a press is the protocol's own message.
+            let held = (arguments["hold_ms"] as? NSNumber)?.intValue ?? 0
+            guard let name = arguments["button"] as? String, let button = Self.buttons[name], held > 0 else {
+                return RemoteToolOutput(text: "press_button: \"button\" and \"hold_ms\" are needed.", isError: true)
+            }
+            do {
+                try await session.holdButton(button, duration: .milliseconds(held))
+            } catch {
+                return RemoteToolOutput(text: "press_button: \(error.localizedDescription)", isError: true)
+            }
+            append(Self.line(Date(), .notice, "SpringBoard", 61, nil, "\(name) held for \(call.clientName)"))
+            return RemoteToolOutput(text: "Held \(name).")
         case "rotate_crown":
             // The same checks and answer as the core's `rotate_crown`.
             guard let amount = (arguments["amount"] as? NSNumber)?.doubleValue, amount.isFinite, amount != 0 else {
@@ -246,7 +285,7 @@ final class DemoToolRunner: RemoteToolRunner {
                 return RemoteToolOutput(text: "This device has no Digital Crown.", isError: true)
             }
             try await session.rotateCrown(by: amount, duration: .milliseconds(milliseconds))
-            append(Self.line(Date(), "info", "Carousel", 88, "com.apple.Carousel/crown", "Digital Crown turned by \(amount) over \(milliseconds) ms"))
+            append(Self.line(Date(), .info, "Carousel", 88, "com.apple.Carousel/crown", "Digital Crown turned by \(amount) over \(milliseconds) ms"))
             return RemoteToolOutput(text: "Turned the Digital Crown by \(DemoLocation.number(amount)) over \(milliseconds) ms.")
         case "set_location", "clear_location", "play_route":
             return await DemoLocation.call(call.tool, arguments: arguments, session: session)
@@ -410,7 +449,7 @@ final class DemoToolRunner: RemoteToolRunner {
         } catch {
             return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
         }
-        append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "\(call.tool) for \(call.clientName)"))
+        append(Self.line(Date(), .notice, "SpringBoard", 61, nil, "\(call.tool) for \(call.clientName)"))
         return RemoteToolOutput(text: reply)
     }
 
@@ -466,11 +505,13 @@ final class DemoToolRunner: RemoteToolRunner {
         }
     }
 
-    private func append(_ line: String) {
-        logs.withLock { $0.append(line) }
+    private func append(_ line: LogEntry) {
+        logs.withLock { entries in
+            entries.append(line)
+            if entries.count > 1000 { entries.removeFirst() }
+        }
     }
 
-    /// A line as the core's `read_logs` writes it.
     /// Made-up preferences, in the shape `get_user_defaults` answers in with `format: "json"`.
     private static func preferences(of bundleID: String) -> String {
         let domain = json(bundleID)
@@ -514,9 +555,18 @@ final class DemoToolRunner: RemoteToolRunner {
             images: [RemoteToolImage(mimeType: "application/octet-stream", data: data)])
     }
 
-    private static func line(_ date: Date, _ level: String, _ process: String, _ pid: Int32, _ subsystem: String?, _ message: String) -> String {
-        let time = date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
-        return "\(time) \(level) \(process)[\(pid)]" + (subsystem.map { " (\($0))" } ?? "") + " \(message)"
+    private static func line(_ date: Date, _ level: LogLevel, _ process: String, _ pid: Int32, _ subsystem: String?, _ message: String) -> LogEntry {
+        let parts = subsystem?.split(separator: "/", maxSplits: 1).map(String.init) ?? []
+        return LogEntry(date: date, level: level, process: process, processID: pid, subsystem: parts.first,
+                        category: parts.count == 2 ? parts[1] : nil, message: message)
+    }
+
+    private static func format(_ entry: LogEntry) -> String {
+        let time = entry.date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
+        let pid = entry.processID.map { "[\($0)]" } ?? ""
+        let category = entry.category.map { "/\($0)" } ?? ""
+        let detail = entry.subsystem.map { " (\($0)\(category))" } ?? ""
+        return "\(time) \(entry.level) \(entry.process)\(pid)\(detail) \(entry.message)"
     }
 
     private static func json(_ value: some Encodable) -> String {
@@ -651,6 +701,11 @@ private struct DemoReportContent: Encodable {
 }
 
 /// `list_emulator_snapshots` with `format: "json"`, as the core writes it.
+private struct DemoCopy: Encodable {
+    var copied: Bool
+    var text: String
+}
+
 private struct DemoSnapshotList: Encodable {
     struct Entry: Encodable {
         var id: String

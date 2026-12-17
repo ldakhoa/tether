@@ -2,6 +2,38 @@ import Foundation
 import TetherCore
 
 struct AdbScreencap {
+    struct RawLayout {
+        let width: Int
+        let height: Int
+        let pixelOffset: Int
+
+        init?(_ data: Data) {
+            var offset = 0
+            if data.starts(with: "[Warning] Multiple displays".utf8) {
+                for byte in data.prefix(4096) {
+                    guard byte == 9 || byte == 10 || byte == 13 || (32...126).contains(byte) else { return nil }
+                    offset += 1
+                    if byte == 10, let frame = Self(data, offset: offset) {
+                        self = frame
+                        return
+                    }
+                }
+                return nil
+            }
+            self.init(data, offset: 0)
+        }
+
+        private init?(_ data: Data, offset: Int) {
+            let remaining = data.count - offset
+            guard remaining >= 12 else { return nil }
+            width = Int(data.readLE(UInt32.self, at: offset))
+            height = Int(data.readLE(UInt32.self, at: offset + 4))
+            guard width > 0, height > 0, width <= (remaining - 12) / 4 / height else { return nil }
+            pixelOffset = data.count - width * height * 4
+            guard pixelOffset - offset == 12 || pixelOffset - offset == 16 else { return nil }
+        }
+    }
+
     struct Display {
         let physicalID: UInt64
         let hardwareID: Int?

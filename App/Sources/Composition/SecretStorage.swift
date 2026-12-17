@@ -36,6 +36,13 @@ enum SecretStorage: Equatable, Sendable {
         }
     }
 
+    func fleetStore(identity: TetherIdentity = Tether.identity) -> any RemoteSecureStore {
+        switch self {
+        case .keychain: KeychainSecureStore(service: identity.remoteKeychainService)
+        case .memory, .adHocBuild: MemorySecureStore()
+        }
+    }
+
     /// The store for the Mac's remote control identity and the devices paired with it.
     func remoteStore(identity: TetherIdentity = Tether.identity, base: URL = .applicationSupportDirectory) -> any RemoteSecureStore {
         switch self {

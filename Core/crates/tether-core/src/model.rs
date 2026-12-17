@@ -208,6 +208,7 @@ pub struct AppInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppLaunchOptions {
     pub arguments: Vec<String>,
+    pub android_extras: Vec<String>,
     pub environment: Vec<(String, String)>,
     /// Quit a running instance first so the app starts fresh.
     pub terminate_running: bool,
@@ -289,6 +290,8 @@ impl Capabilities {
     pub const DIGITAL_CROWN: Self = Self(1 << 16);
     /// `press_button(Action)` works (Apple Watch Ultra).
     pub const ACTION_BUTTON: Self = Self(1 << 17);
+    /// An Android emulator with a reachable console.
+    pub const EMULATOR_EVENTS: Self = Self(1 << 18);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -330,6 +333,13 @@ impl Size {
     pub const fn new(width: f64, height: f64) -> Self {
         Self { width, height }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeyboardLayout {
+    pub screen: Size,
+    pub keyboard: Option<Rect>,
+    pub action: Option<Rect>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]

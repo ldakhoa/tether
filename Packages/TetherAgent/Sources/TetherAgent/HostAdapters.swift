@@ -40,6 +40,22 @@ final class RegistryDeviceHost: FfiDeviceHost {
         try await bridging { try await registry.boot(DeviceID(deviceId)) }
     }
 
+    func servicesMatch(deviceId: String, profile: String, running: Bool) async throws -> Bool {
+        try await bridging {
+            let tier = try JSONDecoder().decode(SimulatorServiceTier.self, from: Data(profile.utf8))
+            return try await registry.serviceTierMatches(tier, on: DeviceID(deviceId), running: running)
+        }
+    }
+
+    func bootWithServices(deviceId: String, profile: String) async throws {
+        try await bridging {
+            let tier = try JSONDecoder().decode(SimulatorServiceTier.self, from: Data(profile.utf8))
+            let id = DeviceID(deviceId)
+            _ = try await registry.serviceTierMatches(tier, on: id, running: false)
+            try await registry.boot(id, options: BootOptions(serviceTier: tier))
+        }
+    }
+
     func coldBoot(deviceId: String) async throws {
         try await bridging { try await registry.boot(DeviceID(deviceId), options: BootOptions(coldBoot: true)) }
     }

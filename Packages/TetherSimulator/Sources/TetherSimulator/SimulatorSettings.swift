@@ -115,6 +115,8 @@ enum SimulatorSettings {
         case .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency,
             .cellularData, .cellularVoice, .signalStrength:
             throw DeviceError.unsupported("an emulated battery, network link or cellular radio (only Android emulators have them)")
+        case .airplaneMode:
+            throw DeviceError.unsupported(SimulatorSettings.noAirplaneModeReason)
         }
     }
 
@@ -139,6 +141,10 @@ enum SimulatorSettings {
     /// cannot change at all say why, and the rest are supported when they could be read.
     /// Why a simulator without volume buttons (Apple Watch, Apple TV) cannot change its volume.
     static let noVolumeReason = "the volume (only iPhone and iPad simulators have volume buttons, which set it)"
+
+    /// Why a simulator has no airplane mode: it has no network connection of its own to cut.
+    static let noAirplaneModeReason =
+        "A simulator uses the Mac’s network connection. Cutting it off needs a system network extension, which Tether does not have."
 
     static func support(state: DeviceSettingsState, audioAvailable: Bool, volumeAvailable: Bool, locationReason: String?) -> DeviceSettingsSupport {
         var support = DeviceSettingsSupport([:], fallbackReason: "The simulator did not report this setting.")
@@ -171,6 +177,7 @@ enum SimulatorSettings {
         for key in DeviceSettingsSupport.emulatorOnlyKeys {
             support[key] = .unsupported(reason: DeviceSettingsSupport.noEmulatedBatteryReason)
         }
+        support[.airplaneMode] = .unsupported(reason: noAirplaneModeReason)
         support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
         return support
     }
@@ -306,23 +313,27 @@ enum HostAudio {
     }
 
     static func devices(input: Bool) -> [Device] {
+        ids().compactMap { id in
+            guard hasStreams(id, input: input), let uid = string(kAudioDevicePropertyDeviceUID, of: id) else { return nil }
+            return Device(uid: uid, name: string(kAudioObjectPropertyName, of: id) ?? uid)
+        }
+    }
+
+    static func ids() -> [AudioObjectID] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { id in
-            guard hasStreams(id, input: input), let uid = string(kAudioDevicePropertyDeviceUID, of: id) else { return nil }
-            return Device(uid: uid, name: string(kAudioObjectPropertyName, of: id) ?? uid)
-        }
+        return ids
     }
 
     static func hasDevice(uid: String, input: Bool) -> Bool {
         devices(input: input).contains { $0.uid == uid }
     }
 
-    private static func hasStreams(_ id: AudioObjectID, input: Bool) -> Bool {
+    static func hasStreams(_ id: AudioObjectID, input: Bool) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput,
@@ -331,7 +342,7 @@ enum HostAudio {
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
     }
 
-    private static func string(_ selector: AudioObjectPropertySelector, of id: AudioObjectID) -> String? {
+    static func string(_ selector: AudioObjectPropertySelector, of id: AudioObjectID) -> String? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)

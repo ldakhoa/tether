@@ -662,7 +662,7 @@ static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode
 
 @implementation TSCConnection {
     BOOL _disabled;
-    AVCaptureVideoOrientation _orientation;
+    NSInteger _orientation; // Backing storage for apps using the legacy orientation accessors.
     CGFloat _rotation;
     BOOL _mirrored;
     BOOL _adjustsMirroring;
@@ -671,7 +671,7 @@ static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode
 
 + (instancetype)make {
     TSCConnection *connection = TSCMake(self);
-    connection->_orientation = AVCaptureVideoOrientationPortrait;
+    connection->_orientation = 1; // Portrait in the legacy AVCaptureVideoOrientation ABI.
     connection->_rotation = 90;
     connection->_adjustsMirroring = YES;
     return connection;

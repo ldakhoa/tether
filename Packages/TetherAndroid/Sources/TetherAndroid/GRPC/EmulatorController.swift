@@ -45,10 +45,10 @@ struct EmulatorController: Sendable {
             for (field, value) in ProtoReader.fields(data) {
                 switch (field, value) {
                 case (1, .bytes(let b)): formatBytes = b
-                case (2, .varint(let v)): legacyWidth = Int(v)
-                case (3, .varint(let v)): legacyHeight = Int(v)
+                case (2, .varint(let v)): legacyWidth = Int(clamping: v)
+                case (3, .varint(let v)): legacyHeight = Int(clamping: v)
                 case (4, .bytes(let b)): pixels = b
-                case (5, .varint(let v)): sequence = UInt32(v)
+                case (5, .varint(let v)): sequence = UInt32(truncatingIfNeeded: v)
                 case (6, .varint(let v)): timestampMicroseconds = v
                 default: break
                 }
@@ -64,24 +64,24 @@ struct EmulatorController: Sendable {
             for (field, value) in ProtoReader.fields(formatBytes) {
                 switch (field, value) {
                 case (1, .varint(let v)):
-                    parsedFormat = ImageFormat(rawValue: Int(v)) ?? .png
+                    parsedFormat = ImageFormat(rawValue: Int(clamping: v)) ?? .png
                 case (2, .bytes(let rot)):
-                    parsedRotation = Int(ProtoReader.varint(rot, field: 1) ?? 0)
+                    parsedRotation = Int(clamping: ProtoReader.varint(rot, field: 1) ?? 0)
                 case (3, .varint(let v)):
-                    parsedWidth = Int(v)
+                    parsedWidth = Int(clamping: v)
                 case (4, .varint(let v)):
-                    parsedHeight = Int(v)
+                    parsedHeight = Int(clamping: v)
                 case (5, .varint(let v)):
-                    parsedDisplay = Int(v)
+                    parsedDisplay = Int(clamping: v)
                 case (7, .bytes(let folded)):
                     var fw = 0, fh = 0, fx = 0, fy = 0
                     for (fField, fVal) in ProtoReader.fields(folded) {
                         if case .varint(let v) = fVal {
                             switch fField {
-                            case 1: fw = Int(v)
-                            case 2: fh = Int(v)
-                            case 3: fx = Int(v)
-                            case 4: fy = Int(v)
+                            case 1: fw = Int(clamping: v)
+                            case 2: fh = Int(clamping: v)
+                            case 3: fx = Int(clamping: v)
+                            case 4: fy = Int(clamping: v)
                             default: break
                             }
                         }
@@ -350,10 +350,46 @@ struct EmulatorController: Sendable {
         return writer.data
     }
 
+    /// The most text that passes between the guest's clipboard and the control port, either way.
+    /// The emulator accepts more and the guest never gets it.
+    static let clipboardLimit = 32 * 1024
+
+    /// Refuses text the guest would not get, rather than leaving what it had.
+    static func checkClipboard(_ text: String) throws {
+        guard text.utf8.count <= clipboardLimit else {
+            throw DeviceError.operationFailed("An emulator takes 32 KiB of UTF-8 text on its clipboard at most.")
+        }
+    }
+
+    /// `text` in pieces the guest's clipboard takes, none cutting a character in two.
+    static func clipboardPieces(_ text: String) -> [String] {
+        var pieces: [String] = []
+        var piece = ""
+        var bytes = 0
+        for character in text {
+            let size = character.utf8.count
+            if bytes + size > clipboardLimit, !piece.isEmpty {
+                pieces.append(piece)
+                piece = ""
+                bytes = 0
+            }
+            piece.append(character)
+            bytes += size
+        }
+        if !piece.isEmpty { pieces.append(piece) }
+        return pieces
+    }
+
     /// Puts `text` on the guest's clipboard. An emulator that shows its own window also shares
     /// its clipboard with the host; the headless one Tether starts does not.
     func setClipboard(_ text: String) async throws {
+        try Self.checkClipboard(text)
         _ = try await client.unary("setClipboard", Self.clipboardRequest(text))
+    }
+
+    /// The text of a `ClipData` message.
+    static func clipboardText(_ message: Data) -> String {
+        String(decoding: ProtoReader.bytes(message, field: 1) ?? Data(), as: UTF8.self)
     }
 
     /// The guest clipboard's text; an empty clipboard reads as an empty string.

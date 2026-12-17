@@ -40,11 +40,6 @@ pub fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
             "Set time zone",
             "Set an IANA time zone such as Asia/Singapore, or reset it, on an iOS simulator or Android. Relaunch simulator apps to pick up the new zone.",
         ),
-        Tool::ClearAppData => (
-            "clear_app_data",
-            "Clear app data",
-            "Clear one installed app's data without uninstalling it on Android or an iOS simulator. This discards data and always needs confirmation.",
-        ),
         Tool::ListContacts => (
             "list_contacts",
             "List contacts",
@@ -106,7 +101,7 @@ pub fn schema(tool: Tool) -> Map<String, Value> {
             props["zone"] = json!({"type":"string","description":"IANA zone or reset."});
             &["zone"]
         }
-        Tool::ClearAppData | Tool::ListNotifications | Tool::ClearNotifications => {
+        Tool::ListNotifications | Tool::ClearNotifications => {
             props["bundle_id"] = json!({"type":"string"});
             &["bundle_id"]
         }
@@ -246,13 +241,12 @@ impl Call {
                     Tool::ListContacts => ("contacts_list", None),
                     Tool::ClearContacts => ("contacts_clear", None),
                     Tool::ClearPhotos => ("photos_clear", None),
-                    Tool::ListNotifications | Tool::ClearNotifications | Tool::ClearAppData => {
+                    Tool::ListNotifications | Tool::ClearNotifications => {
                         bundle_id = Some(bundle()?);
                         (
                             match tool {
                                 Tool::ListNotifications => "notifications_list",
-                                Tool::ClearNotifications => "notifications_clear",
-                                _ => "clear_app",
+                                _ => "notifications_clear",
                             },
                             None,
                         )
@@ -317,7 +311,7 @@ impl Call {
         let simulator = super::settings::is_ios_simulator(device);
         let supported = match self.tool {
             Tool::SetRadio => android,
-            Tool::SetTimeZone | Tool::ClearAppData => simulator || android,
+            Tool::SetTimeZone => simulator || android,
             Tool::SplitView => matches!(
                 device.platform,
                 DevicePlatform::Ios | DevicePlatform::IpadOs

@@ -1,0 +1,2403 @@
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use tether_hub_link::{
+    WsByteStream,
+    agent::{self, Admission, Reply, Request},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream as Socket};
+use tokio::sync::{Barrier, oneshot};
+use tokio::time::timeout;
+
+use super::*;
+
+const CONTROL: &str = "test-fleet-device-token";
+const REPORT: &str = "test-fleet-report-token";
+const RUN: &str = "00000000-0000-4000-8000-00000000a001";
+const WATCH: &str = "00000000-0000-4000-8000-00000000a002";
+const PRIVATE: &str = "private-input-never-echo";
+const MOVIE: &[u8] = b"\x00\x00\x00\x0cftypisom";
+
+fn row(letter: &str) -> Value {
+    json!({"sessionId":letter.repeat(43),"name":format!("Phone {letter}"),"displayName":format!("Test {letter}"),
+        "kind":"simulator","platform":"iOS","osVersion":"18.5","state":"booted","busy":false,"hidden":false})
+}
+
+struct Hub {
+    initial: Option<Vec<Value>>,
+    listed: std::sync::atomic::AtomicBool,
+    devices: Vec<Value>,
+    build: Value,
+    refuse: &'static str,
+    refusal: &'static str,
+    close: &'static str,
+    no_keyframe: bool,
+    delay_video_until_finish: Option<Barrier>,
+    interrupt: Option<(&'static str, i32, bool)>,
+    gate: Option<Barrier>,
+    waits: Mutex<VecDeque<(&'static str, Admission)>>,
+    log: Mutex<Vec<(String, Value)>>,
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Self {
+            initial: None,
+            listed: false.into(),
+            devices: vec![row("A")],
+            build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
+            refuse: "",
+            refusal: PRIVATE,
+            close: "",
+            no_keyframe: false,
+            delay_video_until_finish: None,
+            interrupt: None,
+            gate: None,
+            waits: Mutex::default(),
+            log: Mutex::default(),
+        }
+    }
+}
+
+impl Hub {
+    fn waiting(entries: impl IntoIterator<Item = (&'static str, Admission)>) -> Self {
+        Self {
+            waits: Mutex::new(entries.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    fn pressure(&self, letter: &str, tool: &str) -> Option<Reply> {
+        if letter != "A" {
+            return None;
+        }
+        let mut waits = self.waits.lock().unwrap();
+        if waits.front()?.0 != tool {
+            return None;
+        }
+        Some(Reply::Waiting {
+            reason: waits.pop_front()?.1,
+        })
+    }
+
+    fn log(&self, action: &str, value: Value) {
+        self.log.lock().unwrap().push((action.into(), value));
+    }
+
+    async fn device(&self, socket: Socket, id: &str) {
+        let (id, revision) = id
+            .split_once("?revision=")
+            .map_or((id, None), |(id, value)| (id, Some(value)));
+        // An already selected session must never be rebound to a later revision.
+        let selected = self
+            .initial
+            .iter()
+            .flatten()
+            .chain(&self.devices)
+            .find(|entry| entry["sessionId"] == id)
+            .unwrap();
+        assert_eq!(revision, selected["revision"].as_str());
+        let letter = &id[..1];
+        let mut stream = WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+        self.log(&format!("{letter}:hold"), Value::Null);
+        let denial = || Reply::Failed {
+            message: self.refusal.into(),
+        };
+        let first = if let Some(wait) = self.pressure(letter, "hold") {
+            wait
+        } else if self.refuse == "hold"
+            || (self.refuse == "first_hold" && letter == "A")
+            || (self.refuse == "contested_pair" && matches!(letter, "A" | "B"))
+        {
+            denial()
+        } else {
+            Reply::Ready
+        };
+        agent::send(&mut stream, &first, agent::MAX_REPLY)
+            .await
+            .unwrap();
+        if matches!(first, Reply::Waiting { .. }) {
+            self.log(&format!("{letter}:waiting"), Value::Null);
+            if let Some(gate) = &self.gate {
+                gate.wait().await;
+            }
+        }
+        if !matches!(first, Reply::Ready) {
+            return;
+        }
+        let mut first_input = true;
+        while let Ok(request) = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST).await {
+            let tool = request.tool.as_str();
+            self.log(&format!("{letter}:{tool}"), json!(request.arguments));
+            if self.interrupt.is_some_and(|(wait, _, _)| wait == tool) {
+                assert!(stream.read_u8().await.is_err());
+                self.log(&format!("{letter}:closed"), Value::Null);
+                return;
+            }
+            if first_input
+                && tool == "type_text"
+                && let Some(gate) = &self.gate
+            {
+                first_input = false;
+                gate.wait().await;
+            }
+            if letter == "A" && tool == self.close {
+                return;
+            }
+            let reply = if let Some(wait) = self.pressure(letter, tool) {
+                wait
+            } else if letter == "A" && self.refuse == tool {
+                denial()
+            } else {
+                match tool {
+                    "check_flow" => Reply::Done {
+                        text: "flow-ready".into(),
+                    },
+                    agent::PREPARE_NETWORK => {
+                        assert!(request.arguments.is_empty());
+                        Reply::Done {
+                            text: agent::NETWORK_READY.into(),
+                        }
+                    }
+                    agent::VIDEO_START => {
+                        assert!(request.arguments.is_empty());
+                        Reply::Done {
+                            text: if self.no_keyframe {
+                                "video-no-keyframe"
+                            } else {
+                                "video-started"
+                            }
+                            .into(),
+                        }
+                    }
+                    agent::VIDEO_STOP => {
+                        assert!(request.arguments.is_empty());
+                        Reply::FlowVideo {
+                            bytes: MOVIE.len() as u64,
+                            limited: false,
+                        }
+                    }
+                    agent::VIDEO_READ => {
+                        assert_eq!(json!(request.arguments), json!({"seq":0}));
+                        Reply::VideoChunk {
+                            data: STANDARD.encode(MOVIE),
+                        }
+                    }
+                    "disconnect_device" => Reply::Released,
+                    "share_live" => Reply::Watching {
+                        id: WATCH.into(),
+                        origin: None,
+                    },
+                    "watch_activity" => {
+                        assert!(
+                            tether_hub_link::watch::Activity::parse(
+                                &json!(request.arguments).to_string()
+                            )
+                            .is_some()
+                        );
+                        Reply::Done {
+                            text: String::new(),
+                        }
+                    }
+                    "screenshot" => Reply::Image {
+                        mime: "image/png".into(),
+                        data: STANDARD.encode(TINY_PNG),
+                    },
+                    "query_ui_tree" => Reply::Done {
+                        text: json!({"screen":{"width":320,"height":480},"elements":[]})
+                            .to_string(),
+                    },
+                    _ => {
+                        assert!(request.operation().is_some() || request.build_id().is_some());
+                        Reply::Done {
+                            text: PRIVATE.into(),
+                        }
+                    }
+                }
+            };
+            agent::send(&mut stream, &reply, agent::MAX_REPLY)
+                .await
+                .unwrap();
+            if request.disconnect() {
+                return;
+            }
+        }
+    }
+
+    async fn serve(&self, mut socket: Socket) {
+        let mut buffer = [0; 8192];
+        let header = loop {
+            let size = socket.peek(&mut buffer).await.unwrap();
+            assert!(size > 0 && size < buffer.len());
+            if let Some(end) = buffer[..size]
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+            {
+                break std::str::from_utf8(&buffer[..end + 4]).unwrap();
+            }
+            tokio::task::yield_now().await;
+        };
+        let path = header.split_whitespace().nth(1).unwrap();
+        let headers = header.to_ascii_lowercase();
+        let token = if path.starts_with("/api/v1/runs") {
+            REPORT
+        } else {
+            CONTROL
+        };
+        assert!(headers.contains(&format!("authorization: bearer {token}\r\n")));
+        if let Some(id) = path.strip_prefix("/api/v1/devices/") {
+            self.device(socket, id).await;
+            return;
+        }
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap_or("0")
+            .parse::<usize>()
+            .unwrap();
+        let mut bytes = vec![0; header.len() + length];
+        socket.read_exact(&mut bytes).await.unwrap();
+        let body = &bytes[header.len()..];
+        let payload = if path.ends_with("/screenshot") {
+            assert_eq!(body, TINY_PNG);
+            Value::Null
+        } else if path.ends_with("/video/chunks/0") {
+            assert_eq!(body, MOVIE);
+            assert!(headers.contains("content-type: application/octet-stream\r\n"));
+            assert!(headers.contains("x-start-ms: 0\r\n"));
+            assert!(headers.contains("x-keyframe: 1\r\n"));
+            Value::Null
+        } else if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(body).unwrap()
+        };
+        self.log(path, payload);
+        if let Some(barrier) = &self.delay_video_until_finish
+            && (path.ends_with("/flows/0/video/chunks/0") || path.ends_with("/finish"))
+        {
+            timeout(Duration::from_secs(5), barrier.wait())
+                .await
+                .expect("video blocked the report");
+        }
+        if path.ends_with("/finish") && self.interrupt.is_some_and(|(_, _, second)| second) {
+            assert!(socket.read_u8().await.is_err());
+            return;
+        }
+        let (status, response) = if self.refuse == "storage-full"
+            && path.ends_with("/video/chunks/0")
+        {
+            (507, json!({"error":PRIVATE}))
+        } else if path == self.refuse
+            || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
+        {
+            (403, json!({"error":PRIVATE}))
+        } else {
+            match path {
+                "/api/v1/devices" => {
+                    let initial = if self.listed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        None
+                    } else {
+                        self.initial.as_ref()
+                    };
+                    if initial.is_none() && self.refuse == "contested_pair" {
+                        // Both workers see the same two new targets before either claims one.
+                        self.gate.as_ref().unwrap().wait().await;
+                    }
+                    if initial.is_none() && self.close == "stall_refresh" {
+                        assert!(
+                            timeout(Duration::from_secs(3), socket.read_u8())
+                                .await
+                                .unwrap()
+                                .is_err()
+                        );
+                        return;
+                    }
+                    (200, json!({"items":initial.unwrap_or(&self.devices)}))
+                }
+                "/api/v1/builds/7" => (200, self.build.clone()),
+                "/api/v1/runs" => (201, json!({"id":RUN})),
+                _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
+                _ if path.ends_with("/video/chunks/0") => (200, json!({"ok":true,"nextSeq":1})),
+                _ => {
+                    assert!(path.starts_with(&format!("/api/v1/runs/{RUN}/")));
+                    (200, json!({"ok":true}))
+                }
+            }
+        };
+        let data = response.to_string();
+        socket.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();
+    }
+
+    fn run(self, world: &World, args: &[&str], env: &[(&str, &str)]) -> (Ran, Trace) {
+        let hub = Arc::new(self);
+        let server = hub.clone();
+        let listener = world
+            .runtime
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, mut done) = oneshot::channel();
+        let task = world.runtime.spawn(async move {
+            let mut jobs = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = &mut done => break,
+                    result = listener.accept() => {
+                        let socket = result.unwrap().0;
+                        let server = server.clone();
+                        jobs.spawn(async move {
+                            timeout(Duration::from_secs(8),server.serve(socket)).await.unwrap();
+                        });
+                    }
+                }
+            }
+            while let Some(job) = jobs.join_next().await {
+                job.unwrap();
+            }
+        });
+        let mut words = vec!["flow", "run", "--hub", &origin, "--verbose", "--json"];
+        words.extend_from_slice(args);
+        let mut vars = vec![
+            ("TETHER_HUB_API_TOKEN", CONTROL),
+            ("TETHER_DEVICE", "not a fleet device"),
+        ];
+        vars.extend_from_slice(env);
+        let ran = if let Some((tool, signal, second)) = hub.interrupt {
+            let mut child = cli(&world.socket, &words)
+                .envs(vars)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let until = Instant::now() + Duration::from_secs(6);
+            let mut interrupt_after = |suffix: &str, number| {
+                while !hub
+                    .log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(path, _)| path.ends_with(suffix))
+                {
+                    assert!(child.try_wait().unwrap().is_none());
+                    assert!(Instant::now() < until, "missing {suffix}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, number) }, 0);
+            };
+            interrupt_after(tool, signal);
+            if second {
+                interrupt_after("/finish", libc::SIGTERM);
+            }
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= until {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("runner did not respond to cancellation");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let result = child.wait_with_output().unwrap();
+            Ran {
+                code: result.status.code().expect("signal was not handled"),
+                stdout: String::from_utf8(result.stdout).unwrap(),
+                stderr: String::from_utf8(result.stderr).unwrap(),
+            }
+        } else {
+            run(&world.socket, &words, &vars)
+        };
+        stop.send(()).unwrap();
+        world.runtime.block_on(task).unwrap();
+        for secret in [PRIVATE, CONTROL, REPORT] {
+            assert!(!ran.stdout.contains(secret) && !ran.stderr.contains(secret));
+        }
+        assert!(world.events().is_empty(), "fell back to local MCP");
+        (ran, Trace(hub.log.lock().unwrap().clone()))
+    }
+}
+
+#[derive(Debug)]
+struct Trace(Vec<(String, Value)>);
+
+#[test]
+fn cancellation_during_setup_or_input_closes_all_holds_and_aborts_the_record() {
+    let world = allow();
+    file(&world, "private.yml", "steps: [{type: example},back]");
+    for (tool, signal, second) in [
+        ("install_app", libc::SIGTERM, false),
+        ("type_text", libc::SIGINT, false),
+        ("type_text", libc::SIGINT, true),
+    ] {
+        let hub = Hub {
+            devices: vec![row("A"), row("B")],
+            interrupt: Some((tool, signal, second)),
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "private.yml",
+                "private.yml",
+                "private.yml",
+                "--parallel",
+                "2",
+                "--build",
+                "7",
+                "--junit",
+                "cancelled.xml",
+                "--retries",
+                "3",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, if second { 143 } else { 128 + signal });
+        assert_eq!(trace.payload("/finish")["exitCode"], 128 + signal);
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        assert!(trace.payload("/finish").get("failureKind").is_none());
+        assert!(
+            !trace
+                .actions()
+                .iter()
+                .any(|action| action.ends_with("go_back"))
+        );
+        let sent = trace
+            .actions()
+            .iter()
+            .filter(|action| action.ends_with(tool))
+            .count();
+        assert!((1..=2).contains(&sent));
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|action| action.ends_with(":closed"))
+                .count(),
+            sent
+        );
+        assert!(
+            !trace
+                .paths()
+                .iter()
+                .any(|path| path.ends_with("/flows/2/start"))
+        );
+        if !second {
+            assert_eq!(ran.json()["exit_code"], ran.code);
+            assert!(ran.stderr.contains("cancelling fleet run"));
+            let xml = std::fs::read_to_string(world.folder().join("cancelled.xml")).unwrap();
+            assert_eq!(ran.json()["release_unconfirmed"], true);
+            assert!(xml.contains("Fleet device release"));
+            assert_eq!(xml.matches("<testcase ").count(), 4);
+        }
+    }
+}
+
+impl Trace {
+    fn paths(&self) -> Vec<&str> {
+        self.0.iter().map(|(path, _)| path.as_str()).collect()
+    }
+
+    fn actions(&self) -> Vec<&str> {
+        self.paths()
+            .into_iter()
+            .filter(|path| !path.starts_with('/'))
+            .collect()
+    }
+
+    fn payload(&self, suffix: &str) -> &Value {
+        &self
+            .0
+            .iter()
+            .find(|(path, _)| path.ends_with(suffix))
+            .unwrap()
+            .1
+    }
+}
+
+fn file(world: &World, name: &str, source: &str) {
+    std::fs::write(world.folder().join(name), source).unwrap();
+}
+
+#[test]
+fn emulator_network_is_checked_per_file_before_inputs_and_never_retried_on_failure() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for failure in ["", "refuse", "close"] {
+        let mut hub = Hub::default();
+        hub.devices[0]["kind"] = json!("emulator");
+        hub.devices[0]["platform"] = json!("Android");
+        match failure {
+            "refuse" => hub.refuse = agent::PREPARE_NETWORK,
+            "close" => hub.close = agent::PREPARE_NETWORK,
+            _ => {}
+        }
+        let (ran, trace) = hub.run(
+            &world,
+            &["run.yml", "run.yml"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let mut actions = vec!["A:hold", "A:check_flow", "A:prepare_flow_network"];
+        if failure.is_empty() {
+            assert_eq!(ran.code, 0, "{trace:?}");
+            actions.extend(["A:go_back", "A:prepare_flow_network", "A:go_back"]);
+        } else {
+            assert_eq!(ran.code, 2);
+            assert!(!ran.stdout.contains(PRIVATE) && !ran.stderr.contains(PRIVATE));
+            assert!(ran.json()["flows"].as_array().unwrap().iter().all(|case| {
+                case["steps"] == json!([]) && case["problem"]["kind"] == "environment"
+            }));
+            assert_eq!(trace.payload("/finish")["failureKind"], "environment");
+        }
+        if failure != "close" {
+            actions.push("A:disconnect_device");
+        }
+        assert_eq!(trace.actions(), actions);
+    }
+}
+
+#[test]
+fn resolves_the_build_boots_once_installs_once_and_reports_in_order() {
+    let world = allow();
+    file(&world, "plain.yaml", "steps: [launchApp, {button: home}]");
+    file(
+        &world,
+        "args.yaml",
+        "steps: [{launch: {arguments: {count: 4, enabled: true, languages: [en, de]}}}]",
+    );
+    let mut hub = Hub::default();
+    hub.devices[0]["state"] = json!("shutdown");
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "plain.yaml",
+            "args.yaml",
+            "--device",
+            "Test A",
+            "--build",
+            "7",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{} {} {trace:?}", ran.stdout, ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:boot_device",
+            "A:check_flow",
+            "A:install_app",
+            "A:launch_app",
+            "A:press_button",
+            "A:screenshot",
+            "A:launch_app",
+            "A:screenshot",
+            "A:disconnect_device"
+        ]
+    );
+    assert_eq!(trace.payload("/runs")["buildId"], 7);
+    assert_eq!(trace.payload("/device")["cold"], true);
+    assert_eq!(
+        trace.payload(":check_flow"),
+        &json!({"buildId":7,"bundle_id":"com.example.Notes"})
+    );
+    assert_eq!(trace.payload(":install_app"), &json!({"buildId":7}));
+    assert_eq!(
+        trace.payload(":launch_app"),
+        &json!({"bundle_id":"com.example.Notes"})
+    );
+    let last = &trace
+        .0
+        .iter()
+        .rfind(|(path, _)| path.ends_with(":launch_app"))
+        .unwrap()
+        .1;
+    assert_eq!(
+        last,
+        &json!({"bundle_id":"com.example.Notes","terminate_running":true,"arguments":{"count":4,"enabled":true,"languages":["en","de"]}})
+    );
+    assert_eq!(
+        trace.payload("/flows/1/start")["sessionId"],
+        format!("{RUN}-0")
+    );
+    assert_eq!(trace.payload("/flows/1")["status"], "passed");
+    assert_eq!(trace.payload("/finish")["exitCode"], 0);
+    assert_eq!(
+        trace
+            .paths()
+            .iter()
+            .filter(|path| path.ends_with("/screenshot"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn service_tiers_go_to_supported_simulators_before_any_install_and_to_run_metadata() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let tier = json!({"name":"slim","keep":["contacts","push"]});
+    for (platform, version, state, eligible) in [
+        ("iOS", "18.5", "booted", true),
+        ("iPadOS", "26.3.1", "shutdown", true),
+        ("iOS", "18.4.9", "booted", false),
+        ("iOS", "17.0", "shutdown", false),
+        ("Android", "35.0", "booted", false),
+        ("android", "36.0", "shutdown", false),
+    ] {
+        let mut hub = Hub::default();
+        if platform.eq_ignore_ascii_case("android") {
+            hub.devices[0]["kind"] = json!("emulator");
+            hub.build["platform"] = json!("android");
+        }
+        hub.devices[0]["platform"] = json!(platform);
+        hub.devices[0]["osVersion"] = json!(version);
+        hub.devices[0]["state"] = json!(state);
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "--device",
+                "Test A",
+                "--build",
+                "7",
+                "--service-tier",
+                "slim",
+                "--keep",
+                "push, contacts",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 0, "{platform} {} {trace:?}", ran.stderr);
+        assert_eq!(trace.payload("/runs")["serviceTier"], tier);
+        if eligible || state == "shutdown" {
+            assert_eq!(trace.actions()[1], "A:boot_device");
+            let expected = if eligible {
+                json!({"admission":"immediate","serviceTier":tier})
+            } else {
+                json!({"admission":"immediate"})
+            };
+            assert_eq!(trace.payload(":boot_device"), &expected);
+        } else {
+            assert!(!trace.actions().contains(&"A:boot_device"));
+        }
+        assert!(trace.actions().contains(&"A:install_app"));
+        assert!(!trace.actions().contains(&"A:restart_device"));
+    }
+}
+
+#[test]
+fn service_tier_refusal_or_lost_result_never_installs_or_retries() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (refuse, close) in [("boot_device", ""), ("", "boot_device")] {
+        let hub = Hub {
+            refuse,
+            close,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &["run.yml", "--build", "7", "--service-tier", "stock"],
+            &[],
+        );
+        assert_eq!(ran.code, 2, "{trace:?}");
+        let actions = trace.actions();
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| **action == "A:boot_device")
+                .count(),
+            1
+        );
+        assert!(!actions.contains(&"A:install_app"));
+        assert!(!actions.contains(&"A:go_back"));
+    }
+}
+
+#[test]
+fn preflight_rejects_conflicts_unsafe_targets_and_unsupported_late_steps() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let id = "A".repeat(43);
+    for flags in [
+        vec!["--admission-timeout", "NaN"],
+        vec!["--keep", "push"],
+        vec!["--service-tier", "off"],
+        vec!["--service-tier", "lean", "--service-tier", "slim"],
+        vec!["--service-tier", "stock", "--keep", "push"],
+        vec!["--service-tier", "lean", "--keep", "push,push"],
+        vec!["--service-tier", "lean", "--keep", "siri, ,news"],
+        vec!["--service-tier", "lean", "--keep", "siri,unknown"],
+        vec![
+            "--service-tier",
+            "slim",
+            "--keep",
+            "siri",
+            "--keep",
+            "wallet",
+        ],
+        vec!["--admission-timeout", "inf"],
+        vec!["--admission-timeout", "-1"],
+        vec!["--admission-timeout", "0.0001"],
+        vec!["--admission-timeout", "86401"],
+        vec!["--admission-timeout", "2", "--admission-timeout", "3"],
+        vec!["--parallel", "0", "--platform", "ios"],
+        vec!["--parallel", "17", "--platform", "ios"],
+        vec!["--parallel", "2"],
+        vec!["--parallel", "1", "--platform", "ios", "--build", "7"],
+        vec!["--platform", "ios"],
+        vec!["--device", "Phone A", "--session", &id],
+        vec!["--device", "Phone A", "--device", "Phone B"],
+        vec!["--session", "../private"],
+        vec!["--parallel", "2", "--platform", "ios", "--session", &id],
+        vec!["--build", "0"],
+        vec!["--build", "7", "--build", "8"],
+        vec!["--no-install"],
+        vec!["--secret", "TETHER_HUB_RUN_TOKEN"],
+        vec!["--secret", "TETHER_HUB_API_TOKEN"],
+        vec!["--no-record", "--share-selectors"],
+        vec!["--share-video"],
+        vec!["--no-record", "--share-video"],
+        vec!["--share-screenshots"],
+        vec!["--ci-branch", "main"],
+        vec!["--build-id", "7"],
+        vec!["--auth-token", "unused"],
+        vec!["--url", "https://hub.example.com"],
+        vec!["--socket", "unused"],
+        vec!["--record-hub", "https://hub.example.com"],
+        vec!["--hub", "https://hub.example.com"],
+        vec!["--timeout", "1", "--within", "2"],
+    ] {
+        let mut args = vec!["run.yml"];
+        args.extend_from_slice(&flags);
+        let (ran, trace) = Hub::default().run(&world, &args, &[]);
+        assert_eq!(ran.code, 2, "{flags:?}");
+        assert!(trace.0.is_empty(), "{flags:?}: {trace:?}");
+    }
+    for step in [
+        "{open_url: 'https://example.com'}",
+        "{terminate: com.example.Notes}",
+        "{launch: {bundle_id: com.example.Notes, arguments: [test]}}",
+        "{launch: {bundle_id: com.example.Notes, env: {KEY: value}}}",
+        "{clear_state: com.example.Notes}",
+        "{type: {secret: NOT_GRANTED}}",
+    ] {
+        file(&world, "late.yml", &format!("steps: [back, {step}]"));
+        let (ran, trace) = Hub::default().run(&world, &["run.yml", "late.yml"], &[]);
+        assert_eq!(ran.code, 2, "{step}");
+        assert!(trace.0.is_empty());
+    }
+    for args in [
+        vec!["--admission-timeout", "10"],
+        vec!["--service-tier", "lean"],
+        vec!["--keep", "news"],
+        vec!["--session", &id],
+        vec!["--parallel", "1"],
+        vec!["--hub", "http://example.com"],
+        vec!["--hub", "http://127.0.0.1/private"],
+    ] {
+        let mut words = vec!["flow", "run", "run.yml"];
+        words.extend_from_slice(&args);
+        assert_eq!(
+            run(&world.socket, &words, &[("TETHER_HUB_API_TOKEN", CONTROL)]).code,
+            2
+        );
+    }
+    for env in [
+        vec![("TETHER_HUB_API_TOKEN", "")],
+        vec![("TETHER_HUB_RUN_TOKEN", CONTROL)],
+        vec![("TETHER_HUB_RUN_TOKEN", "invalid token")],
+    ] {
+        let (ran, trace) = Hub::default().run(&world, &["run.yml"], &env);
+        assert_eq!(ran.code, 2);
+        assert!(trace.0.is_empty());
+    }
+}
+
+#[test]
+fn rejects_invalid_build_metadata_without_listing_devices() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [launch]");
+    for (field, value) in [
+        ("id", json!(8)),
+        ("bytes", json!(0)),
+        ("bytes", json!(500 * 1024 * 1024 + 1)),
+        ("platform", json!("iOS")),
+        ("bundle_id", Value::Null),
+        ("bundle_id", json!("../private")),
+        ("status_label", json!("Done")),
+        ("status_label", json!(true)),
+    ] {
+        let mut hub = Hub::default();
+        hub.build[field] = value;
+        let (ran, trace) = hub.run(&world, &["run.yml", "--build", "7", "--no-install"], &[]);
+        assert_eq!(ran.code, 2, "{field}");
+        assert_eq!(trace.paths(), ["/api/v1/builds/7"]);
+    }
+}
+
+#[test]
+fn skips_before_reading_secrets_and_never_infers_a_clear_target() {
+    let world = allow();
+    file(
+        &world,
+        "private.yml",
+        "app_id: com.example.Other\nsteps: [launch, {type: {secret: NOT_GRANTED}}]",
+    );
+    file(
+        &world,
+        "explicit.yml",
+        "steps: [{launch: com.example.Other}]",
+    );
+    file(&world, "tag.yml", "tags: [slow]\nsteps: [launch]");
+    file(&world, "clear.yml", "steps: [clear_state]");
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "private.yml",
+            "explicit.yml",
+            "tag.yml",
+            "--exclude-tags",
+            "slow",
+            "--build",
+            "7",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2);
+    assert!(
+        ran.json()["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|case| case["status"] == "skipped")
+    );
+    assert_eq!(trace.paths(), ["/api/v1/builds/7"]);
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &["clear.yml", "--build", "7", "--allow-clear-state"],
+        &[],
+    );
+    assert_eq!(ran.code, 2);
+    assert_eq!(trace.paths(), ["/api/v1/builds/7"]);
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "private.yml",
+            "tag.yml",
+            "--build",
+            "7",
+            "--no-install",
+            "--no-record",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0);
+    assert_eq!(
+        trace.paths(),
+        [
+            "/api/v1/builds/7",
+            "/api/v1/devices",
+            "A:hold",
+            "A:check_flow",
+            "A:launch_app",
+            "A:disconnect_device"
+        ]
+    );
+}
+
+#[test]
+fn never_takes_over_or_guesses_a_target() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut busy = row("B");
+    busy["busy"] = json!(true);
+    busy["displayName"] = json!("Phone A");
+    let mut hidden = row("H");
+    hidden["hidden"] = json!(true);
+    let mut physical = row("P");
+    physical["kind"] = json!("physical");
+    let mut android = row("D");
+    android["kind"] = json!("emulator");
+    android["platform"] = json!("Android");
+    let mut malformed = row("F");
+    malformed["sessionId"] = json!("/".repeat(43));
+    let mut stopped = row("S");
+    stopped["state"] = json!("shutdown");
+    let mut unknown = row("U");
+    unknown.as_object_mut().unwrap().remove("busy");
+    let mut untrusted = row("T");
+    untrusted["name"] = json!("Phone\nOther");
+    for (devices, selection) in [
+        (vec![], vec![]),
+        (vec![row("A"), busy.clone()], vec!["--device", "Phone A"]),
+        (vec![row("A"), row("B")], vec![]),
+        (
+            vec![row("A"), row("A")],
+            vec!["--parallel", "1", "--platform", "ios"],
+        ),
+        (vec![busy.clone()], vec![]),
+        (vec![busy.clone()], vec!["--device", "Phone B"]),
+        (vec![stopped.clone()], vec![]),
+        (vec![unknown], vec![]),
+        (vec![malformed], vec![]),
+        (vec![untrusted], vec![]),
+        (vec![hidden.clone(), physical.clone()], vec![]),
+        (vec![android.clone()], vec!["--build", "7"]),
+        (vec![physical.clone()], vec!["--device", "Phone P"]),
+    ] {
+        let mut args = vec!["run.yml"];
+        args.extend_from_slice(&selection);
+        let (ran, trace) = Hub {
+            devices,
+            ..Hub::default()
+        }
+        .run(&world, &args, &[]);
+        assert_eq!(ran.code, 2, "{selection:?}");
+        assert!(trace.actions().is_empty());
+    }
+    let hub = Hub {
+        devices: vec![stopped, busy, physical, android.clone(), hidden, row("A")],
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &["run.yml", "--parallel", "16", "--platform", "ios"],
+        &[],
+    );
+    assert_eq!(ran.code, 0);
+    assert_eq!(
+        trace.actions(),
+        ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+    );
+    let hub = Hub {
+        devices: vec![row("A"), android],
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &["run.yml", "--parallel", "1", "--platform", "android"],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0);
+    assert_eq!(trace.payload("/device")["platform"], "android");
+    assert_eq!(trace.actions()[0], "D:hold");
+}
+
+#[test]
+fn device_capabilities_require_all_features_and_a_revision_without_moving_a_pin() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = || {
+        let devices = ["A", "B", "C", "D"].map(|letter| {
+            let mut device = row(letter);
+            device["model"] = json!("Example Phone");
+            if letter != "C" {
+                device["revision"] = json!(letter.repeat(43));
+            }
+            if letter != "A" {
+                device["capabilities"] = if letter == "B" {
+                    json!(["end_session", "ui_tree"])
+                } else {
+                    json!(["end_session", "logs", "ui_tree"])
+                };
+            }
+            device
+        });
+        Hub {
+            devices: devices.into(),
+            ..Hub::default()
+        }
+    };
+    let flags = [
+        "run.yml",
+        "--platform",
+        "ios",
+        "--model",
+        "Example Phone",
+        "--min-os",
+        "18.4",
+        "--max-os",
+        "18.5",
+        "--capabilities",
+        "ui_tree,end_session,logs",
+    ];
+    let (ran, trace) = hub().run(&world, &[&flags[..], &["--parallel", "1"]].concat(), &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(trace.actions()[0], "D:hold");
+    for letter in ["A", "B", "C"] {
+        let session = letter.repeat(43);
+        for arg in [
+            ["--session", session.as_str()],
+            ["--device", &format!("Test {letter}")],
+        ] {
+            let (ran, trace) = hub().run(&world, &[&flags[..], &arg].concat(), &[]);
+            assert_eq!(ran.code, 2);
+            assert!(trace.actions().is_empty());
+        }
+    }
+}
+
+#[test]
+fn disposable_jobs_exclude_shared_reusable_and_unversioned_targets() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut reusable = row("B");
+    reusable["capabilities"] = json!(["agents_only"]);
+    reusable["revision"] = json!("B".repeat(43));
+    let mut unversioned = row("C");
+    unversioned["capabilities"] = json!(["agents_only", "single_use"]);
+    let mut private = row("D");
+    private["capabilities"] = unversioned["capabilities"].clone();
+    private["revision"] = json!("R".repeat(43));
+    let hub = || Hub {
+        devices: vec![
+            row("A"),
+            reusable.clone(),
+            unversioned.clone(),
+            private.clone(),
+        ],
+        ..Hub::default()
+    };
+    let flags = [
+        "run.yml",
+        "--capabilities",
+        "single_use",
+        "--platform",
+        "ios",
+    ];
+    let (ran, trace) = hub().run(&world, &[&flags[..], &["--parallel", "1"]].concat(), &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(trace.actions()[0], "D:hold");
+    for pin in ["Test A", "Test B", "Test C"] {
+        let (ran, trace) = hub().run(&world, &[&flags[..], &["--device", pin]].concat(), &[]);
+        assert_eq!(ran.code, 2);
+        assert!(trace.actions().is_empty());
+    }
+}
+
+#[test]
+fn parallel_refreshes_once_after_contention_without_reusing_sessions_or_moving_pins() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let parallel = ["run.yml", "--parallel", "1", "--platform", "ios"];
+    let mut changed = row("A");
+    changed["revision"] = json!("R".repeat(43));
+    let mut busy = row("B");
+    busy["busy"] = json!(true);
+    let mut hidden = row("C");
+    hidden["hidden"] = json!(true);
+    let hub = || Hub {
+        initial: Some(vec![row("A")]),
+        devices: vec![changed.clone(), busy.clone(), hidden.clone(), row("D")],
+        refuse: "first_hold",
+        refusal: agent::RESERVED,
+        ..Hub::default()
+    };
+    let listings = |trace: &Trace| {
+        trace
+            .paths()
+            .into_iter()
+            .filter(|path| *path == "/api/v1/devices")
+            .count()
+    };
+    let (ran, trace) = hub().run(&world, &parallel, &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(listings(&trace), 2);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "D:hold",
+            "D:check_flow",
+            "D:go_back",
+            "D:disconnect_device"
+        ]
+    );
+
+    for flags in [
+        &["run.yml", "--device", "Test A"][..],
+        &[
+            "run.yml",
+            "--parallel",
+            "1",
+            "--platform",
+            "ios",
+            "--admission-timeout",
+            "0",
+        ][..],
+    ] {
+        let (ran, trace) = hub().run(&world, flags, &[]);
+        assert_eq!(ran.code, 2);
+        assert_eq!(listings(&trace), 1);
+        assert_eq!(trace.actions(), ["A:hold"]);
+    }
+
+    let mut invalid = hub();
+    invalid.devices.push(row("A"));
+    let (ran, trace) = invalid.run(&world, &parallel, &[]);
+    assert_eq!(ran.code, 2);
+    assert_eq!(listings(&trace), 2);
+    assert_eq!(trace.actions(), ["A:hold"]);
+}
+
+#[test]
+fn simultaneous_refreshes_cannot_assign_the_same_session_twice() {
+    let world = allow();
+    file(&world, "one.yml", "steps: [{type: One}]");
+    file(&world, "two.yml", "steps: [{type: Two}]");
+    let hub = Hub {
+        initial: Some(vec![row("A"), row("B")]),
+        devices: vec![row("A"), row("B"), row("C"), row("D")],
+        refuse: "contested_pair",
+        refusal: agent::RESERVED,
+        gate: Some(Barrier::new(2)),
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &["one.yml", "two.yml", "--parallel", "2", "--platform", "ios"],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let mut holds: Vec<_> = trace
+        .actions()
+        .into_iter()
+        .filter(|action| action.ends_with(":hold"))
+        .collect();
+    holds.sort();
+    assert_eq!(holds, ["A:hold", "B:hold", "C:hold", "D:hold"]);
+    let mut inputs: Vec<_> = trace
+        .actions()
+        .into_iter()
+        .filter(|action| action.ends_with(":type_text"))
+        .collect();
+    inputs.sort();
+    assert_eq!(inputs, ["C:type_text", "D:type_text"]);
+}
+
+#[test]
+fn stalled_refresh_closes_at_admission_deadline() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = Hub {
+        initial: Some(vec![row("A")]),
+        refuse: "first_hold",
+        refusal: agent::RESERVED,
+        close: "stall_refresh",
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "--parallel",
+            "1",
+            "--platform",
+            "ios",
+            "--admission-timeout",
+            "0.5",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2);
+    assert!(ran.stderr.contains("admission timed out"), "{}", ran.stderr);
+    assert_eq!(trace.actions(), ["A:hold"]);
+    assert_eq!(
+        trace
+            .paths()
+            .iter()
+            .filter(|path| **path == "/api/v1/devices")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn parallel_reselects_only_before_the_first_grant_and_reports_the_actual_worker() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let args = ["run.yml", "--parallel", "1", "--platform", "ios"];
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        ..Hub::waiting([("hold", Admission::Load)])
+    };
+    let (ran, trace) = hub.run(&world, &args, &[("TETHER_HUB_RUN_TOKEN", REPORT)]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:waiting",
+            "B:hold",
+            "B:check_flow",
+            "B:go_back",
+            "B:disconnect_device"
+        ]
+    );
+    assert!(
+        ran.json()["flows"][0]["device"]
+            .as_str()
+            .unwrap()
+            .contains("Test B")
+    );
+    assert_eq!(trace.payload("/device")["deviceId"], "B".repeat(43));
+
+    for (flags, expected) in [
+        (args.as_slice(), 0),
+        (&["run.yml", "--device", "Test A"][..], 2),
+        (
+            &[
+                "run.yml",
+                "--parallel",
+                "1",
+                "--platform",
+                "ios",
+                "--admission-timeout",
+                "0",
+            ][..],
+            2,
+        ),
+    ] {
+        let mut a = row("A");
+        let mut b = row("B");
+        a["host"] = json!("first");
+        b["host"] = json!("second");
+        let hub = Hub {
+            devices: vec![a, b],
+            refuse: "first_hold",
+            refusal: agent::RESERVED,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, flags, &[]);
+        assert_eq!(ran.code, expected, "{trace:?}");
+        assert_eq!(trace.actions().contains(&"B:go_back"), expected == 0);
+        assert!(!trace.actions().contains(&"A:go_back"));
+    }
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        close: "go_back",
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(&world, &args, &[]);
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(trace.actions(), ["A:hold", "A:check_flow", "A:go_back"]);
+}
+
+#[test]
+fn admission_retries_only_before_dispatch_releasing_each_hold_before_reconnecting() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [launch,back]");
+    let mut hub = Hub::waiting([
+        ("hold", Admission::Load),
+        ("boot_device", Admission::AnotherStarting),
+    ]);
+    hub.devices[0]["state"] = json!("shutdown");
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "--build",
+            "7",
+            "--device",
+            "Test A",
+            "--admission-timeout",
+            "12",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert!(ran.stderr.contains("CPU or memory"));
+    assert!(ran.stderr.contains("Another device"));
+    assert_eq!(
+        trace.payload(":boot_device"),
+        &json!({"admission":"immediate"})
+    );
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:waiting",
+            "A:hold",
+            "A:boot_device",
+            "A:disconnect_device",
+            "A:hold",
+            "A:boot_device",
+            "A:check_flow",
+            "A:install_app",
+            "A:launch_app",
+            "A:go_back",
+            "A:disconnect_device",
+        ]
+    );
+    assert_eq!(
+        trace
+            .paths()
+            .iter()
+            .filter(|path| path.ends_with("/start"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn admission_deadline_is_shared_across_reasons_and_expires_without_starting_a_flow() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut hub = Hub::waiting([
+        ("boot_device", Admission::LowMemory),
+        ("boot_device", Admission::Capacity),
+    ]);
+    hub.devices[0]["state"] = json!("shutdown");
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "--device",
+            "Test A",
+            "--admission-timeout",
+            "3",
+            "--junit",
+            "expired.xml",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    assert!(ran.stderr.contains("critically short"));
+    assert!(ran.stderr.contains("limit for agent devices"));
+    assert!(ran.stderr.contains("admission timed out"));
+    assert_eq!(ran.json()["flows"][0]["problem"]["kind"], "environment");
+    assert_eq!(trace.payload("/finish")["exitCode"], 2);
+    assert!(!trace.paths().iter().any(|path| path.ends_with("/start")));
+    assert_eq!(
+        trace.actions(),
+        ["A:hold", "A:boot_device", "A:disconnect_device"].repeat(2)
+    );
+    let xml = std::fs::read_to_string(world.folder().join("expired.xml")).unwrap();
+    assert!(xml.contains("admission timed out"));
+}
+
+#[test]
+fn zero_wait_allows_one_attempt_and_only_private_safe_labels() {
+    let world = allow();
+    file(
+        &world,
+        "run.yml",
+        "steps: [{type: {secret: PRIVATE_VALUE}}]",
+    );
+    for limit in ["0", "0.025"] {
+        let hub = Hub::waiting([("hold", Admission::Load)]);
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "--secret",
+                "PRIVATE_VALUE",
+                "--admission-timeout",
+                limit,
+            ],
+            &[("PRIVATE_VALUE", PRIVATE)],
+        );
+        assert_eq!(ran.code, 2);
+        assert!(ran.stderr.contains("admission timed out"));
+        assert!(!ran.stderr.contains("Test A"));
+        assert_eq!(trace.actions(), ["A:hold", "A:waiting"]);
+    }
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "run.yml",
+            "--secret",
+            "PRIVATE_VALUE",
+            "--admission-timeout",
+            "0",
+        ],
+        &[("PRIVATE_VALUE", PRIVATE)],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:check_flow",
+            "A:type_text",
+            "A:disconnect_device"
+        ]
+    );
+}
+
+#[test]
+fn failed_release_ambiguous_boot_and_pressure_after_setup_never_replay_input() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (pressure, close, refuse) in [
+        ("boot_device", "disconnect_device", ""),
+        ("boot_device", "", "disconnect_device"),
+        ("", "boot_device", ""),
+        ("install_app", "", ""),
+        ("go_back", "", ""),
+    ] {
+        let mut hub = Hub {
+            close,
+            refuse,
+            ..Hub::waiting([(pressure, Admission::Load)])
+        };
+        hub.devices[0]["state"] = json!("shutdown");
+        let (ran, trace) = hub.run(
+            &world,
+            &["run.yml", "--device", "Test A", "--build", "7"],
+            &[],
+        );
+        assert_eq!(ran.code, 2, "{trace:?}");
+        let actions = trace.actions();
+        for tool in [
+            "A:hold",
+            "A:boot_device",
+            "A:disconnect_device",
+            "A:install_app",
+            "A:go_back",
+        ] {
+            assert!(
+                actions.iter().filter(|name| **name == tool).count() <= 1,
+                "{trace:?}"
+            );
+        }
+        assert_eq!(actions.contains(&"A:go_back"), pressure == "go_back");
+        assert!(!ran.stderr.contains("waiting for admission"));
+    }
+}
+
+#[test]
+fn waiting_workers_retire_on_timeout_or_when_the_queue_empties() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [{type: Test}]");
+    for limit in ["0", "600"] {
+        let hub = Hub {
+            devices: vec![row("A"), row("B")],
+            gate: Some(Barrier::new(2)),
+            ..Hub::waiting([("hold", Admission::Load)])
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "run.yml",
+                "run.yml",
+                "--parallel",
+                "2",
+                "--platform",
+                "ios",
+                "--admission-timeout",
+                limit,
+            ],
+            &[],
+        );
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|action| **action == "B:type_text")
+                .count(),
+            3
+        );
+        assert_eq!(
+            trace
+                .actions()
+                .into_iter()
+                .filter(|action| action.starts_with("A:"))
+                .collect::<Vec<_>>(),
+            ["A:hold", "A:waiting"]
+        );
+        assert!(!ran.stderr.contains("timed out") || limit == "0");
+    }
+}
+
+#[test]
+fn cancelling_an_admission_wait_does_not_reconnect_or_run_pending_files() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let hub = Hub {
+            interrupt: Some((":waiting", signal, false)),
+            ..Hub::waiting([("hold", Admission::Load)])
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &["run.yml", "run.yml"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 128 + signal);
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        assert_eq!(trace.actions(), ["A:hold", "A:waiting"]);
+        assert!(!trace.paths().iter().any(|path| path.ends_with("/start")));
+    }
+}
+
+#[test]
+fn every_setup_refusal_stops_input_and_releases_a_claimed_device() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [launch,back]");
+    for refuse in [
+        "/api/v1/devices",
+        "/api/v1/builds/7",
+        "hold",
+        "boot_device",
+        "check_flow",
+        "install_app",
+        "launch_app",
+    ] {
+        let mut hub = Hub {
+            refuse,
+            ..Hub::default()
+        };
+        hub.devices[0]["state"] = json!("shutdown");
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "run.yml",
+                "--build",
+                "7",
+                "--session",
+                &"A".repeat(43),
+            ],
+            &[],
+        );
+        assert_eq!(ran.code, 2, "{refuse}: {trace:?}");
+        assert!(
+            ran.json()["flows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|case| case["problem"]["kind"] == "environment")
+        );
+        let actions = trace.actions();
+        if refuse.starts_with('/') {
+            assert!(actions.is_empty());
+            continue;
+        }
+        let sequence = [
+            "A:hold",
+            "A:boot_device",
+            "A:check_flow",
+            "A:install_app",
+            "A:launch_app",
+        ];
+        let end = sequence
+            .iter()
+            .position(|tool| tool.ends_with(refuse))
+            .unwrap();
+        let mut expected = sequence[..=end].to_vec();
+        if end > 0 {
+            expected.push("A:disconnect_device");
+        }
+        assert_eq!(actions, expected);
+    }
+}
+
+#[test]
+fn clear_always_needs_explicit_consent_and_denial_never_falls_through() {
+    let world = allow();
+    file(
+        &world,
+        "fresh.yml",
+        "app_id: com.example.Notes\nsteps: [clear_state, launch]",
+    );
+    let id = "A".repeat(43);
+    for selection in [
+        vec!["--session", &id],
+        vec!["--device", "Phone A", "--allow-clear-state"],
+    ] {
+        let mut args = vec!["fresh.yml"];
+        args.extend_from_slice(&selection);
+        let (ran, trace) = Hub {
+            refuse: "clear_app_data",
+            ..Hub::default()
+        }
+        .run(&world, &args, &[]);
+        assert_eq!(ran.code, 2);
+        assert_eq!(
+            trace.actions(),
+            [
+                "A:hold",
+                "A:check_flow",
+                "A:clear_app_data",
+                "A:disconnect_device"
+            ]
+        );
+        assert_eq!(
+            trace.payload(":clear_app_data"),
+            &json!({"bundle_id":"com.example.Notes"})
+        );
+    }
+}
+
+#[test]
+fn parallel_workers_pull_files_once_keep_order_and_retire_on_disconnect() {
+    let world = allow();
+    let mut second = row("B");
+    second["displayName"] = json!("Test <B> & Other");
+    let hub = Hub {
+        devices: vec![row("A"), second],
+        close: "type_text",
+        gate: Some(Barrier::new(2)),
+        ..Hub::default()
+    };
+    let mut args = vec![
+        "--parallel",
+        "2",
+        "--build",
+        "7",
+        "--junit",
+        "results.xml",
+        "--exclude-tags",
+        "slow",
+    ];
+    file(&world, "skip.yml", "tags: [slow]\nsteps: [back]");
+    args.push("skip.yml");
+    let files: Vec<_> = (0..7).map(|index| format!("test-{index}.yaml")).collect();
+    for name in &files {
+        file(&world, name, &format!("steps: [{{type: '{name}'}}]"));
+        args.push(name);
+    }
+    let (ran, trace) = hub.run(&world, &args, &[("TETHER_HUB_RUN_TOKEN", REPORT)]);
+    assert_eq!(ran.code, 2, "{} {} {trace:?}", ran.stdout, ran.stderr);
+    let report = ran.json();
+    let cases = report["flows"].as_array().unwrap();
+    assert_eq!(cases[0]["status"], "skipped");
+    assert_eq!(trace.payload("/flows/0")["skipReason"], "tag-filter");
+    assert_eq!(
+        cases
+            .iter()
+            .filter(|case| case["status"] == "failed")
+            .count(),
+        1
+    );
+    for (index, name) in files.iter().enumerate() {
+        assert_eq!(cases[index + 1]["file"], *name);
+        assert_eq!(
+            trace
+                .0
+                .iter()
+                .filter(|(_, payload)| payload["text"] == *name)
+                .count(),
+            1
+        );
+    }
+    for letter in ["A", "B"] {
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|action| **action == format!("{letter}:install_app"))
+                .count(),
+            1
+        );
+    }
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| **action == "A:type_text")
+            .count(),
+        1
+    );
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| **action == "B:type_text")
+            .count(),
+        6
+    );
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    let xml = std::fs::read_to_string(world.folder().join("results.xml")).unwrap();
+    assert_eq!(ran.json()["release_unconfirmed"], true);
+    assert_eq!(xml.matches("<testsuite ").count(), 4);
+    assert_eq!(xml.matches("<testcase ").count(), 9);
+    assert_eq!(
+        xml.matches("<testcase name=\"Fleet device release\"")
+            .count(),
+        1
+    );
+    assert!(xml.contains("Test &lt;B&gt; &amp; Other"));
+    assert!(xml.contains("<error type=\"environment\""));
+}
+
+#[test]
+fn sixteen_ready_slots_have_distinct_assignments_and_keep_duplicate_names_separate() {
+    let world = allow();
+    file(&world, "same.yml", "steps: [{type: sample}]");
+    let devices = ('A'..='Q')
+        .map(|letter| {
+            let mut entry = row(&letter.to_string());
+            entry["displayName"] = json!("Same");
+            entry
+        })
+        .collect();
+    let hub = Hub {
+        devices,
+        gate: Some(Barrier::new(16)),
+        ..Hub::default()
+    };
+    let mut args = vec![
+        "--parallel",
+        "16",
+        "--platform",
+        "ios",
+        "--junit",
+        "full.xml",
+    ];
+    args.extend(["same.yml"; 16]);
+    let (ran, trace) = hub.run(&world, &args, &[("TETHER_HUB_RUN_TOKEN", REPORT)]);
+    assert_eq!(ran.code, 0, "{} {}", ran.stderr, ran.stdout);
+    let slots = trace
+        .0
+        .iter()
+        .filter(|(path, _)| path.ends_with("/start"))
+        .map(|(_, payload)| payload["sessionId"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(slots.len(), 16);
+    assert!(slots.contains(format!("{RUN}-15").as_str()));
+    assert!(!trace.actions().contains(&"Q:hold"));
+    for letter in 'A'..='P' {
+        let actions = trace
+            .actions()
+            .into_iter()
+            .filter_map(|action| action.strip_prefix(letter))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [":hold", ":check_flow", ":type_text", ":disconnect_device"]
+        );
+    }
+    let xml = std::fs::read_to_string(world.folder().join("full.xml")).unwrap();
+    assert_eq!(xml.matches("<testsuite ").count(), 16);
+    assert_eq!(xml.matches("<testcase ").count(), 16);
+}
+
+#[test]
+fn one_install_denial_leaves_unstarted_flows_for_other_workers() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [launch]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        refuse: "install_app",
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "run.yml",
+            "run.yml",
+            "--parallel",
+            "2",
+            "--build",
+            "7",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0);
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| **action == "B:launch_app")
+            .count(),
+        3
+    );
+    assert!(!trace.actions().contains(&"A:launch_app"));
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| action.ends_with("disconnect_device"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn fleet_disconnect_preserves_only_completed_checks_and_never_repeats_input() {
+    for close in ["query_ui_tree", "tap", "screenshot"] {
+        let world = allow();
+        file(&world, "tap.yml", "steps: [{tap: [0.2, 0.3]}]");
+        let hub = Hub {
+            close,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &["tap.yml", "--retries", "2", "--share-screenshots"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let report = ran.json();
+        let case = &report["flows"][0];
+        let upload = trace.payload("/flows/0");
+        let actions = trace.actions();
+        assert_eq!(actions.last().unwrap(), &format!("A:{close}"));
+        assert_eq!(
+            actions.iter().filter(|item| **item == "A:tap").count(),
+            usize::from(close != "query_ui_tree")
+        );
+        assert!(case.get("attempts").is_none());
+        assert_eq!(report["release_unconfirmed"], true);
+        assert_eq!(ran.code, 2);
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        if close == "screenshot" {
+            // The action succeeded but the release acknowledgement was lost.
+            assert_eq!(case["status"], "passed");
+            assert_eq!(upload["screenshotMissed"], "connection-lost");
+        } else {
+            assert_eq!(case["problem"]["kind"], "environment");
+            assert_eq!(upload["failureKind"], "environment");
+            assert!(
+                upload["steps"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Fleet connection lost.")
+            );
+            assert!(upload.get("screenshotMissed").is_none());
+        }
+    }
+}
+
+#[test]
+fn screenshot_disconnect_stops_retries_but_a_refusal_keeps_the_hold() {
+    for disconnected in [true, false] {
+        let world = allow();
+        file(&world, "missing.yml", "steps: [{visible: Missing}]");
+        file(&world, "next.yml", "steps: [back]");
+        let hub = Hub {
+            close: if disconnected { "screenshot" } else { "" },
+            refuse: if disconnected { "" } else { "screenshot" },
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "missing.yml",
+                "next.yml",
+                "--retries",
+                "2",
+                "--within",
+                "0.001",
+                "--share-screenshots",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 1, "{} {trace:?}", ran.stdout);
+        let report = ran.json();
+        let first = &report["flows"][0];
+        assert_eq!(first["problem"]["kind"], "product");
+        assert_eq!(first.get("attempts").is_none(), disconnected);
+        let uploaded = trace.payload("/flows/0");
+        assert_eq!(uploaded.get("attempts").is_none(), disconnected);
+        assert_eq!(trace.actions().contains(&"A:go_back"), !disconnected);
+        if disconnected {
+            assert_eq!(first["screenshot_missed"], "connection-lost");
+            assert_eq!(uploaded["screenshotMissed"], "connection-lost");
+            assert_eq!(report["flows"][1]["problem"]["kind"], "environment");
+            assert_eq!(trace.actions().last(), Some(&"A:screenshot"));
+        } else {
+            assert_eq!(uploaded["screenshotMissed"], "not-taken");
+            assert_eq!(first["attempts"].as_array().unwrap().len(), 3);
+            assert_eq!(report["flows"][1]["status"], "passed");
+        }
+    }
+}
+
+#[test]
+fn unchanged_paste_is_actionable_without_leaking_or_retrying_private_input() {
+    check_unchanged_field(
+        "The focused field did not change after Paste. Check the field before trying again.",
+        "The focused field did not change after Paste. Check the field before trying again. private-input-never-echo",
+    );
+    check_unchanged_field(
+        "The focused field did not change after typing. Check the field before trying again.",
+        "The focused field did not change after typing. Check the field before trying again. private-input-never-echo",
+    );
+}
+
+fn check_unchanged_field(warning: &'static str, unsafe_message: &'static str) {
+    for refusal in [warning, unsafe_message] {
+        let world = allow();
+        file(
+            &world,
+            "type.yml",
+            "steps: [{type: {secret: TEST_INPUT}}, back]",
+        );
+        let hub = Hub {
+            refuse: "type_text",
+            refusal,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &["type.yml", "--secret", "TEST_INPUT", "--retries", "2"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT), ("TEST_INPUT", PRIVATE)],
+        );
+        assert_eq!(ran.code, 2);
+        let case = &ran.json()["flows"][0];
+        assert_eq!(case["problem"]["kind"], "environment");
+        assert_eq!(
+            case["problem"]["message"] == format!("step 1 (type): {warning}"),
+            refusal == warning
+        );
+        let upload = trace.payload("/flows/0");
+        assert_eq!(upload["steps"][0]["message"] == warning, refusal == warning);
+        assert!(!upload.to_string().contains(PRIVATE));
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|item| **item == "A:type_text")
+                .count(),
+            1
+        );
+        assert!(!trace.actions().contains(&"A:go_back"));
+        world
+            .backend
+            .fake_session("FAKE-IPHONE")
+            .unwrap()
+            .set_typing_failure(Some(refusal));
+        let local = run(
+            &world.socket,
+            &[
+                "flow",
+                "run",
+                "type.yml",
+                "--secret",
+                "TEST_INPUT",
+                "--json",
+            ],
+            &[("TEST_INPUT", PRIVATE)],
+        );
+        assert_eq!(local.code, 2);
+        assert_eq!(local.stdout.contains(warning), refusal == warning);
+        assert!(!local.stdout.contains(PRIVATE) && !local.stderr.contains(PRIVATE));
+    }
+}
+
+#[test]
+fn product_failure_wins_over_later_device_and_reporting_errors() {
+    let world = allow();
+    file(&world, "missing.yml", "steps: [{visible: Missing}]");
+    file(&world, "next.yml", "steps: [back]");
+    let hub = Hub {
+        refuse: "go_back",
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "missing.yml",
+            "next.yml",
+            "next.yml",
+            "--retries",
+            "2",
+            "--timeout",
+            "0.001",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 1, "{} {} {trace:?}", ran.stderr, ran.stdout);
+    assert_eq!(trace.payload("/finish")["failureKind"], "product");
+    let cases = &ran.json()["flows"];
+    assert_eq!(cases[0]["problem"]["kind"], "product");
+    assert_eq!(
+        trace.payload("/flows/0")["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(cases[1].get("attempts").is_none());
+    let folder = world.folder().join(cases[0]["artifacts"].as_str().unwrap());
+    assert_eq!(std::fs::read(folder.join("screen.png")).unwrap(), TINY_PNG);
+    assert_eq!(cases[1]["problem"]["kind"], "environment");
+    assert_eq!(cases[2]["steps"], json!([]));
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| **action == "A:go_back")
+            .count(),
+        1
+    );
+    assert_eq!(
+        trace
+            .paths()
+            .iter()
+            .filter(|path| path.ends_with("/screenshot"))
+            .count(),
+        1
+    );
+    for refuse in [
+        "/api/v1/runs",
+        "/api/v1/runs/00000000-0000-4000-8000-00000000a001/flows/0",
+        "/api/v1/runs/00000000-0000-4000-8000-00000000a001/finish",
+    ] {
+        let (ran, trace) = Hub {
+            refuse,
+            ..Hub::default()
+        }
+        .run(&world, &["next.yml"], &[("TETHER_HUB_RUN_TOKEN", REPORT)]);
+        assert_eq!(ran.code, 0);
+        assert!(ran.stderr.contains("hub reporting failed"));
+        assert!(trace.actions().contains(&"A:go_back"));
+    }
+}
+
+#[test]
+fn secret_inputs_are_bounded_and_disable_all_capture_for_every_file() {
+    let world = allow();
+    file(
+        &world,
+        "private.yml",
+        "name: Private Signin\nsteps: [{type: {secret: TEST_INPUT}}]",
+    );
+    file(&world, "missing.yml", "steps: [{visible: Missing}]");
+    let args = [
+        "private.yml",
+        "missing.yml",
+        "--secret",
+        "TEST_INPUT",
+        "--within",
+        "0.001",
+        "--share-live",
+        "--share-video",
+        "--share-selectors",
+        "--share-screenshots",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+    ];
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &args,
+        &[
+            ("TETHER_HUB_RUN_TOKEN", REPORT),
+            ("TEST_INPUT", &"x".repeat(agent::MAX_REQUEST)),
+        ],
+    );
+    assert_eq!(ran.code, 2);
+    assert!(trace.0.is_empty());
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &args,
+        &[("TETHER_HUB_RUN_TOKEN", REPORT), ("TEST_INPUT", PRIVATE)],
+    );
+    assert_eq!(ran.code, 1);
+    assert_eq!(trace.payload(":type_text"), &json!({"text":PRIVATE}));
+    assert_eq!(ran.json()["flows"][0]["device"], "Device 1");
+    assert!(!trace.actions().contains(&"A:screenshot"));
+    assert!(!trace.actions().contains(&"A:share_live"));
+    assert!(!trace.actions().contains(&"A:start_flow_video"));
+    assert!(!trace.paths().iter().any(|path| path.contains("/video/")));
+    for (action, payload) in &trace.0 {
+        if !action.starts_with("/api/v1/runs") {
+            continue;
+        }
+        for secret in [
+            "private.yml",
+            "Private Signin",
+            PRIVATE,
+            "Test A",
+            "deviceId",
+            "suggestions",
+            "screenshot",
+        ] {
+            assert!(!payload.to_string().contains(secret));
+        }
+    }
+    let failure = world
+        .folder()
+        .join(ran.json()["flows"][1]["artifacts"].as_str().unwrap());
+    assert!(!failure.join("screen.png").exists());
+    assert!(
+        !std::fs::read_to_string(failure.join("failure.json"))
+            .unwrap()
+            .contains(PRIVATE)
+    );
+}
+
+#[test]
+fn video_is_opt_in_and_preserves_report_priority_and_privacy() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [{type: SyntheticOnly},back]");
+    let id = "A".repeat(43);
+    let env = [("TETHER_HUB_RUN_TOKEN", REPORT)];
+    let mut args = vec!["run.yml", "--session", &id, "--share-live"];
+    let (ran, trace) = Hub::default().run(&world, &args, &env);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(!trace.paths().iter().any(|path| path.contains("video")));
+    args.push("--share-video");
+    let (ran, trace) = Hub::default().run(&world, &args, &env);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let paths = trace.paths();
+    let position = |suffix: &str| {
+        paths
+            .iter()
+            .position(|path| path.ends_with(suffix))
+            .unwrap()
+    };
+    assert!(position(":start_flow_video") < position(":type_text"));
+    assert!(position(":go_back") < position(":stop_flow_video"));
+    assert!(position(":stop_flow_video") < position("/flows/0"));
+    assert_eq!(trace.payload("/flows/0")["videoPending"], true);
+    assert!(ran.json()["flows"][0].get("video_pending").is_none());
+    assert!(position("/flows/0") < position(":read_flow_video"));
+    let meta = trace.payload("/flows/0/video/open");
+    assert_eq!(meta["formatVersion"], 1);
+    assert_eq!(meta["stepStartsMs"].as_array().unwrap().len(), 2);
+    assert!(!meta.to_string().contains("SyntheticOnly"));
+    assert_eq!(
+        trace.payload("/video/end"),
+        &json!({"reason":"done","lastSeq":0})
+    );
+    assert_eq!(trace.payload("/finish")["status"], "passed");
+    args.push("--no-record");
+    let (ran, trace) = Hub::default().run(&world, &args, &env);
+    assert_eq!(ran.code, 2);
+    assert!(trace.0.is_empty());
+}
+
+#[test]
+fn queued_video_does_not_block_the_next_flow_or_final_report() {
+    let world = allow();
+    file(&world, "first.yml", "steps: [back]");
+    file(&world, "second.yml", "steps: [back,back]");
+    let hub = Hub {
+        delay_video_until_finish: Some(Barrier::new(2)),
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "first.yml",
+            "second.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(trace.payload("/finish")["status"], "passed");
+    for index in 0..2 {
+        let path = format!("/flows/{index}/video");
+        assert_eq!(
+            trace.payload(&format!("{path}/open"))["stepStartsMs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            index + 1
+        );
+        assert_eq!(trace.payload(&format!("{path}/end"))["reason"], "done");
+    }
+}
+
+#[test]
+fn filtered_secret_disables_video_even_for_selected_public_files() {
+    let world = allow();
+    file(
+        &world,
+        "secret.yml",
+        "tags: [private]\nsteps: [{type: {secret: NEVER_REQUEST}}]",
+    );
+    file(&world, "public.yml", "steps: [back]");
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "secret.yml",
+            "public.yml",
+            "--session",
+            &"A".repeat(43),
+            "--exclude-tags",
+            "private",
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(ran.json()["flows"][0]["status"], "skipped");
+    assert_eq!(ran.json()["flows"][1]["status"], "passed");
+    assert!(!trace.paths().iter().any(|path| path.contains("video")));
+    assert!(ran.stderr.contains("video sharing disabled"));
+}
+
+#[test]
+fn unavailable_or_refused_video_warns_once_without_changing_results() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    file(&world, "failure.yml", "steps: [{visible: Missing}]");
+    for refuse in [
+        agent::VIDEO_START,
+        agent::VIDEO_STOP,
+        agent::VIDEO_READ,
+        "/video/open",
+        "/video/chunks/0",
+        "storage-full",
+        "/video/end",
+        "no-keyframe",
+    ] {
+        let no_keyframe = refuse == "no-keyframe";
+        let hub = Hub {
+            refuse,
+            no_keyframe,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "failure.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-video",
+                "--within",
+                "0.001",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 1, "{refuse}: {}", ran.stderr);
+        assert_eq!(
+            ran.stderr
+                .matches("flow videos could not be shared")
+                .count(),
+            1,
+            "{refuse}: {}",
+            ran.stderr
+        );
+        assert_eq!(trace.payload("/flows/0")["status"], "passed");
+        assert_eq!(trace.payload("/flows/1")["failureKind"], "product");
+        assert_eq!(trace.payload("/finish")["exitCode"], 1);
+        if refuse == "storage-full" {
+            assert!(ran.stderr.contains("disk reserve"));
+            assert!(!ran.stderr.contains(PRIVATE));
+            assert!(
+                !trace
+                    .paths()
+                    .iter()
+                    .any(|path| path.ends_with("/video/end"))
+            );
+        }
+        if refuse == "/video/chunks/0" {
+            assert_eq!(
+                trace.payload("/video/end"),
+                &json!({"lastSeq":-1,"reason":"truncated"})
+            );
+        }
+        if no_keyframe {
+            assert_eq!(trace.payload("/video/open")["notRecorded"], "no-keyframe");
+            assert_eq!(trace.payload("/video/end")["lastSeq"], -1);
+            assert!(!trace.actions().contains(&"A:stop_flow_video"));
+        }
+    }
+}
+
+#[test]
+fn cancelled_video_read_releases_device_and_leaves_no_upload() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = Hub {
+        interrupt: Some((agent::VIDEO_READ, libc::SIGTERM, false)),
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &["run.yml", "--session", &"A".repeat(43), "--share-video"],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 143, "{}", ran.stderr);
+    assert!(trace.actions().contains(&"A:closed"));
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert!(!trace.paths().iter().any(|path| path.contains("/video/")));
+}
+
+#[test]
+fn live_activity_has_only_metadata_and_ci_does_not_print_links() {
+    let world = allow();
+    file(
+        &world,
+        "run.yml",
+        "app_id: com.example.Notes\nsteps: [clear_state,launch,{type: example}]",
+    );
+    let (ran, trace) = Hub::default().run(
+        &world,
+        &[
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-live",
+            "--ci-provider",
+            "test-ci",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert!(!ran.stderr.contains(WATCH));
+    assert_eq!(trace.payload("/device")["watchId"], WATCH);
+    assert!(!ran.stderr.contains("http://"));
+    assert!(trace.actions().contains(&"A:share_live"));
+    let events = trace
+        .0
+        .iter()
+        .filter(|(path, _)| path.ends_with("watch_activity"))
+        .map(|(_, args)| args)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[0]["action"], "clear_state");
+    assert_eq!(
+        events[5],
+        &json!({"flow":1,"step":3,"status":"passed","action":"type","characters":7})
+    );
+    assert!(!json!(events).to_string().contains("example"));
+}
+
+#[test]
+fn unconfirmed_final_release_is_a_run_error_without_replaying_or_rewriting_flows() {
+    let world = allow();
+    file(&world, "pass.yml", "steps: [back]");
+    file(&world, "missing.yml", "steps: [{visible: Missing}]");
+    for (name, close, refuse, code, kind) in [
+        ("pass.yml", "disconnect_device", "", 2, "environment"),
+        ("pass.yml", "", "disconnect_device", 2, "environment"),
+        ("missing.yml", "disconnect_device", "", 1, "product"),
+    ] {
+        let hub = Hub {
+            close,
+            refuse,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[name, "--timeout", "0.001", "--junit", "release.xml"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, code, "{trace:?}");
+        assert_eq!(ran.json()["release_unconfirmed"], true);
+        let finish = trace.payload("/finish");
+        assert_eq!(finish["failureKind"], kind);
+        assert_eq!(finish["exitCode"], code);
+        assert!(finish["errorMessage"].as_str().unwrap().contains("release"));
+        let xml = std::fs::read_to_string(world.folder().join("release.xml")).unwrap();
+        assert!(xml.contains("Fleet device release"));
+        assert!(xml.contains("errors=\"1\""));
+        if code == 2 {
+            assert_eq!(ran.json()["flows"][0]["status"], "passed");
+            assert_eq!(finish["status"], "aborted");
+            assert_eq!(
+                trace.actions(),
+                ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+            );
+        }
+    }
+}

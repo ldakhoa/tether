@@ -9,6 +9,7 @@
 import type { Device, HardwareButton, Orientation, RemoteResult } from '../types.ts';
 import { DUPLICATE_TOOL, EDIT_TOOL } from './emulatorEdit.ts';
 import { nameProblem } from './newSimulator.ts';
+import { canErase, canRestart } from './powerCycle.ts';
 import { parseJSON } from './tools.ts';
 
 export const BOOT_TOOL = 'boot_device';
@@ -45,7 +46,6 @@ export type RowAction =
   | 'copyIdentifier'
   | 'rename'
   | 'clone'
-  | 'erase'
   | 'edit'
   | 'duplicate'
   | 'wipeData'
@@ -53,6 +53,7 @@ export type RowAction =
   | 'start'
   | 'coldBoot'
   | 'restart'
+  | 'erase'
   | 'shutDown';
 
 export interface RowMenuItem {
@@ -62,6 +63,8 @@ export interface RowMenuItem {
   disabled: boolean;
   /** Erases something, drawn in the destructive colour as the Mac does. */
   destructive?: boolean;
+  /** Why it is switched off, when that is not the device's state: someone else holds the device. */
+  reason?: string;
 }
 
 /** An item, or a line between groups. */
@@ -80,7 +83,14 @@ export interface RowMenuContext {
   canOpenWindow?: boolean;
   /** Whether the page is starting or shutting the device down already. */
   busy: boolean;
+  /** Why this person may not act on the device (`heldReason`): someone else holds it. */
+  held?: string | null;
 }
+
+/** The row actions that only look or open the page's own windows; the rest act on the device. */
+const LOOKING_ROW_ACTIONS: ReadonlySet<RowAction> = new Set<RowAction>([
+  'openInNewWindow', 'reconnect', 'stopMirroring', 'copyIdentifier',
+]);
 
 /** What the Mac calls the device's identifier: "UDID", "AVD Name" or "ADB Serial". */
 export function identifierLabel(device: Pick<Device, 'kind' | 'platform'>): string {
@@ -114,13 +124,22 @@ const isTransitioning = (device: Pick<Device, 'state'>): boolean =>
   device.state === 'booting' || device.state === 'shuttingDown';
 
 /** A row's context menu in the Mac's order and groups: the mirror, copying, changing the device,
- *  then starting or stopping it. Groups with nothing in them leave no line behind. */
+ *  then starting or stopping it. Groups with nothing in them leave no line behind. On a device
+ *  someone else holds, what acts on it is greyed out with the reason. */
 export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuEntry[] {
   const groups: RowMenuItem[][] = [];
   const booted = device.state === 'booted';
   const busy = context.busy || isTransitioning(device);
-  const item = (action: RowAction, label: string, enabled: boolean, destructive = false): RowMenuItem =>
-    (destructive ? { action, label, disabled: !enabled, destructive } : { action, label, disabled: !enabled });
+  const held = context.held ?? null;
+  const item = (action: RowAction, label: string, enabled: boolean, destructive = false): RowMenuItem => {
+    const entry: RowMenuItem = { action, label, disabled: !enabled };
+    if (destructive) entry.destructive = true;
+    if (held && !LOOKING_ROW_ACTIONS.has(action)) {
+      entry.disabled = true;
+      entry.reason = held;
+    }
+    return entry;
+  };
 
   const mirror: RowMenuItem[] = [];
   if (context.canOpenWindow ?? true) mirror.push(item('openInNewWindow', 'Open in New Window', booted));
@@ -138,13 +157,17 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
     if (context.tools.has(RENAME_TOOL)) changes.push(item('rename', 'Rename…', !busy));
     if (isIOSSimulator(device)) {
       if (context.tools.has(CLONE_TOOL)) changes.push(item('clone', 'Clone…', stopped));
-      if (context.tools.has(ERASE_TOOL)) changes.push(item('erase', 'Erase Content and Settings…', stopped, true));
+      if (context.tools.has(ERASE_TOOL) && !canErase(device, context.tools)) changes.push(item('erase', 'Erase Content and Settings…', stopped, true));
     }
     if (isAndroidEmulator(device)) {
       // All three change files the running emulator holds open, so only while it is stopped.
       if (context.tools.has(EDIT_TOOL)) changes.push(item('edit', 'Edit…', stopped));
       if (context.tools.has(DUPLICATE_TOOL)) changes.push(item('duplicate', 'Duplicate…', stopped));
       if (context.tools.has(WIPE_TOOL)) changes.push(item('wipeData', 'Wipe Data…', stopped, true));
+    }
+    // A shut-down emulator's is Wipe Data… above, the same thing under Android's name for it.
+    if (canErase(device, context.tools) && !(isAndroidEmulator(device) && device.state === 'shutdown')) {
+      changes.push(item('erase', 'Erase All Content and Settings…', !busy, true));
     }
     if (context.tools.has(DELETE_TOOL)) changes.push(item('delete', 'Delete…', !busy, true));
   }
@@ -153,7 +176,7 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
   const lifecycle: RowMenuItem[] = [];
   if (device.kind !== 'physical' && device.canBoot) {
     if (booted) {
-      lifecycle.push(item('restart', 'Restart', !busy));
+      lifecycle.push(item('restart', canRestart(device, context.tools) ? 'Restart…' : 'Restart', !busy));
       lifecycle.push(item('shutDown', 'Shut Down…', !busy));
     } else {
       lifecycle.push(item('start', 'Start', device.state === 'shutdown' && !busy));

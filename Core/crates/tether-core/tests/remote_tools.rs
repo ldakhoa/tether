@@ -2,17 +2,18 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
 use serde_json::Value;
 use tether_core::app_files::AppContainer;
-use tether_core::host::{ActivityOutcome, AgentClient};
+use tether_core::host::{ActivityOutcome, AgentClient, ApprovalDecision};
 use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::SystemAction;
 use tether_core::testing::FakeEvent;
 use tether_core::tools::app_files::MAX_REMOTE_FILE_BYTES;
-use tether_core::tools::remote::RemoteTools;
+use tether_core::tools::remote::{RemoteTools, asks_the_person};
 use tether_core::tools::{Content, ToolFailure};
 use tether_core::user_defaults::DomainKind;
 use tokio_util::sync::CancellationToken;
@@ -36,6 +37,27 @@ async fn call(
             CancellationToken::new(),
         )
         .await
+}
+
+#[tokio::test]
+async fn browser_keyboard_checks_return_no_ui_tree_or_keys() {
+    let host = Harness::new(vec![]);
+    let result = call(
+        &host,
+        "describe_ui",
+        r#"{"keyboard_only":true,"format":"json"}"#,
+    )
+    .await
+    .unwrap();
+    let report: Value = serde_json::from_str(&result.joined_text()).unwrap();
+    assert_eq!(report.as_object().unwrap().len(), 4);
+    assert_eq!(report.get("keyboard"), Some(&Value::Null));
+    assert!(report.get("root").is_none());
+    assert!(
+        call(&host, "describe_ui", r#"{"keyboard_only":true}"#)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -510,6 +532,111 @@ async fn launching_runs_without_asking_and_shows_in_the_activity_list() {
 }
 
 #[tokio::test]
+async fn a_browser_opens_a_link_without_asking_and_an_agent_still_asks() {
+    let h = Harness::new(vec![Some(ApprovalDecision::Deny)]);
+    let opened = call(&h, "open_url", r#"{"url":"example://item/7"}"#)
+        .await
+        .unwrap();
+    assert!(!opened.is_error, "{opened:?}");
+    assert!(h.approvals.asked_titles().is_empty());
+    let link = FakeEvent::OpenUrl("example://item/7".into());
+    assert!(h.phone().events().contains(&link));
+    let activity = h.feed.finished();
+    let last = activity.last().unwrap();
+    assert_eq!(last.tool, "open_url");
+    assert_eq!(last.client.name, "Test Browser");
+    assert_eq!(last.device_id.as_deref(), Some("FAKE-IPHONE"));
+    assert_eq!(last.outcome, ActivityOutcome::Succeeded);
+
+    let refused = call(&h, "open_url", r#"{"url":"file:///Users/someone/a.txt"}"#).await;
+    assert!(
+        matches!(refused, Err(ToolFailure::Invalid(_))),
+        "{refused:?}"
+    );
+    assert_eq!(h.phone().events(), [link]);
+
+    let declined = h
+        .call(
+            "open_url",
+            serde_json::json!({"device": "FAKE-IPHONE", "url": "example://other"}),
+        )
+        .await;
+    assert!(
+        matches!(declined, Err(ToolFailure::Denied(_))),
+        "{declined:?}"
+    );
+    assert_eq!(
+        h.approvals.asked_titles(),
+        ["Open example://other on Fake iPhone?"]
+    );
+}
+
+#[tokio::test]
+async fn a_browser_uninstalls_an_app_only_after_the_person_at_the_host_allows_it() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::Deny),
+    ]);
+    let arguments = r#"{"bundle_id":"com.example.Notes"}"#;
+    assert_eq!(
+        call(&h, "uninstall_app", arguments).await,
+        Err(ToolFailure::Denied(
+            "The uninstall was declined on the host Mac.".into()
+        ))
+    );
+    assert!(h.phone().events().is_empty());
+
+    call(&h, "uninstall_app", arguments).await.unwrap();
+    assert_eq!(
+        h.phone().events(),
+        vec![FakeEvent::Uninstall("com.example.Notes".into())]
+    );
+    // An answer for the session does not cover the next removal.
+    let again = call(&h, "uninstall_app", arguments).await;
+    assert!(matches!(again, Err(ToolFailure::Denied(_))), "{again:?}");
+
+    let asked = h.approvals.asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    for request in asked.iter() {
+        assert_eq!(
+            request.title,
+            "Uninstall com.example.Notes from Fake iPhone?"
+        );
+        assert_eq!(
+            request.detail.as_deref(),
+            Some("Test Browser wants to remove the app and its data.")
+        );
+        assert!(request.erases_data && request.asked_every_time);
+    }
+    assert!(asks_the_person("uninstall_app"));
+}
+
+#[tokio::test]
+async fn a_browser_that_goes_away_withdraws_its_uninstall_question() {
+    let h = Harness::new(vec![None]);
+    let cancel = CancellationToken::new();
+    let remote = RemoteTools::new(h.host.clone());
+    let (answer, ()) = tokio::join!(
+        remote.call(
+            browser(),
+            "FAKE-IPHONE",
+            "uninstall_app",
+            r#"{"bundle_id":"com.example.Notes"}"#,
+            Duration::from_secs(10),
+            cancel.clone(),
+        ),
+        async {
+            eventually(|| !h.approvals.asked_titles().is_empty()).await;
+            cancel.cancel();
+        }
+    );
+    assert_eq!(answer, Err(ToolFailure::Cancelled));
+    assert_eq!(h.approvals.withdrawn.load(Ordering::SeqCst), 1);
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
 async fn tools_outside_the_list_never_reach_the_device() {
     let h = Harness::new(vec![]);
     for (tool, arguments) in [
@@ -517,8 +644,7 @@ async fn tools_outside_the_list_never_reach_the_device() {
             "batch",
             r#"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#,
         ),
-        ("uninstall_app", r#"{"bundle_id":"com.example.Notes"}"#),
-        ("erase_device", "{}"),
+        ("reset_keychain", "{}"),
         ("tap", r#"{"x":1,"y":1}"#),
     ] {
         let result = call(&h, tool, arguments).await;
@@ -845,6 +971,46 @@ async fn a_simulator_a_browser_made_and_deleted_stops_counting_at_once() {
 }
 
 #[tokio::test]
+async fn browser_log_json_keeps_the_exact_process_and_tag_without_broadening_access() {
+    use tether_core::model::{LogEntry, LogLevel};
+    let host = Harness::new(vec![]);
+    let line = LogEntry {
+        date: std::time::SystemTime::now(),
+        level: LogLevel::Info,
+        process: "Notes Demo".into(),
+        process_id: Some(123),
+        subsystem: None,
+        category: Some("ProfileInstaller".into()),
+        message: "installing\nprofile".into(),
+    };
+    host.phone().set_logs(vec![
+        line.clone(),
+        LogEntry {
+            process: "Notes Demo Helper".into(),
+            ..line
+        },
+    ]);
+    let result = call(
+        &host,
+        "read_logs",
+        r#"{"level":"info","format":"json","process":"Notes Demo"}"#,
+    )
+    .await
+    .unwrap();
+    let json: Value = serde_json::from_str(&result.joined_text()).unwrap();
+    let entries = json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["category"], "ProfileInstaller");
+    assert_eq!(entries[0]["message"], "installing\nprofile");
+    for args in [
+        r#"{"format":"xml"}"#,
+        r#"{"format":"json","device":"other"}"#,
+    ] {
+        assert!(call(&host, "read_logs", args).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn a_slow_call_stops_at_its_timeout() {
     let h = Harness::new(vec![]);
     let result = RemoteTools::new(h.host.clone())
@@ -886,6 +1052,8 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "type_text",
             "shutdown_device",
             "boot_device",
+            "restart_device",
+            "erase_device",
             "edit_emulator",
             "clone_simulator",
             "erase_simulator",
@@ -904,11 +1072,16 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "wipe_emulator_data",
             "go_back",
             "hide_keyboard",
+            "toggle_keyboard",
+            "copy_selection",
+            "press_button",
             "system_action",
             "rotate_crown",
             "list_apps",
             "launch_app",
             "terminate_app",
+            "open_url",
+            "uninstall_app",
             "read_logs",
             "list_crash_reports",
             "read_crash_report",
@@ -1914,6 +2087,180 @@ async fn without_an_app_host_a_browser_is_told_the_settings_are_not_here() {
     );
 }
 
+/// A file a browser uploaded, kept under its own name as the host keeps it.
+fn uploaded(name: &str) -> String {
+    let path = scratch_dir("upload").join(name);
+    std::fs::write(&path, b"PK\x03\x04").unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+async fn install(
+    h: &Harness,
+    path: &str,
+    cancel: CancellationToken,
+) -> Result<tether_core::tools::ToolOutput, ToolFailure> {
+    RemoteTools::new(h.host.clone())
+        .install_uploaded_app(
+            browser(),
+            "FAKE-IPHONE",
+            path,
+            Duration::from_secs(10),
+            cancel,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn fleet_builds_require_a_virtual_device_lease_and_install_approval() {
+    let host = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let lease = std::sync::Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+    let tools = RemoteTools::new(host.host.clone());
+    let install = async |device: &str, path: &str| {
+        tools
+            .install_fleet_build(
+                AgentClient::new("Fleet agent"),
+                device,
+                lease.clone(),
+                path,
+                CancellationToken::new(),
+            )
+            .await
+    };
+    let path = uploaded("build-21.ipa");
+    let device = "FAKE-IPHONE";
+    assert!(install("Fake iPhone", &path).await.is_err());
+    assert!(install(device, &uploaded("build-22.apk")).await.is_err());
+    assert!(host.approvals.asked_titles().is_empty());
+    assert!(matches!(
+        install(device, &path).await,
+        Err(ToolFailure::Denied(_))
+    ));
+    assert!(host.phone().events().is_empty());
+    install(device, &path).await.unwrap();
+    lease.hold_for_person(device);
+    assert!(install(device, &path).await.is_err());
+    assert_eq!(
+        host.approvals.asked_titles(),
+        vec!["Install build-21.ipa on Fake iPhone?"; 2]
+    );
+    assert_eq!(
+        host.approvals.asked.lock().unwrap()[0].detail.as_deref(),
+        Some("Fleet agent wants to install build-21.ipa from the fleet build library.")
+    );
+    assert_eq!(host.phone().events(), vec![FakeEvent::Install(path.into())]);
+}
+
+#[tokio::test]
+async fn an_uploaded_app_is_installed_only_after_the_person_at_the_host_allows_it() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let path = uploaded("Sample.ipa");
+    assert_eq!(
+        install(&h, &path, CancellationToken::new()).await,
+        Err(ToolFailure::Denied(
+            "The install was declined on the host Mac.".into()
+        ))
+    );
+    assert!(h.phone().events().is_empty());
+
+    let answer = install(&h, &path, CancellationToken::new()).await.unwrap();
+    assert_eq!(answer.joined_text(), "Installed Sample.ipa on Fake iPhone.");
+    assert_eq!(h.phone().events(), vec![FakeEvent::Install(path.into())]);
+    assert_eq!(
+        h.approvals.asked_titles(),
+        vec!["Install Sample.ipa on Fake iPhone?"; 2]
+    );
+    // The question names the file and says it came from the browser, not where the host keeps it.
+    let details: Vec<Option<String>> = h
+        .approvals
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.detail.clone())
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            Some(
+                "Test Browser wants to install Sample.ipa, a file it sent from the browser.".into()
+            );
+            2
+        ]
+    );
+    let listed: Vec<(String, ActivityOutcome)> = h
+        .feed
+        .finished()
+        .into_iter()
+        .map(|activity| (activity.summary, activity.outcome))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Install Sample.ipa".into(), ActivityOutcome::Denied),
+            ("Install Sample.ipa".into(), ActivityOutcome::Succeeded),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_upload_is_reported_without_the_folder_the_host_kept_it_in() {
+    let h = Harness::new(vec![]);
+    let path = uploaded("Sample.ipa");
+    std::fs::remove_file(&path).unwrap();
+    let message = "There is no file or folder at Sample.ipa.";
+    assert_eq!(
+        install(&h, &path, CancellationToken::new()).await,
+        Err(ToolFailure::Failed(message.into()))
+    );
+    assert_eq!(
+        h.feed.finished().last().unwrap().outcome,
+        ActivityOutcome::Failed(message.into())
+    );
+}
+
+#[tokio::test]
+async fn cancelling_an_upload_withdraws_the_question() {
+    let h = Harness::new(vec![None]);
+    let path = uploaded("Sample.ipa");
+    let cancel = CancellationToken::new();
+    let (answer, ()) = tokio::join!(install(&h, &path, cancel.clone()), async {
+        eventually(|| !h.approvals.asked_titles().is_empty()).await;
+        cancel.cancel();
+    });
+    assert_eq!(answer, Err(ToolFailure::Cancelled));
+    assert_eq!(h.approvals.withdrawn.load(Ordering::SeqCst), 1);
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_nobody_can_be_asked_about_is_not_installed() {
+    let h = Harness::new(vec![Some(ApprovalDecision::NobodyToAsk)]);
+    let message = install(&h, &uploaded("Sample.ipa"), CancellationToken::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("--allow install_app"), "{message}");
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn an_uploaded_file_of_the_wrong_kind_is_refused_before_asking() {
+    let h = Harness::new(vec![]);
+    let message = install(&h, &uploaded("Sample.apk"), CancellationToken::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("Sample.apk is an .apk"), "{message}");
+    assert!(!message.contains('/'), "{message}");
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
 #[tokio::test]
 async fn a_browser_sends_and_gets_the_pasteboard_without_a_question_on_the_mac() {
     // Every question would be denied: the person at the browser pressed the button.
@@ -1960,10 +2307,19 @@ async fn browser_controls_reject_physical_devices_and_host_paths() {
         ("clear_app_data", r#"{"bundle_id":"com.example.app"}"#),
     ] {
         let result = call_on(&h, "FAKE-PHONE", tool, arguments).await;
-        assert!(
-            matches!(result,Err(ToolFailure::Invalid(ref reason)) if reason.contains("simulator or emulator")),
-            "{tool} {result:?}"
-        );
+        if tool == "clear_app_data" {
+            assert_eq!(
+                result.unwrap_err(),
+                ToolFailure::Denied(
+                    "Clearing app data requires an exact simulator or emulator ID.".into(),
+                )
+            );
+        } else {
+            assert!(
+                matches!(result,Err(ToolFailure::Invalid(ref reason)) if reason.contains("simulator or emulator")),
+                "{tool} {result:?}"
+            );
+        }
     }
     for (tool, arguments) in [
         (
@@ -1985,7 +2341,10 @@ async fn browser_controls_reject_physical_devices_and_host_paths() {
 #[tokio::test]
 async fn browser_actions_are_scoped_to_the_selected_virtual_device() {
     use tether_core::model::DeviceUtility;
-    let h = Harness::new(vec![]);
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
     call(
         &h,
         "simulate_biometric",
@@ -1993,9 +2352,19 @@ async fn browser_actions_are_scoped_to_the_selected_virtual_device() {
     )
     .await
     .unwrap();
-    call(&h, "clear_app_data", r#"{"bundle_id":"com.example.app"}"#)
-        .await
-        .unwrap();
+    let reset = r#"{"bundle_id":"com.example.Notes"}"#;
+    assert!(asks_the_person("clear_app_data"));
+    assert!(matches!(
+        call(&h, "clear_app_data", reset).await,
+        Err(ToolFailure::Denied(_))
+    ));
+    assert!(
+        !h.phone()
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::ClearAppData(_)))
+    );
+    call(&h, "clear_app_data", reset).await.unwrap();
     let utilities: Vec<_> = h
         .phone()
         .events()
@@ -2007,18 +2376,11 @@ async fn browser_actions_are_scoped_to_the_selected_virtual_device() {
         .collect();
     assert_eq!(
         utilities,
-        vec![
-            DeviceUtility::Setting {
-                action: "face_id".into(),
-                value: Some("match".into()),
-                bundle_id: None
-            },
-            DeviceUtility::Setting {
-                action: "clear_app".into(),
-                value: None,
-                bundle_id: Some("com.example.app".into())
-            }
-        ]
+        vec![DeviceUtility::Setting {
+            action: "face_id".into(),
+            value: Some("match".into()),
+            bundle_id: None
+        },]
     );
     for (tool, args) in [
         ("drag", r#"{"from":"@e1","to":"second"}"#),
@@ -2030,14 +2392,19 @@ async fn browser_actions_are_scoped_to_the_selected_virtual_device() {
             Err(ToolFailure::Invalid(_))
         ));
     }
-    assert!(h.approvals.asked_titles().is_empty());
+    assert_eq!(h.approvals.asked_titles().len(), 2);
+    assert!(
+        h.phone()
+            .events()
+            .contains(&FakeEvent::ClearAppData("com.example.Notes".into()))
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn keyboard_controls_validate_before_input_and_do_not_echo_text() {
     let h = Harness::new(vec![]);
     for args in [
-        r#"{"text":"Café"}"#,
+        r#"{"layout":null,"text":"Café"}"#,
         r#"{"layout":"fr","text":"Café","clear":true}"#,
         r#"{"layout":"bad","text":"Café"}"#,
     ] {

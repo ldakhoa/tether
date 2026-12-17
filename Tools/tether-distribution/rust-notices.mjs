@@ -2,11 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const [manifest] = process.argv.slice(2);
-const distributions = [
-  ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-ffi', 'tether-remote-ffi']],
-  ['wasm32-unknown-unknown', ['tether-remote-wasm']],
-];
+const [manifest, distribution = 'standalone', target] = process.argv.slice(2);
+const products = {
+  standalone: ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-ffi', 'tether-remote-ffi']],
+  hub: ['x86_64-unknown-linux-gnu', ['tether-hub']],
+  fleet: target && [target, ['tether-fleet']],
+}[distribution];
+if (!products) {
+  console.error('usage: node rust-notices.mjs <Cargo.toml> [hub | fleet <target>]');
+  process.exit(64);
+}
+const distributions = [products];
+if (distribution !== 'fleet') distributions.push(['wasm32-unknown-unknown', ['tether-remote-wasm', 'tether-h264-wasm']]);
 const dependencies = new Map();
 
 for (const [target, products] of distributions) {
@@ -30,6 +37,11 @@ for (const [target, products] of distributions) {
   }
 }
 
+// Code a crate carries from elsewhere under terms its own license files do not state.
+const bundled = {
+  'libsqlite3-sys': 'It contains SQLite (https://sqlite.org), whose authors have dedicated it to the public domain: https://sqlite.org/copyright.html',
+};
+
 const sorted = [...dependencies.values()].sort((a, b) =>
   a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 for (const pkg of sorted) {
@@ -40,6 +52,7 @@ for (const pkg of sorted) {
   if (pkg.license_file) files.add(pkg.license_file);
   console.log(`${pkg.name} ${pkg.version}${pkg.license ? ` (${pkg.license})` : ''}`);
   if (pkg.repository) console.log(pkg.repository);
+  if (bundled[pkg.name]) console.log(bundled[pkg.name]);
   for (const file of files) {
     console.log(`\n${readFileSync(resolve(directory, file), 'utf8').trim()}`);
   }

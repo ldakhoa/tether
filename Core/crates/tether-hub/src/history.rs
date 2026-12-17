@@ -1,0 +1,860 @@
+//! The hub's database, `hub.sqlite3` in the state folder: what the hub records as it runs, kept
+//! across restarts. This includes the build library, each Mac's load and when it was last
+//! seen. `hub.json` stays the list of Macs and invites, because the `host` and
+//! `invite` commands edit it while a hub runs and the hub reads it again when it changes.
+//!
+//! A Mac reports its load every few seconds. The hub adds the reports of the current minute up
+//! in memory and writes a minute when it is over (and whatever it holds when it stops), as one
+//! row: the average and the highest processor and memory use of the reports in it. A row written
+//! for a minute that already has one (the hub stopped and started again within the minute) is
+//! merged with it, weighted by the reports in each. Rows older than [`KEEP`] are removed once an
+//! hour.
+//!
+//! The schema's version is SQLite's `user_version`; [`MIGRATIONS`] takes a database of any
+//! earlier version to the current one, in order, each step in one transaction.
+//!
+//! Every function takes the time as seconds since 1970, so that tests can set the clock.
+
+use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::Serialize;
+use tether_hub_link::protocol::LoadReport;
+
+/// The database's file name in the state folder.
+pub const DATABASE_FILE: &str = "hub.sqlite3";
+/// How long samples are kept.
+pub const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How often old samples are removed.
+const PRUNE_EVERY: i64 = 60 * 60;
+
+/// The steps from one schema version to the next: step `n` takes version `n` to `n + 1`.
+const MIGRATIONS: &[&str] = &[
+    // 1: load samples and when each Mac was last seen.
+    "CREATE TABLE load_samples (
+        host_id TEXT NOT NULL,
+        -- Minutes since 1970, UTC.
+        minute INTEGER NOT NULL,
+        -- How many reports the minute holds.
+        reports INTEGER NOT NULL,
+        -- Percentages: the average of the reports, and the highest.
+        cpu REAL NOT NULL,
+        cpu_max REAL NOT NULL,
+        memory REAL NOT NULL,
+        memory_max REAL NOT NULL,
+        memory_total INTEGER NOT NULL,
+        -- How many of the reports were sent while a device was starting.
+        starting INTEGER NOT NULL,
+        -- The Mac's devices, and how many were free, at the last report of the minute.
+        devices INTEGER NOT NULL,
+        free INTEGER NOT NULL,
+        PRIMARY KEY (host_id, minute)
+    ) WITHOUT ROWID;
+    CREATE INDEX load_samples_by_minute ON load_samples (minute);
+    CREATE TABLE hosts_seen (
+        host_id TEXT PRIMARY KEY,
+        -- Seconds since 1970.
+        last_seen INTEGER NOT NULL
+    ) WITHOUT ROWID;",
+    include_str!("library.sql"),
+    include_str!("runs.sql"),
+    include_str!("webhooks.sql"),
+    include_str!("run-screenshots.sql"),
+    "ALTER TABLE flow_runs ADD COLUMN service_tier TEXT;",
+    include_str!("run-videos.sql"),
+    "ALTER TABLE builds ADD COLUMN process_name TEXT;",
+    "ALTER TABLE builds ADD COLUMN package_sha256 TEXT;",
+    "ALTER TABLE flow_runs ADD COLUMN report_deadline INTEGER;
+     CREATE INDEX flow_runs_by_deadline ON flow_runs(report_deadline)
+     WHERE status='running' AND report_deadline IS NOT NULL;",
+    // The roster lives in hub.json. A legacy display name cannot establish
+    // who contributed a particular file. Leave unknown IDs unset.
+    "ALTER TABLE builds ADD COLUMN uploader_id TEXT;
+     ALTER TABLE recordings ADD COLUMN author_id TEXT;",
+];
+
+/// One report, as the hub records it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading {
+    pub load: LoadReport,
+    /// The Mac's devices when the report came, and how many of them were free.
+    pub devices: u32,
+    pub free: u32,
+}
+
+/// The reports of one Mac in one minute, added up.
+#[derive(Debug, Clone, Copy)]
+struct Minute {
+    minute: i64,
+    reports: u32,
+    cpu_sum: f64,
+    cpu_max: f64,
+    memory_sum: f64,
+    memory_max: f64,
+    memory_total: u64,
+    starting: u32,
+    devices: u32,
+    free: u32,
+    /// When the last report came.
+    at: i64,
+}
+
+impl Minute {
+    fn new(minute: i64) -> Self {
+        Self {
+            minute,
+            reports: 0,
+            cpu_sum: 0.0,
+            cpu_max: 0.0,
+            memory_sum: 0.0,
+            memory_max: 0.0,
+            memory_total: 0,
+            starting: 0,
+            devices: 0,
+            free: 0,
+            at: 0,
+        }
+    }
+
+    fn add(&mut self, reading: &Reading, at: i64) {
+        let load = reading.load.sanitized();
+        self.reports += 1;
+        self.cpu_sum += load.cpu_percent;
+        self.cpu_max = self.cpu_max.max(load.cpu_percent);
+        self.memory_sum += load.memory_percent;
+        self.memory_max = self.memory_max.max(load.memory_percent);
+        self.memory_total = load.memory_total_bytes;
+        self.starting += u32::from(load.starting_device);
+        self.devices = reading.devices;
+        self.free = reading.free;
+        self.at = at;
+    }
+}
+
+/// Processor and memory use of one Mac over one stretch of time (one bucket of a range).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Bucket {
+    /// When the bucket starts, in seconds since 1970.
+    pub start: i64,
+    /// Averages over the bucket, and the highest values in it, in percent.
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub memory: f64,
+    pub memory_max: f64,
+    pub memory_total_bytes: u64,
+    /// Whether a device was starting at some time in the bucket.
+    pub starting: bool,
+    /// The fewest free devices in the bucket, and the most devices.
+    pub free: u32,
+    pub devices: u32,
+}
+
+/// The latest minute recorded for a Mac, for `status` when no hub runs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LatestSample {
+    pub at: i64,
+    pub cpu: f64,
+    pub memory: f64,
+    pub memory_total_bytes: u64,
+}
+
+struct Pending {
+    /// The minute in progress, per Mac.
+    current: HashMap<String, Minute>,
+    /// Minutes that are over and not written yet.
+    finished: Vec<(String, Minute)>,
+    /// When each Mac was last seen, not written yet.
+    seen: HashMap<String, i64>,
+    /// When each Mac was last seen, written or not: read from the database when it opens and
+    /// kept up to date, so the fleet page never waits for the database.
+    last_seen: HashMap<String, i64>,
+}
+
+impl Pending {
+    fn new(last_seen: HashMap<String, i64>) -> Self {
+        Self {
+            current: HashMap::new(),
+            finished: Vec::new(),
+            seen: HashMap::new(),
+            last_seen,
+        }
+    }
+
+    fn saw(&mut self, host: &str, at: i64) {
+        let entry = self.last_seen.entry(host.to_owned()).or_insert(at);
+        *entry = (*entry).max(at);
+    }
+}
+
+/// The database. Its methods block on SQLite: call them from a blocking task, except
+/// [`History::record`] and [`History::seen`], which only touch memory.
+pub struct History {
+    path: PathBuf,
+    connection: Mutex<Connection>,
+    pending: Mutex<Pending>,
+    last_prune: Mutex<i64>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl History {
+    pub(crate) fn database(&self) -> MutexGuard<'_, Connection> {
+        lock(&self.connection)
+    }
+
+    /// Opens (or creates) the database in `folder`, brings its schema up to date and removes
+    /// samples older than [`KEEP`].
+    pub fn open(folder: &Path, now: i64) -> rusqlite::Result<Self> {
+        let path = folder.join(DATABASE_FILE);
+        let mut connection = Connection::open(&path)?;
+        // Only the owner may read the hub's records, like the rest of the state folder.
+        // SQLite gives its journal files the database's permissions.
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        connection.busy_timeout(Duration::from_secs(5))?;
+        // Write-ahead logging: readers (`status`) never wait for the writer. NORMAL syncs at
+        // checkpoints, not at every minute's write: a power cut can lose the last minutes, never
+        // the database.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        migrate(&mut connection)?;
+        let last_seen = read_last_seen(&connection)?;
+        let history = Self {
+            path,
+            connection: Mutex::new(connection),
+            pending: Mutex::new(Pending::new(last_seen)),
+            last_prune: Mutex::new(i64::MIN),
+        };
+        history.prune(now)?;
+        Ok(history)
+    }
+
+    /// Opens the database in `folder` to read it, as `status` does when no hub runs. None when
+    /// there is no database.
+    pub fn open_to_read(folder: &Path) -> rusqlite::Result<Option<Self>> {
+        let path = folder.join(DATABASE_FILE);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let connection = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > MIGRATIONS.len() as i64 {
+            return Err(newer(version));
+        }
+        let last_seen = if version == 0 {
+            HashMap::new()
+        } else {
+            read_last_seen(&connection)?
+        };
+        Ok(Some(Self {
+            path,
+            connection: Mutex::new(connection),
+            pending: Mutex::new(Pending::new(last_seen)),
+            last_prune: Mutex::new(i64::MAX),
+        }))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Adds a report from Mac `host`, received at `now`.
+    pub fn record(&self, host: &str, reading: Reading, now: i64) {
+        let minute = now.div_euclid(60);
+        let mut pending = lock(&self.pending);
+        let finished = match pending.current.get_mut(host) {
+            Some(current) if current.minute == minute => None,
+            Some(current) => Some(std::mem::replace(current, Minute::new(minute))),
+            None => {
+                pending.current.insert(host.to_owned(), Minute::new(minute));
+                None
+            }
+        };
+        if let Some(finished) = finished.filter(|minute| minute.reports > 0) {
+            pending.finished.push((host.to_owned(), finished));
+        }
+        if let Some(current) = pending.current.get_mut(host) {
+            current.add(&reading, now);
+        }
+        pending.saw(host, now);
+    }
+
+    /// Notes that Mac `host` was connected at `now`. A Mac that reports its load is seen with
+    /// every report; the hub calls this when a Mac connects and goes, and once a minute for each
+    /// Mac connected.
+    pub fn seen(&self, host: &str, now: i64) {
+        let mut pending = lock(&self.pending);
+        let seen = pending.seen.entry(host.to_owned()).or_insert(now);
+        *seen = (*seen).max(now);
+        pending.saw(host, now);
+    }
+
+    /// Writes the minutes that are over by `now`, and removes old samples once an hour.
+    pub fn flush(&self, now: i64) -> rusqlite::Result<()> {
+        self.write(Some(now.div_euclid(60)))?;
+        let due = {
+            let last = lock(&self.last_prune);
+            now - *last >= PRUNE_EVERY
+        };
+        if due { self.prune(now) } else { Ok(()) }
+    }
+
+    /// Writes everything held in memory, the minute in progress too, as the hub stops.
+    pub fn flush_all(&self) -> rusqlite::Result<()> {
+        self.write(None)
+    }
+
+    /// Writes the minutes before `before` (all of them when None) and the last-seen times.
+    fn write(&self, before: Option<i64>) -> rusqlite::Result<()> {
+        let (minutes, seen) = {
+            let mut pending = lock(&self.pending);
+            let mut minutes = std::mem::take(&mut pending.finished);
+            let over: Vec<String> = pending
+                .current
+                .iter()
+                .filter(|(_, minute)| before.is_none_or(|before| minute.minute < before))
+                .map(|(host, _)| host.clone())
+                .collect();
+            for host in over {
+                if let Some(minute) = pending.current.remove(&host)
+                    && minute.reports > 0
+                {
+                    minutes.push((host, minute));
+                }
+            }
+            let mut seen = std::mem::take(&mut pending.seen);
+            for (host, minute) in &minutes {
+                let entry = seen.entry(host.clone()).or_insert(minute.at);
+                *entry = (*entry).max(minute.at);
+            }
+            (minutes, seen)
+        };
+        if minutes.is_empty() && seen.is_empty() {
+            return Ok(());
+        }
+        let result = (|| {
+            let mut connection = lock(&self.connection);
+            let transaction = connection.transaction()?;
+            {
+                let mut insert = transaction.prepare_cached(
+                    "INSERT INTO load_samples
+                        (host_id, minute, reports, cpu, cpu_max, memory, memory_max, memory_total,
+                         starting, devices, free)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT (host_id, minute) DO UPDATE SET
+                        cpu = (cpu * reports + excluded.cpu * excluded.reports)
+                            / (reports + excluded.reports),
+                        memory = (memory * reports + excluded.memory * excluded.reports)
+                            / (reports + excluded.reports),
+                        cpu_max = max(cpu_max, excluded.cpu_max),
+                        memory_max = max(memory_max, excluded.memory_max),
+                        memory_total = excluded.memory_total,
+                        starting = starting + excluded.starting,
+                        devices = excluded.devices,
+                        free = excluded.free,
+                        reports = reports + excluded.reports",
+                )?;
+                for (host, minute) in &minutes {
+                    let reports = f64::from(minute.reports);
+                    insert.execute(params![
+                        host,
+                        minute.minute,
+                        minute.reports,
+                        minute.cpu_sum / reports,
+                        minute.cpu_max,
+                        minute.memory_sum / reports,
+                        minute.memory_max,
+                        i64::try_from(minute.memory_total).unwrap_or(i64::MAX),
+                        minute.starting,
+                        minute.devices,
+                        minute.free,
+                    ])?;
+                }
+                let mut seen_at = transaction.prepare_cached(
+                    "INSERT INTO hosts_seen (host_id, last_seen) VALUES (?1, ?2)
+                     ON CONFLICT (host_id) DO UPDATE SET
+                        last_seen = max(last_seen, excluded.last_seen)",
+                )?;
+                for (host, at) in &seen {
+                    seen_at.execute(params![host, at])?;
+                }
+            }
+            transaction.commit()
+        })();
+        if result.is_err() {
+            // Keep what could not be written for the next try; a minute that is in progress
+            // again by then is merged in the database instead.
+            let mut pending = lock(&self.pending);
+            pending.finished.extend(minutes);
+            for (host, at) in seen {
+                let entry = pending.seen.entry(host).or_insert(at);
+                *entry = (*entry).max(at);
+            }
+        }
+        result
+    }
+
+    /// Removes samples older than [`KEEP`] at `now`.
+    pub fn prune(&self, now: i64) -> rusqlite::Result<()> {
+        let oldest = (now - KEEP.as_secs() as i64).div_euclid(60);
+        lock(&self.connection).execute(
+            "DELETE FROM load_samples WHERE minute < ?1",
+            params![oldest],
+        )?;
+        crate::library::prune(self, now)?;
+        *lock(&self.last_prune) = now;
+        Ok(())
+    }
+
+    /// The samples of each Mac from `from` (inclusive) to `to` (exclusive), seconds since 1970,
+    /// in buckets of `step` seconds (a whole number of minutes) aligned to multiples of `step`.
+    /// Buckets with no samples are left out.
+    pub fn range(
+        &self,
+        from: i64,
+        to: i64,
+        step: i64,
+    ) -> rusqlite::Result<HashMap<String, Vec<Bucket>>> {
+        let step_minutes = (step / 60).max(1);
+        let connection = lock(&self.connection);
+        let mut query = connection.prepare_cached(
+            "SELECT host_id, (minute / ?3) * ?3 AS bucket,
+                    sum(cpu * reports) / sum(reports), max(cpu_max),
+                    sum(memory * reports) / sum(reports), max(memory_max),
+                    max(memory_total), sum(starting) > 0, min(free), max(devices)
+             FROM load_samples
+             WHERE minute >= ?1 AND minute < ?2
+             GROUP BY host_id, bucket
+             ORDER BY host_id, bucket",
+        )?;
+        let rows = query.query_map(
+            params![from.div_euclid(60), to.div_euclid(60), step_minutes],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    Bucket {
+                        start: row.get::<_, i64>(1)? * 60,
+                        cpu: row.get(2)?,
+                        cpu_max: row.get(3)?,
+                        memory: row.get(4)?,
+                        memory_max: row.get(5)?,
+                        memory_total_bytes: row.get::<_, i64>(6)?.max(0) as u64,
+                        starting: row.get(7)?,
+                        free: row.get(8)?,
+                        devices: row.get(9)?,
+                    },
+                ))
+            },
+        )?;
+        let mut hosts: HashMap<String, Vec<Bucket>> = HashMap::new();
+        for row in rows {
+            let (host, bucket) = row?;
+            hosts.entry(host).or_default().push(bucket);
+        }
+        Ok(hosts)
+    }
+
+    /// When each Mac was last seen, written or not. Reads no database.
+    pub fn last_seen(&self) -> HashMap<String, i64> {
+        lock(&self.pending).last_seen.clone()
+    }
+
+    /// The Macs with samples from `from` on.
+    pub fn hosts_since(&self, from: i64) -> rusqlite::Result<std::collections::HashSet<String>> {
+        let connection = lock(&self.connection);
+        let mut query = connection
+            .prepare_cached("SELECT DISTINCT host_id FROM load_samples WHERE minute >= ?1")?;
+        query
+            .query_map(params![from.div_euclid(60)], |row| row.get(0))?
+            .collect()
+    }
+
+    /// The latest written minute of Mac `host`.
+    pub fn latest(&self, host: &str) -> rusqlite::Result<Option<LatestSample>> {
+        let connection = lock(&self.connection);
+        connection
+            .prepare_cached(
+                "SELECT minute, cpu, memory, memory_total FROM load_samples
+                 WHERE host_id = ?1 ORDER BY minute DESC LIMIT 1",
+            )?
+            .query_row(params![host], |row| {
+                Ok(LatestSample {
+                    at: row.get::<_, i64>(0)? * 60,
+                    cpu: row.get(1)?,
+                    memory: row.get(2)?,
+                    memory_total_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+                })
+            })
+            .optional()
+    }
+
+    /// The database's size on disk, its write-ahead log included.
+    pub fn size_bytes(&self) -> u64 {
+        let wal = self.path.with_extension("sqlite3-wal");
+        [&self.path, &wal]
+            .iter()
+            .filter_map(|path| std::fs::metadata(path).ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    }
+}
+
+fn read_last_seen(connection: &Connection) -> rusqlite::Result<HashMap<String, i64>> {
+    let mut query = connection.prepare("SELECT host_id, last_seen FROM hosts_seen")?;
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+/// What a hub says about a database that a later version has already changed.
+fn newer(version: i64) -> rusqlite::Error {
+    let latest = MIGRATIONS.len();
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
+        Some(format!(
+            "the database is from a newer version of the hub (schema {version}, this hub knows up to {latest})"
+        )),
+    )
+}
+
+/// Brings the schema to the latest version. A database from a newer hub is refused rather than
+/// changed.
+pub(crate) fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let latest = MIGRATIONS.len() as i64;
+    if version > latest {
+        return Err(newer(version));
+    }
+    for (index, step) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(step)?;
+        transaction.pragma_update(None, "user_version", index as i64 + 1)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_migration_preserves_old_builds_without_guessing_an_executable() {
+        let mut database = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..7] {
+            database.execute_batch(migration).unwrap();
+        }
+        database.pragma_update(None, "user_version", 7).unwrap();
+        database
+            .execute_batch(
+                "INSERT INTO apps(name, created_at) VALUES('Renamed', 10);
+            INSERT INTO builds(app_id, platform, bundle_id, uploader, uploaded_at, file, bytes)
+            VALUES(1, 'ios', 'org.example.old', 'Tester', 11, 'old.ipa', 120);",
+            )
+            .unwrap();
+        migrate(&mut database).unwrap();
+        migrate(&mut database).unwrap();
+        let build =
+            crate::library::build(&database, 1, &crate::library::Contributors::new()).unwrap();
+        assert_eq!(build["bundle_id"], "org.example.old");
+        assert_eq!(build.get("process_name"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn contributor_migration_is_atomic_and_never_infers_identity_from_a_label() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..10] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "PRAGMA user_version = 10;
+             INSERT INTO apps(name, created_at) VALUES('Test', 10);
+             INSERT INTO builds(app_id,platform,uploader,uploaded_at,file,bytes)
+                  VALUES(1,'android','Alex',11,'old.apk',120);
+             INSERT INTO recordings(build_id,author,created_at,expires_at,file,mime,bytes)
+                  VALUES(1,'Alex',12,123,'old.webm','video/webm',45);
+             INSERT INTO comments(build_id,author_id,author,body,created_at)
+                  VALUES(1,'old-id','Alex','Check this',13);
+             ALTER TABLE recordings ADD COLUMN author_id TEXT;",
+        )
+        .unwrap();
+        // Simulate the second ALTER failing after the first one succeeded.
+        assert!(migrate(&mut db).is_err());
+        let version = |db: &Connection| {
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(version(&db), 10);
+        assert!(db.prepare("SELECT uploader_id FROM builds").is_err());
+        db.execute_batch("ALTER TABLE recordings DROP COLUMN author_id;")
+            .unwrap();
+        migrate(&mut db).unwrap();
+        migrate(&mut db).unwrap();
+        assert_eq!(version(&db), MIGRATIONS.len() as i64);
+        let names = crate::library::Contributors::from([("replacement", "Alex")]);
+        let review = crate::library::preview(&db, 1, 99, &names).unwrap();
+        assert_eq!(review["build"]["uploader"], "");
+        assert_eq!(review["build"]["bytes"], 120);
+        assert_eq!(review["comments"][0]["author"], "Removed member");
+        assert_eq!(review["comments"][0]["body"], "Check this");
+        let videos = crate::library::recordings(&db, Some(1), 99, &names).unwrap();
+        assert_eq!(videos[0]["author"], "");
+        assert_eq!(videos[0]["fileSize"], 45);
+        let names = crate::library::Contributors::from([("old-id", "Renamed")]);
+        let review = crate::library::preview(&db, 1, 99, &names).unwrap();
+        assert_eq!(review["comments"][0]["author"], "Renamed");
+        assert_eq!(review["build"]["uploader"], "");
+        let old: (String, String) = db
+            .query_row(
+                "SELECT b.uploader,r.author FROM builds b JOIN recordings r ON b.id=r.build_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(old, ("Alex".into(), "Alex".into()));
+    }
+
+    #[test]
+    fn tier_migration_preserves_runs_from_before_service_profiles() {
+        let mut database = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..5] {
+            database.execute_batch(migration).unwrap();
+        }
+        database.pragma_update(None, "user_version", 5).unwrap();
+        database.execute("INSERT INTO flow_runs(id,owner,author,client,reset_requested,created_at,updated_at) VALUES('old','member','Tester','local',1,11,12)", []).unwrap();
+        migrate(&mut database).unwrap();
+        migrate(&mut database).unwrap();
+        let runs = crate::runs::list(&database, &serde_json::json!({})).unwrap();
+        crate::runs::expire_reports(&database, 1000).unwrap();
+        assert_eq!(
+            crate::runs::detail(&database, "old").unwrap()["status"],
+            "running"
+        );
+        assert_eq!(runs["items"][0]["id"], "old");
+        assert_eq!(runs["items"][0]["resetRequested"], true);
+        assert_eq!(
+            runs["items"][0].get("serviceTier"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "tether-hub-history-{name}-{}-{}",
+            std::process::id(),
+            &crate::secrets::random_secret()[..8]
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn reading(cpu: f64, memory: f64, starting: bool) -> Reading {
+        Reading {
+            load: LoadReport {
+                cpu_percent: cpu,
+                memory_percent: memory,
+                memory_total_bytes: 32 << 30,
+                starting_device: starting,
+            },
+            devices: 4,
+            free: 2,
+        }
+    }
+
+    /// 2026-12-13 10:00:00 UTC.
+    const T0: i64 = 1_797_156_000;
+
+    #[test]
+    fn a_minute_collapses_to_one_sample() {
+        let folder = scratch("minute");
+        let history = History::open(&folder, T0).unwrap();
+        history.record("studio", reading(10.0, 50.0, false), T0 + 5);
+        history.record("studio", reading(30.0, 70.0, true), T0 + 10);
+        history.record("studio", reading(20.0, 60.0, false), T0 + 55);
+        // The minute is not over: nothing written yet.
+        history.flush(T0 + 59).unwrap();
+        assert!(history.range(T0 - 3600, T0 + 3600, 60).unwrap().is_empty());
+        // A report in the next minute ends it.
+        history.record("studio", reading(90.0, 90.0, false), T0 + 61);
+        history.flush(T0 + 61).unwrap();
+        let range = history.range(T0 - 3600, T0 + 3600, 60).unwrap();
+        assert_eq!(
+            range["studio"],
+            vec![Bucket {
+                start: T0,
+                cpu: 20.0,
+                cpu_max: 30.0,
+                memory: 60.0,
+                memory_max: 70.0,
+                memory_total_bytes: 32 << 30,
+                starting: true,
+                free: 2,
+                devices: 4,
+            }]
+        );
+        // The minute in progress is written once it is over.
+        history.flush(T0 + 120).unwrap();
+        assert_eq!(history.range(T0, T0 + 3600, 60).unwrap()["studio"].len(), 2);
+        assert_eq!(history.last_seen()["studio"], T0 + 61);
+        let latest = history.latest("studio").unwrap().unwrap();
+        assert_eq!((latest.at, latest.cpu), (T0 + 60, 90.0));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn ranges_group_minutes_into_buckets() {
+        let folder = scratch("range");
+        let history = History::open(&folder, T0).unwrap();
+        // Two hours of one report a minute; processor use goes up a point a minute.
+        for minute in 0..120 {
+            history.record(
+                "studio",
+                reading(f64::from(minute) / 2.0, 40.0, minute == 30),
+                T0 + i64::from(minute) * 60,
+            );
+            history.record(
+                "lab",
+                reading(5.0, 10.0, false),
+                T0 + i64::from(minute) * 60,
+            );
+        }
+        history.flush_all().unwrap();
+        // The last hour, a minute at a time.
+        let hour = history.range(T0 + 3600, T0 + 7200, 60).unwrap();
+        assert_eq!(hour["studio"].len(), 60);
+        assert_eq!(hour["studio"][0].start, T0 + 3600);
+        assert_eq!(hour["studio"][0].cpu, 30.0);
+        assert_eq!(hour["lab"].len(), 60);
+        assert_eq!(history.hosts_since(T0 + 7140).unwrap().len(), 2);
+        assert!(history.hosts_since(T0 + 7200).unwrap().is_empty());
+        // Both hours, an hour at a time: the average and the highest of each.
+        let hours = history.range(T0, T0 + 7200, 3600).unwrap();
+        let studio = &hours["studio"];
+        assert_eq!(studio.len(), 2);
+        assert_eq!((studio[0].start, studio[1].start), (T0, T0 + 3600));
+        assert!((studio[0].cpu - 14.75).abs() < 1e-9, "{}", studio[0].cpu);
+        assert_eq!(studio[0].cpu_max, 29.5);
+        assert!(studio[0].starting && !studio[1].starting);
+        // Ten minutes at a time.
+        assert_eq!(
+            history.range(T0, T0 + 7200, 600).unwrap()["studio"].len(),
+            12
+        );
+        // Outside the samples: nothing.
+        assert!(history.range(T0 + 7200, T0 + 9000, 60).unwrap().is_empty());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn removes_samples_after_thirty_days() {
+        let folder = scratch("prune");
+        let history = History::open(&folder, T0).unwrap();
+        history.record("studio", reading(10.0, 10.0, false), T0);
+        history.record("studio", reading(20.0, 20.0, false), T0 + 86_400);
+        history.flush_all().unwrap();
+        let all = |history: &History| {
+            history
+                .range(T0 - 86_400, T0 + 90 * 86_400, 60)
+                .unwrap()
+                .get("studio")
+                .map_or(0, Vec::len)
+        };
+        assert_eq!(all(&history), 2);
+        // Thirty days later the first sample is just inside; a minute more and it is gone. The
+        // hub removes once an hour, at its regular flush.
+        history.flush(T0 + 30 * 86_400).unwrap();
+        assert_eq!(all(&history), 2);
+        history.flush(T0 + 30 * 86_400 + 60).unwrap();
+        assert_eq!(all(&history), 2, "pruned before an hour passed");
+        history.flush(T0 + 30 * 86_400 + 3600).unwrap();
+        assert_eq!(all(&history), 1);
+        drop(history);
+        // Opening removes what is too old as well.
+        let history = History::open(&folder, T0 + 40 * 86_400).unwrap();
+        assert_eq!(all(&history), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn keeps_samples_across_a_restart_and_merges_a_minute_split_by_one() {
+        let folder = scratch("restart");
+        let history = History::open(&folder, T0).unwrap();
+        history.record("studio", reading(10.0, 40.0, false), T0 + 1);
+        history.record("studio", reading(20.0, 40.0, false), T0 + 6);
+        history.seen("studio", T0 + 20);
+        // The hub stops in the middle of the minute.
+        history.flush_all().unwrap();
+        drop(history);
+        let mode = std::fs::metadata(folder.join(DATABASE_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let history = History::open(&folder, T0 + 30).unwrap();
+        assert_eq!(history.last_seen()["studio"], T0 + 20);
+        // Back within the same minute: its reports join the ones written before.
+        history.record("studio", reading(40.0, 70.0, false), T0 + 35);
+        history.flush(T0 + 60).unwrap();
+        let range = history.range(T0, T0 + 60, 60).unwrap();
+        let bucket = &range["studio"][0];
+        assert!((bucket.cpu - 70.0 / 3.0).abs() < 1e-9, "{}", bucket.cpu);
+        assert_eq!((bucket.cpu_max, bucket.memory_max), (40.0, 70.0));
+        assert_eq!(history.last_seen()["studio"], T0 + 35);
+
+        // Read only, as `status` does with no hub running.
+        drop(history);
+        let reader = History::open_to_read(&folder).unwrap().unwrap();
+        assert_eq!(reader.latest("studio").unwrap().unwrap().at, T0);
+        assert!(reader.size_bytes() > 0);
+        assert!(History::open_to_read(&scratch("none")).unwrap().is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_database_from_a_newer_hub() {
+        let folder = scratch("newer");
+        drop(History::open(&folder, T0).unwrap());
+        let connection = Connection::open(folder.join(DATABASE_FILE)).unwrap();
+        connection.pragma_update(None, "user_version", 99).unwrap();
+        drop(connection);
+        let error = History::open(&folder, T0).err().unwrap();
+        assert!(error.to_string().contains("newer version"), "{error}");
+        let error = History::open_to_read(&folder).err().unwrap();
+        assert!(error.to_string().contains("newer version"), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// How much room a month of one Mac takes, for docs/fleet.md.
+    #[test]
+    #[ignore = "measures; run by hand"]
+    fn measures_a_month() {
+        let folder = scratch("size");
+        let history = History::open(&folder, T0).unwrap();
+        for minute in 0..30 * 24 * 60 {
+            history.record("studio-mac", reading(42.5, 61.3, false), T0 + minute * 60);
+            if minute % 1000 == 0 {
+                history.flush(T0 + minute * 60).unwrap();
+            }
+        }
+        history.flush_all().unwrap();
+        lock(&history.connection)
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        println!("{} bytes for 30 days of one Mac", history.size_bytes());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

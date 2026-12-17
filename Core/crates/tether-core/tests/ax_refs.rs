@@ -409,7 +409,7 @@ async fn a_decision_does_not_override_the_keyboard_an_overlay_or_a_disabled_butt
         h.call("tap", json!({"intent":intent})).await.unwrap_err();
     }
     phone.set_ui_tree(screen("Draft", "Preview", 560.0));
-    phone.set_hit_test(Some(
+    phone.set_hit_test_result(Some(
         UiElement::new("Button", Rect::new(0.0, 520.0, 402.0, 200.0)).label("Other"),
     ));
     h.call("tap", json!({"intent":"Show how it looks"}))

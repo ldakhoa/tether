@@ -21,6 +21,9 @@ export interface AppRowProps {
   onUserDefaults?: () => void;
   /** Left out when the app's files cannot be read. */
   onDataContainer?: () => void;
+  /** Left out when the app cannot be uninstalled from here. */
+  onUninstall?: () => void;
+  uninstalling?: boolean;
   onNotifications?: () => void;
   onClearData?: () => void;
 }
@@ -38,6 +41,8 @@ export function AppRow({
   onCopyID,
   onUserDefaults,
   onDataContainer,
+  onUninstall,
+  uninstalling,
   onNotifications,
   onClearData,
 }: AppRowProps) {
@@ -54,6 +59,12 @@ export function AppRow({
         <>
           <MacMenuSeparator />
           <MacMenuItem label="Clear App Data…" destructive disabled={launching || quitting} onClick={onClearData} />
+        </>
+      )}
+      {onUninstall && (
+        <>
+          <MacMenuSeparator />
+          <MacMenuItem label="Uninstall…" destructive disabled={uninstalling} onClick={onUninstall} />
         </>
       )}
     </>

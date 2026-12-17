@@ -140,13 +140,13 @@ async fn a_known_button_still_requires_a_matching_live_recipient() {
     let h = fixture(screen("Pending")).await;
     let phone = h.phone();
     phone.set_native_tap_tree(screen("Pending"));
-    phone.set_hit_test(Some(button(180.)));
+    phone.set_hit_test_result(Some(button(180.)));
     h.text("tap", json!({"identifier":"send"})).await;
     assert_eq!(phone.target_reads(), 0);
     assert_eq!(phone.touches().len(), 2);
     let mut cover = button(180.);
     cover.identifier = Some("cover".into());
-    phone.set_hit_test(Some(cover));
+    phone.set_hit_test_result(Some(cover));
     let error = h
         .call("tap", json!({"identifier":"send"}))
         .await
@@ -261,7 +261,7 @@ async fn labels_read_the_whole_screen_and_stay_put_while_something_else_draws() 
         let h = fixture(screen("Ready")).await;
         let phone = h.phone();
         phone.set_display_change_tokens(&tokens);
-        phone.set_hit_test(hit);
+        phone.set_hit_test_result(hit);
         h.text("tap", json!({"label":label})).await;
         assert_eq!(phone.touches().len(), 2);
         assert_eq!(phone.target_reads(), rechecks, "{label} {tokens:?}");
@@ -271,7 +271,7 @@ async fn labels_read_the_whole_screen_and_stay_put_while_something_else_draws() 
     let h = fixture(screen("Ready")).await;
     let phone = h.phone();
     phone.set_hit_sequence(vec![Some(button(180.)), Some(button(190.))]);
-    phone.set_hit_test(Some(button(180.)));
+    phone.set_hit_test_result(Some(button(180.)));
     h.text("tap", json!({"label":"Sen"})).await;
     assert_eq!(phone.target_reads(), 2);
 
@@ -281,7 +281,7 @@ async fn labels_read_the_whole_screen_and_stay_put_while_something_else_draws() 
     duplicate.children.push(button(240.).identifier("second"));
     phone.set_ui_tree(duplicate);
     phone.set_display_change_tokens(&[11]);
-    phone.set_hit_test(Some(button(180.)));
+    phone.set_hit_test_result(Some(button(180.)));
     h.call("tap", json!({"label":"Send"})).await.unwrap_err();
     assert!(phone.touches().is_empty());
 }
@@ -386,10 +386,10 @@ async fn picker_stops_on_missing_or_moved_wheels_and_stuck_values() {
     assert!(h.call("set_picker_value", args.clone()).await.is_err());
     let mut moved = wheel("7 o’clock");
     moved.frame.x += 10.;
-    phone.set_hit_test(Some(moved));
+    phone.set_hit_test_result(Some(moved));
     assert!(h.call("set_picker_value", args.clone()).await.is_err());
     assert!(phone.touches().is_empty());
-    phone.set_hit_test(Some(wheel("7 o’clock")));
+    phone.set_hit_test_result(Some(wheel("7 o’clock")));
     assert!(h.call("set_picker_value", args).await.is_err());
     assert_eq!(phone.touches().len(), 2);
 }
@@ -405,7 +405,7 @@ async fn tap_while_the_button_answers(ago: Option<Duration>, answers: bool) -> (
     if let Some(ago) = ago {
         phone.set_display_still(ago);
     }
-    phone.set_hit_test(answers.then(|| button(180.)));
+    phone.set_hit_test_result(answers.then(|| button(180.)));
     let start = tokio::time::Instant::now();
     h.text("tap", json!({"label":"Send"})).await;
     assert_eq!(phone.touches().len(), 2);
@@ -468,7 +468,7 @@ async fn tap_ref(native: UiElement, hit: Option<UiElement>, still: u64) -> (Harn
     let h = fixture(screen("Pending")).await;
     let phone = h.phone();
     phone.set_native_tap_tree(native);
-    phone.set_hit_test(hit);
+    phone.set_hit_test_result(hit);
     phone.set_display_still(Duration::from_millis(still));
     let tapped = h.call("tap", json!({"ref":"@e1"})).await.is_ok();
     (h, tapped)

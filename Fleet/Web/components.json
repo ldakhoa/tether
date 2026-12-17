@@ -1,0 +1,21 @@
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "style": "base-lyra",
+  "rsc": false,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "css": "src/style.css",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "prefix": ""
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "components": "@fleet/components",
+    "ui": "@fleet/components/ui",
+    "utils": "@fleet/lib/utils",
+    "lib": "@fleet/lib",
+    "hooks": "@fleet/hooks"
+  }
+}

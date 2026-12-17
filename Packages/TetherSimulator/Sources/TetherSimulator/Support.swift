@@ -68,15 +68,33 @@ func awaitBridge<Value: Sendable>(
     operation: String,
     _ start: (@escaping @Sendable (Result<Value, any Error>) -> Void) -> Void
 ) async throws -> Value {
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, any Error>) in
+    try Task.checkCancellation()
+    let deadline = timeout.map { ContinuousClock.now + $0 }
+    return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, any Error>) in
         let shot = OneShot(continuation)
         if let timeout {
+            guard timeout > .zero else {
+                shot.resume(with: .failure(DeviceError.timedOut(operation)))
+                return
+            }
             let nanoseconds = timeout.components.seconds * 1_000_000_000 + timeout.components.attoseconds / 1_000_000_000
             DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(nanoseconds))) {
                 shot.resume(with: .failure(DeviceError.timedOut(operation)))
             }
         }
-        start { result in shot.resume(with: result) }
+        // A queued timer may run after a synchronous callback. Check the
+        // clock at dispatch and completion, even if the timer has not fired.
+        if let deadline, ContinuousClock.now >= deadline {
+            shot.resume(with: .failure(DeviceError.timedOut(operation)))
+            return
+        }
+        start { result in
+            if let deadline, ContinuousClock.now >= deadline {
+                shot.resume(with: .failure(DeviceError.timedOut(operation)))
+            } else {
+                shot.resume(with: result)
+            }
+        }
     }
 }
 
@@ -110,8 +128,71 @@ struct ProcessOutput: Sendable {
 }
 
 enum Subprocess {
+    // A helper may inherit the pipes and outlive the command. Transfer data only
+    // while the original operation is valid, including after the child exits.
+    private final class Budget: Sendable {
+        let deadline: ContinuousClock.Instant
+        let cancelled = Mutex(false)
+
+        init(timeout: Duration) {
+            deadline = ContinuousClock.now + timeout
+        }
+
+        func check(_ name: String) throws {
+            if cancelled.withLock({ $0 }) { throw CancellationError() }
+            guard ContinuousClock.now < deadline else { throw DeviceError.timedOut(name) }
+        }
+
+        private func wait(_ fd: Int32, for events: Int16, name: String) throws {
+            var descriptor = pollfd(fd: fd, events: events, revents: 0)
+            while true {
+                try check(name)
+                let ready = poll(&descriptor, 1, 100)
+                if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+                guard ready > 0 else { throw DeviceError.operationFailed("Could not poll pipes for \(name).") }
+                try check(name)
+                return
+            }
+        }
+
+        func feed(_ data: Data, to handle: FileHandle, name: String) throws {
+            let fd = handle.fileDescriptor
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1 else {
+                throw DeviceError.operationFailed("Could not configure stdin for \(name).")
+            }
+            try data.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                var offset = 0
+                while offset < bytes.count {
+                    try wait(fd, for: Int16(POLLOUT), name: name)
+                    let count = write(fd, base.advanced(by: offset), bytes.count - offset)
+                    if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                    guard count > 0 else { throw DeviceError.operationFailed("Input pipe closed.") }
+                    offset += count
+                }
+            }
+        }
+
+        func drain(_ handle: FileHandle, name: String) throws -> Data {
+            defer { try? handle.close() }
+            let fd = handle.fileDescriptor
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while true {
+                try wait(fd, for: Int16(POLLIN), name: name)
+                let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+                if count == 0 { return data }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw DeviceError.operationFailed("Could not read output from \(name).") }
+                data.append(contentsOf: buffer.prefix(count))
+            }
+        }
+    }
+
     /// Runs a command to completion. Waiting happens on Dispatch threads, not the cooperative
-    /// pool. The process is terminated when `timeout` passes or the calling task is cancelled.
+    /// pool. Expiry and cancellation close the pipes and request termination.
+    /// Still wait for the direct child to exit before returning to the caller.
     static func run(
         _ executable: URL,
         arguments: [String],
@@ -129,6 +210,9 @@ enum Subprocess {
         timeout: Duration = .seconds(60)
     ) async throws -> ProcessOutput {
         try Task.checkCancellation()
+        let budget = Budget(timeout: timeout)
+        let name = executable.lastPathComponent
+        try budget.check(name)
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -149,32 +233,34 @@ enum Subprocess {
         } else {
             process.standardInput = FileHandle.nullDevice
         }
-        let timedOut = Mutex(false)
-        let cancelled = Mutex(false)
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ProcessOutput, any Error>) in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
-                        try process.run()
+                        try budget.check(name)
                     } catch {
-                        continuation.resume(throwing: DeviceError.operationFailed("Could not run \(executable.lastPathComponent): \(error.localizedDescription)"))
+                        continuation.resume(throwing: error)
                         return
                     }
-                    if cancelled.withLock({ $0 }) { process.terminate() }
-                    let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
-                    DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
-                        if process.isRunning {
-                            timedOut.withLock { $0 = true }
-                            process.terminate()
-                        }
+                    do {
+                        try process.run()
+                    } catch {
+                        continuation.resume(throwing: DeviceError.operationFailed("Could not run \(name): \(error.localizedDescription)"))
+                        return
                     }
+                    if budget.cancelled.withLock({ $0 }) && process.isRunning { process.terminate() }
+                    let timer = Task.detached {
+                        try await Task.sleep(until: budget.deadline, clock: .continuous)
+                        if process.isRunning { process.terminate() }
+                    }
+                    defer { timer.cancel() }
                     // Drain stderr on another thread so neither pipe can fill up and stall the child.
-                    let errorData = Mutex(Data())
+                    let errorData = Mutex<Result<Data, any Error>>(.success(Data()))
                     let group = DispatchGroup()
                     group.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let data = error.fileHandleForReading.readDataToEndOfFile()
+                        let data = Result { try budget.drain(error.fileHandleForReading, name: name) }
                         errorData.withLock { $0 = data }
                         group.leave()
                     }
@@ -187,21 +273,23 @@ enum Subprocess {
                                 group.leave()
                             }
                             do {
-                                try input.fileHandleForWriting.write(contentsOf: standardInput)
+                                try budget.feed(standardInput, to: input.fileHandleForWriting, name: name)
                             } catch {
                                 inputError.withLock { $0 = error.localizedDescription }
                             }
                         }
                     }
-                    let outputData = output.fileHandleForReading.readDataToEndOfFile()
+                    let result = Result { try budget.drain(output.fileHandleForReading, name: name) }
                     group.wait()
                     process.waitUntilExit()
-                    if timedOut.withLock({ $0 }) {
-                        continuation.resume(throwing: DeviceError.timedOut("\(executable.lastPathComponent) \(arguments.prefix(2).joined(separator: " "))"))
-                        return
-                    }
-                    if cancelled.withLock({ $0 }) {
-                        continuation.resume(throwing: CancellationError())
+                    let outputData: Data
+                    let stderr: Data
+                    do {
+                        try budget.check(name)
+                        outputData = try result.get()
+                        stderr = try errorData.withLock { try $0.get() }
+                    } catch {
+                        continuation.resume(throwing: error)
                         return
                     }
                     if process.terminationStatus == 0, let message = inputError.withLock({ $0 }) {
@@ -212,13 +300,13 @@ enum Subprocess {
                         returning: ProcessOutput(
                             status: process.terminationStatus,
                             standardOutputData: outputData,
-                            standardError: String(decoding: errorData.withLock { $0 }, as: UTF8.self)
+                            standardError: String(decoding: stderr, as: UTF8.self)
                         )
                     )
                 }
             }
         } onCancel: {
-            cancelled.withLock { $0 = true }
+            budget.cancelled.withLock { $0 = true }
             if process.isRunning { process.terminate() }
         }
     }
@@ -251,7 +339,14 @@ enum XcodeLocator {
         }
         candidates.append(URL(filePath: "/Applications/Xcode.app/Contents/Developer"))
 
-        guard let developerDirectory = candidates.first(where: hasSimulatorKit) else {
+        let directories = candidates.map(normalizedDeveloperDirectory)
+        guard let developerDirectory = directories.first(where: hasSimulatorKit) else {
+            if directories.contains(where: { FileManager.default.fileExists(atPath: $0.appending(path: "usr/bin/xcodebuild").path) }) {
+                return .failure(SetupFailure(
+                    reason: "SimulatorKit is missing from the selected Xcode.",
+                    recovery: "Choose a full Xcode installation with iOS Simulator support using DEVELOPER_DIR."
+                ))
+            }
             return .failure(
                 SetupFailure(
                     reason: "Xcode is not installed, so iOS simulators are not available.",
@@ -270,10 +365,13 @@ enum XcodeLocator {
         return .success(developerDirectory)
     }
 
+    static func normalizedDeveloperDirectory(_ candidate: URL) -> URL {
+        let directory = candidate.resolvingSymlinksInPath()
+        return directory.pathExtension == "app" ? directory.appending(path: "Contents/Developer") : directory
+    }
+
     static func hasSimulatorKit(_ developerDirectory: URL) -> Bool {
-        let simulatorKit = developerDirectory.deletingLastPathComponent()
-            .appending(path: "SharedFrameworks/SimulatorKit.framework/SimulatorKit")
-        return FileManager.default.fileExists(atPath: simulatorKit.path)
+        TSBSimulatorKitPath(developerDirectory.path) != nil
     }
 }
 

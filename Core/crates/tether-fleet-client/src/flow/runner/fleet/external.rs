@@ -1,0 +1,716 @@
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use serde_json::json;
+use tether_hub_link::agent::{Reply, VIDEO_START, VIDEO_STOP, local};
+use tokio_util::sync::CancellationToken;
+
+use super::{Device, Fleet, LOST, Row, request, wait};
+use crate::flow::{
+    fleet::Signals,
+    record::{
+        junit::{CommandResult, Preparation, publish_command},
+        metadata,
+    },
+    video::{Capture, Clip},
+};
+use crate::{http_client::HttpClient, spec::Parsed};
+
+const DEADLINE: &str = "External command exceeded its time limit.";
+const PROOF_TIMEOUT: &str = "Device ownership check timed out.";
+const PROOF_WAIT: Duration = Duration::from_secs(5);
+
+fn command_limit(value: Option<&str>) -> Result<Duration, &'static str> {
+    value
+        .unwrap_or("3600")
+        .parse::<u64>()
+        .ok()
+        .filter(|s| (1..=86400).contains(s))
+        .map(Duration::from_secs)
+        .ok_or("--command-timeout needs 1 to 86400 whole seconds")
+}
+
+const MISMATCH: &str = "No unique local device matches this lease. Run on the joined Mac as the same user, with an updated host.";
+
+fn identify(
+    candidates: &[(String, String)],
+    nonce: &str,
+    tag: &str,
+) -> Result<(String, String), &'static str> {
+    let mut matches = candidates
+        .iter()
+        .filter(|(id, _)| local::proof(id, nonce).as_deref() == Some(tag));
+    let selected = matches.next().ok_or(MISMATCH)?;
+    if matches.next().is_some() {
+        return Err(MISMATCH);
+    }
+    Ok(selected.clone())
+}
+
+#[derive(Default)]
+struct ProofTiming {
+    sent: Option<Duration>,
+    received: Option<Duration>,
+    elapsed: Duration,
+}
+
+impl Device {
+    fn local_tag(
+        &mut self,
+        check: &str,
+        nonce: &str,
+        limit: Duration,
+        timing: &mut ProofTiming,
+    ) -> Result<String, &'static str> {
+        let check = request(check, json!({"nonce":nonce}));
+        let connection = self.connection.as_mut().ok_or(LOST)?;
+        let start = Instant::now();
+        let result = wait(
+            &self.runtime,
+            &self.stop,
+            limit.min(PROOF_WAIT),
+            PROOF_TIMEOUT,
+            async {
+                let reply = connection
+                    .request_observed(&check, || timing.sent = Some(start.elapsed()))
+                    .await?;
+                timing.received = Some(start.elapsed());
+                Ok::<_, &'static str>(reply)
+            },
+        );
+        timing.elapsed = start.elapsed();
+        match result {
+            Ok(Reply::Done { text }) => Ok(text),
+            Ok(_) => Err(MISMATCH),
+            Err(message) => {
+                self.connection = None;
+                Err(message)
+            }
+        }
+    }
+
+    fn record_command(&mut self) -> Result<(), &'static str> {
+        let file = tempfile::tempfile().map_err(|_| "Cannot prepare the video file.")?;
+        if !matches!(self.exchange(&request(VIDEO_START,json!({})))?, Reply::Done{text} if text=="video-started")
+        {
+            return Err("The Mac could not start video recording.");
+        }
+        self.video = Some(Capture::new(file));
+        Ok(())
+    }
+
+    fn collect_command(&mut self) -> Option<Clip> {
+        let clip = self.video.take()?;
+        let Reply::FlowVideo { bytes, limited } =
+            self.exchange(&request(VIDEO_STOP, json!({}))).ok()?
+        else {
+            return None;
+        };
+        clip.stage(0, bytes, limited, |seq| self.video_chunk(seq))
+    }
+}
+
+// Keep the child unreaped until after signalling its process group so its pid cannot be reused.
+struct Guard(Option<Child>);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let group = Pid::from_child(child);
+            let _ = kill_process_group(group, Signal::TERM);
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = kill_process_group(group, Signal::KILL);
+            let _ = child.wait();
+        }
+    }
+}
+
+fn supervise(
+    mut command: Command,
+    stop: &CancellationToken,
+    limit: Duration,
+    launched: &mut bool,
+    mut verify: impl FnMut(Duration) -> Result<(), &'static str>,
+) -> Result<i32, &'static str> {
+    if stop.is_cancelled() {
+        return Err("Run cancelled.");
+    }
+    let deadline = Instant::now() + limit;
+    let child = command
+        .process_group(0)
+        .spawn()
+        .map_err(|_| "Cannot start the test command.")?;
+    *launched = true;
+    let mut guard = Guard(Some(child));
+    let mut last = Instant::now();
+    loop {
+        if stop.is_cancelled() {
+            return Err("Run cancelled.");
+        }
+        if Instant::now() >= deadline {
+            return Err(DEADLINE);
+        }
+        // try_wait reaps the leader, making a subsequent group signal unsafe.
+        // Observe exit without releasing its PID until all remaining helpers
+        // have been signalled, even when the suite itself succeeded.
+        let group = Pid::from_child(guard.0.as_ref().unwrap());
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let exited = match rustix::io::retry_on_intr(|| waitid(WaitId::Pid(group), options)) {
+            Ok(status) => status.is_some(),
+            Err(rustix::io::Errno::CHILD) => {
+                // No waitable child means we can no longer pin its PID.
+                guard.0 = None;
+                return Err("Lost the test command.");
+            }
+            Err(_) => return Err("Cannot check the test command."),
+        };
+        if exited {
+            match kill_process_group(group, Signal::KILL) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                // Darwin returns EPERM for a group containing only the zombie
+                // leader. There are no remaining signalable processes in it.
+                #[cfg(target_os = "macos")]
+                Err(rustix::io::Errno::PERM) => {}
+                Err(_) => return Err("Cannot stop background test processes."),
+            }
+            let status = guard
+                .0
+                .take()
+                .unwrap()
+                .wait()
+                .map_err(|_| "Cannot reap the test command.")?;
+            return Ok(status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
+        }
+        if last.elapsed() >= Duration::from_secs(1) {
+            let result = verify(deadline.saturating_duration_since(Instant::now()));
+            if Instant::now() >= deadline {
+                return Err(DEADLINE);
+            }
+            result?;
+            last = Instant::now();
+        }
+        std::thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+}
+
+fn driver(args: &[String], native: &str, row: &Row) -> Command {
+    let mut command = Command::new(&args[0]);
+    command
+        .args(&args[1..])
+        .env("TETHER_DEVICE_ID", native)
+        .env(
+            "TETHER_PLATFORM",
+            if row.is_emulator() { "android" } else { "ios" },
+        )
+        .env("TETHER_FLEET_SESSION", &row.id);
+    for name in [
+        "TETHER_AUTH_TOKEN",
+        "TETHER_HUB_API_TOKEN",
+        "TETHER_HUB_RUN_TOKEN",
+        "TETHER_HUB_TOKEN",
+        "TETHER_DEVICE",
+        "ANDROID_SERIAL",
+        "ADB_SERVER_SOCKET",
+        "ANDROID_ADB_SERVER_ADDRESS",
+        "ANDROID_ADB_SERVER_PORT",
+    ] {
+        command.env_remove(name);
+    }
+    if row.is_emulator() {
+        command.env("ANDROID_SERIAL", native);
+    }
+    command
+}
+
+/// Run user-supplied argv on this machine only. The hub never receives or chooses the command.
+pub fn external(
+    parsed: &Parsed,
+    token: Option<&str>,
+    writer: Option<&str>,
+    inventory: impl Fn(bool, bool) -> Result<Vec<(String, String)>, String>,
+) -> Result<i32, String> {
+    if parsed.rest.first().is_none_or(String::is_empty) || parsed.positionals != ["run"] {
+        return Err("Provide a command after --.".into());
+    }
+    if parsed.has("share-messages") && parsed.value("junit").is_none() {
+        return Err("--share-messages requires --junit".into());
+    }
+    if let Some(path) = parsed.value("junit")
+        && (path.is_empty()
+            || !matches!(std::fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound))
+    {
+        return Err("Use a new --junit output path to avoid reporting stale results.".into());
+    }
+    let limit = command_limit(parsed.value("command-timeout"))?;
+    let origin = parsed.value("hub").ok_or("Missing Fleet origin.")?;
+    let writer = writer
+        .filter(|v| !v.is_empty())
+        .ok_or("Set TETHER_HUB_RUN_TOKEN to record the command.")?;
+    let client = HttpClient::hub(origin, "--hub", Some(writer))
+        .map_err(|e| e.replace("TETHER_HUB_API_TOKEN", "TETHER_HUB_RUN_TOKEN"))?;
+    let body = metadata(parsed)?;
+    let fleet =
+        Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
+    let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
+    let mut report = Preparation::new(client, body, parsed.value("junit").is_some());
+    // Keep raw provider, local tool and HTTP errors out of shared run reports.
+    let mut reason = "Device admission interrupted.";
+    let mut execute = || -> Result<i32, String> {
+        let mut selection = fleet.devices(1)?.remove(0);
+        let row = &selection.row;
+        let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
+        if candidates.is_empty() {
+            return Err(MISMATCH.into());
+        }
+        let drained = CancellationToken::new();
+        let mut boot_id = None;
+        let mut unknown_boot = false;
+        let mut device = Device::hold(
+            &fleet,
+            &mut selection,
+            None,
+            "External suite",
+            &drained,
+            |device| {
+                let nonce = uuid::Uuid::new_v4().simple().to_string();
+                let proof = device.local_tag(
+                    local::CHECK_SHUTDOWN,
+                    &nonce,
+                    PROOF_WAIT,
+                    &mut ProofTiming::default(),
+                )?;
+                let (id, _) = identify(&candidates, &nonce, &proof)?;
+                if boot_id.get_or_insert(id.clone()) != &id {
+                    return Err(MISMATCH);
+                }
+                report.reserve()
+            },
+            || unknown_boot = true,
+        )
+        .inspect_err(|error| {
+            reason = match *error {
+                _ if unknown_boot => super::BOOT_UNKNOWN,
+                super::BOOT_FAILED => "Device boot failed or was refused.",
+                tether_hub_link::agent::START_STORAGE_FAILURE => {
+                    tether_hub_link::agent::START_STORAGE_FAILURE
+                }
+                super::EXPIRED => "Fleet admission timed out.",
+                super::CANCELLED => "Device preparation cancelled.",
+                MISMATCH => MISMATCH,
+                PROOF_TIMEOUT => PROOF_TIMEOUT,
+                _ => "Device admission interrupted.",
+            };
+        })?
+        .ok_or(LOST)?;
+        reason = "Device ownership verification failed.";
+        let row = &selection.row;
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let tag = device.local_tag(
+            local::CHECK,
+            &nonce,
+            PROOF_WAIT,
+            &mut ProofTiming::default(),
+        )?;
+        let (held, _) = identify(&candidates, &nonce, &tag)?;
+        if boot_id.is_some_and(|id| id != held) {
+            return Err(MISMATCH.into());
+        }
+        report.reserve()?;
+        reason = "Device readiness or build preparation failed.";
+        device.prepare(&fleet, &drained)?;
+        reason = "Local device identification failed.";
+        // Installation and admission can take minutes. Resolve the current serial again.
+        let current = inventory(row.is_emulator(), false)?;
+        let (id, native) = identify(&current, &nonce, &tag)?;
+        if native.is_empty() {
+            return Err(MISMATCH.into());
+        }
+        if parsed.has("timings") {
+            // Local monotonic durations only. A retry includes all prior
+            // admission waits in time to the final successful grant.
+            let timing = &device.timing;
+            diagnostic!(
+                "Admission {}",
+                json!({
+                    "grants": timing.grants,
+                    "requestToGrantUs": timing.to_grant.as_micros(),
+                    "bootRequestUs": timing.boot.map(|time| time.as_micros()),
+                })
+            );
+        }
+        if fleet.live {
+            reason = "Live sharing setup failed.";
+            let url = device.share(&fleet)?;
+            if parsed.value("ci-provider").is_none() {
+                diagnostic!("Watch the device: {url}");
+            }
+        }
+        let mut proof = ProofTiming::default();
+        let mut checks = 0_u64;
+        let mut slowest = Duration::ZERO;
+        let mut verify = |device: &mut Device, remaining: Duration| {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            checks += 1;
+            proof = ProofTiming::default();
+            let actual = device.local_tag(local::CHECK, &nonce, remaining, &mut proof)?;
+            slowest = slowest.max(proof.elapsed);
+            if local::proof(&id, &nonce).as_ref() != Some(&actual) {
+                return Err(MISMATCH);
+            }
+            Ok(())
+        };
+        reason = "Fleet did not confirm the run setup.";
+        let run = report.begin(row, device.watch_id.as_deref())?;
+        let start = Instant::now();
+        // Starting the report is distinct from starting the driver. Ownership
+        // proof and optional video setup can still prevent dispatch.
+        let mut launched = false;
+        let status = (|| {
+            verify(&mut device, PROOF_WAIT)?;
+            if parsed.has("share-video") {
+                device.record_command()?;
+                // Starting capture may block while the lease changes hands.
+                // Its acknowledgement cannot authorize a native process.
+                verify(&mut device, PROOF_WAIT)?;
+            }
+            supervise(
+                driver(&parsed.rest, &native, row),
+                &fleet.stop,
+                limit,
+                &mut launched,
+                |remaining| verify(&mut device, remaining),
+            )
+        })();
+        let duration = start.elapsed().as_millis() as u64;
+        // Release acknowledges teardown, even if another owner took over
+        // between the last heartbeat and child exit. Require a fresh proof
+        // before trusting results or reading video, also for short commands.
+        let interruption = match status {
+            Ok(_) => verify(&mut device, PROOF_WAIT).err(),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = interruption {
+            diagnostic!("{error}");
+        }
+        let video = if interruption.is_none() {
+            device.collect_command()
+        } else {
+            None
+        };
+        if parsed.has("share-video") && video.is_none() {
+            diagnostic!("No complete video was available.");
+        }
+        // Losing the channel during a proof or final video fetch leaves no way to
+        // confirm release. A successful child alone must not make that a green run.
+        let release = if device.connection.is_some() {
+            device.release()
+        } else {
+            Err("Device connection lost. Release was not confirmed.")
+        };
+        drop(device);
+        // Never block child termination or release on timing output. A completed
+        // send is a local observation, not evidence that the Mac received it.
+        if parsed.has("timings") {
+            diagnostic!(
+                "Ownership {}",
+                json!({
+                    "checks": checks,
+                    "maxReplyUs": slowest.as_micros(),
+                    "lastSentUs": proof.sent.map(|v| v.as_micros()),
+                    "lastReplyUs": proof.received.map(|v| v.as_micros()),
+                    "lastElapsedUs": proof.elapsed.as_micros(),
+                })
+            );
+        }
+        if let Err(message) = release {
+            diagnostic!("{message}");
+        }
+        // Preserve both the reason for stopping and the uncertainty about
+        // ownership. Only fixed, client-safe diagnostics enter the report.
+        let interruption = match (interruption, release.err()) {
+            (Some(reason), Some(_)) => Some(format!("{reason} Device release was not confirmed.")),
+            (reason, release) => reason.or(release).map(str::to_owned),
+        }
+        .map(|mut message| {
+            if !launched {
+                message.push_str(" The command did not start.");
+            }
+            message
+        });
+        let code = signals.code().unwrap_or_else(|| match status {
+            Ok(0) if interruption.is_some() => 2,
+            Ok(code) => code,
+            Err(_) => 2,
+        });
+        let report = publish_command(
+            run,
+            parsed,
+            CommandResult {
+                row,
+                code,
+                duration,
+                interruption,
+                video,
+            },
+        );
+        match report {
+            Ok(value) => {
+                diagnostic!(
+                    "Fleet run {} · {}",
+                    value["id"].as_str().unwrap_or_default(),
+                    value["status"].as_str().unwrap_or_default()
+                );
+                Ok(if code == 0 && value["status"] == "aborted" {
+                    2
+                } else {
+                    code
+                })
+            }
+            Err(message) if code != 0 => {
+                diagnostic!("Report failed: {message}");
+                Ok(code)
+            }
+            Err(message) => Err(message),
+        }
+    };
+    let result = execute();
+    report.abort_pending(signals.code(), reason);
+    signals.code().map(Ok).unwrap_or(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn identical_avds_and_unrelated_proofs_fail_closed() {
+        let nonce = "0".repeat(32);
+        let tag = local::proof("Test", &nonce).unwrap();
+        let mut entries = vec![("Test".into(), "emulator-5554".into())];
+        assert_eq!(identify(&entries, &nonce, &tag).unwrap().1, "emulator-5554");
+        assert!(identify(&entries, &nonce, "other").is_err());
+        entries.push(("Test".into(), "emulator-5556".into()));
+        assert!(identify(&entries, &nonce, &tag).is_err());
+    }
+
+    #[test]
+    fn late_ready_proofs_cannot_authorize_dispatch() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let stop = CancellationToken::new();
+        let late = wait(
+            &runtime,
+            &stop,
+            Duration::from_millis(5),
+            PROOF_TIMEOUT,
+            async {
+                // Model the thread being descheduled mid-poll and resuming
+                // with the reply already buffered.
+                std::thread::sleep(Duration::from_millis(20));
+                Ok::<_, ()>("proof")
+            },
+        );
+        assert_eq!(late, Err(PROOF_TIMEOUT));
+        let mut polled = false;
+        let expired = wait(&runtime, &stop, Duration::ZERO, PROOF_TIMEOUT, async {
+            polled = true;
+            Ok::<_, ()>("proof")
+        });
+        assert!(!polled);
+        assert_eq!(expired, Err(PROOF_TIMEOUT));
+        let cancelled = wait(&runtime, &stop, PROOF_WAIT, PROOF_TIMEOUT, async {
+            stop.cancel();
+            Ok::<_, ()>("proof")
+        });
+        assert_eq!(cancelled, Err(super::super::CANCELLED));
+    }
+
+    #[test]
+    fn proof_timeout_is_distinct_from_transport_loss_and_cancellation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let stop = CancellationToken::new();
+        let check = || {
+            wait(
+                &runtime,
+                &stop,
+                Duration::from_millis(2),
+                PROOF_TIMEOUT,
+                std::future::pending::<Result<(), ()>>(),
+            )
+        };
+        assert_eq!(check(), Err(PROOF_TIMEOUT));
+        assert_eq!(
+            wait(&runtime, &stop, PROOF_WAIT, PROOF_TIMEOUT, async {
+                Err::<(), _>("private")
+            }),
+            Err(LOST)
+        );
+        stop.cancel();
+        assert_eq!(check(), Err(super::super::CANCELLED));
+    }
+
+    #[test]
+    fn deadline_is_finite_and_stops_a_stubborn_command() {
+        assert_eq!(command_limit(None), Ok(Duration::from_secs(3600)));
+        for bad in ["", "NaN", "-1", "0", "0.5", "86401", "18446744073709551616"] {
+            assert!(command_limit(Some(bad)).is_err());
+        }
+        assert_eq!(command_limit(Some("86400")), Ok(Duration::from_secs(86400)));
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' TERM; sleep 5"]);
+        let started = Instant::now();
+        assert_eq!(
+            supervise(
+                command,
+                &CancellationToken::new(),
+                Duration::from_millis(100),
+                &mut false,
+                |_| Ok(())
+            ),
+            Err(DEADLINE)
+        );
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn heartbeat_cannot_extend_the_deadline_or_turn_timeout_into_success() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 5"]);
+        let limit = Duration::from_millis(1500);
+        let result = supervise(
+            command,
+            &CancellationToken::new(),
+            limit,
+            &mut false,
+            |remaining| {
+                assert!(remaining <= Duration::from_millis(500));
+                std::thread::sleep(remaining);
+                Err(LOST)
+            },
+        );
+        assert_eq!(result, Err(DEADLINE));
+    }
+
+    #[test]
+    fn completed_leaders_do_not_leave_background_input_running() {
+        let root = tempfile::tempdir().unwrap();
+        for code in [0, 7] {
+            let mut command = Command::new("/bin/sh");
+            command.current_dir(root.path()).args([
+                "-c",
+                "(trap '' TERM; touch started-$1; sleep 1; touch leaked-$1) & \
+                 while [ ! -f started-$1 ]; do sleep 0.01; done; exit $1",
+                "suite",
+                &code.to_string(),
+            ]);
+            assert_eq!(
+                supervise(
+                    command,
+                    &CancellationToken::new(),
+                    PROOF_WAIT,
+                    &mut false,
+                    |_| Ok(())
+                ),
+                Ok(code)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        for code in [0, 7] {
+            assert!(root.path().join(format!("started-{code}")).exists());
+            assert!(!root.path().join(format!("leaked-{code}")).exists());
+        }
+    }
+
+    #[test]
+    fn signalled_leader_preserves_signal_exit_code() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "kill -TERM $$"]);
+        assert_eq!(
+            supervise(
+                command,
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut false,
+                |_| Ok(())
+            ),
+            Ok(143)
+        );
+    }
+
+    #[test]
+    fn a_completed_child_keeps_its_exit_code() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 7"]);
+        assert_eq!(
+            supervise(
+                command,
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut false,
+                |_| Ok(())
+            ),
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn missing_executable_never_counts_as_launched() {
+        let root = tempfile::tempdir().unwrap();
+        let command = Command::new(root.path().join("missing"));
+        let mut launched = false;
+        assert_eq!(
+            supervise(
+                command,
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut launched,
+                |_| Ok(())
+            ),
+            Err("Cannot start the test command.")
+        );
+        assert!(!launched);
+    }
+
+    #[test]
+    fn cancellation_before_start_and_loss_while_running_stop_the_process_group() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = || {
+            let mut command = Command::new("/bin/sh");
+            command
+                .current_dir(root.path())
+                .args(["-c", "touch began; (sleep 2; touch leaked) & wait"]);
+            command
+        };
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let mut launched = false;
+        assert!(supervise(launch(), &stop, PROOF_WAIT, &mut launched, |_| Ok(())).is_err());
+        assert!(!launched);
+        assert!(!root.path().join("began").exists());
+        assert_eq!(
+            supervise(
+                launch(),
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut launched,
+                |_| Err(LOST)
+            ),
+            Err(LOST)
+        );
+        assert!(launched);
+        assert!(root.path().join("began").exists());
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!root.path().join("leaked").exists());
+    }
+}

@@ -2,6 +2,7 @@
 import Foundation
 import Network
 import Synchronization
+import TetherRemoteKit
 
 /// Where the page server hands WebSocket upgrades: the internal WebSocket listener's loopback
 /// port, and the secret the relayed request carries so that listener knows it came through here.
@@ -299,7 +300,9 @@ final class WebClientServer: Sendable {
     }
 
     private func relay(_ connection: NWConnection, to upstream: WebSocketUpstream, sending initial: Data) {
-        let target = NWConnection(host: "127.0.0.1", port: upstream.port, using: BrowserAccess.loopbackParameters())
+        let target = RemoteChannel.outgoing(
+            to: .hostPort(host: "127.0.0.1", port: upstream.port), using: BrowserAccess.loopbackParameters()
+        )
         let relay = ByteRelay(client: connection, upstream: target, queue: queue) { [weak self] relay in
             _ = self?.relays.withLock { $0.removeValue(forKey: ObjectIdentifier(relay)) }
         }

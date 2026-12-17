@@ -240,8 +240,12 @@ fn apply_to(state: &mut DeviceSettingsState, setting: DeviceSetting) {
         DeviceSetting::SignalStrength(v) => {
             state.signal_strength = Some(v.min(MAX_SIGNAL_STRENGTH))
         }
+        DeviceSetting::AirplaneMode(v) => state.airplane_mode = Some(v),
     }
 }
+
+/// Why the fake cannot set airplane mode until a test gives it one.
+pub const FAKE_NO_AIRPLANE_REASON: &str = "Only an Android device has airplane mode to set.";
 
 /// Why the fake cannot change the battery, the network link or the cellular radio.
 pub const FAKE_NO_EMULATOR_REASON: &str =
@@ -269,6 +273,7 @@ fn clear_setting(state: &mut DeviceSettingsState, key: SettingKey) {
         SettingKey::CellularData => state.cellular_data = None,
         SettingKey::CellularVoice => state.cellular_voice = None,
         SettingKey::SignalStrength => state.signal_strength = None,
+        SettingKey::AirplaneMode => state.airplane_mode = None,
         SettingKey::SimulatedLocation => state.simulated_location = None,
     }
 }
@@ -303,10 +308,17 @@ fn append_to_focused(root: &mut UiElement, text: &str, hidden_focus: Option<&str
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FakeEvent {
+    /// Copy, or Cut, pressed by `copy_selection`.
+    Copied {
+        cut: bool,
+    },
+    ClipboardSet(String),
     Touch(TouchPhase, Point),
     /// A touch from any finger but the first.
     ExtraTouch(TouchPoint),
     Key(HidKey, KeyPhase),
+    ReplaceText(usize),
+    ImeAction,
     Button(HardwareButton),
     /// A button pressed and held for the duration.
     HeldButton(HardwareButton, Duration),
@@ -322,6 +334,7 @@ pub enum FakeEvent {
     Terminate(String),
     Install(PathBuf),
     Uninstall(String),
+    ClearAppData(String),
     OpenUrl(String),
     DownloadAppData(String),
     Setting(DeviceSetting),
@@ -352,6 +365,8 @@ pub enum FakeEvent {
     SystemBack,
     /// The device hid its keyboard by itself.
     HideKeyboard,
+    ToggleKeyboard,
+    ResetRecentKeyboard,
     /// A preference saved: app, domain, key and the JSON value.
     UserDefaultSet(String, String, String, serde_json::Value),
     /// A preference deleted: app, domain and key.
@@ -372,9 +387,12 @@ struct FakeFile {
     link: bool,
 }
 
+type HitTest = Arc<dyn Fn(Point) -> DeviceResult<Option<UiElement>> + Send + Sync>;
+
 struct SessionState {
     events: Vec<FakeEvent>,
     tree: UiElement,
+    hit_test: Option<HitTest>,
     /// What the next reads of the tree return, one each, before `tree`: a screen that is still
     /// moving.
     earlier_trees: VecDeque<UiElement>,
@@ -387,6 +405,7 @@ struct SessionState {
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
+    orientation_reports: VecDeque<DeviceOrientation>,
     reports: Vec<DiagnosticReport>,
     /// What `read_diagnostic_report` returns for every report.
     report_data: Vec<u8>,
@@ -398,6 +417,9 @@ struct SessionState {
     launches: Vec<(String, AppLaunchOptions)>,
     /// False for a device that cannot do app actions: they fail with `Unsupported`.
     app_actions_supported: bool,
+    clipboard_unavailable: Option<String>,
+    clipboard: String,
+    selection: Option<String>,
     /// The device's pasteboard text, set by `paste_text` and `set_pasteboard`.
     pasteboard: Option<String>,
     /// False for a device without the simulator camera.
@@ -411,6 +433,7 @@ struct SessionState {
     hidden_focus: Option<String>,
     /// Typing with no `focused` element fails, as the physical driver does.
     refuse_unfocused: bool,
+    typing_failure: Option<String>,
     /// What a foldable reports; `None` for a device that does not fold.
     posture: Option<PostureState>,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
@@ -429,6 +452,7 @@ struct SessionState {
     /// A scrolling container whose tree replaces `tree`, and the finger moving it.
     scroll: Option<FakeScroll>,
     finger: Option<Finger>,
+    tree_after_toggle: Option<UiElement>,
     hit_test_result: Option<UiElement>,
     scripted_hits: VecDeque<Option<UiElement>>,
     native_tap_tree: Option<UiElement>,
@@ -436,6 +460,7 @@ struct SessionState {
     running: Option<Vec<String>>,
     /// Whether the device's own keyboard is up (Android, which hides it by itself).
     keyboard_up: bool,
+    recent_keyboard: bool,
     /// The language and region; `None` for a device that cannot read or change them.
     locale: Option<DeviceLocale>,
     /// What `set_locale` reports it restarted.
@@ -577,6 +602,7 @@ impl FakeSession {
             state: Mutex::new(SessionState {
                 events: Vec::new(),
                 tree,
+                hit_test: None,
                 earlier_trees: VecDeque::new(),
                 target_reads: 0,
                 tap_decision: crate::device::TapDecision::Disabled,
@@ -587,6 +613,7 @@ impl FakeSession {
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
+                orientation_reports: VecDeque::new(),
                 reports: sample_reports(),
                 report_data: SAMPLE_CRASH_REPORT.as_bytes().to_vec(),
                 logs: sample_logs(),
@@ -594,12 +621,16 @@ impl FakeSession {
                 unsupported_settings: HashMap::new(),
                 launches: Vec::new(),
                 app_actions_supported: true,
+                clipboard_unavailable: None,
+                clipboard: String::new(),
+                selection: None,
                 pasteboard: None,
                 camera_supported: true,
                 user_defaults: HashMap::new(),
                 status_bar: None,
                 hidden_focus: None,
                 refuse_unfocused: false,
+                typing_failure: None,
                 posture: None,
                 touch_delay: Duration::ZERO,
                 screen_image: TINY_PNG.to_vec(),
@@ -609,11 +640,13 @@ impl FakeSession {
                 trees_after_touches: VecDeque::new(),
                 scroll: None,
                 finger: None,
+                tree_after_toggle: None,
                 hit_test_result: None,
                 scripted_hits: VecDeque::new(),
                 native_tap_tree: None,
                 running: Some(Vec::new()),
                 keyboard_up: false,
+                recent_keyboard: false,
                 locale: None,
                 locale_change: LocaleChange::default(),
                 files: HashMap::new(),
@@ -727,6 +760,13 @@ impl FakeSession {
         self.state().tree = tree;
     }
 
+    pub fn set_hit_test(
+        &self,
+        hit_test: impl Fn(Point) -> DeviceResult<Option<UiElement>> + Send + Sync + 'static,
+    ) {
+        self.state().hit_test = Some(Arc::new(hit_test));
+    }
+
     pub fn set_tap_decision(&self, decision: crate::device::TapDecision) {
         self.state().tap_decision = decision;
     }
@@ -748,6 +788,10 @@ impl FakeSession {
 
     pub fn set_orientation(&self, orientation: DeviceOrientation) {
         self.state().orientation = orientation;
+    }
+
+    pub fn report_orientations_first(&self, reports: Vec<DeviceOrientation>) {
+        self.state().orientation_reports = reports.into();
     }
 
     /// Replaces the installed apps.
@@ -793,7 +837,12 @@ impl FakeSession {
         self.state().scripted_hits.len()
     }
 
-    pub fn set_hit_test(&self, node: Option<UiElement>) {
+    /// The tree `toggle_keyboard` leaves on the screen.
+    pub fn set_tree_after_toggle(&self, tree: UiElement) {
+        self.state().tree_after_toggle = Some(tree);
+    }
+
+    pub fn set_hit_test_result(&self, node: Option<UiElement>) {
         self.state().hit_test_result = node;
     }
 
@@ -805,6 +854,10 @@ impl FakeSession {
     /// Whether the device's own keyboard is up, for devices that hide it by themselves.
     pub fn set_keyboard_up(&self, up: bool) {
         self.state().keyboard_up = up;
+    }
+
+    pub fn set_recent_keyboard(&self, recent: bool) {
+        self.state().recent_keyboard = recent;
     }
 
     pub fn set_touch_delay(&self, delay: Duration) {
@@ -843,6 +896,20 @@ impl FakeSession {
     /// they are on a physical device.
     pub fn set_camera_supported(&self, supported: bool) {
         self.state().camera_supported = supported;
+    }
+
+    /// Why the clipboard cannot be reached; `None`, the default, for a device that has one.
+    pub fn set_clipboard_unavailable(&self, reason: Option<&str>) {
+        self.state().clipboard_unavailable = reason.map(str::to_owned);
+    }
+
+    pub fn set_clipboard_contents(&self, text: &str) {
+        self.state().clipboard = text.to_owned();
+    }
+
+    /// What the next Copy or Cut puts on the clipboard; `None` for nothing selected.
+    pub fn set_selection(&self, text: Option<&str>) {
+        self.state().selection = text.map(str::to_owned);
     }
 
     pub fn set_app_actions_supported(&self, supported: bool) {
@@ -996,6 +1063,10 @@ impl FakeSession {
         self.state().refuse_unfocused = refuse;
     }
 
+    pub fn set_typing_failure(&self, message: Option<&str>) {
+        self.state().typing_failure = message.map(str::to_owned);
+    }
+
     pub fn set_hidden_focus(&self, identifier: Option<&str>) {
         self.state().hidden_focus = identifier.map(str::to_owned);
     }
@@ -1048,6 +1119,14 @@ impl DeviceSession for FakeSession {
 
     fn orientation(&self) -> DeviceOrientation {
         self.state().orientation
+    }
+
+    async fn current_orientation(&self) -> DeviceResult<DeviceOrientation> {
+        let mut state = self.state();
+        Ok(state
+            .orientation_reports
+            .pop_front()
+            .unwrap_or(state.orientation))
     }
 
     async fn rotate_to(&self, orientation: DeviceOrientation) -> DeviceResult<()> {
@@ -1163,6 +1242,38 @@ impl DeviceSession for FakeSession {
         Ok(KeyboardDismissal::Hidden)
     }
 
+    /// A phone or tablet simulator has the toggle. What the screen shows afterwards is the
+    /// test's to say, with `set_tree_after_toggle`.
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        if self.device.kind != DeviceKind::Simulator
+            || !matches!(
+                self.device.platform,
+                DevicePlatform::Ios | DevicePlatform::IpadOs
+            )
+        {
+            return Err(DeviceError::Unsupported(
+                "showing and hiding the keyboard".into(),
+            ));
+        }
+        let mut state = self.state();
+        state.events.push(FakeEvent::ToggleKeyboard);
+        if let Some(tree) = state.tree_after_toggle.take() {
+            state.tree = tree;
+        }
+        Ok(())
+    }
+
+    async fn has_recent_keyboard(&self) -> DeviceResult<bool> {
+        Ok(self.state().recent_keyboard)
+    }
+
+    async fn reset_recent_keyboard(&self) -> DeviceResult<()> {
+        let mut state = self.state();
+        state.events.push(FakeEvent::ResetRecentKeyboard);
+        state.recent_keyboard = false;
+        Ok(())
+    }
+
     async fn running_apps(&self) -> DeviceResult<Vec<String>> {
         self.state()
             .running
@@ -1253,6 +1364,15 @@ impl DeviceSession for FakeSession {
         Ok(state.tree.clone())
     }
 
+    async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
+        let hit_test = self
+            .state()
+            .hit_test
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("hit testing".into()))?;
+        hit_test(at)
+    }
+
     async fn choose_tap(&self, _: &str, controls: &[String]) -> crate::device::TapDecision {
         let mut state = self.state();
         state.decisions.push(controls.to_vec());
@@ -1332,6 +1452,31 @@ impl DeviceSession for FakeSession {
         Ok(())
     }
 
+    async fn clear_app_data(&self, bundle_id: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state
+            .apps
+            .iter()
+            .any(|app| app.bundle_id == bundle_id && !app.is_system_app && app.is_developer_app)
+        {
+            return Err(DeviceError::OperationFailed(
+                "Not an installed test app.".into(),
+            ));
+        }
+        state.events.push(FakeEvent::ClearAppData(bundle_id.into()));
+        if state.foreground.as_deref() == Some(bundle_id) {
+            state.foreground = None;
+        }
+        if let Some(running) = &mut state.running {
+            running.retain(|app| app != bundle_id);
+        }
+        state.files.remove(&(bundle_id.into(), AppContainer::Data));
+        if let Some(domains) = state.user_defaults.get_mut(bundle_id) {
+            domains.retain(|entry| entry.domain.kind != DomainKind::App);
+        }
+        Ok(())
+    }
+
     async fn open_url(&self, url: &str) -> DeviceResult<()> {
         self.record(FakeEvent::OpenUrl(url.into()));
         Ok(())
@@ -1367,7 +1512,20 @@ impl DeviceSession for FakeSession {
         Ok(package)
     }
 
+    async fn replace_text(&self, text: &str) -> DeviceResult<()> {
+        self.record(FakeEvent::ReplaceText(text.len()));
+        Ok(())
+    }
+
+    async fn ime_action(&self) -> DeviceResult<()> {
+        self.record(FakeEvent::ImeAction);
+        Ok(())
+    }
+
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        if let Some(message) = self.state().typing_failure.clone() {
+            return Err(DeviceError::OperationFailed(message));
+        }
         let Some(strokes) = keystrokes_for(text) else {
             return Err(DeviceError::Unsupported(
                 "typing characters outside the US keyboard layout".into(),
@@ -1419,6 +1577,12 @@ impl DeviceSession for FakeSession {
                     SettingSupport::Unsupported(FAKE_NO_EMULATOR_REASON.into()),
                 );
             }
+        }
+        if !state.settings.reports(SettingKey::AirplaneMode) {
+            support.set(
+                SettingKey::AirplaneMode,
+                SettingSupport::Unsupported(FAKE_NO_AIRPLANE_REASON.into()),
+            );
         }
         drop(state);
         for (key, reason) in reasons {
@@ -1530,6 +1694,38 @@ impl DeviceSession for FakeSession {
         }
         state.events.push(FakeEvent::KeychainReset);
         Ok(())
+    }
+
+    fn clipboard_unavailable(&self) -> Option<String> {
+        self.state().clipboard_unavailable.clone()
+    }
+
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        let state = self.state();
+        match &state.clipboard_unavailable {
+            Some(reason) => Err(DeviceError::OperationFailed(reason.clone())),
+            None => Ok(state.clipboard.clone()),
+        }
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        if let Some(reason) = &state.clipboard_unavailable {
+            return Err(DeviceError::OperationFailed(reason.clone()));
+        }
+        state.clipboard = text.to_owned();
+        state.events.push(FakeEvent::ClipboardSet(text.to_owned()));
+        Ok(())
+    }
+
+    async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
+        let mut state = self.state();
+        state.events.push(FakeEvent::Copied { cut });
+        let copied = state.selection.clone();
+        if let Some(text) = &copied {
+            state.clipboard = text.clone();
+        }
+        Ok(copied)
     }
 
     async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
@@ -1962,8 +2158,15 @@ pub struct FakeBackend {
     deleted: Mutex<Vec<String>>,
     /// The ids of every device started with a cold boot.
     cold_booted: Mutex<Vec<String>>,
+    service_profiles: Mutex<HashMap<String, String>>,
     /// The ids of every device whose data was wiped.
     wiped: Mutex<Vec<String>>,
+    /// Every start, stop and wipe asked for, in order: "shutdown A", "cold_boot A".
+    power: Mutex<Vec<String>>,
+    /// What `shutdown`, `boot` or `wipe` fails with, by that word.
+    failing: Mutex<HashMap<&'static str, String>>,
+    /// While set, a boot waits for a permit before the device counts as started.
+    held_boots: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// The settings `configure_emulator` saved, by device id.
     configurations: Mutex<HashMap<String, EmulatorConfiguration>>,
     /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
@@ -2080,7 +2283,11 @@ impl FakeBackend {
             created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
             cold_booted: Mutex::new(Vec::new()),
+            service_profiles: Mutex::default(),
             wiped: Mutex::new(Vec::new()),
+            power: Mutex::new(Vec::new()),
+            failing: Mutex::new(HashMap::new()),
+            held_boots: Mutex::new(None),
             configurations: Mutex::new(HashMap::new()),
             android: Mutex::new(FakeAndroid::NoSdk),
         }
@@ -2119,6 +2326,50 @@ impl FakeBackend {
     /// The ids of the devices started with a cold boot through this backend.
     pub fn cold_booted(&self) -> Vec<String> {
         self.cold_booted.lock().unwrap().clone()
+    }
+
+    /// Every start, stop and wipe asked for, in order.
+    pub fn power(&self) -> Vec<String> {
+        self.power.lock().unwrap().clone()
+    }
+
+    /// Makes `operation` ("shutdown", "boot" or "wipe") fail with `message` from now on; a
+    /// cold boot counts as a boot.
+    pub fn fail_power(&self, operation: &'static str, message: &str) {
+        self.failing
+            .lock()
+            .unwrap()
+            .insert(operation, message.into());
+    }
+
+    /// Keeps every boot from now on waiting until a permit is added to the returned semaphore.
+    pub fn hold_boots(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.held_boots.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    async fn start(&self, id: &str) -> DeviceResult<()> {
+        self.refuse_if_failing("boot")?;
+        let gate = self.held_boots.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            let permit = gate
+                .acquire()
+                .await
+                .map_err(|_| DeviceError::OperationFailed("The held boot was abandoned.".into()))?;
+            permit.forget();
+        }
+        self.update(id, |d| {
+            d.state = DeviceState::Booted;
+            d.unavailability_reason = None;
+        })
+    }
+
+    fn refuse_if_failing(&self, operation: &str) -> DeviceResult<()> {
+        match self.failing.lock().unwrap().get(operation) {
+            Some(message) => Err(DeviceError::OperationFailed(message.clone())),
+            None => Ok(()),
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -2205,19 +2456,40 @@ impl DeviceBackend for FakeBackend {
     }
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
-        self.update(id, |d| {
-            d.state = DeviceState::Booted;
-            d.unavailability_reason = None;
-        })
+        self.power.lock().unwrap().push(format!("boot {id}"));
+        self.start(id).await
+    }
+
+    async fn services_match(&self, id: &str, profile: &str, running: bool) -> DeviceResult<bool> {
+        Ok(running
+            && self
+                .service_profiles
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|active| active == profile))
+    }
+
+    async fn boot_with_services(&self, id: &str, profile: &str) -> DeviceResult<()> {
+        self.boot(id).await?;
+        self.service_profiles
+            .lock()
+            .unwrap()
+            .insert(id.into(), profile.into());
+        Ok(())
     }
 
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
-        self.boot(id).await?;
+        self.power.lock().unwrap().push(format!("cold_boot {id}"));
+        self.start(id).await?;
         self.cold_booted.lock().unwrap().push(id.into());
         Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        self.power.lock().unwrap().push(format!("shutdown {id}"));
+        self.refuse_if_failing("shutdown")?;
+        self.service_profiles.lock().unwrap().remove(id);
         self.update(id, |d| {
             d.state = DeviceState::Shutdown;
             d.unavailability_reason = None;
@@ -2326,6 +2598,8 @@ impl DeviceBackend for FakeBackend {
                 "{id} is running; shut it down first."
             )));
         }
+        self.power.lock().unwrap().push(format!("wipe {id}"));
+        self.refuse_if_failing("wipe")?;
         self.wiped.lock().unwrap().push(id.into());
         Ok(())
     }

@@ -159,6 +159,77 @@ async fn rotating_to_where_it_is_changes_nothing() {
     assert!(h.phone().events().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn confirmed_rotation_waits_for_the_report_without_turning_twice() {
+    use DeviceOrientation::{LandscapeLeft, LandscapeRight, Portrait};
+    let harness = Harness::new(vec![]);
+    let phone = harness.phone();
+    phone.report_orientations_first(vec![Portrait, Portrait, LandscapeRight]);
+    let start = tokio::time::Instant::now();
+    let response = harness
+        .text("rotate", json!({"orientation":"left", "timeout_ms":500}))
+        .await;
+    assert!(start.elapsed() >= std::time::Duration::from_millis(200));
+    assert_eq!(
+        serde_json::from_str::<Value>(&response).unwrap(),
+        json!({"before":"portrait", "orientation":"landscape_left"})
+    );
+    let repeated = harness
+        .text(
+            "rotate",
+            json!({"orientation":"landscape_left", "timeout_ms":1}),
+        )
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&repeated).unwrap(),
+        json!({"before":"landscape_left", "orientation":"landscape_left"})
+    );
+    assert_eq!(phone.events(), vec![FakeEvent::Rotate(LandscapeLeft)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unconfirmed_rotation_times_out_or_cancels_without_resending() {
+    use DeviceOrientation::{LandscapeRight, Portrait};
+    for cancel in [false, true] {
+        let harness = Harness::new(vec![]);
+        let phone = harness.phone();
+        phone.report_orientations_first(vec![Portrait; 12]);
+        let token = tokio_util::sync::CancellationToken::new();
+        let turn = tether_core::device::with_cancellation(
+            token.clone(),
+            harness.call("rotate", json!({"orientation":"right","timeout_ms":250})),
+        );
+        let cancel_if_needed = async {
+            if cancel {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                token.cancel();
+            }
+        };
+        let (result, ()) = tokio::join!(turn, cancel_if_needed);
+        if cancel {
+            assert!(matches!(result, Err(ToolFailure::Cancelled)));
+        } else {
+            assert!(failure(result).contains("did not confirm landscape_right"));
+        }
+        assert_eq!(phone.events(), vec![FakeEvent::Rotate(LandscapeRight)]);
+    }
+}
+
+#[tokio::test]
+async fn invalid_rotation_waits_are_rejected_before_touching_the_device() {
+    let harness = Harness::new(vec![]);
+    for timeout in [json!(0), json!(-1), json!(0.1), json!(600001), json!(true)] {
+        let result = harness
+            .call(
+                "rotate",
+                json!({"orientation":"left", "timeout_ms":timeout}),
+            )
+            .await;
+        assert!(invalid(result).contains("timeout_ms"));
+    }
+    assert!(harness.phone().events().is_empty());
+}
+
 #[tokio::test]
 async fn a_device_that_cannot_turn_says_so() {
     let h = Harness::new(vec![]);
@@ -275,6 +346,67 @@ async fn go_back_on_a_watch_names_the_devices_it_works_on() {
     );
 }
 
+#[tokio::test]
+async fn keyboard_geometry_omits_field_contents_and_only_names_an_unambiguous_submit_area() {
+    let host = Harness::new(vec![]);
+    let request = json!({"keyboard_only":true,"format":"json"});
+    for (key, enabled, duplicate, expected) in [
+        ("Search", true, false, true),
+        ("Done", true, false, true),
+        ("Done", false, false, false),
+        ("Done", true, true, false),
+        ("Next", true, false, false),
+        ("Return", true, false, false),
+    ] {
+        let mut keys = keyboard_keys(Some(key));
+        keys.last_mut().unwrap().is_enabled = enabled;
+        if duplicate {
+            keys.push(keys.last().unwrap().clone());
+        }
+        keys.push(
+            UiElement::new("SecureTextField", Rect::new(5.0, 40.0, 128.0, 50.0))
+                .label("Never share this"),
+        );
+        host.phone().set_ui_tree(screen(keys));
+        let report: Value =
+            serde_json::from_str(&host.text("describe_ui", request.clone()).await).unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "orientation":"portrait", "screen":[402.0,874.0], "keyboard":[0.0,560.0,402.0,314.0],
+                "action":expected.then_some([330.0,752.0,69.0,54.0]),
+            })
+        );
+    }
+    host.phone().set_ui_tree(screen(vec![]));
+    let report: Value = serde_json::from_str(&host.text("describe_ui", request).await).unwrap();
+    assert_eq!(
+        report,
+        json!({"orientation":"portrait","screen":[402.0,874.0],"keyboard":null,"action":null})
+    );
+    assert!(host.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn keyboard_geometry_never_falls_back_to_reading_the_whole_screen() {
+    let host = Harness::new(vec![]);
+    for mut arguments in [
+        json!({}),
+        json!({"format":"text"}),
+        json!({"format":"json","refs":true}),
+        json!({"format":"json","interactive_only":false}),
+        json!({"format":"json","reading_order":true}),
+        json!({"format":"json","include_offscreen":true}),
+        json!({"format":"json","reach":[]}),
+    ] {
+        arguments["keyboard_only"] = json!(true);
+        assert!(invalid(host.call("describe_ui", arguments).await).contains("keyboard_only"));
+    }
+    with_android_and_tv(&host);
+    let request = json!({"device":"FAKE-TV", "keyboard_only":true, "format":"json"});
+    assert!(failure(host.call("describe_ui", request).await).contains("keyboard"));
+}
+
 // MARK: hide_keyboard
 
 #[tokio::test]
@@ -335,6 +467,34 @@ async fn hide_keyboard_without_a_keyboard_changes_nothing() {
 }
 
 #[tokio::test]
+async fn emulator_field_actions_do_not_use_hardware_keys_or_echo_the_value() {
+    let harness = Harness::new(vec![]);
+    with_android_and_tv(&harness);
+    let text = "테스트 👩‍💻";
+    let answer = harness
+        .text(
+            "type_text",
+            json!({"device":"FAKE-ANDROID", "text":text, "clear":true}),
+        )
+        .await;
+    assert!(!answer.contains(text));
+    let action = json!({"device":"FAKE-ANDROID","key":"ime_action"});
+    harness.text("press_key", action).await;
+    for device in ["FAKE-TV", "FAKE-IPHONE"] {
+        let result = harness
+            .call("press_key", json!({"device":device,"key":"ime_action"}))
+            .await;
+        assert!(result.is_err());
+        assert!(session(&harness, device).events().is_empty());
+    }
+    assert_eq!(
+        session(&harness, "FAKE-ANDROID").events(),
+        vec![FakeEvent::ReplaceText(text.len()), FakeEvent::ImeAction]
+    );
+    assert!(!format!("{:?}", harness.feed.finished()).contains(text));
+}
+
+#[tokio::test]
 async fn android_hides_its_keyboard_itself() {
     let h = Harness::new(vec![]);
     with_android_and_tv(&h);
@@ -365,6 +525,57 @@ async fn a_watch_has_no_keyboard_to_hide() {
         message,
         "hide_keyboard cannot tell whether Fake Watch shows a keyboard, or close one."
     );
+}
+
+// MARK: toggle_keyboard
+
+#[tokio::test]
+async fn toggle_keyboard_shows_and_hides_a_simulators_keyboard() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(vec![]));
+    h.phone()
+        .set_tree_after_toggle(screen(keyboard_keys(Some("return"))));
+    assert_eq!(
+        h.text("toggle_keyboard", json!({})).await,
+        "Showed the on-screen keyboard of Fake iPhone."
+    );
+    h.phone().set_tree_after_toggle(screen(vec![]));
+    assert_eq!(
+        h.text("toggle_keyboard", json!({})).await,
+        "Hid the on-screen keyboard of Fake iPhone."
+    );
+    assert_eq!(
+        h.phone().events(),
+        vec![FakeEvent::ToggleKeyboard, FakeEvent::ToggleKeyboard]
+    );
+    assert_eq!(summaries(&h), ["Show keyboard", "Hide keyboard"]);
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn toggle_keyboard_says_when_no_text_field_brings_a_keyboard() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(vec![]));
+    assert_eq!(
+        h.text("toggle_keyboard", json!({})).await,
+        "No on-screen keyboard is showing on Fake iPhone. One appears only while a text field has the focus."
+    );
+}
+
+#[tokio::test]
+async fn toggle_keyboard_is_for_phone_and_tablet_simulators() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    for (udid, name) in [("FAKE-ANDROID", "Fake Pixel"), ("FAKE-WATCH", "Fake Watch")] {
+        let message = failure(h.call("toggle_keyboard", json!({"device": udid})).await);
+        assert_eq!(
+            message,
+            format!(
+                "toggle_keyboard works on iPhone and iPad simulators only, and {name} is not one. Use hide_keyboard to close a keyboard."
+            )
+        );
+        assert!(session(&h, udid).events().is_empty());
+    }
 }
 
 // MARK: launch_app
@@ -1197,6 +1408,10 @@ fn the_new_tools_are_annotated_for_what_they_do() {
     assert_eq!(flags(Tool::GoBack), (false, Some(false), Some(false)));
     assert_eq!(flags(Tool::HideKeyboard), (false, Some(false), Some(true)));
     assert_eq!(
+        flags(Tool::ToggleKeyboard),
+        (false, Some(false), Some(false))
+    );
+    assert_eq!(
         flags(Tool::CreateSimulator),
         (false, Some(false), Some(false))
     );
@@ -1211,6 +1426,7 @@ fn the_new_tools_are_annotated_for_what_they_do() {
         Tool::Rotate,
         Tool::GoBack,
         Tool::HideKeyboard,
+        Tool::ToggleKeyboard,
         Tool::CloneSimulator,
         Tool::EraseSimulator,
         Tool::DeleteSimulator,
@@ -1257,6 +1473,7 @@ fn the_instructions_mention_the_new_tools() {
         "rotate",
         "go_back",
         "hide_keyboard",
+        "toggle_keyboard",
         "running_only",
         "create_simulator",
         "clone_simulator",
@@ -1274,6 +1491,7 @@ fn the_descriptions_say_what_a_device_cannot_do() {
         (Tool::Rotate, &["landscape_left", "real device"][..]),
         (Tool::GoBack, &["Back key", "Menu button", "left edge"][..]),
         (Tool::HideKeyboard, &["Android", "Done", "submits"][..]),
+        (Tool::ToggleKeyboard, &["simulator", "text field"][..]),
         (
             Tool::LaunchApp,
             &["name", "environment", "simulators only"][..],

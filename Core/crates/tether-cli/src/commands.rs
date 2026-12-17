@@ -42,7 +42,16 @@ const GESTURE_TIMEOUT: Opt = Opt::value(
 /// Tools that deliberately have no command of their own, each with why. Every other tool in the
 /// catalog has an entry in [`TOOL_COMMANDS`]; a test holds the two to that.
 #[cfg(test)]
-const NO_COMMAND: &[(&str, &str)] = &[];
+const NO_COMMAND: &[(&str, &str)] = &[
+    (
+        "get_clipboard",
+        "Use clipboard get for the cross-platform pasteboard.",
+    ),
+    (
+        "set_clipboard",
+        "Use clipboard set for the cross-platform pasteboard.",
+    ),
+];
 
 /// The command that calls each tool; the words are what to type after `tether`. A tool left out
 /// is reached with `tether call <tool>`.
@@ -56,6 +65,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("simulate_memory_warning", "memory-warning"),
     ("add_media", "add-media"),
     ("paste_text", "paste"),
+    ("copy_selection", "copy"),
     ("get_pasteboard", "clipboard"),
     ("list_devices", "devices"),
     ("select_device", "devices select"),
@@ -68,6 +78,9 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("export_diagnostics", "diagnostics"),
     ("boot_device", "boot"),
     ("shutdown_device", "shutdown"),
+    ("restart_device", "restart"),
+    ("erase_device", "erase"),
+    ("release_device", "release"),
     ("create_simulator", "sim-create"),
     ("rename_simulator", "sim-rename"),
     ("clone_simulator", "sim-clone"),
@@ -99,6 +112,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("press_button", "press"),
     ("go_back", "back"),
     ("hide_keyboard", "hide-keyboard"),
+    ("toggle_keyboard", "toggle-keyboard"),
     ("rotate_crown", "crown"),
     ("system_action", "system"),
     ("press_key", "key"),
@@ -112,6 +126,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("terminate_app", "terminate"),
     ("install_app", "install"),
     ("uninstall_app", "uninstall"),
+    ("clear_app_data", "clear-app-data"),
     ("open_url", "open-url"),
     ("get_foreground_app", "foreground"),
     ("list_crash_reports", "crashes"),
@@ -168,7 +183,6 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("simulate_biometric", "biometric"),
     ("set_radio", "radio"),
     ("set_time_zone", "timezone"),
-    ("clear_app_data", "clear-app-data"),
     ("list_contacts", "contacts list"),
     ("import_contacts", "contacts import"),
     ("clear_contacts", "contacts clear"),
@@ -397,11 +411,54 @@ fn app(p: &Parsed) -> Built {
 }
 
 fn mcp(p: &Parsed) -> Built {
+    let access = crate::spec::FleetDeviceAccess::parse(p)?;
     let verb = p
         .positionals
         .first()
         .map(String::as_str)
         .unwrap_or("status");
+    if !p.values("watch-hub").is_empty() && (verb != "replay" || p.values("watch-hub").len() != 1) {
+        return Err("pass --watch-hub once with mcp replay only".into());
+    }
+    if verb == "fleet" {
+        if p.has("headless")
+            || !p.values("device").is_empty()
+            || p.has("print")
+            || p.value("auth-token").is_some()
+            || p.connection_url.is_some()
+        {
+            return Err(
+                "use mcp fleet <origin> with TETHER_HUB_API_TOKEN, not local host options".into(),
+            );
+        }
+        return Ok(Plan::of(Action::FleetMcp {
+            origin: positional(p, 1, "hub origin")?.to_owned(),
+            screenshots: p.has("allow-screenshots"),
+            devices: access,
+        })
+        .without_launch());
+    }
+    if p.has("allow-screenshots") {
+        return Err("--allow-screenshots only applies to mcp fleet".into());
+    }
+    if p.has("allow-devices") {
+        return Err("--allow-devices only applies to mcp fleet".into());
+    }
+    if verb == "replay" {
+        let [device] = p.values("device") else {
+            return Err("mcp replay requires one explicit --device <id>".into());
+        };
+        if p.positionals.len() != 1
+            || device.trim().is_empty()
+            || p.has("headless")
+            || p.has("print")
+            || p.value("auth-token").is_some()
+            || p.connection_url.is_some()
+        {
+            return Err("use mcp replay --device <id> with a local device socket".into());
+        }
+        return Ok(Plan::of(Action::ReplayMcp(device.clone())).without_launch());
+    }
     let verb = match verb {
         "status" => McpVerb::Status,
         "on" => McpVerb::On,
@@ -419,7 +476,7 @@ fn mcp(p: &Parsed) -> Built {
         }
         other => {
             return Err(format!(
-                "unknown action \"{other}\"; use status, on, off, setup or config"
+                "unknown action \"{other}\"; use status, on, off, setup, config, fleet or replay"
             ));
         }
     };
@@ -612,6 +669,14 @@ fn paste(p: &Parsed) -> Built {
     )
 }
 
+fn copy(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    if p.has("cut") {
+        args.insert("cut".into(), json!(true));
+    }
+    plan("copy_selection", args)
+}
+
 /// `tether clipboard`: reads the device's pasteboard, or puts text on it without pasting.
 fn clipboard(p: &Parsed) -> Built {
     let verb = p.positionals.first().map_or("get", String::as_str);
@@ -792,6 +857,98 @@ fn tunnel(p: &Parsed) -> Built {
     .without_launch())
 }
 
+fn check_agents_only(p: &Parsed) -> Result<(), String> {
+    if p.value("fleet-simulator").is_some() && p.value("fleet-emulator").is_some() {
+        return Err("Specify only one Fleet device per worker.".into());
+    }
+    if let Some(path) = p.value("fleet-worker-pool") {
+        if p.value("fleet-simulator").is_none() && p.value("fleet-emulator").is_none() {
+            return Err(
+                "--fleet-worker-pool requires --fleet-simulator or --fleet-emulator".into(),
+            );
+        }
+        if !path.starts_with('/') || p.values("fleet-worker-pool").len() != 1 {
+            return Err("Specify --fleet-worker-pool once with an absolute path.".into());
+        }
+    }
+    if let Some(raw) = p.value("fleet-worker-limit") {
+        if !p.has("detached") || !p.has("fleet-worker-warm") {
+            return Err("--fleet-worker-limit requires --detached and --fleet-worker-warm".into());
+        }
+        if !raw
+            .parse::<u8>()
+            .is_ok_and(|n| (1..=16).contains(&n) && n.to_string() == raw)
+        {
+            return Err("--fleet-worker-limit must be a count from 1 to 16".into());
+        }
+    }
+    if p.has("fleet-worker-warm") && p.value("fleet-worker-idle").is_none() {
+        return Err("--fleet-worker-warm requires --fleet-worker-idle".into());
+    }
+    if let Some(idle) = p.value("fleet-worker-idle") {
+        if p.value("fleet-simulator").is_none() && p.value("fleet-emulator").is_none() {
+            return Err(
+                "--fleet-worker-idle requires --fleet-simulator or --fleet-emulator".into(),
+            );
+        }
+        tether_hub_link::sessions::parse_grace(idle, "--fleet-worker-idle")?;
+    }
+    for option in ["fleet-simulator", "fleet-emulator"] {
+        let Some(spec) = p.value(option) else {
+            continue;
+        };
+        if !p.has("fleet-agents-only")
+            || p.has("demo")
+            || (option == "fleet-simulator" && p.has("android-only"))
+            || p.value("device-set").is_some()
+            || !p.values("boot-avd").is_empty()
+        {
+            return Err(format!(
+                "--{option} requires a dedicated --fleet-agents-only host with its own device storage"
+            ));
+        }
+        if !spec.split_once('@').is_some_and(|(model, runtime)| {
+            !model.is_empty() && !runtime.is_empty() && !runtime.contains('@')
+        }) {
+            return Err(format!(
+                "--{option} needs a device type ID and runtime ID separated by @"
+            ));
+        }
+    }
+    if p.has("fleet-avd-idle-exit")
+        && (!p.has("fleet-agents-only")
+            || !p.has("android-only")
+            || p.has("demo")
+            || !p.values("boot-avd").is_empty()
+            || p.value("fleet-emulator").is_some()
+            || p.value("fleet-simulator").is_some())
+    {
+        return Err("--fleet-avd-idle-exit requires --fleet-agents-only --android-only. Omit --boot-avd and private workers.".into());
+    }
+    if !p.has("fleet-agents-only") {
+        return Ok(());
+    }
+    if !p.has("fleet-agent-access") {
+        return Err("--fleet-agents-only needs --fleet-agent-access".into());
+    }
+    for flag in [
+        "http-port",
+        "tunnel",
+        "network",
+        "tailscale",
+        "allow-host",
+        "browser-microphone",
+        "browser-network-capture",
+    ] {
+        if p.has(flag) || !p.values(flag).is_empty() {
+            return Err(format!(
+                "--fleet-agents-only cannot be combined with --{flag}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn serve(p: &Parsed) -> Built {
     if p.has("no-launch") {
         return Err("--no-launch makes no sense here: serve starts tether-daemon itself".into());
@@ -810,6 +967,9 @@ fn serve(p: &Parsed) -> Built {
         })
         .transpose()?;
     let web = !p.has("no-web");
+    if !web && p.has("browser-microphone") {
+        return Err("--browser-microphone cannot be used with --no-web".into());
+    }
     let web_root = p.value("web-root").map(absolute);
     let web_api_only = p.has("web-api-only");
     let web_port = p
@@ -842,6 +1002,45 @@ fn serve(p: &Parsed) -> Built {
                 .into(),
         );
     }
+    let hub = p.value("hub").map(str::to_owned);
+    let hub_token_file = p.value("hub-token-file").map(absolute);
+    if hub.is_some() && !web {
+        return Err("--hub needs the browser endpoints the hub reaches; leave out --no-web".into());
+    }
+    if hub.is_some() && (p.has("tunnel") || p.value("public-origin").is_some()) {
+        return Err(
+            "--hub serves the page from the hub; --tunnel and --public-origin cannot be used with it"
+                .into(),
+        );
+    }
+    if hub.is_none() && hub_token_file.is_some() {
+        return Err("--hub-token-file needs --hub with the hub's address".into());
+    }
+    if hub.is_none() && p.has("allow-display-sleep") {
+        return Err("--allow-display-sleep applies while joined to a hub and needs --hub".into());
+    }
+    let real_devices = real_devices(p)?;
+    check_agents_only(p)?;
+    if p.has("fleet-agent-access") && (hub.is_none() || real_devices == Some(true)) {
+        return Err(
+            "--fleet-agent-access needs --hub and cannot be combined with --real-devices".into(),
+        );
+    }
+    let session_grace = p
+        .value("session-grace")
+        .map(|text| tether_hub_link::sessions::parse_grace(text, "--session-grace"))
+        .transpose()?
+        .map(|grace| grace.as_secs());
+    let load_limit = p
+        .value("load-limit")
+        .map(|text| tether_hub_link::admission::parse_load_limit(text, "--load-limit"))
+        .transpose()?
+        .map(|limit| limit.map_or_else(|| "off".to_owned(), |percent| percent.to_string()));
+    let agent_devices = p
+        .value("agent-devices")
+        .map(|text| tether_hub_link::admission::parse_agent_devices(text, "--agent-devices"))
+        .transpose()?
+        .flatten();
     let android_only = p.has("android-only");
     if android_only && p.value("device-set").is_some() {
         return Err(
@@ -859,7 +1058,7 @@ fn serve(p: &Parsed) -> Built {
     } else {
         crate::remote_browser::Request::default()
     };
-    Ok(Plan::of(Action::Serve(crate::serve::Request {
+    Ok(Plan::of(Action::Serve(Box::new(crate::serve::Request {
         allow: p.value("allow").map(str::to_owned),
         device_set: p.value("device-set").map(absolute),
         state_dir: p.value("state-dir").map(absolute),
@@ -878,9 +1077,161 @@ fn serve(p: &Parsed) -> Built {
         demo: p.has("demo"),
         detached: p.has("detached"),
         browser_network_capture: p.has("browser-network-capture"),
+        hub,
+        hub_token_file,
+        fleet_agent_access: p.has("fleet-agent-access"),
+        fleet_agents_only: p.has("fleet-agents-only"),
+        fleet_avd_idle_exit: p.has("fleet-avd-idle-exit"),
+        fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
+        fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+        fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
+        fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
+        fleet_worker_warm: p.has("fleet-worker-warm"),
+        fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
+        allow_display_sleep: p.has("allow-display-sleep"),
+        real_devices,
+        device_sessions: p.has("device-sessions"),
+        session_grace,
+        load_limit,
+        agent_devices,
+        device_sound: device_sound(p)?,
+        browser_microphone: p.has("browser-microphone"),
+    })))
+    .without_launch())
+}
+
+/// `--real-devices` or `--no-real-devices`, if either was given; the daemon chooses otherwise
+/// (served, except by a Mac joined to a hub).
+fn real_devices(p: &Parsed) -> Result<Option<bool>, String> {
+    match (p.has("real-devices"), p.has("no-real-devices")) {
+        (true, true) => Err("--real-devices and --no-real-devices cannot be used together".into()),
+        (true, false) => Ok(Some(true)),
+        (false, true) => Ok(Some(false)),
+        (false, false) => Ok(None),
+    }
+}
+
+/// `--device-sound` or `--no-device-sound`, if either was given; the daemon has it off otherwise.
+fn device_sound(p: &Parsed) -> Result<Option<bool>, String> {
+    match (p.has("device-sound"), p.has("no-device-sound")) {
+        (true, true) => Err("--device-sound and --no-device-sound cannot be used together".into()),
+        (true, false) => Ok(Some(true)),
+        (false, true) => Ok(Some(false)),
+        (false, false) => Ok(None),
+    }
+}
+
+fn hub(p: &Parsed) -> Built {
+    use tether_hub::command::{Command, Settings};
+    let command = Command::parse(&p.positionals).ok_or(
+        "say what to do: serve, health, status, admin init, host add|list|remove or invite add|list|remove (see `tether hub --help`)",
+    )?;
+    let join = p.has("join");
+    if join && command != Command::Serve {
+        return Err("--join goes with serve: tether hub serve --join".into());
+    }
+    // The Mac's side of --join takes tether serve's options of the same names.
+    let mac_option = HUB_MAC_OPTIONS
+        .iter()
+        .find(|name| p.has(name) || p.value(name).is_some());
+    if !join && let Some(name) = mac_option {
+        return Err(format!(
+            "--{name} is for this Mac's side of --join: tether hub serve --join --{name} …"
+        ));
+    }
+    if p.has("android-only") && p.value("device-set").is_some() {
+        return Err(
+            "--device-set applies to iOS simulators and cannot be used with --android-only".into(),
+        );
+    }
+    let port = p
+        .value("port")
+        .map(|raw| {
+            raw.parse::<u16>()
+                .map_err(|_| "--port must be an integer from 0 through 65535")
+        })
+        .transpose()?;
+    let real_devices = real_devices(p)?;
+    let device_sound = device_sound(p)?;
+    check_agents_only(p)?;
+    if p.has("fleet-agent-access") && real_devices == Some(true) {
+        return Err("--fleet-agent-access cannot be combined with --real-devices".into());
+    }
+    let mac = join.then(|| {
+        Box::new(crate::serve::Request {
+            web: true,
+            web_port: port,
+            allow: p.value("allow").map(str::to_owned),
+            device_set: p.value("device-set").map(absolute),
+            state_dir: p.value("mac-state-dir").map(absolute),
+            android_only: p.has("android-only"),
+            boot_avds: p.values("boot-avd").to_vec(),
+            demo: p.has("demo"),
+            detached: p.has("detached"),
+            browser_network_capture: p.has("browser-network-capture"),
+            allow_display_sleep: p.has("allow-display-sleep"),
+            fleet_agent_access: p.has("fleet-agent-access"),
+            fleet_agents_only: p.has("fleet-agents-only"),
+            fleet_avd_idle_exit: p.has("fleet-avd-idle-exit"),
+            fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
+            fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+            fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
+            fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
+            fleet_worker_warm: p.has("fleet-worker-warm"),
+            fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
+            real_devices,
+            device_sound,
+            browser_microphone: p.has("browser-microphone"),
+            ..Default::default()
+        })
+    });
+    let path = |name: &str| p.value(name).map(absolute).map(std::path::PathBuf::from);
+    Ok(Plan::of(Action::Hub(crate::hub::Request {
+        command,
+        settings: Settings {
+            state_dir: path("state-dir"),
+            listen: p.value("listen").map(str::to_owned),
+            public_origin: p.value("public-origin").map(str::to_owned),
+            trusted_proxies: p.value("trusted-proxies").map(str::to_owned),
+            web_root: path("web-root"),
+            session_grace: p.value("session-grace").map(str::to_owned),
+            load_limit: p.value("load-limit").map(str::to_owned),
+            agent_devices: p.value("agent-devices").map(str::to_owned),
+        },
+        mac,
+        name: p.value("name").map(str::to_owned),
     }))
     .without_launch())
 }
+
+/// The options of `tether hub serve --join` that go to this Mac's side, as `tether serve`'s.
+const HUB_MAC_OPTIONS: &[&str] = &[
+    "name",
+    "port",
+    "allow",
+    "device-set",
+    "mac-state-dir",
+    "android-only",
+    "boot-avd",
+    "demo",
+    "detached",
+    "browser-network-capture",
+    "allow-display-sleep",
+    "fleet-agent-access",
+    "fleet-agents-only",
+    "fleet-avd-idle-exit",
+    "fleet-worker-pool",
+    "fleet-worker-limit",
+    "fleet-worker-warm",
+    "fleet-simulator",
+    "fleet-emulator",
+    "fleet-worker-idle",
+    "real-devices",
+    "no-real-devices",
+    "device-sound",
+    "no-device-sound",
+    "browser-microphone",
+];
 
 fn tools(p: &Parsed) -> Built {
     Ok(Plan::of(Action::Tools(p.positionals.first().cloned())))
@@ -1086,6 +1437,18 @@ fn boot(p: &Parsed) -> Built {
 
 fn shutdown(p: &Parsed) -> Built {
     plan("shutdown_device", device_argument(p)?)
+}
+
+fn restart(p: &Parsed) -> Built {
+    plan("restart_device", device_argument(p)?)
+}
+
+fn erase(p: &Parsed) -> Built {
+    plan("erase_device", device_argument(p)?)
+}
+
+fn release(p: &Parsed) -> Built {
+    plan("release_device", device_argument(p)?)
 }
 
 fn create_simulator(p: &Parsed) -> Built {
@@ -1429,6 +1792,9 @@ fn scroll(p: &Parsed) -> Built {
     let mut args = Map::new();
     args.insert("direction".into(), json!(direction.to_lowercase()));
     set(&mut args, "distance", opt_number(p, "distance")?);
+    if p.has("stop-before-lift") {
+        args.insert("stop_before_lift".into(), json!(true));
+    }
     for key in ["inside", "until"] {
         if let Some(raw) = p.value(key) {
             args.insert(key.into(), element_argument(raw)?);
@@ -1715,6 +2081,10 @@ fn back(_: &Parsed) -> Built {
 
 fn hide_keyboard(_: &Parsed) -> Built {
     plan("hide_keyboard", Map::new())
+}
+
+fn toggle_keyboard(_: &Parsed) -> Built {
+    plan("toggle_keyboard", Map::new())
 }
 
 fn crown(p: &Parsed) -> Built {
@@ -3256,8 +3626,18 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config",
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--allow-devices [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-clear-state] [--allow-recordings] [--share-live [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
         options: &[
+            tether_fleet_client::fleet_mcp::ALLOW_DEVICES,
+            tether_fleet_client::fleet_mcp::ALLOW_INSTALLS,
+            tether_fleet_client::fleet_mcp::ALLOW_CLEAR_STATE,
+            tether_fleet_client::fleet_mcp::SHARE_LIVE,
+            tether_fleet_client::fleet_mcp::SHARE_VERIFIED_FLOWS,
+            tether_fleet_client::fleet_mcp::ALLOW_FLOW_FILES,
+            tether_fleet_client::fleet_mcp::ALLOW_SAVE_FLOWS,
+            tether_fleet_client::fleet_mcp::ALLOW_RECORDINGS,
+            tether_fleet_client::fleet_mcp::ALLOW_SCREENSHOTS,
+            Opt::value("watch-hub", "origin", "With replay: permit one-use live links for the unredacted test screen on a trusted hub. Requires TETHER_HUB_API_TOKEN."),
             Opt::flag(
                 "print",
                 "With setup: print the commands instead of running them.",
@@ -3268,8 +3648,8 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 2,
-        notes: "status says whether the server is on and where it listens, without starting Tether; it exits 0 when the server is on and 3 when it is not. on and off switch it as Settings ▸ MCP does, also while it is off; when Tether is not running, the choice applies when it opens. setup runs what Settings ▸ Agents runs for Claude Code or Codex, and config prints the JSON entry other MCP clients take.",
-        example: "tether mcp\n  tether mcp on\n  tether mcp setup claude --print\n  tether mcp config",
+        notes: "status says whether the server is on and where it listens, without starting Tether; it exits 0 when the server is on and 3 when it is not. on and off switch it as Settings ▸ MCP does, also while it is off; when Tether is not running, the choice applies when it opens. setup runs what Settings ▸ Agents runs for Claude Code or Codex, and config prints the JSON entry other MCP clients take. fleet starts a separate stdio server for builds and runs (read-only unless --allow-devices), using TETHER_HUB_API_TOKEN and a trusted HTTPS origin (HTTP only on loopback).",
+        example: "tether mcp\n  tether mcp on\n  tether mcp setup claude --print\n  tether mcp config\n  tether mcp fleet https://hub.example.com\n  tether mcp replay --device <id>  # allow flow actions on one local simulator or emulator",
         build: mcp,
     },
     Cmd {
@@ -3349,6 +3729,17 @@ pub static COMMANDS: &[Cmd] = &[
         build: paste,
     },
     Cmd {
+        name: "copy",
+        group: Group::Control,
+        summary: "Copy the selection on the device and print the text.",
+        usage: "[--cut]",
+        options: &[Opt::flag("cut", "Cut the selection rather than copying it.")],
+        max_positionals: 0,
+        notes: "Prints only what this copy put on the device's clipboard. Select the text first.",
+        example: "tether copy",
+        build: copy,
+    },
+    Cmd {
         name: "clipboard",
         group: Group::Control,
         summary: "Read the device's pasteboard, or put text on it without pasting.",
@@ -3412,7 +3803,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -3459,6 +3850,100 @@ pub static COMMANDS: &[Cmd] = &[
                 "Use an existing HTTPS reverse proxy at this origin (adds its host to --allow-host and prints its pairing link).",
             ),
             Opt::value(
+                "hub",
+                "address",
+                "Join this fleet hub (https://…, or http:// on this Mac) until the run ends. Every member of the hub can pair a browser with this Mac without anyone at the Mac approving.",
+            ),
+            Opt::value(
+                "hub-token-file",
+                "path",
+                "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
+            ),
+            Opt::value(
+                "fleet-worker-pool",
+                "path",
+                "Reserve a numbered local slot before provisioning a disposable worker. Use an absolute directory path.",
+            ),
+            Opt::value(
+                "fleet-worker-limit",
+                "count",
+                "Supply 1 to 16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.",
+            ),
+            Opt::flag(
+                "fleet-worker-warm",
+                "Boot the disposable device before joining the hub. Requires --fleet-worker-idle.",
+            ),
+            Opt::value(
+                "fleet-worker-idle",
+                "duration",
+                "Retire an unclaimed disposable worker after 10s to 24h. Omit to wait indefinitely.",
+            ),
+            Opt::value(
+                "fleet-emulator",
+                "profile@system-image",
+                "With --fleet-agents-only, create a private Android emulator, retire it after the first lease and exit.",
+            ),
+            Opt::value(
+                "fleet-simulator",
+                "type-id@runtime-id",
+                "With --fleet-agents-only, create a private simulator, retire it after the first lease and exit.",
+            ),
+            Opt::flag(
+                "fleet-avd-idle-exit",
+                "With --fleet-agents-only --android-only, set a 120s SDK gRPC idle timer on new AVD launches. Exit may take longer. Data is retained.",
+            ),
+            Opt::flag(
+                "fleet-agents-only",
+                "With --fleet-agent-access: reserve the Mac for Fleet device tokens. No browser pairing or local MCP server. Existing device data is retained.",
+            ),
+            Opt::flag(
+                "fleet-agent-access",
+                "With --hub: let device tokens read screens, control virtual devices and request library installs. Incompatible with --real-devices.",
+            ),
+            Opt::flag(
+                "allow-display-sleep",
+                "With --hub: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::flag(
+                "no-real-devices",
+                "Leave out the real iPhones, iPads and Android devices connected to this Mac: agents and browsers get only simulators and emulators.",
+            ),
+            Opt::flag(
+                "real-devices",
+                "With --hub: offer this Mac's real devices to the hub's members too. A Mac joined to a hub leaves them out unless this is given.",
+            ),
+            Opt::flag(
+                "device-sessions",
+                "Keep each device for one person at a time, as a Mac joined to a hub always does: others see who has it, and a device waits for its person after they leave.",
+            ),
+            Opt::value(
+                "session-grace",
+                "duration",
+                "How long a device waits for its person after they leave, such as 90s or 5m (default 5m, 10s to 24h). A Mac joined to a hub uses the hub's setting once it has one.",
+            ),
+            Opt::flag(
+                "device-sound",
+                "Let a browser hear the device it shows (off by default). A simulator is then captured with macOS's System Audio Recording permission and is silent on this Mac while captured; under --device-sessions only the person who holds a device hears it.",
+            ),
+            Opt::flag(
+                "no-device-sound",
+                "Send no device sound: nothing is captured and macOS asks for nothing.",
+            ),
+            Opt::flag(
+                "browser-microphone",
+                "Let a paired browser send microphone audio to a supported virtual device it controls (off by default).",
+            ),
+            Opt::value(
+                "load-limit",
+                "percent|off",
+                "With device sessions: above this share of processor or memory use, hand out no free device (default 80, 1 to 99, or off). A Mac joined to a hub uses the hub's setting.",
+            ),
+            Opt::value(
+                "agent-devices",
+                "count|auto",
+                "With device sessions: how many devices agents may keep started on this Mac, an Android emulator counting as two (default auto: half the Mac's memory in GB, 1 to 8). Wins over the hub's setting.",
+            ),
+            Opt::value(
                 "device-set",
                 "path",
                 "Use this CoreSimulator device set for the run.",
@@ -3494,13 +3979,198 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 0,
-        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it prints a private link reusable until the server stops or five pairing attempts fail. Browser pairings last for this run only. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. Control-C stops the daemon and any tunnel cleanly.",
+        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it prints a private link reusable until the server stops or five pairing attempts fail. Browser pairings last for this run only. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. While joined (and while it retries a lost link), the Mac does not go to sleep when idle, and neither does its display unless --allow-display-sleep is given; closing a laptop's lid still sleeps it. A Mac joined to a hub leaves out the real iPhones, iPads and Android devices connected to it, so a phone plugged in to charge is not shown to the team; --real-devices offers them, and --no-real-devices leaves them out of any run. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
         example: "tether serve
+  tether serve --hub https://fleet.example.com --hub-token-file ~/.tether-hub-token
   tether serve --android-only --boot-avd Pixel_9_Pro_Fold
   tether serve --tunnel
   tether serve --no-web --allow all --demo
   tether serve --port 48635 --http-port 48630",
         build: serve,
+    },
+    Cmd {
+        name: "hub",
+        group: Group::Control,
+        summary: "Run a fleet hub, alone or with this Mac joined, and manage its Macs and invites.",
+        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--trusted-proxies <ips>] [--web-root <path>] | health | status | admin init | host add|list|remove [<name>] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
+        options: &[
+            Opt::flag(
+                "join",
+                "With serve: also join this Mac to the hub, as tether serve --hub does, until Control-C. Every member of the hub can pair a browser with this Mac without anyone at the Mac approving.",
+            ),
+            Opt::value(
+                "name",
+                "name",
+                "With --join: the name this Mac gets in the hub when it is added (default: its computer name).",
+            ),
+            Opt::value(
+                "port",
+                "port",
+                "With --join: this Mac's port for the browser endpoints the hub reaches (default 48632; 0 picks a free port).",
+            ),
+            Opt::value(
+                "mac-state-dir",
+                "path",
+                "With --join: this Mac's daemon state, as tether serve --state-dir (the hub's own is --state-dir).",
+            ),
+            Opt::value(
+                "allow",
+                "all|tools",
+                "With --join: as tether serve --allow, for this run only.",
+            ),
+            Opt::value(
+                "device-set",
+                "path",
+                "With --join: use this CoreSimulator device set for the run.",
+            ),
+            Opt::flag(
+                "android-only",
+                "With --join: serve Android emulators and connected Android devices.",
+            ),
+            Opt::value(
+                "boot-avd",
+                "name",
+                "With --join: boot an installed Android emulator on startup (repeat for several).",
+            ),
+            Opt::flag(
+                "browser-network-capture",
+                "With --join: let paired browsers capture network traffic; it shows the credentials apps send.",
+            ),
+            Opt::flag("demo", "With --join: serve fake demo devices instead of real devices."),
+            Opt::flag(
+                "detached",
+                "With --join: read no answers from stdin, as tether serve --detached.",
+            ),
+            Opt::flag(
+                "allow-display-sleep",
+                "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::value(
+                "fleet-worker-pool",
+                "path",
+                "Reserve a numbered local slot before provisioning a disposable worker. Use an absolute directory path.",
+            ),
+            Opt::value(
+                "fleet-worker-limit",
+                "count",
+                "Supply 1 to 16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.",
+            ),
+            Opt::flag(
+                "fleet-worker-warm",
+                "Boot the disposable device before joining the hub. Requires --fleet-worker-idle.",
+            ),
+            Opt::value(
+                "fleet-worker-idle",
+                "duration",
+                "Retire an unclaimed disposable worker after 10s to 24h. Omit to wait indefinitely.",
+            ),
+            Opt::value(
+                "fleet-emulator",
+                "profile@system-image",
+                "With --fleet-agents-only, create a private Android emulator, retire it after the first lease and exit.",
+            ),
+            Opt::value(
+                "fleet-simulator",
+                "type-id@runtime-id",
+                "With --fleet-agents-only, create a private simulator, retire it after the first lease and exit.",
+            ),
+            Opt::flag(
+                "fleet-avd-idle-exit",
+                "With --fleet-agents-only --android-only, set a 120s SDK gRPC idle timer on new AVD launches. Exit may take longer. Data is retained.",
+            ),
+            Opt::flag(
+                "fleet-agents-only",
+                "With --fleet-agent-access: reserve the Mac for Fleet device tokens. No browser pairing or local MCP server. Existing device data is retained.",
+            ),
+            Opt::flag(
+                "fleet-agent-access",
+                "With --join: let device tokens read screens, control virtual devices and request library installs. Incompatible with --real-devices.",
+            ),
+            Opt::flag(
+                "real-devices",
+                "With --join: offer this Mac's real iPhones, iPads and Android devices to the hub's members (left out by default).",
+            ),
+            Opt::flag(
+                "no-real-devices",
+                "With --join: leave this Mac's real devices out, as they are by default.",
+            ),
+            Opt::flag("device-sound", "With --join: let the holder hear the device in the browser."),
+            Opt::flag("no-device-sound", "With --join: leave device sound off (the default)."),
+            Opt::flag("browser-microphone", "With --join: let the holder send browser microphone audio to a supported virtual device."),
+            Opt::value(
+                "listen",
+                "address",
+                "The address the hub listens on (default 127.0.0.1:48640; a port alone means 127.0.0.1). Or TETHER_HUB_LISTEN.",
+            ),
+            Opt::value(
+                "public-origin",
+                "url",
+                "The https:// address people open, through a proxy that serves HTTPS; required to listen beyond loopback. Or TETHER_HUB_PUBLIC_ORIGIN.",
+            ),
+            Opt::value(
+                "trusted-proxies",
+                "ips",
+                "Comma-separated proxy IPs trusted to set X-Forwarded-For and X-Forwarded-Host (default none). Or TETHER_HUB_TRUSTED_PROXIES.",
+            ),
+            Opt::value(
+                "web-root",
+                "path",
+                "The built browser page the hub serves (default: web/ beside the bin/ folder tether is in). Or TETHER_HUB_WEB_ROOT.",
+            ),
+            Opt::value(
+                "session-grace",
+                "duration",
+                "How long a device stays held for a member who went away before anyone else can use it, such as 90s or 10m (default 5m, from 10s to 24h); one value for every Mac of the fleet. Or TETHER_HUB_SESSION_GRACE.",
+            ),
+            Opt::value(
+                "load-limit",
+                "percent|off",
+                "Above this share of processor or memory use a Mac of the fleet hands out no free device (default 80, 1 to 99, or off); one value for the fleet. Or TETHER_HUB_LOAD_LIMIT.",
+            ),
+            Opt::value(
+                "agent-devices",
+                "count|auto",
+                "How many devices agents may keep started on one Mac, an Android emulator counting as two (default auto: each Mac takes half its memory in GB, 1 to 8). Or TETHER_HUB_AGENT_DEVICES.",
+            ),
+            Opt::value(
+                "state-dir",
+                "path",
+                "The hub's state folder (default $XDG_STATE_HOME/tether-hub, else ~/.local/state/tether-hub). Or TETHER_HUB_STATE_DIR.",
+            ),
+        ],
+        max_positionals: 32,
+        notes: "\
+The same commands as the tether-hub server program, with the same options and environment
+variables (docs/fleet.md lists them):
+
+  serve           Run the hub until Control-C.
+  admin init      Create the first administrator and switch from shared links to accounts.
+  health          Exit 0 if the hub on --listen answers, 1 if not.
+  status          The Macs: connected or not, processor and memory use, free devices, when
+                  last seen, and each connected Mac's devices. Asks the hub running with
+                  --state-dir, on this machine only; with none running, says so and prints
+                  what the folder knows. --json prints the same as one JSON object.
+  host add <name>     Add a Mac and print its token, once. host list, host remove <name>.
+  invite add <name>   Add an invite and print its join link, once. invite list, invite remove.
+
+serve --join runs the hub and joins this Mac to it in one command. The first time, it adds this
+Mac to the hub and keeps its token in the state folder, in a file only you can read; the next
+run uses the same one. It prints the hub's address and, while the hub has no invites, makes one
+and prints its join link once. Other Macs join with tether serve --hub. Control-C stops this
+Mac's link first and the hub last, so members see the Mac leave first. --json prints the same as
+JSON lines (hub_serving, hub_this_mac, hub_invite, then tether serve's events, and hub_closed).
+With --join, --port, --allow, --device-set, --android-only, --boot-avd, --browser-network-capture,
+--browser-microphone, --allow-display-sleep, --real-devices, --demo and --detached mean what they mean for tether
+serve, and --mac-state-dir is tether serve's --state-dir: --state-dir is the hub's. While it is
+joined, this Mac does not sleep when idle, and neither does its display unless
+--allow-display-sleep is given. Real iPhones, iPads and Android devices connected to this Mac
+are left out unless --real-devices is given.",
+        example: "tether hub serve --join
+  tether hub invite add \"Design team\"
+  tether hub host add \"Studio Mac\"
+  tether hub status
+  tether hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.com",
+        build: hub,
     },
     Cmd {
         name: "remote",
@@ -3701,6 +4371,39 @@ pub static COMMANDS: &[Cmd] = &[
         build: shutdown,
     },
     Cmd {
+        name: "restart",
+        group: Group::Devices,
+        summary: "Restart a running simulator or emulator and wait until it is ready.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Everything running on the device closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted.",
+        example: "tether restart \"iPhone 17\"",
+        build: restart,
+    },
+    Cmd {
+        name: "erase",
+        group: Group::Devices,
+        summary: "Erase all content and settings of a simulator or emulator.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Every app and all the data on the device are removed, which cannot be undone, so Tether asks its person every time, even with --allow all. A running device is shut down, erased and started again; a shut-down one stays shut down. Real devices are refused.",
+        example: "tether erase \"Scratch iPhone\"",
+        build: erase,
+    },
+    Cmd {
+        name: "release",
+        group: Group::Devices,
+        summary: "Say the agents are done with a device, so a person can use it at once.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Only where Tether keeps one person per device: on a Mac joined to a fleet hub, or `tether serve --device-sessions`. There a command on a free device keeps it for the agents (every agent and `tether` command counts as one) until you release it or none uses it for the grace period, and a command on a device a person holds is refused. A simulator the agents' commands started is shut down; one that was already running is left running.",
+        example: "tether release \"iPhone 17\"",
+        build: release,
+    },
+    Cmd {
         name: "sim-create",
         group: Group::Devices,
         summary: "Create a simulator without booting it; print its id.",
@@ -3842,7 +4545,7 @@ pub static COMMANDS: &[Cmd] = &[
         usage: "[get] | set <setting> <value>",
         options: &[],
         max_positionals: 3,
-        notes: "get lists every setting the device has, with the value to give set. set takes appearance, text-size, increase-contrast, reduce-motion, reduce-transparency, show-borders, voice-over, slow-animations, color-filter, liquid-glass, volume, posture, hinge-angle, and on an Android emulator battery-level, charger, battery-status, battery-health, network-speed, network-latency, cellular-data, cellular-voice and signal-strength. `tether tools set_device_setting` lists the values each accepts; a device without a setting refuses it.",
+        notes: "get lists every setting the device has, with the value to give set. set takes appearance, text-size, increase-contrast, reduce-motion, reduce-transparency, show-borders, voice-over, slow-animations, color-filter, liquid-glass, volume, posture, hinge-angle, on an Android device airplane-mode (on takes it off the network, and stays on through a restart), and on an Android emulator battery-level, charger, battery-status, battery-health, network-speed, network-latency, cellular-data, cellular-voice and signal-strength. `tether tools set_device_setting` lists the values each accepts; a device without a setting refuses it.",
         example: "tether device-settings\n  tether device-settings set appearance dark\n  tether device-settings set text-size accessibility-large",
         build: device_settings,
     },
@@ -3913,20 +4616,6 @@ pub static COMMANDS: &[Cmd] = &[
         build: |p| {
             let zone = positional(p, 0, "time zone")?;
             plan("set_time_zone", Map::from_iter([("zone".into(), json!(zone))]))
-        },
-    },
-    Cmd {
-        name: "clear-app-data",
-        group: Group::Devices,
-        summary: "Clear the data of an installed app after confirmation.",
-        usage: "<bundle id or package>",
-        options: &[],
-        max_positionals: 1,
-        notes: "",
-        example: "tether clear-app-data com.example.app",
-        build: |p| {
-            let id = positional(p, 0, "bundle id or package")?;
-            plan("clear_app_data", Map::from_iter([("bundle_id".into(), json!(id))]))
         },
     },
     Cmd {
@@ -4390,7 +5079,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         name: "scroll",
         group: Group::Touch,
         summary: "Scroll so more content comes into view.",
-        usage: "<up|down|left|right> [--distance <0-1>] [--inside <container>] [--until <target> [--max-passes <n>]]",
+        usage: "<up|down|left|right> [--stop-before-lift] [--distance <0-1>] [--inside <container>] [--until <target> [--max-passes <n>]]",
         options: &[
             Opt::value("inside", "container", "Scroll inside a label, @eN, quoted #identifier or JSON selector."),
             Opt::value("until", "target", "Stop when this element is visible. Accepts the same selectors as --inside."),
@@ -4400,6 +5089,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
                 "fraction",
                 "Fraction of the screen or container to scroll, 0 to 1. Default 0.5.",
             ),
+            Opt::flag("stop-before-lift", "Pause at the end to reduce gliding when supported."),
         ],
         max_positionals: 1,
         notes: "The direction is where the content moves into view: down reveals content further down.",
@@ -4537,6 +5227,17 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         build: hide_keyboard,
     },
     Cmd {
+        name: "toggle-keyboard",
+        group: Group::Touch,
+        summary: "Show or hide a simulator's on-screen keyboard.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "For iPhone and iPad simulators, which may treat the Mac's keyboard as attached and keep the on-screen one away. A keyboard appears only while a text field has the focus, and the result says whether one is showing.",
+        example: "tether toggle-keyboard",
+        build: toggle_keyboard,
+    },
+    Cmd {
         name: "crown",
         group: Group::Touch,
         summary: "Turn an Apple Watch's Digital Crown.",
@@ -4661,6 +5362,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         example: "tether fill Email=me@example.com Password=hunter2 --submit",
         build: fill,
     },
+    crate::flow::COMMAND,
     // Apps
     Cmd {
         name: "batch",
@@ -4749,6 +5451,17 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline.",
         example: "tether uninstall com.example.Notes",
         build: uninstall,
+    },
+    Cmd {
+        name: "clear-app-data",
+        group: Group::Apps,
+        summary: "Stop one test app and permanently clear its data without uninstalling it.",
+        usage: "<bundle id> --device <id>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Use the exact ID of a booted simulator or emulator. Tether asks for approval every time. Simulator Keychain and shared containers remain intact.",
+        example: "tether clear-app-data com.example.Notes --device 00000000-0000-0000-0000-00000000A001",
+        build: |parsed| plan("clear_app_data", bundle(parsed)?),
     },
     Cmd {
         name: "open-url",
@@ -4980,7 +5693,8 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
   clear       Forget the recorded requests; capture keeps running.
   har         Write the requests to a .har file and print its path (--path).
   conditions  Simulate a network: a preset (wifi, lte, 3g, edge, very-bad, offline; off lifts
-              them) or --latency, --down, --up, --failure, --offline, --hosts. Capture must be on.
+              them) or --latency, --down, --up, --failure, --offline, --hosts. Capture must be on,
+              and only captured requests are affected: the device itself stays online.
 
 Recorded traffic is shown as the app sent it, credentials included. Each action takes only the
 options marked with its name.",
@@ -5145,6 +5859,168 @@ mod tests {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
         (cmd.build)(&parse(&args, &options)?)
+    }
+
+    #[test]
+    fn hub_takes_the_same_words_and_settings_as_tether_hub() {
+        use tether_hub::command::{Command, Settings};
+        let Action::Hub(request) = built("hub", &["host", "add", "Studio", "Mac"])
+            .unwrap()
+            .action
+        else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(request.command, Command::HostAdd("Studio Mac".into()));
+        assert_eq!(request.settings, Settings::default());
+        assert_eq!(request.mac, None);
+
+        let plan = built(
+            "hub",
+            &[
+                "serve",
+                "--join",
+                "--name",
+                "Test Mac",
+                "--listen",
+                "0.0.0.0:48640",
+                "--public-origin",
+                "https://fleet.example.com",
+                "--trusted-proxies",
+                "192.0.2.1,2001:db8::1",
+                "--state-dir",
+                "/Users/someone/hub",
+                "--web-root",
+                "/Users/someone/web",
+            ],
+        )
+        .unwrap();
+        assert!(plan.never_launches);
+        let Action::Hub(request) = plan.action else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(request.command, Command::Serve);
+        assert_eq!(
+            request.mac,
+            Some(Box::new(crate::serve::Request {
+                web: true,
+                ..Default::default()
+            }))
+        );
+        assert_eq!(request.name.as_deref(), Some("Test Mac"));
+        assert_eq!(
+            request.settings,
+            Settings {
+                state_dir: Some("/Users/someone/hub".into()),
+                listen: Some("0.0.0.0:48640".into()),
+                public_origin: Some("https://fleet.example.com".into()),
+                trusted_proxies: Some("192.0.2.1,2001:db8::1".into()),
+                web_root: Some("/Users/someone/web".into()),
+                session_grace: None,
+                load_limit: None,
+                agent_devices: None,
+            }
+        );
+
+        assert!(built("hub", &[]).unwrap_err().starts_with("say what to do"));
+        assert!(built("hub", &["host", "add"]).is_err());
+        assert_eq!(
+            built("hub", &["invite", "add", "Team", "--join"]).unwrap_err(),
+            "--join goes with serve: tether hub serve --join"
+        );
+        assert_eq!(
+            built("hub", &["serve", "--name", "Test Mac"]).unwrap_err(),
+            "--name is for this Mac's side of --join: tether hub serve --join --name …"
+        );
+        assert_eq!(
+            built("hub", &["serve", "--demo"]).unwrap_err(),
+            "--demo is for this Mac's side of --join: tether hub serve --join --demo …"
+        );
+    }
+
+    #[test]
+    fn hub_serve_join_passes_tether_serve_options_to_this_mac() {
+        assert!(built("hub", &["serve", "--fleet-agent-access"]).is_err());
+        assert!(
+            built(
+                "hub",
+                &["serve", "--join", "--fleet-agent-access", "--real-devices"]
+            )
+            .is_err()
+        );
+        let Action::Hub(request) = built(
+            "hub",
+            &[
+                "serve",
+                "--join",
+                "--port",
+                "0",
+                "--mac-state-dir",
+                "/Users/someone/mac",
+                "--state-dir",
+                "/Users/someone/hub",
+                "--allow",
+                "all",
+                "--demo",
+                "--detached",
+                "--android-only",
+                "--boot-avd",
+                "Test_AVD",
+                "--browser-network-capture",
+                "--allow-display-sleep",
+                "--fleet-agent-access",
+            ],
+        )
+        .unwrap()
+        .action
+        else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(
+            request.mac,
+            Some(Box::new(crate::serve::Request {
+                web: true,
+                web_port: Some(0),
+                allow: Some("all".into()),
+                state_dir: Some("/Users/someone/mac".into()),
+                android_only: true,
+                boot_avds: vec!["Test_AVD".into()],
+                demo: true,
+                detached: true,
+                browser_network_capture: true,
+                allow_display_sleep: true,
+                fleet_agent_access: true,
+                fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
+                fleet_simulator: None,
+                fleet_emulator: None,
+                fleet_worker_pool: None,
+                fleet_worker_limit: None,
+                fleet_worker_warm: false,
+                fleet_worker_idle: None,
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            request.settings.state_dir,
+            Some("/Users/someone/hub".into())
+        );
+        assert_eq!(
+            built("hub", &["serve", "--join", "--port", "x"]).unwrap_err(),
+            "--port must be an integer from 0 through 65535"
+        );
+        assert!(
+            built(
+                "hub",
+                &[
+                    "serve",
+                    "--join",
+                    "--android-only",
+                    "--device-set",
+                    "/Users/someone/set"
+                ]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -5650,7 +6526,7 @@ mod tests {
         assert!(plan.never_launches);
         assert_eq!(
             plan.action,
-            Action::Serve(crate::serve::Request {
+            Action::Serve(Box::new(crate::serve::Request {
                 allow: Some("open_url".into()),
                 device_set: Some("/tmp/sims".into()),
                 state_dir: Some("/tmp/state".into()),
@@ -5669,7 +6545,26 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: false,
-            })
+                hub: None,
+                hub_token_file: None,
+                fleet_agent_access: false,
+                fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
+                fleet_simulator: None,
+                fleet_emulator: None,
+                fleet_worker_pool: None,
+                fleet_worker_limit: None,
+                fleet_worker_warm: false,
+                fleet_worker_idle: None,
+                allow_display_sleep: false,
+                real_devices: None,
+                device_sessions: false,
+                session_grace: None,
+                load_limit: None,
+                agent_devices: None,
+                device_sound: None,
+                browser_microphone: false,
+            }))
         );
         assert_eq!(
             built(
@@ -5685,7 +6580,7 @@ mod tests {
             )
             .unwrap()
             .action,
-            Action::Serve(crate::serve::Request {
+            Action::Serve(Box::new(crate::serve::Request {
                 allow: None,
                 device_set: None,
                 state_dir: None,
@@ -5707,12 +6602,287 @@ mod tests {
                 demo: false,
                 detached: false,
                 browser_network_capture: true,
-            })
+                hub: None,
+                hub_token_file: None,
+                fleet_agent_access: false,
+                fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
+                fleet_simulator: None,
+                fleet_emulator: None,
+                fleet_worker_pool: None,
+                fleet_worker_limit: None,
+                fleet_worker_warm: false,
+                fleet_worker_idle: None,
+                allow_display_sleep: false,
+                real_devices: None,
+                device_sessions: false,
+                session_grace: None,
+                load_limit: None,
+                agent_devices: None,
+                device_sound: None,
+                browser_microphone: false,
+            }))
         );
         assert!(
             built("serve", &["--no-web", "--tunnel"])
                 .unwrap_err()
                 .contains("--no-web")
+        );
+        let Action::Serve(joined) = built(
+            "serve",
+            &[
+                "--hub",
+                "https://fleet.example.com",
+                "--hub-token-file",
+                "/tmp/hub-token",
+                "--allow-display-sleep",
+            ],
+        )
+        .unwrap()
+        .action
+        else {
+            panic!("serve plans a Serve action");
+        };
+        assert_eq!(joined.hub.as_deref(), Some("https://fleet.example.com"));
+        assert_eq!(joined.hub_token_file.as_deref(), Some("/tmp/hub-token"));
+        assert!(joined.allow_display_sleep);
+        assert!(!joined.fleet_agent_access && !joined.fleet_agents_only);
+        let dedicated = ["--hub", "https://fleet.example.com", "--fleet-agents-only"];
+        assert!(built("serve", &dedicated).is_err());
+        assert!(built("hub", &["serve", "--join", "--fleet-agents-only"]).is_err());
+        let dedicated = [dedicated.as_slice(), &["--fleet-agent-access"]].concat();
+        let idle = [&dedicated[..], &["--fleet-avd-idle-exit"]].concat();
+        assert!(built("serve", &idle).is_err());
+        let managed = [&idle[..], &["--android-only"]].concat();
+        assert!(
+            matches!(built("serve", &managed).unwrap().action, Action::Serve(request) if request.fleet_avd_idle_exit)
+        );
+        for extra in [
+            vec!["--demo"],
+            vec!["--boot-avd", "Phone"],
+            vec!["--fleet-emulator", "phone@runtime"],
+        ] {
+            assert!(built("serve", &[&managed[..], &extra].concat()).is_err());
+        }
+        assert!(
+            matches!(built("serve", &dedicated).unwrap().action, Action::Serve(request) if request.fleet_agents_only)
+        );
+        assert!(
+            built(
+                "serve",
+                &[&dedicated[..], &["--http-port", "1234"]].concat()
+            )
+            .is_err()
+        );
+        for value in ["phone", "@runtime", "phone@", "a@b@c"] {
+            assert!(
+                built(
+                    "serve",
+                    &[&dedicated[..], &["--fleet-simulator", value]].concat()
+                )
+                .is_err()
+            );
+        }
+        let emulator = [&dedicated[..], &["--fleet-emulator", "phone@image"]].concat();
+        assert!(matches!(built("serve", &emulator).unwrap().action,
+            Action::Serve(request) if request.fleet_emulator.as_deref() == Some("phone@image")));
+        let slots = ["--fleet-worker-pool", "/tmp/private pool"];
+        assert!(built("serve", &[&dedicated[..], &slots].concat()).is_err());
+        assert!(built("serve", &[&emulator[..], &slots, &slots].concat()).is_err());
+        assert!(
+            built(
+                "serve",
+                &[&emulator[..], &["--fleet-worker-pool", "relative"]].concat()
+            )
+            .is_err()
+        );
+        assert!(
+            matches!(built("serve", &[&emulator[..], &slots].concat()).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_pool.as_deref() == Some("/tmp/private pool"))
+        );
+        let idle = ["--fleet-worker-idle", "15m"];
+        let warm = ["--fleet-worker-warm"];
+        let pool = [&emulator[..], &idle, &warm, &["--fleet-worker-limit", "2"]].concat();
+        assert!(built("serve", &pool).is_err());
+        let mut detached = [pool.as_slice(), &["--detached"]].concat();
+        assert!(matches!(built("serve", &detached).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_limit.as_deref() == Some("2")));
+        for invalid in ["0", "02", "-1", "17", "all"] {
+            let index = detached.len() - 2;
+            detached[index] = invalid;
+            assert!(built("serve", &detached).is_err());
+        }
+        assert!(built("serve", &[&emulator[..], &warm].concat()).is_err());
+        assert!(
+            matches!(built("serve", &[&emulator[..], &warm, &idle].concat()).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_warm)
+        );
+        assert!(built("serve", &[&dedicated[..], &idle].concat()).is_err());
+        assert!(
+            built(
+                "serve",
+                &[&emulator[..], &["--fleet-worker-idle", "9s"]].concat()
+            )
+            .is_err()
+        );
+        assert!(
+            matches!(built("serve", &[&emulator[..], &idle].concat()).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_idle.as_deref() == Some("15m"))
+        );
+        assert!(
+            built(
+                "hub",
+                &[
+                    "serve",
+                    "--join",
+                    "--fleet-agent-access",
+                    "--fleet-agents-only",
+                    "--fleet-simulator",
+                    "phone@ios",
+                    "--fleet-worker-idle",
+                    "24h"
+                ]
+            )
+            .is_ok()
+        );
+        for extra in [
+            vec!["--demo"],
+            vec!["--fleet-simulator", "phone@runtime"],
+            vec!["--boot-avd", "shared"],
+        ] {
+            assert!(built("serve", &[&emulator[..], &extra].concat()).is_err());
+        }
+        let slot = [&dedicated[..], &["--fleet-simulator", "phone@runtime"]].concat();
+        assert!(
+            matches!(built("serve", &slot).unwrap().action, Action::Serve(request) if request.fleet_simulator.as_deref() == Some("phone@runtime"))
+        );
+        for extra in [
+            vec!["--demo"],
+            vec!["--android-only"],
+            vec!["--device-set", "/tmp/set"],
+            vec!["--boot-avd", "avd"],
+        ] {
+            assert!(built("serve", &[&slot[..], &extra].concat()).is_err());
+        }
+        let flags = ["--hub", "https://fleet.example.com", "--fleet-agent-access"];
+        assert!(
+            matches!(built("serve", &flags).unwrap().action, Action::Serve(request) if request.fleet_agent_access)
+        );
+        assert!(built("serve", &["--fleet-agent-access"]).is_err());
+        assert!(built("serve", &[flags.as_slice(), &["--real-devices"]].concat()).is_err());
+        assert!(
+            built("serve", &["--allow-display-sleep"])
+                .unwrap_err()
+                .contains("needs --hub")
+        );
+        // Real devices: the daemon decides unless one of the two is given; both are refused.
+        let real = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => request.real_devices,
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(real(&[]), None);
+        assert_eq!(real(&["--real-devices"]), Some(true));
+        assert_eq!(real(&["--no-real-devices"]), Some(false));
+        assert!(
+            built("serve", &["--real-devices", "--no-real-devices"])
+                .unwrap_err()
+                .contains("cannot be used together")
+        );
+        // Device sessions: off unless asked for (a joined daemon turns them on by itself), with
+        // the grace period checked here and passed on in seconds.
+        let sessions = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => (request.device_sessions, request.session_grace),
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(sessions(&[]), (false, None));
+        assert_eq!(
+            sessions(&["--device-sessions", "--session-grace", "90s"]),
+            (true, Some(90))
+        );
+        assert_eq!(sessions(&["--session-grace", "2m"]), (false, Some(120)));
+        let sound = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => request.device_sound,
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(sound(&[]), None);
+        assert_eq!(sound(&["--device-sound"]), Some(true));
+        assert_eq!(sound(&["--no-device-sound"]), Some(false));
+        let Action::Hub(plan) = built("hub", &["serve", "--join", "--device-sound"])
+            .unwrap()
+            .action
+        else {
+            panic!("expected the hub command")
+        };
+        assert_eq!(plan.mac.unwrap().device_sound, Some(true));
+        let Action::Hub(plan) = built("hub", &["serve", "--join", "--browser-microphone"])
+            .unwrap()
+            .action
+        else {
+            panic!("expected the hub command")
+        };
+        assert!(plan.mac.unwrap().browser_microphone);
+        assert!(built("hub", &["serve", "--browser-microphone"]).is_err());
+        assert!(built("serve", &["--no-web", "--browser-microphone"]).is_err());
+        assert!(built("hub", &["serve", "--device-sound"]).is_err());
+        assert!(built("hub", &["admin", "init"]).is_ok());
+        assert!(
+            built("serve", &["--device-sound", "--no-device-sound"])
+                .unwrap_err()
+                .contains("cannot be used together")
+        );
+        assert!(
+            built("serve", &["--session-grace", "5s"])
+                .unwrap_err()
+                .contains("from 10s to 24h")
+        );
+        // The load limit and the agents' cap, checked here and passed on as the daemon reads them.
+        let admission = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => (request.load_limit, request.agent_devices),
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(admission(&[]), (None, None));
+        assert_eq!(
+            admission(&["--load-limit", "60%", "--agent-devices", "3"]),
+            (Some("60".into()), Some(3))
+        );
+        assert_eq!(
+            admission(&["--load-limit", "off", "--agent-devices", "auto"]),
+            (Some("off".into()), None)
+        );
+        for wrong in [["--load-limit", "100"], ["--agent-devices", "0"]] {
+            assert!(built("serve", &wrong).unwrap_err().contains(wrong[0]));
+        }
+        let Action::Hub(offered) = built("hub", &["serve", "--join", "--real-devices"])
+            .unwrap()
+            .action
+        else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(offered.mac.unwrap().real_devices, Some(true));
+        assert!(
+            built("hub", &["serve", "--real-devices"])
+                .unwrap_err()
+                .contains("--join")
+        );
+        assert!(
+            built("hub", &["serve", "--allow-display-sleep"])
+                .unwrap_err()
+                .contains("--join")
+        );
+        assert!(
+            built("serve", &["--no-web", "--hub", "https://fleet.example.com"])
+                .unwrap_err()
+                .contains("--no-web")
+        );
+        assert!(
+            built("serve", &["--hub", "https://fleet.example.com", "--tunnel"])
+                .unwrap_err()
+                .contains("--tunnel")
+        );
+        assert!(
+            built("serve", &["--hub-token-file", "/tmp/hub-token"])
+                .unwrap_err()
+                .contains("needs --hub")
         );
         assert!(
             built(
@@ -6198,6 +7368,13 @@ mod tests {
             )
         );
         assert_eq!(
+            tool_and_args("scroll", &["up", "--stop-before-lift"]),
+            (
+                "scroll".into(),
+                json!({"direction":"up", "stop_before_lift":true})
+            )
+        );
+        assert_eq!(
             tool_and_args("pinch", &["out"]),
             ("pinch".into(), json!({"scale": 0.5}))
         );
@@ -6444,6 +7621,27 @@ mod tests {
     }
 
     #[test]
+    fn the_clipboard_commands_name_their_tool() {
+        maps(&["copy"], "copy_selection", json!({}));
+        maps(&["copy", "--cut"], "copy_selection", json!({"cut": true}));
+    }
+
+    #[test]
+    fn restarting_and_erasing_name_the_device_and_nothing_else() {
+        maps(
+            &["restart", "Test iPhone"],
+            "restart_device",
+            json!({"device": "Test iPhone"}),
+        );
+        maps(
+            &["erase", "Test iPhone"],
+            "erase_device",
+            json!({"device": "Test iPhone"}),
+        );
+        assert!(plan_for("erase", &["Test iPhone", "another"]).is_err());
+    }
+
+    #[test]
     fn device_settings_and_location() {
         maps(&["device-settings"], "get_device_settings", json!({}));
         maps(
@@ -6460,6 +7658,11 @@ mod tests {
             &["device-settings", "set", "posture", "Half-Open"],
             "set_device_setting",
             json!({"setting": "posture", "value": "half_open"}),
+        );
+        maps(
+            &["device-settings", "set", "airplane-mode", "on"],
+            "set_device_setting",
+            json!({"setting": "airplane_mode", "value": "on"}),
         );
         // Values with a hyphen of their own keep it.
         maps(
@@ -6910,6 +8113,7 @@ mod tests {
             ("elements", vec![], "describe_ui"),
             ("wait-for", vec!["Home"], "wait_for"),
             ("hide-keyboard", vec![], "hide_keyboard"),
+            ("toggle-keyboard", vec![], "toggle_keyboard"),
             (
                 "app-file-read",
                 vec!["com.example.A", "a.txt"],
@@ -7103,6 +8307,10 @@ mod tests {
         assert_eq!(
             tool_and_args("hide-keyboard", &[]),
             ("hide_keyboard".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("toggle-keyboard", &[]),
+            ("toggle_keyboard".into(), json!({}))
         );
     }
 

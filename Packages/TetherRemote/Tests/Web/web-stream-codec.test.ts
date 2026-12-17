@@ -55,6 +55,26 @@ test('streamCodecs negotiates H.264 and MJPEG based on WebCodecs, preference and
   });
 });
 
+test('H.264 without WebCodecs needs the complete software path, including bitmap conversion', () => {
+  const browser = {
+    VideoDecoder: undefined, EncodedVideoChunk: undefined,
+    Worker: class {}, ImageData: class {}, createImageBitmap: async () => ({}),
+  };
+  withGlobals(browser, () => {
+    assert.deepEqual(streamCodecs('auto', 5), ['h264', 'mjpeg']);
+    assert.deepEqual(streamCodecs('auto', 4), ['h264']);
+    assert.deepEqual(streamCodecs('h264', 5), ['h264']);
+    assert.deepEqual(streamCodecs('mjpeg', 5), ['mjpeg']);
+    for (const missing of ['Worker', 'ImageData', 'WebAssembly', 'createImageBitmap']) {
+      withGlobals({ [missing]: undefined }, () => {
+        assert.deepEqual(streamCodecs('auto', 5), ['mjpeg']);
+        assert.deepEqual(streamCodecs('auto', 4), []);
+        assert.deepEqual(streamCodecs('h264', 5), []);
+      });
+    }
+  });
+});
+
 test('readStreamCodec prefers ?codec=, falls back to localStorage, and saveStreamCodec strips ?codec=', () => {
   const store = new Map<string, string>();
   const replaced: string[] = [];
@@ -81,6 +101,110 @@ test('readStreamCodec prefers ?codec=, falls back to localStorage, and saveStrea
     assert.equal(readStreamCodec(), 'h264');
   });
 });
+
+for (const preference of ['auto', 'h264'] as const) {
+  test(`Mirror tries software on the same stream after native failure and respects ${preference}`, async (context) => {
+    const requests: string[][] = [];
+    const dropped: number[] = [];
+    const discarded: number[][] = [];
+    const closed: number[] = [];
+    const workers: FakeWorker[] = [];
+    let deliver!: (frame: object) => void;
+    class FakeWorker {
+      onmessage!: (message: { data: object }) => void;
+      terminated = false;
+      samples = 0;
+      constructor() { workers.push(this); }
+      postMessage() { this.samples++; }
+      terminate() { this.terminated = true; }
+    }
+    class NativeDecoder {
+      state = 'unconfigured';
+      configure() { throw Object.assign(new Error('Unsupported profile'), { name: 'NotSupportedError' }); }
+      close() { this.state = 'closed'; }
+    }
+    const connection = {
+      protocolVersion: 5,
+      config: { fleetHub: true, fleetVideoLink: 'external', streamSizes: { external: 300 } },
+      on() { return () => {}; },
+      onVideoFrame(streamId: number, handler: (frame: object) => void) {
+        deliver = handler;
+        return () => {};
+      },
+      async startStream({ codecs, maxLongSide }, signal, started) {
+        assert.equal(maxLongSide, 300);
+        requests.push(codecs);
+        started({
+          streamId: requests.length, deviceId: 'DEV-1', codec: codecs[0], orientation: 'portrait',
+          width: 120, height: 240, pointWidth: 120, pointHeight: 240,
+        });
+      },
+      frameDropped: (streamId: number, size: number) => dropped.push(size),
+      framesDiscarded: (...args: number[]) => discarded.push(args),
+      send() {},
+    };
+    let timestamp = 0;
+    const frame = (keyframe: boolean) => deliver({
+      type: 'videoFrame', streamId: 1, keyframe, captureTimeUs: ++timestamp * 1000,
+      parameterSets: keyframe ? [new Uint8Array([1])] : [], data: new Uint8Array(3),
+    });
+    context.mock.method(console, 'warn', () => {});
+    await withGlobals({
+      VideoDecoder: NativeDecoder, EncodedVideoChunk: class {},
+      Worker: FakeWorker, ImageData: class {}, createImageBitmap: async () => ({}),
+      window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+      ResizeObserver: class { observe() {} disconnect() {} }, cancelAnimationFrame() {},
+    }, async () => {
+      const mirror = new Mirror({
+        connection: connection as never,
+        protocol: { quarterTurns: () => 0, decoderConfig: () => ({ codec: 'avc1.640028', description: new Uint8Array() }) } as never,
+        canvas: { getContext: () => null, style: {}, hidden: true } as never,
+        stage: { dataset: {}, clientWidth: 300, clientHeight: 400 } as never,
+        codecPreference: preference,
+      });
+      try {
+        await mirror.show('DEV-1');
+        assert.equal(mirror.softwareDecoding, false);
+        frame(true);
+        assert.equal(mirror.softwareDecoding, true);
+        frame(false);
+        assert.equal(workers.length, 0);
+        assert.deepEqual(dropped, [3, 3]);
+        frame(true);
+        frame(false);
+        frame(false);
+        frame(false);
+        assert.equal(workers[0].samples, 1);
+        assert.deepEqual(dropped, [3, 3, 3]);
+        frame(true);
+        assert.deepEqual(discarded, [[1, 3, 9]]);
+        workers[0].onmessage({ data: { bitmap: { close: () => closed.push(1) } } });
+        assert.deepEqual(closed, [1]);
+        assert.equal(workers[0].samples, 2);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt) frame(true);
+          assert.equal(requests.length, 1);
+          workers[attempt].onmessage({ data: { error: 'Invalid picture', unsupported: false } });
+          assert.equal(workers[attempt].terminated, true);
+        }
+        if (preference === 'auto') {
+          assert.deepEqual(requests, [['h264', 'mjpeg'], ['mjpeg']]);
+          assert.equal(mirror.decoderFailed, true);
+          assert.equal(mirror.softwareDecoding, false);
+        } else {
+          assert.deepEqual(requests, [['h264']]);
+          assert.equal(mirror.status, 'ended');
+          assert.match(mirror.reason, /Invalid picture/);
+        }
+        await mirror.show('DEV-1');
+        assert.equal(mirror.decoderFailed, false);
+        assert.equal(mirror.softwareDecoding, false);
+      } finally {
+        mirror.destroy();
+      }
+    });
+  });
+}
 
 test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 decoder is unsupported', async (t) => {
   const sent: Array<Record<string, unknown>> = [];
@@ -210,9 +334,11 @@ test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 
       EncodedVideoChunk: class {},
     }, async () => {
       sent.length = 0;
+      Object.assign(connection.config!, { fleetHub: true, fleetVideoLink: 'external', streamSizes: { external: 300 } });
       const showH264 = mirror.show('DEV-2');
-      const firstReq = sent.find((m) => m.type === 'startStream') as { requestId: number; codecs: string[] };
+      const firstReq = sent.find((m) => m.type === 'startStream') as { requestId: number; codecs: string[]; maxLongSide: number };
       assert.deepEqual(firstReq.codecs, ['h264', 'mjpeg']);
+      assert.equal(firstReq.maxLongSide, 300);
       deliver({
         type: 'reply',
         requestId: firstReq.requestId,
@@ -229,9 +355,10 @@ test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 
         type: 'videoFrame', streamId: 20, keyframe: true, captureTimeUs: 4000,
         parameterSets: [new Uint8Array([1])], data: new Uint8Array([1, 2, 3]),
       });
-      const fallbackReq = sent.filter((m) => m.type === 'startStream').at(-1) as { requestId: number; codecs: string[] };
+      const fallbackReq = sent.filter((m) => m.type === 'startStream').at(-1) as { requestId: number; codecs: string[]; maxLongSide: number };
       assert.notEqual(fallbackReq.requestId, firstReq.requestId);
       assert.deepEqual(fallbackReq.codecs, ['mjpeg']);
+      assert.equal(fallbackReq.maxLongSide, 300);
     });
     } finally {
       mirror.destroy();

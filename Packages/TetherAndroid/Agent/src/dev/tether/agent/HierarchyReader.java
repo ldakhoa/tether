@@ -181,11 +181,17 @@ public final class HierarchyReader {
             flag("clickable", node.isClickable());
             flag("long-clickable", node.isLongClickable());
             flag("scrollable", node.isScrollable());
-            flag("checkable", node.isCheckable());
-            flag("checked", node.isChecked());
+            // Absent means unknown here: an unchecked switch has the value "0", and only a field
+            // known to hold no password may have its text compared.
+            if (node.isCheckable()) {
+                flag("checkable", true);
+                xml.attribute(null, "checked", Boolean.toString(node.isChecked()));
+            }
             flag("focused", node.isFocused());
             flag("selected", node.isSelected());
-            flag("password", node.isPassword());
+            if (node.isFocused() || node.isPassword()) {
+                xml.attribute(null, "password", Boolean.toString(node.isPassword()));
+            }
             xml.attribute(null, "bounds", frame.toShortString());
             int beforeChildren = count;
             for (int i = 0; i < children; i++) {

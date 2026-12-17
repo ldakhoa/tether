@@ -1,0 +1,156 @@
+name: Fleet simulator frame
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Core/**"
+      - "Packages/**"
+      - "Scripts/**"
+      - "Makefile"
+      - ".github/workflows/fleet-frame.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-frame-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      DEBUG: '1'
+      JOBS: '4'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUST_TOOLCHAIN: "1.100.1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Check simulator cleanup, worker measurements and probe failure handling
+        run: |
+          /usr/bin/python3 -B Scripts/fixtures/test_flow_simulator.py
+          /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
+          node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs
+      - name: Disable Simulator clipboard sync on this disposable GitHub VM
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$FLEET_RUNNER" = github-hosted
+          defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
+          test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
+      - name: Select the newest installed runtime for iPhone 17
+        run: |
+          set -eo pipefail
+          developer="$(xcode-select -p)"
+          xcodebuild -version
+          echo "Selected developer directory: $developer"
+          find -H "$developer/.." -name SimulatorKit.framework -print -prune
+          version="$(xcrun simctl list runtimes -j | jq -er '
+            [.runtimes[] | select(.isAvailable == true)
+              | select(any(.supportedDeviceTypes[]?; .identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17"))
+              | .identifier
+              | capture("^com[.]apple[.]CoreSimulator[.]SimRuntime[.]iOS-(?<major>[0-9]{2})-(?<minor>[0-9]+)$")
+              | [.major, .minor] | map(tonumber) | select(.[0] >= 26)]
+            | max | if . then join("-") else error("No iPhone 17 runtime for iOS 26 or newer") end')"
+          echo "FLOW_IOS=$version" >> "$GITHUB_ENV"
+      # Let CoreSimulator finish the runtime caches on this fresh VM before
+      # testing a cold device. Leave installed runtimes and existing caches intact.
+      - name: Finish Simulator runtime caching on the disposable VM
+        timeout-minutes: 12
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          set -eo pipefail
+          test "$FLEET_RUNNER" = github-hosted
+          df -h .
+          time xcrun simctl runtime dyld_shared_cache update --all
+          df -h .
+      - name: Install Rust with iOS targets
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build the daemon, bindings and both CLIs
+        id: build
+        run: make standalone-cli fleet-cli
+      - name: Verify iOS owner handoff, authenticated Watch frames, touch and keyboard readback
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+          TETHER_TEST_FLEET_RACE: '1'
+          TETHER_TEST_FLEET_INPUT: '1'
+          TETHER_TEST_FLEET_KEYBOARD: '1'
+          TETHER_TEST_IOS_STABILITY: '1'
+        run: bash Scripts/test-flow-live.sh ios-frame
+      - name: Verify a cold iOS suite, native identity, live frame and JUnit results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+          TETHER_TEST_IOS_LOGIN: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Check pool contention and stopped simulator provisioning and retirement
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          export TETHER_TEST_FLEET_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-${FLOW_IOS:?}"
+          export TETHER_TEST_FLEET_CLI="$PWD/build/fleet/bin/tether-fleet"
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
+            --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/|DaemonShutdownTests/' --xunit-output "$reports/slots.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --slots "$reports"/slots*.xml
+      - name: Verify simulator clipboard isolation and operation deadlines
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherSimulator -j "$JOBS" \
+            --filter 'SimulatorClipboardTests/|AwaitBridgeTests/|SubprocessTests/|SimulatorReadinessTests/' --xunit-output "$reports/simulator.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --simulator "$reports"/simulator*.xml
+      - name: Verify login isolation across two single-use iOS leases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+        run: bash Scripts/test-flow-live.sh ios-private-suite
+      - name: Check interrupted simulator identity and recovery guards
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node --test Scripts/fixtures/ios-session/private.test.mjs
+      - name: Verify quarantine after daemon loss during a private iOS command
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+          TETHER_TEST_PRIVATE_COMMAND_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-private-suite
+      - name: Verify Mac lease expiry, interrupted starts and cleanup barriers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherRemote -j "$JOBS" \
+            --no-parallel --filter 'SessionCleanupTests/|DeviceSessionsAdmissionTests/|HostSessionsTests/staleTakeover|HostSessionsTests/returningAndLeavingAgain|RemoteToolTests/browserBootToolJournals' \
+            --xunit-output "$reports/leases.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --leases "$reports"/leases*.xml
+      - name: Verify device identity and registry maintenance exclusion
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherCore -j "$JOBS" \
+            --filter 'DeviceIdentityTests/' --xunit-output "$reports/identity.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --identity "$reports"/identity*.xml
+      - name: Verify Mac link replacement during admission and session end
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherAgent -j "$JOBS" \
+            --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink|HubLinkTests/dedicatedBoot|HubLinkTests/localProof|HubLinkTests/membershipChecksCannotCross|HubLinkTests/reportsOnlyAdvertisedVirtualFeatures' --xunit-output "$reports/link.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --link "$reports"/link*.xml

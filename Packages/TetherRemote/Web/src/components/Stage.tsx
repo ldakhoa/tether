@@ -39,12 +39,16 @@ interface StageProps {
   connection: Connection | null;
   mediaDeviceId: string | null;
   mediaInputRef: Ref<HTMLInputElement>;
+  /** Installs app files dropped here on the device shown. */
+  installApps: (files: File[], folders: string[]) => void;
   stageRef: Ref<HTMLDivElement>;
   canvasRef: Ref<HTMLCanvasElement>;
   modelCanvasRef: Ref<HTMLCanvasElement>;
   modelOverlayRef: Ref<SVGSVGElement>;
   bodyRef: Ref<HTMLDivElement>;
   homeButtonRef: Ref<HTMLDivElement>;
+  /** The buttons on the drawn device's sides. */
+  frameButtons?: ReactNode;
   hingeRef: Ref<HTMLDivElement>;
   foldPanelsRef: Ref<HTMLDivElement>;
   cutoutRef: Ref<HTMLDivElement>;
@@ -58,7 +62,6 @@ interface StageProps {
   designTools: DesignToolsState;
   /** Ends Measure or the Magnifier. */
   onStopMeasuring: () => void;
-  showTouches: boolean;
   touches: TouchStore;
   mode: StageMode;
   onInspectDown: (event: PointerEvent) => void;
@@ -173,15 +176,18 @@ function RulersOverlay({ screenRect, points }: { screenRect: Rect; points: Size 
   );
 }
 
-/** The Show Touches rings. They follow every pointer move, so only this renders when one does. */
+/**
+ * The marks of the fingers on the screen, for Show Touches and an Option pinch. They follow every
+ * pointer move, so only this renders when one does, and moving a mark lays nothing out.
+ */
 export function TouchRings({ store }: { store: TouchStore }) {
   const touches = useSyncExternalStore(store.subscribe, store.getSnapshot);
   return touches.map((touch) => (
     <div
-      key={touch.id}
-      className="touch-ring"
+      key={touch.lifted ? `lifted-${touch.lifted}` : touch.id}
+      className={touch.lifted ? 'touch-ring lifted' : 'touch-ring'}
       aria-hidden="true"
-      style={{ left: `${touch.x}px`, top: `${touch.y}px` }}
+      style={{ transform: `translate(${touch.x}px, ${touch.y}px)` }}
     />
   ));
 }
@@ -191,7 +197,7 @@ export function TouchRings({ store }: { store: TouchStore }) {
  * `NotBootedMessage` and `UnavailableDeviceMessage` in the Mac app.
  */
 function PlaceholderMessage({ message }: { message: StageMessage }) {
-  const { style, title, text, button } = message;
+  const { style, title, text, button, secondary, link } = message;
   return (
     <div id="stage-message" className="placeholder-message" role="status" hidden={!message.visible}>
       {style === 'busy' && <Loader2 className="placeholder-spinner animate-spin" strokeWidth={2} aria-hidden />}
@@ -211,6 +217,16 @@ function PlaceholderMessage({ message }: { message: StageMessage }) {
           {button.label}
         </button>
       )}
+      {secondary && (
+        <button id="stage-secondary" type="button" className="push-button" onClick={secondary.action}>
+          {secondary.label}
+        </button>
+      )}
+      {link && (
+        <a id="stage-link" className={button || secondary ? 'push-button' : 'push-button primary'} href={link.href}>
+          {link.label}
+        </a>
+      )}
     </div>
   );
 }
@@ -226,6 +242,7 @@ export function Stage({
   modelOverlayRef,
   bodyRef,
   homeButtonRef,
+  frameButtons,
   hingeRef,
   foldPanelsRef,
   cutoutRef,
@@ -238,7 +255,6 @@ export function Stage({
   extraHighlights,
   designTools,
   onStopMeasuring,
-  showTouches,
   touches,
   mode,
   onInspectDown,
@@ -246,12 +262,13 @@ export function Stage({
   onInspectLeave,
   message,
   showsFrame,
+  installApps,
   reviewOverlay,
 }: StageProps) {
   const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
   const draggingMeasureRef = useRef(false);
 
-  const media = useMediaImport(connection, mediaDeviceId);
+  const media = useMediaImport(connection, mediaDeviceId, installApps);
 
   // Clear measure rectangle when measure mode turns off or Esc is pressed.
   useEffect(() => {
@@ -356,6 +373,7 @@ export function Stage({
       <div ref={hingeRef} id="device-hinge" className="device-hinge" aria-hidden="true" hidden />
       <div ref={foldPanelsRef} id="fold-panels" className="fold-panels" aria-hidden="true" hidden />
       <div ref={cutoutRef} id="device-cutout" className="device-cutout" aria-hidden="true" hidden />
+      {!hidden && frameButtons}
       <canvas ref={modelCanvasRef} id="foldable-3d" className="foldable-3d" aria-hidden="true" hidden />
       <svg ref={modelOverlayRef} id="foldable-3d-overlay" className="foldable-3d-overlay" aria-hidden="true" />
 
@@ -417,7 +435,7 @@ export function Stage({
       </div>
 
       {/* Show Touches visual rings */}
-      {showTouches && <TouchRings store={touches} />}
+      <TouchRings store={touches} />
 
       {/* Interactive Measure overlay. */}
       {mode === 'measure' && (
@@ -516,6 +534,9 @@ export function Stage({
           >
             {message.button?.label ?? ''}
           </button>
+          {message.link && (
+            <a id="stage-link" className="push-button primary mt-2" href={message.link.href}>{message.link.label}</a>
+          )}
         </div>
       )}
       <p id="stage-hint" className="visually-hidden">

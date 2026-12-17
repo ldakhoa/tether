@@ -91,6 +91,7 @@ async function session(t) {
     takeOutgoing: () => new Uint8Array(),
     free() {},
     frameDisplayed() {},
+    hostToClientUs() { return undefined; },
     frameSkipped() {},
   };
   const protocol = {
@@ -156,6 +157,60 @@ function frame(streamId) {
     parameterSets: [new Uint8Array([1])], data: new Uint8Array([1, 2, 3]),
   };
 }
+
+test('fleet limits hold through previews, resizing and replacing a stream at a different frame rate', async (context) => {
+  const browser = await session(context);
+  Object.assign(browser.connection.config, { fleetHub: true, fleetVideoLink: 'external', streamSizes: { ios: 480 } });
+  const preview = browser.tile();
+  const phone = device(0);
+  const opening = preview.mirror.show(phone.id, phone);
+  const first = browser.requests()[0];
+  assert.equal(first.maxLongSide, 480);
+  browser.deliver(started(first, 1));
+  await opening;
+  preview.mirror.destroy();
+
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mirror } = browser.tile(false);
+  const tablet = { ...device(1), platform: 'android' };
+  const focusing = mirror.show(tablet.id, tablet);
+  const initial = browser.requests()[1];
+  assert.equal(initial.maxLongSide, 400);
+  const reply = started(initial, 2);
+  Object.assign(reply.result.info, { width: 200, height: 400 });
+  browser.deliver(reply, frame(2));
+  await focusing;
+  Decoder.instances.at(-1).deliver();
+  browser.refresh();
+  mirror.layout();
+  mirror.setDisplayScale(6);
+  context.mock.timers.tick(500);
+  const larger = browser.requests()[2];
+  assert.equal(larger.maxLongSide, 1000);
+  const resized = started(larger, 3);
+  Object.assign(resized.result.info, { width: 500, height: 1000 });
+  browser.deliver(resized);
+  await Promise.resolve();
+  await Promise.resolve();
+  mirror.setDisplayScale(8);
+  context.mock.timers.tick(500);
+  assert.equal(browser.requests().length, 3);
+  // Three consecutive seconds of slow decoding lower Fleet FPS without changing size.
+  let now = performance.now();
+  context.mock.method(performance, 'now', () => now);
+  for (let i = 0; i < 18 && browser.requests().length === 3; i++) {
+    browser.deliver({ ...frame(3), captureTimeUs: (i + 1) * 200_000 });
+    now += 65;
+    Decoder.instances.at(-1).deliver(undefined, 500, 1000);
+    browser.refresh();
+    now += 135;
+  }
+  context.mock.timers.tick(500);
+  const slower = browser.requests()[3];
+  assert.equal(slower.maxLongSide, 1000);
+  assert.equal(slower.maxFps, 24);
+  browser.deliver(started(slower, 4));
+});
 
 test('reversing a zoom keeps the decoder while a settled zoom requests the sharper size', async (t) => {
   const f = await session(t);

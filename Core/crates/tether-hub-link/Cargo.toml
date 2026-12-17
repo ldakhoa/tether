@@ -1,0 +1,35 @@
+[package]
+name = "tether-hub-link"
+description = "The link between a Tether Mac and a fleet hub: its wire protocol, and the Mac's side of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes = "=1.12.2"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+http = "=1.6.0"
+ring = "=0.17.14"
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "=1.16.0"
+rustls-platform-verifier = "=0.7.1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "=3.27.0"
+thiserror.workspace = true
+tokio = { workspace = true }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+tokio-util.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["signal", "test-util"] }
+
+[lints]
+workspace = true

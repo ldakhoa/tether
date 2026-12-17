@@ -1,0 +1,1010 @@
+//! The messages a Mac and a hub exchange, and the fixed parts of the link: paths, headers, limits
+//! and close codes.
+//!
+//! The link is two kinds of WebSocket, both opened by the Mac and both authenticated with the
+//! Mac's host token in `Authorization: Bearer <token>`:
+//!
+//! - The **control channel** at [`CONTROL_PATH`] carries JSON text messages: [`HostMessage`] from
+//!   the Mac and [`HubMessage`] from the hub. The Mac says [`HostMessage::Hello`] first; the hub
+//!   answers [`HubMessage::Welcome`] or closes with one of the `CLOSE_*` codes. Both sides send a
+//!   WebSocket ping every [`HEARTBEAT_INTERVAL`] and treat the link as dead after
+//!   [`HEARTBEAT_TIMEOUT`] without hearing anything.
+//!
+//!   The welcome lists the optional messages the hub accepts in `features`. A Mac sends one only
+//!   when the hub listed it: a hub from before that message would close the link on it, and a
+//!   hub that lists nothing is such a hub. A hub reads every message kind it does not know as
+//!   nothing ([`HostMessage::Unknown`]), so the Macs of later versions do not break it either.
+//! - A **circuit** at [`CIRCUIT_PATH_PREFIX`]`<id>` carries the bytes of one proxied HTTP
+//!   connection to the Mac's own page server, after the hub asked for it with
+//!   [`HubMessage::OpenCircuit`]. Binary messages carry the bytes in order; an empty binary
+//!   message ends that direction (as a TCP FIN does), and a close frame ends both. Text messages
+//!   are not used on a circuit.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+
+/// The version of this protocol. A hub states the one it speaks in [`HubMessage::Welcome`] and
+/// closes with [`CLOSE_UNSUPPORTED_PROTOCOL`] when the Mac's is one it does not speak.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The control channel's path on the hub.
+pub const CONTROL_PATH: &str = "/hub/v1/control";
+
+/// The path of a circuit on the hub, followed by the circuit's id.
+pub const CIRCUIT_PATH_PREFIX: &str = "/hub/v1/circuits/";
+
+/// How often each side pings the other on the control channel.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How long either side waits without hearing anything before it gives the link up.
+pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long a circuit the hub asked for stays claimable. The Mac dials it at once.
+pub const CIRCUIT_CLAIM_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most bytes one binary message on a circuit carries. Writers split larger writes.
+pub const MAX_CIRCUIT_CHUNK: usize = 64 * 1024;
+
+/// The largest control message either the hub or the Mac accepts.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// The feature a hub lists in [`HubMessage::Welcome`] when it takes [`HostMessage::Load`].
+pub const FEATURE_LOAD: &str = "load";
+pub const FEATURE_RUNTIMES: &str = "runtimes";
+pub const FEATURE_RESCAN: &str = "rescan";
+pub const RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The feature that says a side keeps one person per device. A Mac lists it in
+/// [`HostMessage::Hello`] when it keeps device sessions; a hub lists it in [`HubMessage::Welcome`]
+/// when it shows them. A Mac sends [`DeviceSummary::session`] only to a hub that lists it, and a
+/// hub sends [`HubMessage::Members`] only to a Mac that lists it. A Mac whose hub does not list it
+/// keeps its sessions to itself; a hub whose Mac does not list it shows no session states for
+/// that Mac.
+pub const FEATURE_SESSIONS: &str = "sessions";
+/// The hub acknowledges member holds on this control connection after
+/// applying the full inventory. Neither peer assumes support from sessions alone.
+pub const FEATURE_CONFIRM_SESSIONS: &str = "confirm_sessions_v1";
+pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
+/// Mac policy for this connection. Missing features make no isolation promise.
+pub const FEATURE_AGENTS_ONLY: &str = "agents_only_v1";
+pub const FEATURE_SINGLE_USE: &str = "single_use_v1";
+
+/// The feature that says a side keeps a Mac's devices within what the Mac can take: a load limit
+/// on new sessions, one start at a time, and a cap on the devices agents keep running. A Mac
+/// lists it in [`HostMessage::Hello`] when it applies them; a hub lists it in
+/// [`HubMessage::Welcome`] when it sets them for the fleet and shows them. The welcome's
+/// `load_limit_percent` and `agent_devices` count only when both sides list it, and a Mac sends
+/// [`DeviceSummary::start`] only to a hub that lists it. A hub shows a Mac as over its load limit
+/// only when that Mac lists it: a Mac from before it refuses nobody.
+pub const FEATURE_ADMISSION: &str = "admission";
+
+/// The feature that says a side ends a member's waiting session for the hub. A Mac lists it in
+/// [`HostMessage::Hello`] when it does; a hub sends [`HubMessage::EndSession`] only to a Mac that
+/// lists it, and offers End on its page only for such a Mac.
+pub const FEATURE_END_SESSION: &str = "end_session";
+pub const FEATURE_TRANSFER_SESSION: &str = "transfer_session";
+pub const FEATURE_MANAGE_DEVICES: &str = "manage_devices";
+pub const FEATURE_DISCONNECT_GRACE: &str = "disconnect_grace";
+
+/// The load limit when nobody sets one: a Mac whose processor or memory use is over 80% takes no
+/// new session.
+pub const DEFAULT_LOAD_LIMIT_PERCENT: u32 = 80;
+
+/// The most devices a hub or a Mac may let the agents keep running on one Mac.
+pub const MAX_AGENT_DEVICES: u32 = 64;
+
+/// How often a Mac reports its load to a hub that takes it.
+pub const LOAD_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The most devices one [`HostMessage::Devices`] may list; a hub keeps no more than this.
+pub const MAX_DEVICES: usize = 500;
+
+/// The longest text a hub keeps for any one field the Mac reports (names, versions, reasons).
+pub const MAX_FIELD_CHARS: usize = 200;
+
+/// Close code: the hub does not know the token (any more). The close reason says so in a
+/// sentence; the Mac stops retrying quickly.
+pub const CLOSE_TOKEN_REVOKED: u16 = 4001;
+
+/// Close code: the hub does not speak the protocol version the Mac said hello with.
+pub const CLOSE_UNSUPPORTED_PROTOCOL: u16 = 4002;
+
+/// Close code: another connection with the same token took this Mac's place. Two Macs given one
+/// token would otherwise push each other out in turn.
+pub const CLOSE_REPLACED: u16 = 4003;
+
+/// Close code: the Mac broke the protocol (a malformed or unexpected message).
+pub const CLOSE_PROTOCOL_ERROR: u16 = 4004;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeInventory {
+    pub available: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl RuntimeInventory {
+    pub fn bounded(mut self) -> Self {
+        for (names, limit) in [(&mut self.available, 128), (&mut self.missing, 8)] {
+            names.truncate(limit);
+            for name in names.iter_mut() {
+                truncate(name);
+                name.retain(|character| !character.is_control());
+            }
+            names.retain(|name| !name.trim().is_empty());
+        }
+        self
+    }
+}
+
+/// A message from the Mac to the hub on the control channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostMessage {
+    /// The first message: the protocol version the Mac speaks and the Tether version it runs.
+    Hello {
+        protocol: u32,
+        tether_version: String,
+        /// What this Mac does beyond the base protocol, such as [`FEATURE_SESSIONS`]. A Mac from
+        /// before features sends none, and a hub from before them ignores the field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+    },
+    /// The Mac's devices, all of them, sent after the welcome and whenever they change.
+    Devices {
+        devices: Vec<DeviceSummary>,
+    },
+    Runtimes {
+        inventory: Option<RuntimeInventory>,
+    },
+    /// The pairing code for the browser of [`HubMessage::StartPairing`] number `request`.
+    PairingCode {
+        request: u64,
+        code: String,
+    },
+    /// Why the Mac did not open a pairing for request `request`, in a sentence for the person.
+    PairingFailed {
+        request: u64,
+        reason: String,
+    },
+    /// How busy the Mac is, every [`LOAD_INTERVAL`], sent only to a hub whose welcome lists
+    /// [`FEATURE_LOAD`].
+    Load(LoadReport),
+    /// The answer to [`HubMessage::EndSession`] number `request`: whether the session ended, and
+    /// if not, why, in a sentence for the member.
+    SessionEndAnswer {
+        request: u64,
+        ended: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// A message of a later version: a hub reads it as nothing. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How busy a Mac is, as it reports it to a hub.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LoadReport {
+    /// Processor use of the whole machine over the last interval, all cores together being 100.
+    pub cpu_percent: f64,
+    /// Memory in use, out of `memory_total_bytes`, as a percentage. In use is what apps hold,
+    /// what the system has wired down and what the compressor holds; file cache that could be
+    /// dropped at once is not (see `tether_hub_link::load`).
+    pub memory_percent: f64,
+    /// The memory the Mac has.
+    pub memory_total_bytes: u64,
+    /// Whether the Mac is starting a device right now.
+    pub starting_device: bool,
+}
+
+impl LoadReport {
+    /// The report with its percentages made finite and kept between 0 and 100, as a hub keeps it.
+    pub fn sanitized(self) -> Self {
+        let percent = |value: f64| {
+            if value.is_finite() {
+                value.clamp(0.0, 100.0)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            cpu_percent: percent(self.cpu_percent),
+            memory_percent: percent(self.memory_percent),
+            ..self
+        }
+    }
+}
+
+/// A message from the hub to the Mac on the control channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HubMessage {
+    Rescan,
+    /// The answer to hello: the protocol the hub speaks and the name it knows this Mac by.
+    Welcome {
+        protocol: u32,
+        host_id: String,
+        host_name: String,
+        /// The optional messages this hub takes, such as [`FEATURE_LOAD`]. A hub from before
+        /// features sends none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+        /// How long a device session waits for its holder to come back, for every Mac of the
+        /// fleet, in seconds. Sent by a hub that lists [`FEATURE_SESSIONS`]; a Mac without it
+        /// keeps its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_grace_seconds: Option<u64>,
+        /// The fleet's load limit: a Mac whose processor or memory use is over this percentage
+        /// takes no new session. `0` turns the limit off. Sent by a hub that lists
+        /// [`FEATURE_ADMISSION`]; a Mac without it keeps its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load_limit_percent: Option<u32>,
+        /// How many devices the agents may keep running on each Mac of the fleet, an Android
+        /// emulator counting as two. Sent by a hub that lists [`FEATURE_ADMISSION`] and was given
+        /// a number; without it each Mac uses its own (half its memory in GB, from 1 to 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_devices: Option<u32>,
+    },
+    /// Dial a circuit with this id and connect it to the page server.
+    OpenCircuit {
+        circuit: String,
+    },
+    OpenAgentCircuit {
+        circuit: String,
+        device: String,
+        #[serde(default)]
+        library_transfers: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_edge: Option<u32>,
+    },
+    /// A member's browser asks to pair: open a pairing and answer with its code.
+    /// `requester` names the member and their browser, for the Mac to show or log. `member` says
+    /// who the member is, for the Mac to keep with the pairing: every browser of one member is
+    /// one person to the Mac's device sessions. A hub from before sessions sends no `member`, and
+    /// the Mac then treats the pairing as a person of its own; a Mac from before sessions ignores
+    /// it.
+    StartPairing {
+        request: u64,
+        requester: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<MemberRef>,
+    },
+    /// The ids of every member of the fleet now, sent after the welcome and whenever the members
+    /// change, only to a Mac whose hello lists [`FEATURE_SESSIONS`]. The Mac ends the sessions of
+    /// members no longer listed (an invite was removed).
+    Members {
+        members: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        administrators: Vec<String>,
+    },
+    /// Full replacement, including an empty list when no member hold qualifies.
+    ConfirmedSessions {
+        sessions: Vec<ConfirmedSession>,
+    },
+    DisconnectGrace {
+        seconds: u64,
+    },
+    /// A member asks, from the hub's page, to end their waiting session on device `device`.
+    /// Sent only to a Mac whose hello lists [`FEATURE_END_SESSION`]. The Mac ends it only when
+    /// the session is member `member`'s, and answers [`HostMessage::SessionEndAnswer`].
+    EndSession {
+        request: u64,
+        member: String,
+        device: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<SessionTarget>,
+    },
+    TransferSession {
+        request: u64,
+        administrator: MemberRef,
+        device: String,
+        session: String,
+        replacement: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTarget {
+    pub id: String,
+    pub administrator: bool,
+}
+
+/// A member of the fleet, as the hub names them to a Mac. The Mac trusts the hub about who its
+/// members are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRef {
+    /// The hub's stable identifier for the member. Not a secret, and never reused for someone
+    /// else.
+    pub id: String,
+    /// The member's name, as the hub's invite names them.
+    pub name: String,
+}
+
+impl MemberRef {
+    /// The member with both fields cut to [`MAX_FIELD_CHARS`] characters.
+    pub fn truncated(mut self) -> Self {
+        truncate(&mut self.id);
+        truncate(&mut self.name);
+        self
+    }
+}
+
+/// A Mac must match all three fields against its still-live local hold.
+/// An acknowledgement never creates a hold or permits a takeover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmedSession {
+    pub device: String,
+    pub member: String,
+    pub session: String,
+}
+
+/// Who holds a device on a Mac that keeps one person per device, as the Mac tells a hub that
+/// lists [`FEATURE_SESSIONS`]. A device with no session is free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// `held`, or `waiting` while the holder is away and the session waits for them until
+    /// `until`. A string, so that a hub shows a state it does not know yet.
+    pub state: String,
+    /// `member` (a member of the fleet, named in `member`), `local` (someone who paired at the
+    /// Mac itself, never named to the hub) or `agent` (an agent, through the Mac's MCP server
+    /// or the `tether` command).
+    pub holder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<MemberRef>,
+    /// When the session started, in seconds since 1970 by the Mac's clock.
+    pub since: i64,
+    /// When a waiting session ends unless its holder comes back, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// [`SessionSummary::state`] of a session whose holder is connected.
+pub const SESSION_HELD: &str = "held";
+/// [`SessionSummary::state`] of a session that waits for its holder.
+pub const SESSION_WAITING: &str = "waiting";
+/// [`SessionSummary::holder`] values.
+pub const HOLDER_MEMBER: &str = "member";
+pub const HOLDER_LOCAL: &str = "local";
+pub const HOLDER_AGENT: &str = "agent";
+
+/// One device of a Mac, as the hub lists it. The values follow `tether_core::model`: `kind` is
+/// `simulator`, `emulator` or `physical`; `platform` is `iOS`, `iPadOS`, `watchOS`, `tvOS`,
+/// `visionOS` or `android`; `state` is `booted`, `booting`, `shutdown`, `shuttingDown` or
+/// `unavailable`. They are strings so that a hub shows values it does not know yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSummary {
+    /// The id the Mac's own page uses for the device, so `?device=<id>` selects it there.
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    /// Confirmed device features. Absence is an empty set on older Macs.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::device_filter::DeviceCapabilities::is_empty"
+    )]
+    pub capabilities: crate::device_filter::DeviceCapabilities,
+    pub state: String,
+    /// Who holds the device, from a Mac that keeps one person per device, sent only to a hub
+    /// that lists [`FEATURE_SESSIONS`]. None is a free device, or a Mac that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionSummary>,
+    /// A start of this device that waits for its turn, sent only to a hub that lists
+    /// [`FEATURE_ADMISSION`]. None when the device is not waiting to start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<StartSummary>,
+    /// The device's model, "iPhone 17 Pro", for people to find it by. A hub from before ignores
+    /// it, and a Mac from before sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Why the device cannot be used now, in the Mac's words, while its state is `unavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+/// A start that waits on a Mac that starts one device at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartSummary {
+    /// Why it waits: [`START_AFTER_ANOTHER`] or [`START_LOW_MEMORY`]. A string, so that a hub
+    /// shows a reason it does not know yet.
+    pub reason: String,
+    /// When it starts anyway if it is still waiting, in seconds since 1970 by the Mac's clock.
+    pub until: i64,
+}
+
+/// [`StartSummary::reason`]: another device is starting on the Mac.
+pub const START_AFTER_ANOTHER: &str = "another_starting";
+/// [`StartSummary::reason`]: the Mac is critically short of memory.
+pub const START_LOW_MEMORY: &str = "low_memory";
+
+/// Opaque keys must fit the report exactly. A truncated prefix can refer
+/// to another device, member or grant. Display labels are independently bounded.
+fn exact_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= MAX_FIELD_CHARS
+        && !value.chars().any(char::is_control)
+}
+
+/// An agent dispatch also has a byte limit independent of character count.
+pub fn agent_device_id(value: &str) -> bool {
+    value.len() <= 256 && exact_key(value)
+}
+
+/// Apply on the reporting Mac and again on the receiving hub. The local
+/// registry rejects case collisions across all providers, including USB.
+/// Compare every ID before the row limit, and never let filtering turn an
+/// invalid single-use inventory into an offer for just one of its devices.
+pub fn bounded_inventory(devices: Vec<DeviceSummary>, single_use: bool) -> Vec<DeviceSummary> {
+    if single_use && devices.len() != 1 {
+        return Vec::new();
+    }
+    let mut unique = HashMap::new();
+    for row in &devices {
+        unique
+            .entry(row.id.to_lowercase())
+            .and_modify(|one| *one = false)
+            .or_insert(true);
+    }
+    devices
+        .into_iter()
+        .take(MAX_DEVICES)
+        .filter(|row| {
+            exact_key(&row.id)
+                && unique[&row.id.to_lowercase()]
+                && row.session.as_ref().is_none_or(|hold| {
+                    hold.id.as_deref().is_none_or(exact_key)
+                        && hold
+                            .member
+                            .as_ref()
+                            .is_none_or(|member| exact_key(&member.id))
+                })
+        })
+        .map(DeviceSummary::truncated)
+        .collect()
+}
+
+impl DeviceSummary {
+    /// Limit descriptive fields only after verifying the original keys.
+    fn truncated(mut self) -> Self {
+        self.service_tier = self.service_tier.filter(|tier| {
+            self.kind == "simulator"
+                && self.state == "booted"
+                && matches!(tier.as_str(), "lean" | "slim" | "reduced")
+        });
+        for field in [
+            &mut self.name,
+            &mut self.kind,
+            &mut self.platform,
+            &mut self.state,
+        ] {
+            truncate(field);
+        }
+        for text in [
+            &mut self.os_version,
+            &mut self.model,
+            &mut self.unavailable_reason,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            truncate(text);
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.installation = session.installation.take().filter(|value| {
+                session.holder == HOLDER_MEMBER && session.id.is_some() && value.len() <= 84
+            });
+            truncate(&mut session.state);
+            truncate(&mut session.holder);
+            if let Some(member) = &mut session.member {
+                truncate(&mut member.name);
+            }
+        }
+        if let Some(start) = self.start.as_mut() {
+            truncate(&mut start.reason);
+        }
+        self
+    }
+}
+
+/// Cuts `text` to [`MAX_FIELD_CHARS`] characters.
+pub fn truncate(text: &mut String) {
+    if let Some((index, _)) = text.char_indices().nth(MAX_FIELD_CHARS) {
+        text.truncate(index);
+    }
+}
+
+/// Reject oversized frames as soon as the header arrives. Apply the same
+/// cap to a complete message split across multiple legal frames.
+pub(crate) fn socket_limits(message: usize, write: usize) -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(64 * 1024)
+        .write_buffer_size(0)
+        .max_write_buffer_size(write)
+        .max_message_size(Some(message))
+        .max_frame_size(Some(message))
+}
+
+/// Both ends of every byte-stream circuit use bounded binary messages.
+/// Flush each chunk immediately so a slow reader holds back the writer.
+/// The application inside the circuit may have larger messages of its own.
+pub fn websocket_config() -> WebSocketConfig {
+    socket_limits(MAX_CIRCUIT_CHUNK, 4 * MAX_CIRCUIT_CHUNK)
+}
+
+/// Control JSON is sent as one frame. Tungstenite checks the entire encoded
+/// frame against the write buffer, including its 10-byte header at this size
+/// and the four-byte mask on frames sent by the Mac.
+pub fn control_socket_config(role: Role) -> WebSocketConfig {
+    let header = match role {
+        Role::Client => 14,
+        Role::Server => 10,
+    };
+    socket_limits(MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES + header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_agent_circuits_do_not_advertise_larger_frames() {
+        let message = r#"{"type":"open_agent_circuit","circuit":"test","device":"phone"}"#;
+        assert!(matches!(
+            serde_json::from_str::<HubMessage>(message).unwrap(),
+            HubMessage::OpenAgentCircuit {
+                watch_edge: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn messages_have_a_stable_json_shape() {
+        let hello = HostMessage::Hello {
+            protocol: 1,
+            tether_version: "0.3.1".into(),
+            features: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_string(&hello).unwrap(),
+            r#"{"type":"hello","protocol":1,"tether_version":"0.3.1"}"#
+        );
+        let open: HubMessage =
+            serde_json::from_str(r#"{"type":"open_circuit","circuit":"abc"}"#).unwrap();
+        assert_eq!(
+            open,
+            HubMessage::OpenCircuit {
+                circuit: "abc".into()
+            }
+        );
+        let load = HostMessage::Load(LoadReport {
+            cpu_percent: 12.5,
+            memory_percent: 61.0,
+            memory_total_bytes: 17_179_869_184,
+            starting_device: true,
+        });
+        assert_eq!(
+            serde_json::to_string(&load).unwrap(),
+            r#"{"type":"load","cpu_percent":12.5,"memory_percent":61.0,"memory_total_bytes":17179869184,"starting_device":true}"#
+        );
+        // A welcome from a hub before features, and one that lists them.
+        let old: HubMessage = serde_json::from_str(
+            r#"{"type":"welcome","protocol":1,"host_id":"studio-mac","host_name":"Studio Mac"}"#,
+        )
+        .unwrap();
+        assert!(matches!(old, HubMessage::Welcome { features, .. } if features.is_empty()));
+        let welcome = HubMessage::Welcome {
+            protocol: 1,
+            host_id: "studio-mac".into(),
+            host_name: "Studio Mac".into(),
+            features: vec![FEATURE_LOAD.into()],
+            session_grace_seconds: None,
+            load_limit_percent: None,
+            agent_devices: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&welcome).unwrap(),
+            r#"{"type":"welcome","protocol":1,"host_id":"studio-mac","host_name":"Studio Mac","features":["load"]}"#
+        );
+        // A later Mac's message is nothing to this hub, not an error.
+        let later: HostMessage =
+            serde_json::from_str(r#"{"type":"sessions","list":[1,2]}"#).unwrap();
+        assert_eq!(later, HostMessage::Unknown);
+        let device: DeviceSummary = serde_json::from_str(
+            r#"{"id":"A","name":"Test iPhone","kind":"simulator","platform":"iOS","state":"booted"}"#,
+        )
+        .unwrap();
+        assert_eq!(device.os_version, None);
+    }
+
+    #[test]
+    fn sessions_are_optional_on_both_sides() {
+        // A new Mac's hello, read as an old hub reads it (unknown fields ignored) and as a new
+        // one does.
+        let hello = HostMessage::Hello {
+            protocol: 1,
+            tether_version: "0.4.0".into(),
+            features: vec![FEATURE_SESSIONS.into()],
+        };
+        let text = serde_json::to_string(&hello).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"hello","protocol":1,"tether_version":"0.4.0","features":["sessions"]}"#
+        );
+        let old_hello: HostMessage =
+            serde_json::from_str(r#"{"type":"hello","protocol":1,"tether_version":"0.3.1"}"#)
+                .unwrap();
+        assert!(matches!(old_hello, HostMessage::Hello { features, .. } if features.is_empty()));
+
+        // A new hub's welcome and pairing request carry the grace and the member; an old hub's
+        // carry neither.
+        let welcome: HubMessage = serde_json::from_str(
+            r#"{"type":"welcome","protocol":1,"host_id":"m","host_name":"M","features":["load","sessions"],"session_grace_seconds":300}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            welcome,
+            HubMessage::Welcome { session_grace_seconds: Some(300), ref features, .. }
+                if features.contains(&FEATURE_SESSIONS.to_owned())
+        ));
+        let pairing = HubMessage::StartPairing {
+            request: 4,
+            requester: "Test team (Chrome on Mac)".into(),
+            member: Some(MemberRef {
+                id: "m-1".into(),
+                name: "Test team".into(),
+            }),
+        };
+        assert_eq!(
+            serde_json::to_string(&pairing).unwrap(),
+            r#"{"type":"start_pairing","request":4,"requester":"Test team (Chrome on Mac)","member":{"id":"m-1","name":"Test team"}}"#
+        );
+        let old_pairing: HubMessage =
+            serde_json::from_str(r#"{"type":"start_pairing","request":4,"requester":"Test team"}"#)
+                .unwrap();
+        assert!(matches!(
+            old_pairing,
+            HubMessage::StartPairing { member: None, .. }
+        ));
+
+        // A device with a session, and the same device as an old Mac sends it.
+        let held = DeviceSummary {
+            id: "A".into(),
+            name: "Test iPhone".into(),
+            kind: "simulator".into(),
+            platform: "iOS".into(),
+            os_version: None,
+            service_tier: None,
+            capabilities: Default::default(),
+            state: "booted".into(),
+            session: Some(SessionSummary {
+                installation: None,
+                id: None,
+                state: SESSION_WAITING.into(),
+                holder: HOLDER_MEMBER.into(),
+                member: Some(MemberRef {
+                    id: "m-1".into(),
+                    name: "Test team".into(),
+                }),
+                since: 1_800_000_000,
+                until: Some(1_800_000_300),
+            }),
+            start: None,
+            model: None,
+            unavailable_reason: None,
+        };
+        let text = serde_json::to_string(&held).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":"A","name":"Test iPhone","kind":"simulator","platform":"iOS","state":"booted","session":{"state":"waiting","holder":"member","member":{"id":"m-1","name":"Test team"},"since":1800000000,"until":1800000300}}"#
+        );
+        assert_eq!(serde_json::from_str::<DeviceSummary>(&text).unwrap(), held);
+        let free = DeviceSummary {
+            session: None,
+            ..held
+        };
+        assert!(!serde_json::to_string(&free).unwrap().contains("session"));
+    }
+
+    #[test]
+    fn admission_is_optional_on_both_sides() {
+        // A new hub's welcome sets the fleet's limits; an old hub's welcome sets none, and a new
+        // Mac keeps its own.
+        let welcome = HubMessage::Welcome {
+            protocol: 1,
+            host_id: "m".into(),
+            host_name: "M".into(),
+            features: vec![FEATURE_SESSIONS.into(), FEATURE_ADMISSION.into()],
+            session_grace_seconds: Some(300),
+            load_limit_percent: Some(80),
+            agent_devices: Some(2),
+        };
+        let text = serde_json::to_string(&welcome).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"welcome","protocol":1,"host_id":"m","host_name":"M","features":["sessions","admission"],"session_grace_seconds":300,"load_limit_percent":80,"agent_devices":2}"#
+        );
+        assert_eq!(serde_json::from_str::<HubMessage>(&text).unwrap(), welcome);
+        let old: HubMessage = serde_json::from_str(
+            r#"{"type":"welcome","protocol":1,"host_id":"m","host_name":"M","features":["sessions"],"session_grace_seconds":300}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            old,
+            HubMessage::Welcome {
+                load_limit_percent: None,
+                agent_devices: None,
+                ..
+            }
+        ));
+
+        // A device waiting to start, and how an old hub reads it: the fields it does not know are
+        // ignored.
+        let waiting = DeviceSummary {
+            id: "A".into(),
+            name: "Test iPhone".into(),
+            kind: "simulator".into(),
+            platform: "iOS".into(),
+            os_version: Some("26.0".into()),
+            service_tier: None,
+            capabilities: Default::default(),
+            state: "shutdown".into(),
+            session: None,
+            start: Some(StartSummary {
+                reason: START_AFTER_ANOTHER.into(),
+                until: 1_800_000_060,
+            }),
+            model: None,
+            unavailable_reason: None,
+        };
+        let text = serde_json::to_string(&waiting).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":"A","name":"Test iPhone","kind":"simulator","platform":"iOS","os_version":"26.0","state":"shutdown","start":{"reason":"another_starting","until":1800000060}}"#
+        );
+        #[derive(Deserialize)]
+        struct OldDevice {
+            id: String,
+            state: String,
+        }
+        let old: OldDevice = serde_json::from_str(&text).unwrap();
+        assert_eq!((old.id.as_str(), old.state.as_str()), ("A", "shutdown"));
+        let not_waiting = DeviceSummary {
+            start: None,
+            ..waiting
+        };
+        assert!(
+            !serde_json::to_string(&not_waiting)
+                .unwrap()
+                .contains("start")
+        );
+    }
+
+    #[test]
+    fn device_capabilities_round_trip_across_older_peers() {
+        let legacy =
+            r#"{"id":"A","name":"Test","kind":"emulator","platform":"Android","state":"shutdown"}"#;
+        let mut device: DeviceSummary = serde_json::from_str(legacy).unwrap();
+        assert!(device.capabilities.is_empty());
+        assert_eq!(serde_json::to_string(&device).unwrap(), legacy);
+        device.capabilities = vec!["logs".into(), "rotation".into()].into();
+        let text = serde_json::to_string(&device).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DeviceSummary>(&text).unwrap(),
+            device
+        );
+        #[derive(Deserialize)]
+        struct OldDevice {
+            id: String,
+            state: String,
+        }
+        let old: OldDevice = serde_json::from_str(&text).unwrap();
+        assert_eq!((old.id.as_str(), old.state.as_str()), ("A", "shutdown"));
+    }
+
+    #[test]
+    fn a_devices_model_and_reason_are_optional_on_both_sides() {
+        // A new Mac sends both; an old hub reads the device as before.
+        let unavailable = DeviceSummary {
+            id: "A".into(),
+            name: "Test iPhone".into(),
+            kind: "physical".into(),
+            platform: "iOS".into(),
+            os_version: None,
+            service_tier: None,
+            capabilities: Default::default(),
+            state: "unavailable".into(),
+            session: None,
+            start: None,
+            model: Some("iPhone 17 Pro".into()),
+            unavailable_reason: Some("Device is locked".into()),
+        };
+        let text = serde_json::to_string(&unavailable).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":"A","name":"Test iPhone","kind":"physical","platform":"iOS","state":"unavailable","model":"iPhone 17 Pro","unavailable_reason":"Device is locked"}"#
+        );
+        #[derive(Deserialize)]
+        struct OldDevice {
+            name: String,
+            state: String,
+        }
+        let old: OldDevice = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (old.name.as_str(), old.state.as_str()),
+            ("Test iPhone", "unavailable")
+        );
+        // An old Mac sends neither; a new hub reads none.
+        let from_old: DeviceSummary = serde_json::from_str(
+            r#"{"id":"A","name":"Test iPhone","kind":"physical","platform":"iOS","state":"unavailable"}"#,
+        )
+        .unwrap();
+        assert_eq!((from_old.model, from_old.unavailable_reason), (None, None));
+        // Both are cut like every other field.
+        let long = DeviceSummary {
+            model: Some("x".repeat(500)),
+            unavailable_reason: Some("y".repeat(500)),
+            ..unavailable
+        }
+        .truncated();
+        assert_eq!(long.model.unwrap().chars().count(), MAX_FIELD_CHARS);
+        assert_eq!(
+            long.unavailable_reason.unwrap().chars().count(),
+            MAX_FIELD_CHARS
+        );
+    }
+
+    #[test]
+    fn ending_a_session_from_the_hub_is_optional_on_both_sides() {
+        let ask = HubMessage::EndSession {
+            target: None,
+            request: 7,
+            member: "m_abc".into(),
+            device: "A".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&ask).unwrap(),
+            r#"{"type":"end_session","request":7,"member":"m_abc","device":"A"}"#
+        );
+        let answer = HostMessage::SessionEndAnswer {
+            request: 7,
+            ended: false,
+            reason: Some("That session is not yours.".into()),
+        };
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"type":"session_end_answer","request":7,"ended":false,"reason":"That session is not yours."}"#
+        );
+        // A hub that does not know the answer reads it as nothing; a Mac that does not know the
+        // question never gets it, since the hub sends it only to a Mac that lists the feature.
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        #[allow(dead_code)]
+        enum OldHostMessage {
+            Hello,
+            #[serde(other)]
+            Unknown,
+        }
+        assert!(matches!(
+            serde_json::from_str::<OldHostMessage>(
+                r#"{"type":"session_end_answer","request":7,"ended":true}"#
+            )
+            .unwrap(),
+            OldHostMessage::Unknown
+        ));
+    }
+
+    #[test]
+    fn a_hub_keeps_load_percentages_in_range() {
+        let report = LoadReport {
+            cpu_percent: f64::NAN,
+            memory_percent: 140.0,
+            memory_total_bytes: 8,
+            starting_device: false,
+        }
+        .sanitized();
+        assert_eq!((report.cpu_percent, report.memory_percent), (0.0, 100.0));
+    }
+
+    fn guest(id: &str) -> DeviceSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": "guest", "kind": "emulator", "platform": "android", "state": "booted"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_collision_past_the_inventory_limit_cannot_publish_an_alias() {
+        let mut rows: Vec<_> = (0..MAX_DEVICES)
+            .map(|n| guest(&format!("phone-{n}")))
+            .collect();
+        rows.push(guest("PHONE-0"));
+        let actual = bounded_inventory(rows, false);
+        assert_eq!(actual.len(), MAX_DEVICES - 1);
+        assert_eq!(actual[0].id, "phone-1");
+        let collision = [
+            guest("École"),
+            guest("école"),
+            guest("ÉCOLE"),
+            guest("external"),
+        ];
+        assert_eq!(
+            bounded_inventory(collision.to_vec(), false),
+            vec![guest("external")]
+        );
+        // A single-use host cannot turn a multiple-device report into
+        // apparently valid supply by hiding a conflicting or invalid row.
+        assert!(bounded_inventory(collision.to_vec(), true).is_empty());
+        assert!(bounded_inventory(vec![guest("a"), guest("")], true).is_empty());
+    }
+
+    #[test]
+    fn report_limits_never_shorten_an_exact_identity_or_free_a_bad_hold() {
+        let good = "x".repeat(MAX_FIELD_CHARS);
+        let too_long = format!("{good}1");
+        let mut normal = guest(&good);
+        normal.name = too_long.clone();
+        let mut expected = normal.clone();
+        expected.name = good.clone();
+        let input = vec![
+            guest(""),
+            guest(" "),
+            guest("a\nb"),
+            guest(" phone"),
+            guest(&too_long),
+            normal,
+        ];
+        assert_eq!(bounded_inventory(input, false), vec![expected]);
+        for (session, owner) in [
+            ("hold", &too_long[..]),
+            (&too_long[..], "member"),
+            ("", "member"),
+            ("hold", ""),
+        ] {
+            let mut held = guest("phone");
+            held.session = Some(SessionSummary {
+                id: Some(session.into()),
+                installation: None,
+                holder: HOLDER_MEMBER.into(),
+                state: SESSION_HELD.into(),
+                member: Some(MemberRef {
+                    id: owner.into(),
+                    name: "QA".into(),
+                }),
+                since: 1,
+                until: None,
+            });
+            assert!(bounded_inventory(vec![held], false).is_empty());
+        }
+        let mut legacy = guest("old");
+        legacy.session = Some(SessionSummary {
+            id: None,
+            installation: None,
+            holder: HOLDER_AGENT.into(),
+            state: SESSION_HELD.into(),
+            member: None,
+            since: 1,
+            until: None,
+        });
+        assert_eq!(bounded_inventory(vec![legacy.clone()], false), vec![legacy]);
+    }
+
+    #[test]
+    fn truncation_keeps_whole_characters() {
+        let mut text = "é".repeat(MAX_FIELD_CHARS + 5);
+        truncate(&mut text);
+        assert_eq!(text.chars().count(), MAX_FIELD_CHARS);
+    }
+}

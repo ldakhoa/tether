@@ -319,7 +319,10 @@ impl Executor<'_> {
                     .get_mut(device)
                     .ok_or_else(|| fail(RefError::NoSnapshot))?;
                 let id = state.check(reference).map_err(fail)?;
-                state.resolve(id, tree).map_err(fail)
+                state
+                    .resolve(id, tree)
+                    .map(|target| target.element)
+                    .map_err(fail)
             }
             TapTarget::Point(_) => {
                 Err(ToolFailure::Invalid("Expected an element selector.".into()))
@@ -356,6 +359,7 @@ impl Executor<'_> {
         )))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn scroll_to(
         &self,
         session: &dyn DeviceSession,
@@ -363,11 +367,19 @@ impl Executor<'_> {
         direction: ScrollDirection,
         distance: f64,
         search: &ScrollSearch,
+        stop_before_lift: bool,
         observed: &mut Option<UiElement>,
     ) -> Result<ToolOutput, ToolFailure> {
         let Some(until) = &search.until else {
             return self
-                .scroll_inside(session, device, direction, distance, search)
+                .scroll_inside(
+                    session,
+                    device,
+                    direction,
+                    distance,
+                    search,
+                    stop_before_lift,
+                )
                 .await;
         };
         let axis = Axis::of(direction);
@@ -601,7 +613,9 @@ impl Executor<'_> {
                     .ok_or_else(|| fail(RefError::NoSnapshot))?;
                 let id = state.check(reference).map_err(fail)?;
                 match state.resolve(id, tree) {
-                    Ok(e) if contains(scope, e) && in_view(e) => Ok(Located::Visible),
+                    Ok(target) if contains(scope, target.element) && in_view(target.element) => {
+                        Ok(Located::Visible)
+                    }
                     Ok(_) | Err(RefError::Offscreen) => Ok(Located::Offscreen(Vec::new())),
                     Err(e) => Err(fail(e)),
                 }
@@ -618,6 +632,7 @@ impl Executor<'_> {
         direction: ScrollDirection,
         distance: f64,
         search: &ScrollSearch,
+        stop_before_lift: bool,
     ) -> Result<ToolOutput, ToolFailure> {
         let tree = unless_cancelled(session.ui_tree()).await??;
         let scope = self.scope(device, &tree, search)?;
@@ -637,7 +652,12 @@ impl Executor<'_> {
                 "The scroll container is covered.".into(),
             ));
         }
-        session.swipe(from, to, Duration::from_millis(400)).await?;
+        let duration = Duration::from_millis(400);
+        if stop_before_lift {
+            crate::device::controlled_swipe(session, from, to, duration).await?;
+        } else {
+            session.swipe(from, to, duration).await?;
+        }
         Ok(ToolOutput::text(format!(
             "Scrolled {} inside the container.",
             direction.as_str()

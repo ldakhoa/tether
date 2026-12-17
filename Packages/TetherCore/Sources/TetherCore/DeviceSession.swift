@@ -11,7 +11,7 @@ public protocol DeviceAudioPreview: AnyObject, Sendable {
     func setAudioPreviewEnabled(_ enabled: Bool)
 }
 
-public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
+public struct DeviceCapabilities: OptionSet, Hashable, Sendable, Codable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
 
@@ -54,14 +54,31 @@ public enum KeyboardDismissal: Hashable, Sendable {
     case notShown
 }
 
+public struct KeyboardLayout: Sendable, Equatable {
+    public let screen: CGSize
+    public let keyboard: CGRect?
+    public let action: CGRect?
+
+    public init(screen: CGSize, keyboard: CGRect?, action: CGRect?) {
+        self.screen = screen
+        self.keyboard = keyboard
+        self.action = action
+    }
+}
+
 public struct AppLaunchOptions: Hashable, Sendable {
     public var arguments: [String]
+    public var androidExtras: [String]
     public var environment: [String: String]
     /// Quit a running instance first so the app starts fresh.
     public var terminateRunning: Bool
 
-    public init(arguments: [String] = [], environment: [String: String] = [:], terminateRunning: Bool = false) {
+    public init(
+        arguments: [String] = [], androidExtras: [String] = [],
+        environment: [String: String] = [:], terminateRunning: Bool = false
+    ) {
         self.arguments = arguments
+        self.androidExtras = androidExtras
         self.environment = environment
         self.terminateRunning = terminateRunning
     }
@@ -145,6 +162,9 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Types into whatever has keyboard focus on the device. The default covers the US keyboard
     /// layout; a backend that can enter any text (accents, emoji, CJK) overrides it.
     func typeText(_ text: String) async throws
+    func replaceText(_ text: String) async throws
+    func performIMEAction() async throws
+    func imeLayout() async throws -> KeyboardLayout
     /// Presses and releases a hardware button.
     func pressButton(_ button: HardwareButton) async throws
     /// The system Back: Android's Back key. Devices whose Back is a button inside the app
@@ -153,6 +173,11 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Hides the on-screen keyboard when the device can do that without the app's help
     /// (Android), and says whether one was showing.
     func hideKeyboard() async throws -> KeyboardDismissal
+    /// Shows the on-screen keyboard of an iPhone or iPad simulator if it is hidden, and hides it
+    /// if it shows.
+    func toggleKeyboard() async throws
+    func hasRecentKeyboard() async throws -> Bool
+    func resetRecentKeyboard() async throws
     /// Presses a hardware button, holds it for `duration`, then releases it. A watch's side
     /// button held for about 2 s shows the power-off sheet.
     func holdButton(_ button: HardwareButton, duration: Duration) async throws
@@ -168,6 +193,7 @@ public protocol DeviceSession: AnyObject, Sendable {
 
     /// Accessibility tree of what is on screen. The root covers the whole display.
     func uiTree() async throws -> UIElement
+    func accessibilityHit(at point: CGPoint) async throws -> UIElement?
 
     /// A fresh tree to locate a gesture target. Backends can narrow hit tests when
     /// rechecking an unchanged screen. Observations and waits use `uiTree()`.
@@ -198,6 +224,7 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Installs the `.app` bundle, `.ipa` or `.apk` at `url`.
     func installApp(at url: URL) async throws
     func uninstallApp(bundleID: String) async throws
+    func clearAppData(bundleID: String) async throws
     func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws
     func simulateMemoryWarning() async throws
     /// Makes a call, a text message or a fingerprint touch reach an Android emulator.
@@ -208,6 +235,28 @@ public protocol DeviceSession: AnyObject, Sendable {
     func pasteText(_ text: String, insert: Bool) async throws
     /// The text on the device's pasteboard (clipboard on Android), or nil when it holds none.
     func pasteboardText() async throws -> String?
+
+    // MARK: Clipboard
+
+    /// Why Tether cannot reach this device's clipboard, in a sentence for a person. Nil where it
+    /// can, though writing may still be refused (see `setClipboardText`).
+    var clipboardUnavailable: String? { get }
+    /// The text on the device's clipboard, empty when it holds none.
+    func clipboardText() async throws -> String
+    /// Puts `text` on the device's clipboard without pasting it.
+    func setClipboardText(_ text: String) async throws
+    /// Presses Copy, or Cut, on the device and returns what that put on its clipboard; see
+    /// `ClipboardCopy`. Nil when nothing was copied.
+    func copySelection(cut: Bool) async throws -> String?
+
+    // MARK: Sound
+
+    /// Why Tether cannot capture this device's sound, in a sentence for a person. Nil where
+    /// `makeSoundCapture()` gives a capture.
+    var soundUnavailable: String? { get }
+    /// A new capture of the sound the device plays, or nil (see `soundUnavailable`). Nothing is
+    /// captured until it is started.
+    func makeSoundCapture() -> (any DeviceSoundCapture)?
 
     func openURL(_ url: URL) async throws
     /// Copies the app's data container into `directory` as an `.xcappdata` package (the form
@@ -282,6 +331,24 @@ extension DeviceSession {
 
     public func pasteText(_ text: String, insert: Bool) async throws {
         throw DeviceError.unsupported("pasting text")
+    }
+
+    public var clipboardUnavailable: String? { "Tether cannot reach this device's clipboard." }
+
+    public var soundUnavailable: String? { "Tether cannot capture this device's sound." }
+
+    public func makeSoundCapture() -> (any DeviceSoundCapture)? { nil }
+
+    public func clipboardText() async throws -> String {
+        throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot read this device's clipboard.")
+    }
+
+    public func setClipboardText(_ text: String) async throws {
+        throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot write this device's clipboard.")
+    }
+
+    public func copySelection(cut: Bool) async throws -> String? {
+        throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot copy on this device.")
     }
 
     public func pasteboardText() async throws -> String? {
@@ -407,6 +474,18 @@ extension DeviceSession {
         }
     }
 
+    public func replaceText(_ text: String) async throws {
+        throw DeviceError.unsupported("replacing focused text")
+    }
+
+    public func performIMEAction() async throws {
+        throw DeviceError.unsupported("the keyboard action")
+    }
+
+    public func imeLayout() async throws -> KeyboardLayout {
+        throw DeviceError.unsupported("the keyboard layout")
+    }
+
     public func pressButton(_ button: HardwareButton) async throws {
         throw DeviceError.unsupported("the \(button.rawValue) button")
     }
@@ -417,6 +496,18 @@ extension DeviceSession {
 
     public func hideKeyboard() async throws -> KeyboardDismissal {
         throw DeviceError.unsupported("hiding the keyboard")
+    }
+
+    public func toggleKeyboard() async throws {
+        throw DeviceError.unsupported("showing and hiding the keyboard")
+    }
+
+    public func hasRecentKeyboard() async throws -> Bool {
+        throw DeviceError.unsupported("checking the simulator keyboard language")
+    }
+
+    public func resetRecentKeyboard() async throws {
+        throw DeviceError.unsupported("resetting the simulator keyboard language")
     }
 
     public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
@@ -462,6 +553,10 @@ extension DeviceSession {
 
     public var uiTreeAge: Duration? { nil }
 
+    public func accessibilityHit(at point: CGPoint) async throws -> UIElement? {
+        throw DeviceError.unsupported("accessibility hit testing")
+    }
+
     public func uiTreeForTarget() async throws -> UIElement {
         try await uiTree()
     }
@@ -493,6 +588,10 @@ extension DeviceSession {
 
     public func uninstallApp(bundleID: String) async throws {
         throw DeviceError.unsupported("removing apps")
+    }
+
+    public func clearAppData(bundleID: String) async throws {
+        throw DeviceError.unsupported("clearing app data")
     }
 
     public func openURL(_ url: URL) async throws {
@@ -540,6 +639,13 @@ extension DeviceSession {
     }
 
     public func settingsSupport() async -> DeviceSettingsSupport {
+        await inferredSettingsSupport()
+    }
+
+    /// What `settingsSupport()` answers for a session that does not say more itself: the settings
+    /// it can read, and the location if it has that capability. A session with its own reason for
+    /// one setting starts from this.
+    public func inferredSettingsSupport() async -> DeviceSettingsSupport {
         let supportsLocation = capabilities.contains(.location)
         guard capabilities.contains(.settings) else {
             var support = DeviceSettingsSupport.none(reason: "This device cannot change settings.")

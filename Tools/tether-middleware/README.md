@@ -30,9 +30,11 @@ origin differs from Tether’s direct address. Use `localhost` or HTTPS for vide
 | `target` | `http://127.0.0.1:48632` | The browser server’s HTTP(S) origin. Development builds use port `48632` and release builds use `48631`. Set this to the origin shown in Tether. |
 | `metroUrl` | Disabled | Optional HTTP(S) origin of a Metro server that exposes `/reload`. Use `127.0.0.1`, `localhost` (connects over IPv4), or `[::1]`. |
 
-The middleware redirects a bare mount URL to the trailing slash and keeps page
-assets, configuration, and the WebSocket under the mount. The preview retains
-Tether’s Content Security Policy, including its restriction on framing. If Tether
+The middleware redirects a bare mount URL to the trailing slash and passes the
+page through unchanged: every address in the page is relative to the page, so its
+assets, configuration, and WebSocket stay under the mount. The preview retains
+Tether’s Content Security Policy, including its restriction on framing; only its
+`connect-src` WebSocket source changes, to the dev server’s own address. If Tether
 is offline, matching requests return a JSON `502` with the configured origin.
 
 Register the HTTP middleware at the development server’s root so it receives the

@@ -20,6 +20,7 @@ struct SimulatorRecord: Hashable, Sendable {
     var mainScreenScale: Double
     /// This boot was started slim (recorded by Tether; CoreSimulator does not say).
     var isSlim: Bool = false
+    var serviceTier: SimulatorServiceTier?
     /// An agent made this simulator for its own session (recorded by Tether).
     var isTemporary: Bool = false
 }
@@ -27,6 +28,13 @@ struct SimulatorRecord: Hashable, Sendable {
 /// Pure conversions between CoreSimulator's vocabulary and TetherCore's.
 enum SimulatorMapping {
     static let backendID = "simulator"
+
+    // Display, HID, orientation and extra screens need a live session.
+    static func inventoryCapabilities(for platform: DevicePlatform) -> DeviceCapabilities {
+        var capabilities: DeviceCapabilities = [.uiTree, .apps, .openURL, .systemActions, .settings, .appData, .diagnosticReports, .logs]
+        if platform != .tvOS { capabilities.insert(.location) }
+        return capabilities
+    }
 
     static func state(raw: UInt) -> DeviceState {
         switch raw {
@@ -75,7 +83,9 @@ enum SimulatorMapping {
             backendID: backendID,
             unavailabilityReason: state == .unavailable ? "The simulator is being created." : nil,
             isSlim: record.isSlim && (state == .booted || state == .booting),
-            isTemporary: record.isTemporary
+            serviceTier: state == .booted || state == .booting ? record.serviceTier : nil,
+            isTemporary: record.isTemporary,
+            inventoryCapabilities: inventoryCapabilities(for: platform)
         )
     }
 
@@ -181,14 +191,20 @@ enum SimulatorMapping {
     }
 
     /// Traits worth showing an agent, from the subrole and state flags.
-    static func traits(subrole: String?, selected: Bool, focused: Bool = false) -> [String] {
+    static func traits(subrole: String?, selected: Bool, focused: Bool = false, verifiedFieldText: Bool = false) -> [String] {
         var traits: [String] = []
         if let subrole, !subrole.isEmpty {
             let trimmed = role(fromAX: subrole)
-            traits.append(trimmed.prefix(1).lowercased() + trimmed.dropFirst())
+            let name = trimmed.prefix(1).lowercased() + trimmed.dropFirst()
+            if name != "focused" && name != "nonSecure" { traits.append(name) }
         }
         if selected { traits.append("selected") }
         if focused { traits.append("focused") }
+        if subrole == "AXSecureTextField" {
+            traits.append("secure")
+        } else if focused && verifiedFieldText && (subrole == nil || subrole == "AXSearchField") {
+            traits.append("nonSecure")
+        }
         return traits
     }
 
@@ -247,6 +263,17 @@ enum SimulatorMapping {
             result[pid] = bundleID
         }
         return result
+    }
+
+    static func appProcessID(bundleID: String, fromLaunchctlList output: String) throws -> Int32? {
+        guard output.hasPrefix("PID\tStatus\tLabel"), output.contains("\n") else {
+            throw DeviceError.operationFailed("Could not read running apps.")
+        }
+        let matches = runningApps(fromLaunchctlList: output).filter { $0.value == bundleID }
+        guard matches.count <= 1, matches.keys.allSatisfy({ $0 > 0 }) else {
+            throw DeviceError.operationFailed("Could not identify a single app process.")
+        }
+        return matches.keys.first
     }
 
     /// The bundle identifiers of the running apps, once each, in order.

@@ -43,6 +43,37 @@ pub struct Request {
     pub public_origin: Option<RemoteUrl>,
     pub demo: bool,
     pub detached: bool,
+    /// The fleet hub to join, and the file holding this Mac's token for it. The token itself
+    /// never becomes an argument; without a file the daemon reads `TETHER_HUB_TOKEN`.
+    pub hub: Option<String>,
+    pub hub_token_file: Option<String>,
+    pub fleet_agent_access: bool,
+    pub fleet_agents_only: bool,
+    pub fleet_avd_idle_exit: bool,
+    pub fleet_simulator: Option<String>,
+    pub fleet_emulator: Option<String>,
+    pub fleet_worker_pool: Option<String>,
+    pub fleet_worker_limit: Option<String>,
+    pub fleet_worker_warm: bool,
+    pub fleet_worker_idle: Option<String>,
+    /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
+    pub allow_display_sleep: bool,
+    /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
+    /// choice to the daemon, which serves them unless the Mac joins a hub.
+    pub real_devices: Option<bool>,
+    /// `--device-sessions`: keep each device for one person at a time on a Mac that is not
+    /// joined to a hub (a joined Mac always does).
+    pub device_sessions: bool,
+    /// `--session-grace`, in seconds: how long a device waits for its person after they leave.
+    pub session_grace: Option<u64>,
+    /// `--load-limit`, checked: a percentage, or `off`. A joined Mac uses the hub's instead.
+    pub load_limit: Option<String>,
+    /// `--agent-devices`: how many devices agents may keep started; `None` is `auto`.
+    pub agent_devices: Option<u32>,
+    /// `--device-sound` (`Some(true)`) or `--no-device-sound` (`Some(false)`): whether a browser
+    /// that asks hears the device it shows. `None` leaves it to the daemon, which has it off.
+    pub device_sound: Option<bool>,
+    pub browser_microphone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +82,10 @@ pub struct Planned {
     pub arguments: Vec<String>,
     pub notes: Vec<String>,
 }
+
+/// Tells the daemon which process supervises it, so that it stops when that process is gone even
+/// if it was killed.
+pub(crate) const SUPERVISOR_VARIABLE: &str = "TETHER_SUPERVISOR_PID";
 
 /// Locates `tether-daemon`: `TETHER_DAEMON`, sibling next to `executable`, `PATH`, or a local
 /// checkout's `build/standalone/bin` / `Packages/TetherDaemon/.build/{release,debug}`.
@@ -133,8 +168,75 @@ pub fn plan(
     if request.browser_network_capture {
         arguments.push("--browser-network-capture".into());
     }
+    match request.real_devices {
+        Some(true) => arguments.push("--real-devices".into()),
+        Some(false) => arguments.push("--no-real-devices".into()),
+        None => {}
+    }
+    if request.device_sessions {
+        arguments.push("--device-sessions".into());
+    }
+    if let Some(seconds) = request.session_grace {
+        arguments.extend(["--session-grace".into(), format!("{seconds}s")]);
+    }
+    if let Some(limit) = &request.load_limit {
+        arguments.extend(["--load-limit".into(), limit.clone()]);
+    }
+    if let Some(count) = request.agent_devices {
+        arguments.extend(["--agent-devices".into(), count.to_string()]);
+    }
+    if request.browser_microphone {
+        arguments.push("--browser-microphone".into());
+    }
+    match request.device_sound {
+        Some(true) => arguments.push("--device-sound".into()),
+        Some(false) => arguments.push("--no-device-sound".into()),
+        None => {}
+    }
+    if let Some(hub) = &request.hub {
+        // The daemon turns its browser endpoints on for the hub by itself.
+        arguments.extend(["--hub".into(), hub.clone()]);
+        if request.fleet_agent_access {
+            arguments.push("--fleet-agent-access".into());
+        }
+        if request.fleet_agents_only {
+            arguments.push("--fleet-agents-only".into());
+        }
+        if request.fleet_avd_idle_exit {
+            arguments.push("--fleet-avd-idle-exit".into());
+        }
+        if let Some(spec) = &request.fleet_simulator {
+            arguments.extend(["--fleet-simulator".into(), spec.clone()]);
+        }
+        if let Some(spec) = &request.fleet_emulator {
+            arguments.extend(["--fleet-emulator".into(), spec.clone()]);
+        }
+        if let Some(path) = &request.fleet_worker_pool {
+            arguments.extend(["--fleet-worker-pool".into(), path.clone()]);
+        }
+        if let Some(count) = &request.fleet_worker_limit {
+            arguments.extend(["--fleet-worker-limit".into(), count.clone()]);
+        }
+        if request.fleet_worker_warm {
+            arguments.push("--fleet-worker-warm".into());
+        }
+        if let Some(idle) = &request.fleet_worker_idle {
+            arguments.extend(["--fleet-worker-idle".into(), idle.clone()]);
+        }
+        if let Some(path) = &request.hub_token_file {
+            arguments.extend(["--hub-token-file".into(), path.clone()]);
+        }
+        if request.allow_display_sleep {
+            arguments.push("--allow-display-sleep".into());
+        }
+    }
     if request.web {
-        if request.web_port.is_some()
+        if request.hub.is_some() {
+            // Under a hub, members pair through the hub: no code of this Mac's own at startup.
+            if request.web_port.is_some() || request.web_root.is_some() || request.web_api_only {
+                arguments.push("--web".into());
+            }
+        } else if request.web_port.is_some()
             || request.web_root.is_some()
             || request.web_api_only
             || request.network
@@ -317,6 +419,7 @@ fn run_supervised(
         command
             .args(&daemon_args)
             .env(SOCKET_ENVIRONMENT_KEY, socket)
+            .env(SUPERVISOR_VARIABLE, std::process::id().to_string())
             .kill_on_drop(true);
         if pipe_stdout {
             command.stdout(Stdio::piped());
@@ -527,7 +630,7 @@ fn run_supervised(
 
 /// Asks the daemon to stop and waits for it, so it can take devices off its capture proxy and
 /// delete its temporary simulators. Kills it only if it does not exit in time.
-async fn stop_daemon(child: &mut tokio::process::Child) {
+pub(crate) async fn stop_daemon(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) {
         // SAFETY: the child has not been waited for, so the process id is still its own.
         unsafe { libc::kill(pid, libc::SIGTERM) };
@@ -540,7 +643,7 @@ async fn stop_daemon(child: &mut tokio::process::Child) {
     }
 }
 
-fn daemon_exited(status: io::Result<std::process::ExitStatus>) -> Result<(), Failure> {
+pub(crate) fn daemon_exited(status: io::Result<std::process::ExitStatus>) -> Result<(), Failure> {
     let status = status.map_err(|error| Failure::new(exit::FAILED, error.to_string()))?;
     if status.success() {
         Ok(())
@@ -675,6 +778,25 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: true,
+                hub: None,
+                hub_token_file: None,
+                fleet_agent_access: false,
+                fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
+                fleet_simulator: None,
+                fleet_emulator: None,
+                fleet_worker_pool: None,
+                fleet_worker_limit: None,
+                fleet_worker_warm: false,
+                fleet_worker_idle: None,
+                allow_display_sleep: false,
+                real_devices: None,
+                device_sessions: false,
+                device_sound: None,
+                browser_microphone: false,
+                session_grace: None,
+                load_limit: None,
+                agent_devices: None,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -717,6 +839,155 @@ mod tests {
         assert_eq!(
             extract_pairing(r#"{"event":"pairing","code":"991122","port":"51234"}"#),
             Some(("991122".into(), 51234))
+        );
+
+        let managed = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                fleet_agents_only: true,
+                android_only: true,
+                fleet_avd_idle_exit: true,
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(
+            managed
+                .arguments
+                .iter()
+                .any(|arg| arg == "--fleet-avd-idle-exit")
+        );
+
+        let dedicated = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                fleet_agents_only: true,
+                fleet_simulator: Some("phone@runtime".into()),
+                detached: true,
+                fleet_worker_pool: Some("/tmp/private pool".into()),
+                fleet_worker_limit: Some("2".into()),
+                fleet_worker_warm: true,
+                fleet_worker_idle: Some("15m".into()),
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(dedicated.arguments.windows(7).any(|w| w
+            == [
+                "--fleet-worker-pool",
+                "/tmp/private pool",
+                "--fleet-worker-limit",
+                "2",
+                "--fleet-worker-warm",
+                "--fleet-worker-idle",
+                "15m"
+            ]));
+        assert!(
+            dedicated
+                .arguments
+                .windows(2)
+                .any(|w| w == ["--fleet-agent-access", "--fleet-agents-only"])
+        );
+
+        assert!(
+            dedicated
+                .arguments
+                .windows(2)
+                .any(|w| w == ["--fleet-simulator", "phone@runtime"])
+        );
+
+        // Device sessions and their grace period go to the daemon as they are.
+        let kept = plan(
+            &Request {
+                device_sessions: true,
+                session_grace: Some(90),
+                load_limit: Some("off".into()),
+                agent_devices: Some(2),
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(
+            kept.arguments
+                .windows(3)
+                .any(|w| w == ["--device-sessions", "--session-grace", "90s"]),
+            "{:?}",
+            kept.arguments
+        );
+        assert!(
+            kept.arguments
+                .windows(4)
+                .any(|w| w == ["--load-limit", "off", "--agent-devices", "2"]),
+            "{:?}",
+            kept.arguments
+        );
+
+        // Device sound goes to the daemon only when asked for, either way.
+        let sound = |device_sound| {
+            plan(
+                &Request {
+                    device_sound,
+                    ..Request::default()
+                },
+                false,
+                &fake_machine(socket.clone(), false),
+                Some(daemon.clone()),
+            )
+            .unwrap()
+            .arguments
+        };
+        assert!(sound(Some(true)).contains(&"--device-sound".to_string()));
+        assert!(sound(Some(false)).contains(&"--no-device-sound".to_string()));
+        assert!(!sound(None).iter().any(|a| a.contains("device-sound")));
+
+        // Under a hub, the daemon turns the endpoints on and opens no code of its own.
+        let joined = plan(
+            &Request {
+                web: true,
+                web_port: Some(48745),
+                hub: Some("https://fleet.example.com".into()),
+                hub_token_file: Some("/tmp/hub-token".into()),
+                allow_display_sleep: true,
+                real_devices: Some(true),
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            joined.arguments,
+            [
+                "--socket",
+                "/tmp/tether-serve-test/mcp.sock",
+                "--real-devices",
+                "--hub",
+                "https://fleet.example.com",
+                "--hub-token-file",
+                "/tmp/hub-token",
+                "--allow-display-sleep",
+                "--web",
+                "--web-port",
+                "48745",
+            ]
+        );
+        assert!(
+            !joined
+                .arguments
+                .iter()
+                .any(|argument| argument.contains("thub_"))
         );
 
         let running = plan(

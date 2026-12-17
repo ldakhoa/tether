@@ -440,6 +440,9 @@ pub enum DeviceSetting {
     CellularVoice(CellularState),
     /// An emulated signal strength, 0 to [`MAX_SIGNAL_STRENGTH`].
     SignalStrength(u8),
+    /// Airplane mode, which takes an Android device off the network. It is the device's own
+    /// setting and stays on through a restart.
+    AirplaneMode(bool),
 }
 
 /// Names one setting, for asking a device whether it supports it. The order is the order
@@ -466,12 +469,13 @@ pub enum SettingKey {
     CellularData,
     CellularVoice,
     SignalStrength,
+    AirplaneMode,
     /// `set_simulated_location` and `play_route`.
     SimulatedLocation,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Appearance,
         Self::ContentSize,
         Self::IncreaseContrast,
@@ -492,6 +496,7 @@ impl SettingKey {
         Self::CellularData,
         Self::CellularVoice,
         Self::SignalStrength,
+        Self::AirplaneMode,
         Self::SimulatedLocation,
     ];
 
@@ -519,6 +524,7 @@ impl SettingKey {
             Self::CellularData => "cellular_data",
             Self::CellularVoice => "cellular_voice",
             Self::SignalStrength => "signal_strength",
+            Self::AirplaneMode => "airplane_mode",
             Self::SimulatedLocation => "location",
         }
     }
@@ -567,6 +573,7 @@ impl DeviceSetting {
             Self::CellularData(_) => SettingKey::CellularData,
             Self::CellularVoice(_) => SettingKey::CellularVoice,
             Self::SignalStrength(_) => SettingKey::SignalStrength,
+            Self::AirplaneMode(_) => SettingKey::AirplaneMode,
         }
     }
 
@@ -581,7 +588,8 @@ impl DeviceSetting {
             | Self::ReduceTransparency(on)
             | Self::ShowBorders(on)
             | Self::VoiceOver(on)
-            | Self::SlowAnimations(on) => on_off(*on),
+            | Self::SlowAnimations(on)
+            | Self::AirplaneMode(on) => on_off(*on),
             Self::LiquidGlass(value) | Self::Volume(value) => fraction(*value),
             Self::BatteryLevel(level) => percent(*level),
             Self::Charger(value) => value.as_str().into(),
@@ -635,6 +643,10 @@ pub struct DeviceSettingsState {
     pub cellular_voice: Option<CellularState>,
     /// The signal level the device shows, 0 to 4.
     pub signal_strength: Option<u8>,
+    pub airplane_mode: Option<bool>,
+    /// Wi-Fi is connected although airplane mode is on: Android lets a person turn it back on,
+    /// and remembers that, so the device is still on the network.
+    pub wifi_on_in_airplane_mode: bool,
     /// The place the device is told it is at; `None` when it uses its own location.
     pub simulated_location: Option<GeoLocation>,
 }
@@ -672,6 +684,7 @@ impl DeviceSettingsState {
             SettingKey::CellularData => self.cellular_data.map(|v| v.as_str().into()),
             SettingKey::CellularVoice => self.cellular_voice.map(|v| v.as_str().into()),
             SettingKey::SignalStrength => self.signal_strength.map(|v| v.to_string()),
+            SettingKey::AirplaneMode => self.airplane_mode.map(on_off),
             SettingKey::SimulatedLocation => self.simulated_location.map(|l| l.describe()),
         }
     }

@@ -1,0 +1,766 @@
+pub(super) mod junit;
+pub use junit::import_junit;
+
+use std::path::Path;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use http::StatusCode;
+use serde_json::{Value, json};
+
+use super::{Case, Flow};
+use crate::devices::Row;
+use crate::http_client::{HttpClient, SCREENSHOT_LIMIT};
+use crate::remote_connect::RemoteUrl;
+use crate::render;
+use crate::session::exit;
+use crate::spec::Parsed;
+
+const RUNS: &str = "/api/v1/runs";
+const CI_FIELDS: [(&str, &str, usize); 3] = [
+    ("ci-provider", "provider", 50),
+    ("ci-branch", "branch", 500),
+    ("ci-commit", "commit", 100),
+];
+
+#[derive(Default)]
+pub struct Recording {
+    pub(super) release_unconfirmed: bool,
+    pub(super) signals: Option<super::fleet::Signals>,
+    pub live: Option<super::live::Config>,
+    pub ci: bool,
+    automatic: bool,
+    share_live: bool,
+    run: Option<Run>,
+    failed: bool,
+    share_selectors: bool,
+    share_screenshots: bool,
+    videos: Option<super::video::Uploads>,
+}
+
+pub(super) fn screen(result: Option<&Value>) -> Result<(Vec<u8>, &'static str), &'static str> {
+    let image = result
+        .and_then(|result| render::blocks(result, "image").next())
+        .ok_or("not-taken")?;
+    let data = image["data"].as_str().ok_or("not-image")?;
+    if data.len() > SCREENSHOT_LIMIT.div_ceil(3) * 4 {
+        return Err("too-large");
+    }
+    let bytes = STANDARD.decode(data).map_err(|_| "not-image")?;
+    if bytes.len() > SCREENSHOT_LIMIT {
+        return Err("too-large");
+    }
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else {
+        return Err("not-image");
+    };
+    Ok((bytes, mime))
+}
+
+struct Run {
+    client: Arc<HttpClient>,
+    // Disconnecting the channel ends the reporting thread, including on errors.
+    heartbeat: Option<mpsc::Sender<()>>,
+    id: String,
+    private: bool,
+}
+
+pub(super) fn label(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= 500
+        && text
+            .chars()
+            .all(|letter| letter.is_alphanumeric() || " ._-".contains(letter))
+}
+
+fn description(index: usize, flow: &Flow, private: bool) -> Value {
+    let mut entry = json!({"name": format!("Flow {}", index + 1)});
+    if !private {
+        if let Some(file) = Path::new(&flow.file)
+            .file_name()
+            .and_then(|file| file.to_str())
+            .filter(|file| label(file))
+        {
+            entry["file"] = json!(file);
+            entry["name"] = json!(file);
+        }
+        if label(&flow.name) {
+            entry["name"] = json!(flow.name);
+        }
+    }
+    entry
+}
+
+pub(super) fn filter_build(
+    parsed: &Parsed,
+    token: Option<&str>,
+    flows: &mut [Flow],
+) -> Result<(), String> {
+    let (Some(raw), Some(value)) = (parsed.value("record-hub"), parsed.value("build-id")) else {
+        return Ok(());
+    };
+    if parsed.positionals[0] != "run"
+        || parsed.values("record-hub").len() != 1
+        || !flows.iter().any(|flow| {
+            !flow.skip && (flow.app_id.is_some() || flow.clear_targets().next().is_some())
+        })
+    {
+        return Ok(());
+    }
+    let id = value
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or("--build-id needs a positive integer")?;
+    let client = HttpClient::hub(raw, "--record-hub", token)?;
+    let data = client
+        .get_hub(
+            &format!("/api/v1/builds/{id}"),
+            "application/json",
+            1024 * 1024,
+        )
+        .map_err(|error| format!("cannot verify build {id}: {error}"))?;
+    let build: Value = serde_json::from_slice(&data).map_err(|_| "invalid build metadata")?;
+    let bundle = build["bundle_id"]
+        .as_str()
+        .filter(|bundle| build["id"] == id && tether_core::tools::call::exact_app_id(bundle))
+        .ok_or("cannot verify the build's app ID")?;
+    for (index, flow) in flows.iter_mut().enumerate() {
+        if !flow.skip && !flow.matches_app(bundle) {
+            flow.skip = true;
+            diagnostic!("skipped flow {}: app does not match build {id}", index + 1);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn metadata(parsed: &Parsed) -> Result<Value, String> {
+    let client = if crate::command_name() == "tether-fleet" {
+        "tether-fleet"
+    } else {
+        "tether-cli"
+    };
+    let mut body = json!({"client": format!("{client}/{}", env!("CARGO_PKG_VERSION"))});
+    if let Some(value) = parsed.value("build-id").or_else(|| parsed.value("build")) {
+        let id = value
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or("--build-id needs a positive integer")?;
+        body["buildId"] = json!(id);
+    }
+    for (option, key, limit) in CI_FIELDS {
+        if let Some(value) = parsed.value(option) {
+            if value.is_empty()
+                || value.len() > limit
+                || value.starts_with(['/', '.'])
+                || value.contains("..")
+                || !value.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || b"-_.".contains(&byte)
+                        || (key == "branch" && byte == b'/')
+                })
+            {
+                return Err(format!(
+                    "invalid --{option}; use a short, public CI identifier"
+                ));
+            }
+            body["ci"][key] = json!(value);
+        }
+    }
+    if let Some(raw) = parsed.value("ci-job-url") {
+        let url = RemoteUrl::parse(raw)
+            .ok()
+            .filter(|url| url.tls() && raw.len() <= 2048)
+            .ok_or(
+                "--ci-job-url needs a public HTTPS URL without credentials, query or fragment",
+            )?;
+        body["ci"]["jobUrl"] = json!(url.url());
+    }
+    Ok(body)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+impl Run {
+    fn create(client: HttpClient, mut body: Value, private: bool) -> Result<Self, String> {
+        body["heartbeat"] = json!(true);
+        let bytes = client.post_hub(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)?;
+        let response: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid JSON response")?;
+        let id = response["id"]
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or("invalid run id")?;
+        let mut run = Self {
+            client: Arc::new(client),
+            heartbeat: None,
+            id: id.to_owned(),
+            private,
+        };
+        if body["deferredCases"] == true && response["deferredCases"] != true {
+            return Err(
+                run.abort("Update the Fleet hub to report test cases from a running command.")
+            );
+        }
+        if response["heartbeat"] == true {
+            run.start_heartbeat(Duration::from_secs(30))
+                .map_err(|_| run.abort("Could not start Fleet run reporting."))?;
+        }
+        Ok(run)
+    }
+
+    fn start_heartbeat(&mut self, period: Duration) -> std::io::Result<()> {
+        let (stop, receive) = mpsc::channel();
+        let client = Arc::clone(&self.client);
+        let path = format!("{RUNS}/{}/heartbeat", self.id);
+        std::thread::Builder::new()
+            .name("fleet-run-heartbeat".into())
+            .spawn(move || {
+                // Heartbeats carry no action or result. A transient loss may
+                // recover on the next tick. The hub rejects expired reports.
+                while let Err(mpsc::RecvTimeoutError::Timeout) = receive.recv_timeout(period) {
+                    let _ = client.post_hub(&path, b"{}".to_vec(), StatusCode::OK);
+                }
+            })?;
+        self.heartbeat = Some(stop);
+        Ok(())
+    }
+
+    fn abort(&self, message: &str) -> String {
+        let closed = self
+            .post(
+                "finish",
+                json!({"status":"aborted","exitCode":2,"failureKind":"environment"}),
+            )
+            .is_ok();
+        let state = if closed {
+            "aborted"
+        } else {
+            "could not be closed"
+        };
+        format!("Run {} {state}: {message}", self.id)
+    }
+
+    fn post(&self, suffix: &str, body: Value) -> Result<(), String> {
+        let path = format!("{RUNS}/{}/{suffix}", self.id);
+        let bytes = self
+            .client
+            .post_hub(&path, body.to_string().into_bytes(), StatusCode::OK)?;
+        Self::acknowledge(&bytes)
+    }
+
+    fn result(&self, index: usize, body: Value) -> Result<(), String> {
+        let path = format!("{RUNS}/{}/flows/{index}", self.id);
+        let bytes = body.to_string().into_bytes();
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err("flow result exceeds 4 MiB".into());
+        }
+        let response =
+            self.client
+                .post_hub_bytes(&path, bytes, "application/json", StatusCode::OK)?;
+        Self::acknowledge(&response)
+    }
+
+    fn upload(&self, index: usize, image: Vec<u8>, mime: &'static str) -> Result<(), String> {
+        let path = format!("{RUNS}/{}/flows/{index}/screenshot", self.id);
+        let bytes = self
+            .client
+            .post_hub_bytes(&path, image, mime, StatusCode::OK)?;
+        Self::acknowledge(&bytes)
+    }
+
+    fn acknowledge(bytes: &[u8]) -> Result<(), String> {
+        let response: Value = serde_json::from_slice(bytes).map_err(|_| "invalid JSON response")?;
+        if response["ok"] != true {
+            return Err("missing acknowledgement".into());
+        }
+        if response["watchLinked"] == false {
+            diagnostic!(
+                "live view not linked to the run; check that both tokens belong to the same member"
+            );
+        }
+        Ok(())
+    }
+
+    fn device(&self, body: &mut Value, device: &Row) {
+        if !self.private && label(&device.id) {
+            body["deviceId"] = json!(device.id);
+        }
+    }
+}
+
+impl Recording {
+    pub(super) fn run_id(&self) -> Option<&str> {
+        self.run.as_ref().map(|run| run.id.as_str())
+    }
+
+    pub fn begin(
+        parsed: &Parsed,
+        flows: &[Flow],
+        token: Option<&str>,
+        private: bool,
+        tier: Option<&tether_hub_link::agent::services::ServiceTier>,
+    ) -> Result<Self, String> {
+        let fleet = parsed.value("hub");
+        let ci = parsed.value("summary").is_some()
+            || parsed.value("ci-job-url").is_some()
+            || CI_FIELDS
+                .iter()
+                .any(|(name, _, _)| parsed.value(name).is_some())
+            || ["CI", "JENKINS_URL", "TF_BUILD"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some());
+        let Some(raw) = parsed
+            .value("record-hub")
+            .or(fleet.filter(|_| token.is_some()))
+        else {
+            for flag in [
+                "share-selectors",
+                "share-screenshots",
+                "share-live",
+                "share-video",
+            ] {
+                if flag == "share-live" && fleet.is_some() {
+                    continue;
+                }
+                if parsed.has(flag) {
+                    return Err(format!(
+                        "--{flag} requires --record-hub or fleet reporting with TETHER_HUB_RUN_TOKEN"
+                    ));
+                }
+            }
+            if parsed.value("build-id").is_some()
+                || parsed.value("ci-job-url").is_some()
+                || CI_FIELDS
+                    .iter()
+                    .any(|(name, _, _)| parsed.value(name).is_some())
+            {
+                return Err(
+                    "--build-id requires --record-hub; CI fields require run reporting".into(),
+                );
+            }
+            return Ok(Self {
+                ci,
+                ..Self::default()
+            });
+        };
+        if fleet.is_none()
+            && (parsed.positionals[0] != "run" || parsed.values("record-hub").len() != 1)
+        {
+            return Err("pass --record-hub once, with flow run only".into());
+        }
+        if flows.len() > 500 {
+            if fleet.is_some() {
+                diagnostic!("skipped automatic reporting; the hub accepts up to 500 flows");
+                return Ok(Self {
+                    ci,
+                    ..Self::default()
+                });
+            }
+            return Err("--record-hub accepts up to 500 flows".into());
+        }
+        let client = if fleet.is_some() {
+            HttpClient::hub(raw, "--hub", token).map_err(|_| "invalid TETHER_HUB_RUN_TOKEN")?
+        } else {
+            HttpClient::hub(raw, "--record-hub", token)?
+        };
+        let mut body = metadata(parsed)?;
+        if let Some(tier) = tier {
+            body["serviceTier"] = json!(tier);
+        }
+        body["flows"] = flows
+            .iter()
+            .enumerate()
+            .map(|(index, flow)| description(index, flow, private))
+            .collect();
+        let mut recording = Self {
+            ci,
+            automatic: fleet.is_some(),
+            share_live: fleet.is_some() && parsed.has("share-live") && !private,
+            share_selectors: parsed.has("share-selectors") && !private,
+            share_screenshots: parsed.has("share-screenshots") && !private,
+            ..Self::default()
+        };
+        match Run::create(client, body, private) {
+            Ok(run) => {
+                if fleet.is_some() && parsed.has("share-video") {
+                    if private {
+                        diagnostic!("video sharing disabled because a flow uses secrets");
+                    } else {
+                        recording.videos = super::video::Uploads::start(raw, token, run.id.clone());
+                        if recording.videos.is_none() {
+                            diagnostic!("could not start flow video uploads");
+                        }
+                    }
+                }
+                if fleet.is_none() && parsed.has("share-live") {
+                    if private {
+                        diagnostic!("live sharing disabled because a flow uses secrets");
+                    } else {
+                        recording.live = super::live::Config::new(raw, token, Some(&run.id), ci);
+                        recording.share_live = recording.live.is_some();
+                        if recording.live.is_none() {
+                            diagnostic!("could not initialize live sharing");
+                        }
+                    }
+                }
+                if ci {
+                    diagnostic!("fleet run {}", run.id);
+                } else {
+                    diagnostic!("fleet run {}/?run={}#runs", run.client.hub_origin(), run.id);
+                }
+                recording.run = Some(run);
+            }
+            Err(message) => recording.error("create run", message),
+        }
+        Ok(recording)
+    }
+
+    fn error(&mut self, action: &str, message: String) {
+        diagnostic!("hub reporting failed ({action}): {message}");
+        self.failed = true;
+    }
+
+    fn active(&self) -> Option<&Run> {
+        self.run.as_ref().filter(|_| {
+            !self.failed
+                && self
+                    .signals
+                    .as_ref()
+                    .and_then(|signals| signals.code())
+                    .is_none()
+        })
+    }
+
+    pub fn device(&mut self, slot: usize, device: &Row, watch_id: Option<&str>) {
+        let Some(run) = self.active() else {
+            return;
+        };
+        let mut body = json!({"sessionId":format!("{}-{slot}",run.id), "platform":device.platform, "cold":device.is_shut_down()});
+        run.device(&mut body, device);
+        if let Some(id) = watch_id.filter(|_| self.share_live && !run.private) {
+            body["watchId"] = json!(id);
+        }
+        if !run.private && label(&device.name) && device.name.len() <= 200 {
+            body["deviceName"] = json!(device.name);
+        }
+        if let Err(message) = run.post("device", body) {
+            self.error("report device", message);
+        }
+    }
+
+    pub fn start(&mut self, index: usize, slot: usize, device: &Row) {
+        let Some(run) = self.active() else {
+            return;
+        };
+        let mut body = json!({"sessionId":format!("{}-{slot}", run.id)});
+        if self.share_live && label(&device.name) && device.name.len() <= 200 {
+            body["deviceName"] = json!(device.name);
+        }
+        run.device(&mut body, device);
+        if let Err(message) = run.post(&format!("flows/{index}/start"), body) {
+            self.error("start flow", message);
+        }
+    }
+
+    pub(super) fn video(&self) -> Option<super::video::Publisher> {
+        self.active()?;
+        self.videos.as_ref().map(|videos| videos.publisher.clone())
+    }
+
+    pub fn capture_screen(&self) -> bool {
+        self.share_screenshots && self.active().is_some()
+    }
+
+    pub fn result(
+        &mut self,
+        index: usize,
+        case: &Case,
+        device: Option<&Row>,
+        screenshot: Option<&Value>,
+    ) {
+        let Some(run) = self.active() else {
+            return;
+        };
+        let steps: Vec<_> = case.steps.iter().enumerate().map(|(index, step)| {
+            let mut entry = json!({"index":index, "name":step.name, "status":step.status, "durationMs":step.duration_ms});
+            if let Some(reach) = step.evidence.reach {
+                entry["reach"] = json!(reach);
+                if reach == "unchecked" {
+                    entry["reachNote"] = json!("The device did not verify which element received the touch.");
+                }
+            }
+            if let Some(effect) = step.evidence.effect {
+                entry["effect"] = json!(effect);
+            }
+            if let Some(message) = step.evidence.message {
+                entry["message"] = json!(message);
+            }
+            if !run.private && !step.evidence.expectations.is_empty() {
+                entry["expectations"] = json!(step.evidence.expectations);
+            }
+            entry
+        }).collect();
+        let mut body = json!({"status":case.status, "durationMs":case.duration_ms, "steps":steps});
+        if !case.attempts.is_empty() {
+            body["attempts"] = case.attempts.iter().map(|attempt| json!({
+                "outcome":attempt.outcome,"durationMs":attempt.duration_ms,"steps":attempt.steps
+            })).collect();
+        }
+        if case.video_pending {
+            body["videoPending"] = json!(true);
+        }
+        if let Some(device) = device {
+            run.device(&mut body, device);
+            if matches!(
+                device.platform.as_str(),
+                "iOS" | "iPadOS" | "watchOS" | "tvOS" | "visionOS" | "android"
+            ) {
+                body["platform"] = json!(device.platform);
+            }
+        }
+        if case.status == "skipped" {
+            body["skipReason"] = json!(case.skip_reason);
+        }
+        if let Some(problem) = &case.problem {
+            body["failureKind"] = json!(problem.kind);
+            if self.share_selectors
+                && !problem.suggestions.is_empty()
+                && let Some(step) = body["steps"]
+                    .as_array_mut()
+                    .and_then(|steps| steps.last_mut())
+                && step["status"] == "failed"
+            {
+                if let Some(path) = &case.selector_path {
+                    step["selectorPath"] = json!(path);
+                }
+                step["suggestions"] = problem
+                    .suggestions
+                    .iter()
+                    .map(|selector| json!({"yaml": selector.to_string()}))
+                    .collect();
+            }
+            body["failureMessage"] = match case.steps.last() {
+                Some(step) => json!(format!("Step {} ({}) failed", case.steps.len(), step.name)),
+                None => json!("Device setup failed"),
+            };
+        }
+        let share = self.capture_screen()
+            && (case.status == "passed"
+                || case
+                    .problem
+                    .as_ref()
+                    .is_some_and(|problem| problem.kind == "product"));
+        let image = if share {
+            match screen(screenshot) {
+                Ok(image) => Some(image),
+                Err(note) => {
+                    body["screenshotMissed"] = json!(case.screenshot_missed.unwrap_or(note));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(message) = run.result(index, body) {
+            self.error("report flow", message);
+        } else if let Some((bytes, mime)) = image
+            && let Err(message) = run.upload(index, bytes, mime)
+        {
+            diagnostic!("screenshot not shared for flow {}: {message}", index + 1);
+        }
+    }
+
+    pub fn finish(mut self, code: i32) -> i32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let code = self
+            .signals
+            .as_ref()
+            .and_then(|signals| signals.code())
+            .unwrap_or(code);
+        let exit_code = |failed| {
+            if failed && code == exit::OK {
+                exit::USAGE
+            } else {
+                code
+            }
+        };
+        if let Some(run) = &self.run {
+            let mut body = match exit_code(self.failed) {
+                exit::OK => json!({"status":"passed", "exitCode":exit::OK}),
+                exit::FAILED => {
+                    json!({"status":"failed", "exitCode":exit::FAILED, "failureKind":"product"})
+                }
+                code @ (130 | 143) => {
+                    json!({"status":"aborted", "exitCode":code, "errorMessage":"Cancelled by the runner."})
+                }
+                code => json!({"status":"aborted", "exitCode":code, "failureKind":"environment"}),
+            };
+            if self.release_unconfirmed {
+                let message = super::report::RELEASE_WARNING;
+                body["errorMessage"] = match body["errorMessage"].as_str() {
+                    Some(prior) => json!(format!("{prior} {message}")),
+                    None => json!(message),
+                };
+            }
+            if let Err(message) = run.post("finish", body) {
+                self.error("finish run", message);
+            }
+        }
+        if let Some(uploads) = self.videos.take() {
+            uploads.finish(deadline, matches!(code, 130 | 143));
+        }
+        if self.automatic {
+            code
+        } else {
+            exit_code(self.failed)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn reporting_recovers_from_a_missed_tick_and_stops_with_its_run() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut run = Run {
+            client: Arc::new(HttpClient::hub(&origin, "--hub", Some("report-token")).unwrap()),
+            heartbeat: None,
+            id: "00000000-0000-4000-8000-00000000a001".into(),
+            private: true,
+        };
+        let client = Arc::downgrade(&run.client);
+        let path = format!("POST {RUNS}/{}/heartbeat HTTP/1.1", run.id);
+        run.start_heartbeat(Duration::from_millis(20)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        for status in ["503 Unavailable", "200 OK"] {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let headers = reader
+                .by_ref()
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(headers[0], path);
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("authorization: Bearer report-token"))
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("content-length: 2"))
+            );
+            let mut body = [0; 2];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"{}");
+            if status == "200 OK" {
+                drop(run.heartbeat.take());
+            }
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: 11\r\n\r\n{{\"ok\":true}}"
+            )
+            .unwrap();
+        }
+        drop(run);
+        while client.upgrade().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn ten_thousand_step_reports_use_the_larger_limit_only_on_results() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let run = Run {
+            client: Arc::new(HttpClient::hub(&origin, "--hub", Some("report-token")).unwrap()),
+            heartbeat: None,
+            id: "00000000-0000-4000-8000-00000000a001".into(),
+            private: false,
+        };
+        let steps = (0..10_000).map(|index|json!({"index":index,"name":"long_press","durationMs":1200,"status":"passed","reach":"verified","effect":"observed"})).collect::<Vec<_>>();
+        let body = json!({"steps":steps,"durationMs":12000000,"status":"passed"});
+        assert!(
+            run.post("device", body.clone())
+                .unwrap_err()
+                .contains("1 MiB")
+        );
+        assert!(
+            run.result(4, json!({"payload":"x".repeat(4*1024*1024)}))
+                .unwrap_err()
+                .contains("4 MiB")
+        );
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut length = 0;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if line.starts_with("post ") {
+                    assert!(line.ends_with("/flows/4 http/1.1"));
+                }
+                if let Some(bytes) = line.strip_prefix("content-length: ") {
+                    length = bytes.parse().unwrap();
+                }
+            }
+            assert!(length > 1024 * 1024);
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        });
+        run.result(4, body.clone()).unwrap();
+        assert_eq!(server.join().unwrap(), body);
+    }
+}

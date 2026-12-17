@@ -64,7 +64,7 @@ struct HostInputCoalescerTests {
     @Test func theQueueAppliesInOrderAndDropsWhatComesAfterFinish() async {
         let queue = HostInputQueue()
         let (applied, collector) = AsyncStream<ClientMessage>.makeStream()
-        let consumer = Task { await queue.run { collector.yield($0) } }
+        let consumer = Task { await queue.run { message, _ in collector.yield(message) } }
         let began = ClientMessage.touches(deviceId: "A", touches: [touch(0, .began, 0)])
         let ended = ClientMessage.touches(deviceId: "A", touches: [touch(0, .ended, 0)])
         for message in [began, move(0.1), ended] { queue.send(message) }
@@ -81,6 +81,27 @@ struct HostInputCoalescerTests {
         await consumer.value
     }
 
+    @Test func movesOnlyCoalesceWithinTheOriginalGrant() async throws {
+        let queue = HostInputQueue(parallelism: 2)
+        let old = SessionAccessGrant(), fresh = SessionAccessGrant()
+        queue.send(move(0.1), to: "A", grant: old)
+        queue.send(move(0.2), to: "A", grant: old)
+        old.revoke()
+        queue.send(move(0.3), to: "A", grant: fresh)
+        queue.send(move(0.4), to: "A", grant: fresh)
+        let applied = Mutex<[ClientMessage]>([])
+        let consumer = Task {
+            await queue.run { message, grant in
+                if grant === old { #expect(!old.isValid) }
+                else { #expect(grant === fresh && fresh.isValid) }
+                applied.withLock { $0.append(message) }
+            }
+        }
+        defer { queue.finish(); consumer.cancel() }
+        let expected = [move(0.2), move(0.4)]
+        try await eventually("one move per grant") { applied.withLock { $0 == expected } }
+    }
+
     @Test func differentDevicesCanProgressWhileEachKeepsItsOwnInputOrder() async throws {
         let queue = HostInputQueue(parallelism: 2)
         let gate = AsyncStream<Void>.makeStream()
@@ -90,7 +111,7 @@ struct HostInputCoalescerTests {
         let stop = ClientMessage.stopStream(streamId: 1)
         let applied = Mutex<[ClientMessage]>([])
         let consumer = Task {
-            await queue.run { message in
+            await queue.run { message, _ in
                 applied.withLock { $0.append(message) }
                 if message == start { for await _ in gate.stream {} }
             }
@@ -123,7 +144,7 @@ struct HostInputCoalescerTests {
         let c = move(0.3, device: "C")
         let next = move(0.4)
         let consumer = Task {
-            await queue.run { message in
+            await queue.run { message, _ in
                 applied.withLock { $0.append(message) }
                 if message == a { for await _ in first.stream {} }
                 if message == b { for await _ in second.stream {} }

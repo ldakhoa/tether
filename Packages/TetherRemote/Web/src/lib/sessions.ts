@@ -1,0 +1,401 @@
+// One person per device, as the page sees it. A Mac joined to a fleet hub, or one started with
+// `tether serve --device-sessions`, keeps each device for one holder at a time and tells the page
+// (protocol version 10) who holds each one: the page's own person ("you"), someone else by the
+// name everyone sees, or an agent, never by name. A device missing from the list is free.
+//
+// The page says which devices it shows (`showDevices`): a free one it shows becomes this
+// person's, and one of theirs that no browser of theirs shows any more waits for them for the
+// Mac's grace period. Someone else's device is not shown: the page says who has it and since
+// when instead of its picture. A device an agent drives can be watched and taken over; one that
+// waits for its person can be taken over once the asker confirms. Both require a version 14 offer.
+//
+// Everything here is plain data and sentences, so it runs under Node; `components/Sessions.tsx`
+// draws it.
+
+import { LiveStore } from './liveStore.ts';
+
+/** Version 14 binds confirmation to the hold shown when the dialog opened. */
+export const EXACT_TAKEOVER_VERSION = 14;
+
+/** Who holds a device, as the host says it to this person. */
+export type SessionHolder =
+  | { kind: 'you' }
+  | { kind: 'person'; name: string }
+  | { kind: 'agent'; name?: string };
+
+/** One device's session as the host sends it. */
+export interface DeviceSessionMessage {
+  deviceId: string;
+  holder: SessionHolder;
+  /** When it started, in milliseconds since 1970 on the host's clock. */
+  sinceMs: number;
+  takeoverId?: string;
+  /** While it waits for its person: milliseconds left when the host sent it. */
+  waitingMsLeft?: number;
+}
+
+/** One device's session as the page keeps it. */
+export interface HeldSession {
+  holder: SessionHolder;
+  sinceMs: number;
+  takeoverId?: string;
+  /** While it waits for its person: when it ends, on this page's clock. */
+  waitingUntilMs?: number;
+}
+
+/** Why a session of this person's ended without them. */
+export type SessionEndReason =
+  | { kind: 'takenOver'; by: string }
+  | { kind: 'expired' }
+  | { kind: 'revoked' }
+  | { kind: 'stopped' };
+
+export interface SessionEndedMessage {
+  deviceId: string;
+  deviceName: string;
+  reason: SessionEndReason;
+  atMs: number;
+}
+
+export interface SessionsSnapshot {
+  /** Whether the host keeps one person per device: it said who holds its devices at least once. */
+  kept: boolean;
+  byDevice: ReadonlyMap<string, HeldSession>;
+}
+
+const NOBODY: SessionsSnapshot = { kept: false, byDevice: new Map() };
+
+function sameHolder(a: SessionHolder, b: SessionHolder): boolean {
+  return a.kind === b.kind && (a.kind !== 'person' || a.name === (b as { name: string }).name);
+}
+
+/** A second's difference in a deadline is the same deadline: the host rounds to milliseconds sent. */
+export function sameSession(a: HeldSession, b: HeldSession): boolean {
+  if (!sameHolder(a.holder, b.holder) || a.sinceMs !== b.sinceMs || a.takeoverId !== b.takeoverId) return false;
+  if (a.waitingUntilMs === undefined || b.waitingUntilMs === undefined) return a.waitingUntilMs === b.waitingUntilMs;
+  return Math.abs(a.waitingUntilMs - b.waitingUntilMs) < 1000;
+}
+
+function sameSnapshot(a: SessionsSnapshot, b: SessionsSnapshot): boolean {
+  if (a.kept !== b.kept || a.byDevice.size !== b.byDevice.size) return false;
+  for (const [id, session] of a.byDevice) {
+    const other = b.byDevice.get(id);
+    if (!other || !sameSession(session, other)) return false;
+  }
+  return true;
+}
+
+/** Who holds each device, for the components that show it. */
+export class SessionBook extends LiveStore<SessionsSnapshot> {
+  constructor() {
+    super(NOBODY, sameSnapshot);
+  }
+
+  /** The host's list, received at `nowMs` on this page's clock. */
+  apply(sessions: readonly DeviceSessionMessage[], nowMs: number, protocolVersion = 0): void {
+    const byDevice = new Map<string, HeldSession>();
+    for (const session of sessions) {
+      const { takeoverId } = session;
+      const eligible = session.holder.kind === 'agent' ? session.waitingMsLeft === undefined
+        : session.holder.kind === 'person' && (session.waitingMsLeft ?? 0) > 0;
+      const exact = protocolVersion >= EXACT_TAKEOVER_VERSION && eligible && !byDevice.has(session.deviceId)
+        && typeof takeoverId === 'string' && takeoverId.length > 0 && takeoverId.trim() === takeoverId;
+      byDevice.set(session.deviceId, {
+        ...(exact ? { takeoverId } : {}),
+        holder: session.holder,
+        sinceMs: session.sinceMs,
+        ...(session.waitingMsLeft === undefined ? {} : { waitingUntilMs: nowMs + session.waitingMsLeft }),
+      });
+    }
+    this.set({ kept: true, byDevice });
+  }
+
+  /** A host from before sessions, or another host: nobody holds anything. */
+  clear(): void {
+    this.set(NOBODY);
+  }
+
+  session(deviceId: string): HeldSession | undefined {
+    return this.getSnapshot().byDevice.get(deviceId);
+  }
+}
+
+/**
+ * What this person may do with a device: `free` (nobody holds it, or the host keeps no sessions),
+ * `yours`, `watch` (an agent drives it: its picture, no input) or `blocked` (someone else has it,
+ * or keeps it while they are away).
+ */
+export type SessionAccess = 'free' | 'yours' | 'watch' | 'blocked';
+
+export function sessionAccess(session: HeldSession | undefined): SessionAccess {
+  if (!session) return 'free';
+  switch (session.holder.kind) {
+    case 'you': return 'yours';
+    case 'agent': return 'watch';
+    default: return 'blocked';
+  }
+}
+
+/** Whether the page may stream the device: its own, a free one, or one an agent drives. */
+export function mayShow(session: HeldSession | undefined): boolean {
+  return sessionAccess(session) !== 'blocked';
+}
+
+/**
+ * Why this person's controls that act on a device are switched off, or null when they may act:
+ * the device is an agent's, which they can watch, or someone else's. Controls that only look stay.
+ */
+export function heldReason(deviceName: string, session: HeldSession | undefined): string | null {
+  if (!session) return null;
+  switch (session.holder.kind) {
+    case 'you':
+      return null;
+    case 'agent':
+      return session.takeoverId ? `An agent is driving ${deviceName}. Take control to use it.`
+        : `An agent is driving ${deviceName}. You can watch it until the agent finishes.`;
+    case 'person':
+      return session.waitingUntilMs === undefined
+        ? `${session.holder.name} is using ${deviceName}.`
+        : `${deviceName} is kept for ${session.holder.name}, who is away.`;
+  }
+}
+
+/** "under a minute", "1 min", "4 min", "1 h 5 min": time left, rounded up to the minute. */
+export function minutesLeft(ms: number): string {
+  if (ms < 60_000) return 'under a minute';
+  const minutes = Math.ceil(ms / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+/** The time of day a session started or ended, as the person's browser writes times. */
+export type TimeFormat = (ms: number) => string;
+
+export const clockTime: TimeFormat = (ms) =>
+  new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+/**
+ * A device's session in a few words, for its row in the sidebar or a tile of the Grid; null for a
+ * host that keeps no sessions. States are told apart by words, never only by colour. A device
+ * nobody holds is called free only when it can be used: an unavailable one says why elsewhere.
+ */
+export function sessionLabel(
+  snapshot: SessionsSnapshot,
+  deviceId: string,
+  nowMs: number,
+  usable = true,
+): string | null {
+  if (!snapshot.kept) return null;
+  const session = snapshot.byDevice.get(deviceId);
+  if (!session) return usable ? 'Free' : null;
+  const left = session.waitingUntilMs === undefined ? null : minutesLeft(session.waitingUntilMs - nowMs);
+  switch (session.holder.kind) {
+    case 'you':
+      return left ? `Yours, kept for ${left}` : 'Yours';
+    case 'agent':
+      return 'An agent is driving it';
+    case 'person':
+      return left ? `Waiting for ${session.holder.name}, ${left} left` : `In use by ${session.holder.name}`;
+  }
+}
+
+/** What the page shows instead of someone else's device. */
+export interface HeldCover {
+  title: string;
+  text: string;
+  /** A device that waits for its person can be taken over. */
+  takeOver: boolean;
+}
+
+/** What shows instead of the picture of a device someone else has; null when the page may show it. */
+export function heldCover(
+  deviceName: string,
+  session: HeldSession | undefined,
+  nowMs: number,
+  time: TimeFormat = clockTime,
+): HeldCover | null {
+  if (!session || session.holder.kind !== 'person') return null;
+  const { name } = session.holder;
+  const since = time(session.sinceMs);
+  if (session.waitingUntilMs !== undefined) {
+    const left = minutesLeft(session.waitingUntilMs - nowMs);
+    const takeOver = Boolean(session.takeoverId) && nowMs < session.waitingUntilMs;
+    return {
+      title: `Waiting for ${name}`,
+      text: `${name} has had ${deviceName} since ${since} and is away. It stays theirs for ${left} more`
+        + (takeOver ? ', unless you take it over. They will be told.' : '.'),
+      takeOver,
+    };
+  }
+  return {
+    title: `In Use by ${name}`,
+    text: `${name} has had ${deviceName} since ${since}. You can use it once they end their session or leave it.`,
+    takeOver: false,
+  };
+}
+
+/** The line above a device this person may see that has a session: theirs, or an agent's. */
+export interface SessionBar {
+  text: string;
+  action: { kind: 'end'; label: string } | { kind: 'takeControl'; label: string } | null;
+}
+
+export function sessionBar(
+  deviceName: string,
+  session: HeldSession | undefined,
+  time: TimeFormat = clockTime,
+): SessionBar | null {
+  if (!session) return null;
+  switch (session.holder.kind) {
+    case 'you':
+      return {
+        text: `${deviceName} is yours since ${time(session.sinceMs)}. Nobody else can use it until you end your session.`,
+        action: { kind: 'end', label: 'End Session' },
+      };
+    case 'agent':
+      if (!session.takeoverId) return { text: `An agent is driving ${deviceName}. You can watch it until the agent finishes.`, action: null };
+      return {
+        text: `An agent is driving ${deviceName}. You can watch it; to use it yourself, take control.`,
+        action: { kind: 'takeControl', label: 'Take Control…' },
+      };
+    default:
+      return null;
+  }
+}
+
+/** What the page asks before taking a device from someone. */
+export interface TakeOverQuestion {
+  title: string;
+  text: string;
+  confirm: string;
+}
+
+export function takeOverQuestion(
+  deviceName: string,
+  session: HeldSession,
+  nowMs: number,
+): TakeOverQuestion | null {
+  if (!session.takeoverId || (session.waitingUntilMs !== undefined && session.waitingUntilMs <= nowMs)) return null;
+  switch (session.holder.kind) {
+    case 'agent':
+      return {
+        title: `Take Control of ${deviceName}?`,
+        text: 'An agent is using it. Its calls on this device are refused until your session ends.',
+        confirm: 'Take Control',
+      };
+    case 'person': {
+      if (session.waitingUntilMs === undefined) return null;
+      const { name } = session.holder;
+      return {
+        title: `Take Over ${deviceName}?`,
+        text: `${name} is away, and it stays theirs for ${minutesLeft(session.waitingUntilMs - nowMs)} more. `
+          + `${name} will be told that you took it over, and when.`,
+        confirm: 'Take Over',
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/** The one-time notice after a session of this person's ended while they were away. */
+export function sessionEndedNotice(ended: SessionEndedMessage, time: TimeFormat = clockTime): string {
+  const at = time(ended.atMs);
+  const device = ended.deviceName || 'A device';
+  switch (ended.reason.kind) {
+    case 'takenOver':
+      return `${ended.reason.by} took over ${device} at ${at}.`;
+    case 'expired':
+      return `Your session on ${device} ended at ${at}: you were away longer than the Mac keeps a device for you.`;
+    case 'revoked':
+      return `Your session on ${device} ended at ${at}: this browser's pairing was removed.`;
+    case 'stopped':
+      return `Your session on ${device} ended at ${at}, when Tether stopped on the Mac.`;
+  }
+}
+
+/** The page's views of devices, for what it says it shows. */
+export interface ShownView {
+  view: 'single' | 'canvas' | 'grid';
+  selectedId: string | null;
+  canvasIds: readonly string[];
+  /** Every device the Grid would draw. */
+  gridIds: readonly string[];
+}
+
+/**
+ * The devices the page shows, sorted. The single view shows the selected device, the canvas each
+ * of its devices; the Grid shows only devices this person may already see (their own and those an
+ * agent drives), so that opening it does not take every free device.
+ */
+export function shownDevices(shown: ShownView, snapshot: SessionsSnapshot): string[] {
+  let ids: readonly string[];
+  switch (shown.view) {
+    case 'canvas':
+      ids = shown.canvasIds;
+      break;
+    case 'grid':
+      ids = shown.gridIds.filter((id) => {
+        const access = sessionAccess(snapshot.byDevice.get(id));
+        return access === 'yours' || access === 'watch';
+      });
+      break;
+    default:
+      ids = shown.selectedId ? [shown.selectedId] : [];
+  }
+  return [...new Set(ids)].sort();
+}
+
+/**
+ * Says to the host which devices the page shows, once per change, and again after every
+ * reconnection. Hosts before version 10 are told nothing.
+ */
+export class ShownDevicesSender {
+  #send: (message: { type: 'showDevices'; deviceIds: string[] }) => boolean;
+  #version: () => number;
+  #wanted: string[] = [];
+  #sent: string[] | null = null;
+
+  constructor(
+    send: (message: { type: 'showDevices'; deviceIds: string[] }) => boolean,
+    version: () => number,
+  ) {
+    this.#send = send;
+    this.#version = version;
+  }
+
+  /** The devices shown now. */
+  set(ids: readonly string[]): void {
+    this.#wanted = [...ids];
+    this.#flush();
+  }
+
+  /** The connection was established again: the host knows nothing of this page yet. */
+  established(): void {
+    this.#sent = null;
+    this.#flush();
+  }
+
+  #flush(): void {
+    if (this.#version() < SESSIONS_PROTOCOL_VERSION) return;
+    const ids = this.#wanted;
+    if (this.#sent && this.#sent.length === ids.length && this.#sent.every((id, index) => id === ids[index])) return;
+    if (this.#send({ type: 'showDevices', deviceIds: ids })) this.#sent = ids;
+  }
+}
+
+/** The protocol version that has device sessions. */
+export const SESSIONS_PROTOCOL_VERSION = 10;
+
+/**
+ * How often the page redraws minutes left: every 15 seconds while something waits, never while
+ * nothing does.
+ */
+export function tickInterval(snapshot: SessionsSnapshot): number | null {
+  for (const session of snapshot.byDevice.values()) {
+    if (session.waitingUntilMs !== undefined) return 15_000;
+  }
+  return null;
+}

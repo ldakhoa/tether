@@ -141,11 +141,14 @@ import TetherRemoteKit
             if case .foldableModelFrame(let frame) = message { frames.withLock { $0.append(frame) } }
         }
         defer { animator.stop() }
-        for _ in 0..<100 {
+        // A cold renderer may still be preparing its initial frame under parallel suite load.
+        // Acknowledge the actual sequence before measuring motion. Future ACKs are ignored.
+        for _ in 0..<500 {
             if frames.withLock({ !$0.isEmpty }) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        animator.ack(sequence: UInt64.max)
+        let initial = try #require(frames.withLock { $0.last })
+        animator.ack(sequence: initial.sequence)
         let began = RemoteClock.nowMicros()
         animator.willFold(to: .posture(.open))
         animator.updateDevice(
@@ -159,7 +162,7 @@ import TetherRemoteKit
             try await Task.sleep(for: .milliseconds(10))
         }
         let all = frames.withLock { $0 }
-        let motion = all.dropFirst()
+        let motion = all.filter { $0.sequence > initial.sequence }
         try #require(motion.last?.settled == true)
         let times = motion.compactMap(\.presentationMicros)
         #expect(times.count == motion.count, "every frame carries a presentation time")

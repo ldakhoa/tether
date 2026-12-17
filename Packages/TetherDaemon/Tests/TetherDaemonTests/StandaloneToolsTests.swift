@@ -19,10 +19,14 @@ func theDaemonOffersEveryToolButThoseThatNeedTheApp(session: Bool) async throws 
     // A demo daemon lists no real iPhones, so it offers no setting up of their control
     // (DaemonPhysicalDevicesTests checks a daemon that does).
     let needingARealDevice: Set<String> = ["set_up_device_control", "remove_device_control"]
+    // Only a daemon that keeps one person per device offers release_device
+    // (DeviceSessionsDaemonTests checks one that does).
+    let needingSessions: Set<String> = ["release_device"]
     let expected = Set(TetherAgentServer.allToolNames)
         .subtracting(needingApp.filter { !$0.isListed }.map(\.name))
         .subtracting(needingAWatch)
         .subtracting(needingARealDevice)
+        .subtracting(needingSessions)
         .subtracting(session ? [] : ["manage_browser_clients"])
     #expect(
         expected.subtracting(offered).sorted() == [],

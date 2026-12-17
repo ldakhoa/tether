@@ -91,6 +91,7 @@ const BATTERY: [(&str, &str); 4] = [
     ("battery_status", "Status"),
     ("battery_health", "Health"),
 ];
+const AIRPLANE: [(&str, &str); 1] = [("airplane_mode", "Airplane Mode")];
 const NETWORK: [(&str, &str); 2] = [("network_speed", "Speed"), ("network_latency", "Latency")];
 const CELLULAR: [(&str, &str); 3] = [
     ("cellular_data", "Data"),
@@ -404,6 +405,7 @@ fn is_toggle(setting: &str) -> bool {
             | "show_borders"
             | "voice_over"
             | "slow_animations"
+            | "airplane_mode"
     )
 }
 
@@ -606,6 +608,13 @@ impl DeviceSettings {
                 .filter_map(|(name, label)| row(name, label))
                 .collect()
         };
+        let airplane = all(&AIRPLANE);
+        if !airplane.is_empty() {
+            section(&mut items, "Connection", airplane);
+            items.push(Item::Note(
+                "Takes the device off the network, and stays on through a restart.".into(),
+            ));
+        }
         section(&mut items, "Battery", all(&BATTERY));
         let network = all(&NETWORK);
         if !network.is_empty() {
@@ -799,7 +808,7 @@ impl DeviceSettings {
             .find(|(name, _, _)| *name == setting)
             .map(|(_, apple, other)| if android { *other } else { *apple })
             .or_else(|| {
-                [&BATTERY[..], &NETWORK[..], &CELLULAR[..]]
+                [&AIRPLANE[..], &BATTERY[..], &NETWORK[..], &CELLULAR[..]]
                     .concat()
                     .iter()
                     .find(|(name, _)| *name == setting)
@@ -1498,6 +1507,7 @@ mod tests {
             "cellular_data",
             "cellular_voice",
             "signal_strength",
+            "airplane_mode",
             "location",
         ] {
             all.insert(name.into(), setting(Value::Null, false, &[]));
@@ -1799,6 +1809,14 @@ mod tests {
         );
         // Closed without a choice.
         assert!(f.chosen(0, Some("")).calls.is_empty());
+    }
+
+    #[test]
+    fn airplane_mode_is_a_switch_where_the_device_has_one() {
+        let held = json!({"airplane_mode": setting(json!(false), true, &[])});
+        let mut f = Fixture::new("emulator", "android").loaded(result(held, false, false, None));
+        f.select("Airplane Mode");
+        assert_set(&f.key(Key::Right), "airplane_mode", json!(true));
     }
 
     #[test]

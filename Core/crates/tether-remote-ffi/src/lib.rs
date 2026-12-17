@@ -353,6 +353,74 @@ pub struct RemoteAgents {
 }
 
 #[uniffi::remote(Enum)]
+pub enum RemoteSessionHolder {
+    You,
+    Person { name: String },
+    Agent { name: Option<String> },
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteDeviceSession {
+    pub device_id: String,
+    pub holder: RemoteSessionHolder,
+    pub since_ms: u64,
+    pub waiting_ms_left: Option<u64>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RemoteSessionEndReason {
+    TakenOver { by: String },
+    Expired,
+    Revoked,
+    Stopped,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteSessionEnded {
+    pub device_id: String,
+    pub device_name: String,
+    pub reason: RemoteSessionEndReason,
+    pub at_ms: u64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AudioCodec {
+    Opus,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SoundStatus {
+    Available,
+    Playing {
+        codec: AudioCodec,
+        sample_rate: u32,
+        channels: u8,
+    },
+    Unavailable {
+        reason: String,
+    },
+    HeldByOther,
+    PermissionMissing {
+        reason: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteDeviceSound {
+    pub device_id: String,
+    pub status: SoundStatus,
+}
+
+#[uniffi::remote(Record)]
+pub struct SoundPacket {
+    pub device_id: String,
+    pub sequence: u64,
+    pub capture_time_us: u64,
+    pub frames: u32,
+    pub data: Vec<u8>,
+}
+
+#[uniffi::remote(Enum)]
 pub enum GoodbyeReason {
     ServerStopping,
     Revoked,
@@ -460,6 +528,58 @@ pub enum ClientMessage {
     },
     /// Asks for `Agents` now and after every change (version 6).
     SubscribeAgents,
+    /// One chunk of an app file a browser sends for the host to install (version 9). Offset zero
+    /// starts a new upload. The last chunk gets its reply after the install.
+    AppUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_name: String,
+        offset: u32,
+        total_bytes: u32,
+        data: Vec<u8>,
+    },
+    /// Gives up the app upload to a device (version 9).
+    CancelAppUpload {
+        device_id: String,
+    },
+    /// The devices the client shows now (version 10).
+    ShowDevices {
+        device_ids: Vec<String>,
+    },
+    /// Ends this person's session on a device (version 10).
+    EndSession {
+        request_id: u32,
+        device_id: String,
+    },
+    /// Legacy device-only takeover (version 10). Current hosts must refuse it.
+    TakeOver {
+        request_id: u32,
+        device_id: String,
+    },
+    /// The one device whose sound the client wants, or none (version 11).
+    Listen {
+        device_id: Option<String>,
+    },
+    Microphone {
+        stream_id: u32,
+        microphone_id: u32,
+        active: bool,
+    },
+    MicrophonePacket {
+        microphone_id: u32,
+        data: Vec<u8>,
+    },
+    ResumeSession {
+        request_id: u32,
+        device_id: String,
+        session_id: String,
+    },
+    /// Confirm takeover of the hold displayed to the user (version 14).
+    TakeOverExact {
+        request_id: u32,
+        device_id: String,
+        takeover_id: String,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -507,6 +627,37 @@ pub enum HostMessage {
     InputRefused {
         device_id: String,
         message: String,
+    },
+    /// Who holds each device, on a host that keeps one person per device (version 10).
+    DeviceSessions {
+        sessions: Vec<RemoteDeviceSession>,
+    },
+    /// A session of this client's person ended without them (version 10).
+    SessionEnded(RemoteSessionEnded),
+    /// What the client may hear of each device (version 11).
+    DeviceSound {
+        enabled: bool,
+        devices: Vec<RemoteDeviceSound>,
+    },
+    /// A piece of the sound of the device the client listens to (version 11).
+    SoundPacket(SoundPacket),
+    MicrophoneAvailable {
+        stream_id: u32,
+        available: bool,
+    },
+    MicrophoneState {
+        microphone_id: u32,
+        active: bool,
+        reason: String,
+    },
+    SessionLinks {
+        links: std::collections::HashMap<String, String>,
+    },
+    /// One snapshot pairs each eligible device with its opaque hold marker (version 14).
+    /// These markers grant no access and are independent of the holder's resume links.
+    DeviceSessionsExact {
+        sessions: Vec<RemoteDeviceSession>,
+        takeover_ids: std::collections::HashMap<String, String>,
     },
 }
 
@@ -881,6 +1032,10 @@ impl RemoteBitrateController {
 
     pub fn bitrate_bps(&self) -> u32 {
         locked(&self.inner).bitrate_bps()
+    }
+
+    pub fn set_ceiling(&self, bitrate_bps: u32) {
+        locked(&self.inner).set_ceiling(bitrate_bps);
     }
 
     /// Starts from `bitrate_bps` instead of the guess from the picture size: what another

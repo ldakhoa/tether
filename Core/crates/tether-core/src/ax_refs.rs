@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::model::{Point, Rect, UiElement};
-use crate::ui::{format, is_interactive, role_key};
+use crate::ui::{checked_state, format, is_interactive, role_key};
 
 pub(crate) type RefStore = Mutex<HashMap<String, RefState>>;
 
@@ -36,6 +36,10 @@ pub(crate) struct SnapshotFilter {
 pub(crate) struct Snapshot {
     pub(crate) screen: ScreenSize,
     pub(crate) elements: Vec<RefElement>,
+    #[serde(rename = "pinchRef")]
+    pub(crate) pinch_ref: bool,
+    #[serde(rename = "scrollSearch")]
+    pub(crate) scroll_search: bool,
 }
 
 #[derive(Serialize)]
@@ -71,8 +75,17 @@ pub(crate) struct RefElement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) identifier: Option<String>,
     pub(crate) enabled: bool,
+    pub(crate) selected: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) focused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) secure: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checked: Option<bool>,
     #[serde(serialize_with = "serialize_frame")]
     pub(crate) frame: Rect,
+    #[serde(rename = "visibleFrame", skip_serializing_if = "Option::is_none")]
+    pub(crate) visible_frame: Option<tether_reach::Frame>,
     #[serde(serialize_with = "serialize_point")]
     pub(crate) center: Point,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -82,6 +95,18 @@ pub(crate) struct RefElement {
 impl RefElement {
     fn new(id: u64, node: &Node<'_>) -> Self {
         let element = node.element;
+        let visible = intersection(node.clip, element.frame);
+        let clipped = element.frame.width - visible.width > 1e-6
+            || element.frame.height - visible.height > 1e-6;
+        let has = |name: &str| element.traits.iter().any(|item| item == name);
+        let focused = has("focused");
+        let secure = if node.role == "securetextfield" || has("secure") {
+            Some(true)
+        } else if focused && node.role == "textfield" && has("nonSecure") {
+            Some(false)
+        } else {
+            None
+        };
         Self {
             id,
             reference: ref_name(id),
@@ -90,7 +115,17 @@ impl RefElement {
             value: element.value.clone(),
             identifier: element.identifier.clone(),
             enabled: element.is_enabled,
+            selected: has("selected"),
+            focused,
+            secure,
+            checked: checked_state(element, &node.role),
             frame: element.frame,
+            visible_frame: (!node.offscreen && clipped).then_some(tether_reach::Frame {
+                x: visible.x,
+                y: visible.y,
+                width: visible.width,
+                height: visible.height,
+            }),
             center: element.center(),
             offscreen: node.offscreen,
         }
@@ -110,6 +145,12 @@ impl RefElement {
         parts.push(format::frame(self.frame));
         if !self.enabled {
             parts.push("disabled".into());
+        }
+        if self.selected {
+            parts.push("selected".into());
+        }
+        if let Some(checked) = self.checked {
+            parts.push(format!("checked={checked}"));
         }
         if self.offscreen {
             parts.push("offscreen".into());
@@ -153,6 +194,8 @@ impl UiDiff {
                 Some(was)
                     if was.label != now.label
                         || was.value != now.value
+                        || was.selected != now.selected
+                        || was.checked != now.checked
                         || was.enabled != now.enabled =>
                 {
                     diff.changed.push(ChangedElement {
@@ -263,6 +306,8 @@ impl RefState {
         let screen = nodes.screen;
         self.live = Some(tree);
         Snapshot {
+            pinch_ref: true,
+            scroll_search: true,
             screen: ScreenSize {
                 width: screen.width,
                 height: screen.height,
@@ -286,7 +331,11 @@ impl RefState {
         Ok(id)
     }
 
-    pub fn resolve<'a>(&mut self, id: u64, tree: &'a UiElement) -> Result<&'a UiElement, RefError> {
+    pub fn resolve<'a>(
+        &mut self,
+        id: u64,
+        tree: &'a UiElement,
+    ) -> Result<LiveTarget<'a>, RefError> {
         let nodes = Nodes::new(tree);
         self.observe(tree, &nodes);
         let target = self
@@ -302,7 +351,15 @@ impl RefState {
                 if node.offscreen {
                     return Err(RefError::Offscreen);
                 }
-                Ok(node.element)
+                Ok(LiveTarget {
+                    element: node.element,
+                    clip: node.clip,
+                    previous: self
+                        .last
+                        .as_ref()
+                        .and_then(|rows| rows.iter().find(|row| row.id == id))
+                        .map(|row| row.frame),
+                })
             });
         if self.live.as_ref() != Some(tree) {
             self.live = Some(tree.clone());
@@ -318,7 +375,7 @@ impl RefState {
             ids: self.ids.clone(),
             ..Self::default()
         };
-        now.resolve(id, tree).ok()
+        now.resolve(id, tree).ok().map(|target| target.element)
     }
 
     fn observe(&mut self, tree: &UiElement, after: &Nodes<'_>) {
@@ -340,6 +397,19 @@ impl RefState {
         }
         self.ids = ids;
     }
+}
+
+pub(crate) struct LiveTarget<'a> {
+    pub element: &'a UiElement,
+    pub clip: Rect,
+    pub previous: Option<Rect>,
+}
+
+pub(crate) fn clipped_elements(tree: &UiElement) -> impl Iterator<Item = (&UiElement, Rect)> {
+    Nodes::new(tree)
+        .items
+        .into_iter()
+        .map(|node| (node.element, node.clip))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -369,6 +439,7 @@ type Name<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
 
 struct Node<'a> {
     element: &'a UiElement,
+    clip: Rect,
     role: String,
     label: Option<&'a str>,
     value: Option<&'a str>,
@@ -484,6 +555,7 @@ impl<'a> Nodes<'a> {
             "switch",
             "toggle",
             "checkbox",
+            "checkable",
             "radiobutton",
             "slider",
             "stepper",
@@ -502,6 +574,7 @@ impl<'a> Nodes<'a> {
         let index = self.items.len();
         self.items.push(Node {
             element,
+            clip: context.clip,
             role,
             label,
             value: nonempty(&element.value),
@@ -822,7 +895,7 @@ mod tests {
     fn resolve(state: &mut RefState, name: &str, tree: UiElement) -> Result<Point, RefError> {
         state
             .resolve(state.check(name)?, &tree)
-            .map(UiElement::center)
+            .map(|target| target.element.center())
     }
 
     #[test]
@@ -1053,6 +1126,68 @@ mod tests {
         assert_eq!(changes["changed"][2]["after"]["label"], "Saved");
         assert_eq!(changes["changed"][2]["after"]["enabled"], false);
         assert!(state.diff(updated).changed.is_empty());
+    }
+
+    #[test]
+    fn focus_alone_never_means_a_field_is_safe_to_export() {
+        for (role, traits, expected) in [
+            ("TextField", vec!["focused"], None),
+            ("TextField", vec!["nonSecure"], None),
+            ("TextField", vec!["focused", "nonSecure"], Some(false)),
+            (
+                "TextField",
+                vec!["focused", "nonSecure", "secure"],
+                Some(true),
+            ),
+            ("SecureTextField", vec!["focused", "nonSecure"], Some(true)),
+            ("Button", vec!["focused", "nonSecure"], None),
+        ] {
+            let mut field = element(role, "Example", 20.0);
+            field.traits = traits.iter().map(|name| name.to_string()).collect();
+            let rows = json!(snapshot(&mut RefState::default(), screen(vec![field])));
+            let item = &rows["elements"][0];
+            assert_eq!(item["secure"].as_bool(), expected);
+            assert_eq!(item["focused"] == true, traits.contains(&"focused"));
+        }
+    }
+
+    #[test]
+    fn refs_report_toggle_and_selection_changes_without_guessing_from_text() {
+        let mut tab = element("Button", "Recent", 20.0).identifier("tab");
+        let mut custom = element("Group", "Setting", 60.0).value("0");
+        custom.traits.push("checkable".into());
+        let mut toggle = element("Button", "Sharing", 100.0).value("1");
+        toggle.traits.push("switch".into());
+        let tree = |tab, custom| {
+            screen(vec![
+                tab,
+                custom,
+                toggle.clone(),
+                element("TextField", "Count", 140.0).value("1"),
+                element("CheckBox", "All", 180.0).value("mixed"),
+                element("Switch", "Other", 220.0),
+                element("RadioButton", "One", 260.0).value("false"),
+            ])
+        };
+        let mut state = RefState::default();
+        let first = snapshot(&mut state, tree(tab.clone(), custom.clone()));
+        let rows = &json!(first)["elements"];
+        assert_eq!(rows[0]["selected"], false);
+        assert_eq!(rows[1]["checked"], false);
+        assert_eq!(rows[2]["checked"], true);
+        for index in [0, 3, 4, 5] {
+            assert!(rows[index].get("checked").is_none());
+        }
+        assert_eq!(rows[6]["checked"], false);
+        assert!(first.text().contains("checked=false"));
+        tab.traits.push("selected".into());
+        custom.value = Some("1".into());
+        custom.traits.push("checked".into());
+        let diff = state.diff(tree(tab, custom));
+        assert_eq!(diff.changed.len(), 2);
+        assert!(diff.changed[0].after.selected);
+        assert_eq!(diff.changed[1].after.checked, Some(true));
+        assert!(diff.text().contains("selected"));
     }
 
     #[test]

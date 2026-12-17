@@ -3,9 +3,15 @@ resolver = "3"
 members = [
     "crates/tether-cli",
     "crates/tether-core",
+    "crates/tether-fleet",
+    "crates/tether-fleet-client",
     "crates/tether-ffi",
+    "crates/tether-h264-wasm",
+    "crates/tether-hub",
+    "crates/tether-hub-link",
     "crates/tether-mcp",
     "crates/tether-net",
+    "crates/tether-reach",
     "crates/tether-remote",
     "crates/tether-remote-ffi",
     "crates/tether-remote-wasm",
@@ -40,6 +46,7 @@ uuid = { version = "=1.29.3", features = ["v4"] }
 
 tether-core = { path = "crates/tether-core" }
 tether-net = { path = "crates/tether-net" }
+tether-reach = { path = "crates/tether-reach" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -64,3 +71,9 @@ lto = "fat"
 codegen-units = 1
 debug = false
 panic = "abort"
+
+[profile.wasm-release.package.rust_h264]
+opt-level = 3
+
+[profile.wasm-release.package.tether-h264-wasm]
+opt-level = 3

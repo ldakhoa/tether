@@ -1,0 +1,130 @@
+# Trusted reverse proxies for a fleet hub
+
+By default the [fleet hub](fleet.md#over-https) uses the IP address of the machine that connected
+to it. Behind a reverse proxy, everyone can therefore share the same sign-in delay for an account.
+Keep the default if you don't control the proxy. No address, not even loopback, is trusted to set
+forwarding headers unless you list it.
+
+For a proxy on the hub machine that connects from `127.0.0.1`:
+
+```sh
+tether-hub serve --listen 127.0.0.1:48640 \
+  --public-origin https://fleet.example.com \
+  --trusted-proxies 127.0.0.1
+```
+
+`tether hub serve` takes the same option. Use one comma-separated list of exact IPv4 or IPv6
+addresses, or set `TETHER_HUB_TRUSTED_PROXIES=192.0.2.4,2001:db8::1`. The option replaces the
+environment value. Use addresses as the hub sees them, without ports, brackets, names or network
+prefixes. `127.0.0.1` and `::1` are separate addresses.
+
+**Only list addresses that the proxies control.** Anyone connecting from a listed address can
+report a client IP. This includes other programs on the same machine for loopback and potentially
+many clients behind a shared network gateway. Keep the hub port private and restrict access to the
+proxy. Set up the first administrator with `tether-hub admin init`: a trusted proxy connection can
+never use local `/setup`, even over loopback with no forwarding headers.
+
+## Automatic device queues
+
+On WebSocket upgrades to `/api/v1/devices/any`, forward
+`Tether-Automatic-Queue`, `Tether-Queue-Remaining-Ms`, `Tether-Queue-Refresh`
+and `Tether-Queue-Idle` unchanged when present. Avoid buffering the upgrade
+request. Stripping all four requires every submitted revision to remain
+valid, loses subsecond precision and prevents adding candidates while
+waiting. Forwarding an optional header without automatic mode yields
+HTTP 400. The idle extension also requires the refresh header. Stripping
+only the idle header limits automatic selection to four submissions.
+The hub checks device access independently of these headers.
+
+## Browser video transport
+
+Keep WebSocket upgrades enabled even if your public proxy offers HTTP/3. Fleet carries
+control messages and video on the same ordered, encrypted session. The browser speaks
+WebSocket to the hub. No UDP listener is required for this traffic.
+
+WebTransport datagrams can arrive out of order or go missing. The hub cannot identify
+which encrypted messages are safe to skip. The Noise session advances its message counter
+for each chunk, so a missing chunk also prevents authentication of the next one.
+The `encrypted_video_requires_ordered_reliable_delivery` test in `tether-remote` checks
+this with a multi-chunk video frame. Splitting ordered bytes into 1,200-byte reads
+succeeds. Removing, repeating or swapping encrypted chunks closes the session before
+the client emits a frame.
+
+A single reliable WebTransport stream would still wait for lost bytes and require
+HTTPS with HTTP/3 support at the edge. Independent delivery would require a separately
+authenticated media channel with loss recovery at the Mac and browser. Fleet currently
+[adapts the video rate and resolution](remote.md#browsers-and-the-stream) at the endpoints.
+
+## Check a certificate replacement
+
+After replacing a certificate, verify the hostname, chain and expiration
+from a teammate's network over a new connection. Check the hub response
+and then open a fresh authenticated Watch session. A browser with a
+pooled connection might still be using the previous certificate.
+Keep TLS verification enabled.
+
+```sh
+curl --fail --show-error --include https://fleet.example.com/healthz
+```
+
+Expect HTTP 200, the header `X-Tether-Hub: ok` and body `ok`.
+Also check the proxy's renewal logs and alert before expiry.
+
+To exercise the handoff locally, build the standalone and Fleet CLIs on
+a Mac with Node 26, Caddy 2, OpenSSL 3 or newer and the corresponding
+[virtual device prerequisites](fleet-cli.md). Run one platform at a time.
+
+```sh
+TETHER_TEST_FLEET_HTTPS=1 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+TETHER_TEST_FLEET_HTTPS=1 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+```
+
+The fixture starts its own loopback Caddy instance with a private Unix
+admin socket. After QA sign-in it replaces the certificate and key under
+the same temporary CA, reloads the proxy and checks the new fingerprint.
+It then checks Watch access and receives a WSS frame. Only the Node test
+process trusts the temporary CA. MCP uses loopback HTTP. This test does
+not exercise public ACME issuance, DNS or renewal of an active stream.
+
+Add `TETHER_TEST_FLEET_RACE=1` to either command to race the admin and QA
+accounts for the same device. While the winner holds it, the other token
+queues through Caddy with a 15-second query and 250 ms remaining. The check
+expects the hub's queue expiry reply within five seconds. A second WSS
+request with four seconds remaining opts into candidate refresh. It must
+receive a refresh prompt, return an empty update and expire with the
+original owner still holding the device. After the owner
+exits and its successor releases, the test requires a WSS grant for the
+same session and revision, a release acknowledgement and an idle device.
+
+## What to send
+
+1. Serve HTTPS at the public origin, accept only its host and port, and pass WebSocket upgrades
+   and the browser's `Origin` unchanged. Do not manufacture an `Origin` when it is absent.
+2. **Strip incoming forwarding headers at the public edge** (`Forwarded`, `X-Forwarded-*`,
+   `X-Real-IP` and `Via`). Set `X-Forwarded-For` from the client's actual socket address, not
+   from a value the client sent. Use a bare IP, without a port or IPv6 brackets.
+3. Preserve the public `Host` if possible. If the proxy replaces it with a backend name such as
+   `hub:48640`, set one `X-Forwarded-Host: fleet.example.com` from the validated public host.
+   Include the public port when it is not 443. Send no scheme, path or list of hosts.
+
+With several proxies, the edge starts a fresh list. Each internal proxy accepts it only from the
+preceding trusted proxy, appends that peer's IP to the same `X-Forwarded-For` field and keeps a
+single validated public host. For example, if the edge is `192.0.2.4` and the last proxy connects
+to the hub from `2001:db8::1`, list both. For `X-Forwarded-For: 198.51.100.7, 192.0.2.4`, the
+hub skips the trusted hop on the right and counts attempts against `198.51.100.7`.
+
+## What the hub checks
+
+- Only a listed **direct TCP peer** can supply either value. For sign-in and password-change
+  delays, the hub uses the first unlisted IP from the right. Addresses farther left cannot
+  override it. A missing, repeated or malformed field, more than 16 addresses or 1,024 bytes, or
+  an all-trusted chain falls back to the direct peer. `Forwarded` and `X-Real-IP` are not
+  alternatives. A reported address never grants local access.
+- For [browser video](fleet.md#live-picture-quality), the hub uses the same first unlisted IP
+  and the configured public origin, not a forwarded scheme. A trusted peer with a missing or
+  invalid chain gets the external limit. The page receives the connection category, not the IP.
+- For a trusted peer with a non-loopback HTTPS public origin, the hub requires one valid `Host`.
+  `X-Forwarded-Host`, if present, must be a single authority matching the configured public host
+  and port; otherwise `Host` itself must match. A mismatch returns HTTP 421. Other peers still
+  face the normal `Host` check and cannot override it. Forwarding cannot set the public origin,
+  change cookie security or satisfy the `Origin` checks for browser changes and WebSockets.

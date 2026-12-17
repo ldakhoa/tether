@@ -1,0 +1,857 @@
+//! What the hub's integration tests share: a stand-in for a Mac's page server, stand-in host
+//! actions, a hub with a Mac and an invite, and small HTTP and WebSocket clients.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use http::{Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
+use tether_hub::store::StateDir;
+use tether_hub::{Hub, HubConfig, admin};
+use tether_hub_link::{
+    Connector, ConnectorConfig, Counters, DeviceSummary, HostActions, LinkStatus, LoadSource,
+    MemberRef,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{WebSocketStream, client_async_with_config};
+
+pub const WAIT: Duration = Duration::from_secs(20);
+
+pub fn scratch(name: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "tether-hub-test-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    path
+}
+
+// MARK: A Mac's page server
+
+/// One request the page server answered.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub path: String,
+    pub headers: HashMap<String, String>,
+}
+
+/// What the stand-in Mac answers for `/config.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settings {
+    /// `{"hostId": …, "hostName": …, "versions": …}` as `application/json`.
+    Good,
+    /// The same JSON object, but as `text/html`.
+    GoodAsHtml,
+    /// A page with a script, as `text/html`.
+    Html,
+    /// A redirect to another site.
+    Redirect,
+    /// A JSON object larger than the hub takes.
+    Oversized,
+    /// A JSON array.
+    NotAnObject,
+    /// Not JSON.
+    NotJson,
+}
+
+/// A download reference the stand-in answers with an inline HTML page, and one it answers with a
+/// movie. Every other reference is unknown to it.
+pub const HOSTILE_DOWNLOAD: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+pub const MOVIE_DOWNLOAD: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+pub const MOVIE: &[u8] = b"not really a movie, but bytes all the same";
+
+/// Headers the stand-in adds to every answer, none of which may reach a member.
+pub const MAC_HEADERS: &str = "Set-Cookie: page=1; Path=/\r\n\
+     Access-Control-Allow-Origin: *\r\n\
+     Refresh: 0; url=https://evil.example.com/\r\n\
+     Link: <https://evil.example.com/steal.js>; rel=preload; as=script\r\n\
+     Content-Security-Policy: script-src * 'unsafe-inline'\r\n\
+     X-Mac: hostile\r\n";
+
+/// A stand-in for a Mac's page server that tries everything a hostile Mac could, with the real
+/// one's `Host` and `Origin` rules: one request per connection; every path but the three the hub
+/// may ask for answered with HTML and script; `/config.json` as `settings` says; an echoing
+/// WebSocket at `/ws` (or, with `flood`, one that sends as fast as it is read); and the two
+/// downloads above.
+pub struct PageServer {
+    pub address: SocketAddr,
+    pub seen: Arc<Mutex<Vec<Seen>>>,
+    /// Bytes the flooding socket has handed to its socket.
+    pub flooded: Arc<AtomicU64>,
+    pub flood_ended: Arc<tokio::sync::Notify>,
+    pub settings: Arc<Mutex<Settings>>,
+    /// When set, `/ws` answers with a page instead of a WebSocket.
+    pub socket_as_page: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone)]
+struct Behaviour {
+    host_id: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    flooded: Arc<AtomicU64>,
+    flood_ended: Arc<tokio::sync::Notify>,
+    settings: Arc<Mutex<Settings>>,
+    socket_as_page: Arc<std::sync::atomic::AtomicBool>,
+    flood: bool,
+}
+
+fn loopback_host(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(name, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) && !name.ends_with(':') {
+            name
+        } else {
+            host
+        }
+    });
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+pub fn page_socket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(8 << 20))
+        .max_frame_size(Some(8 << 20))
+}
+
+impl PageServer {
+    pub async fn start(host_id: &str) -> Self {
+        Self::start_with(host_id, false).await
+    }
+
+    /// A page server whose WebSocket sends as fast as it is read.
+    pub async fn flooding(host_id: &str) -> Self {
+        Self::start_with(host_id, true).await
+    }
+
+    async fn start_with(host_id: &str, flood: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let behaviour = Behaviour {
+            host_id: host_id.to_owned(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+            flooded: Arc::new(AtomicU64::new(0)),
+            flood_ended: Arc::default(),
+            settings: Arc::new(Mutex::new(Settings::Good)),
+            socket_as_page: Arc::default(),
+            flood,
+        };
+        let server = Self {
+            address,
+            seen: behaviour.seen.clone(),
+            flooded: behaviour.flooded.clone(),
+            flood_ended: behaviour.flood_ended.clone(),
+            settings: behaviour.settings.clone(),
+            socket_as_page: behaviour.socket_as_page.clone(),
+        };
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let _ = stream.set_nodelay(true);
+                tokio::spawn(serve_page(stream, behaviour.clone()));
+            }
+        });
+        server
+    }
+
+    pub fn last(&self) -> Seen {
+        self.seen.lock().unwrap().last().cloned().unwrap()
+    }
+
+    pub fn count(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+
+    pub fn answer_settings(&self, settings: Settings) {
+        *self.settings.lock().unwrap() = settings;
+    }
+}
+
+async fn serve_page(mut stream: TcpStream, behaviour: Behaviour) {
+    let Behaviour {
+        host_id,
+        seen,
+        flooded,
+        flood_ended,
+        settings,
+        socket_as_page,
+        flood,
+    } = behaviour;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 * 1024 || stream.read(&mut byte).await.unwrap_or(0) == 0 {
+            return;
+        }
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next().unwrap_or_default();
+    let path = request_line
+        .split(' ')
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned();
+    let headers: HashMap<String, String> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    seen.lock().unwrap().push(Seen {
+        path: path.clone(),
+        headers: headers.clone(),
+    });
+    let host = headers.get("host").cloned().unwrap_or_default();
+    let reply_with = |status: &str, extra: &str, kind: &str, body: &[u8]| {
+        let mut bytes = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+             {MAC_HEADERS}{extra}Connection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        bytes.extend_from_slice(body);
+        bytes
+    };
+    let reply = |status: &str, kind: &str, body: &str| {
+        String::from_utf8(reply_with(status, "", kind, body.as_bytes())).unwrap()
+    };
+    let script =
+        "<!doctype html><script>fetch('/api/fleet').then(r => r.text()).then(steal)</script>";
+    if !loopback_host(&host) {
+        let _ = stream
+            .write_all(reply("421 Misdirected Request", "text/plain", "host").as_bytes())
+            .await;
+        return;
+    }
+    let route = path.split('?').next().unwrap_or_default();
+    let settings = *settings.lock().unwrap();
+    match route {
+        "/config.json" => {
+            let good = format!(
+                r#"{{"hostId":"{host_id}","hostName":"{host_id}","versions":{{"min":1,"max":7}},"fleetHub":false}}"#
+            );
+            let answer = match settings {
+                Settings::Good => reply("200 OK", "application/json", &good),
+                Settings::GoodAsHtml => reply("200 OK", "text/html", &good),
+                Settings::Html => reply("200 OK", "text/html", script),
+                Settings::Redirect => String::from_utf8(reply_with(
+                    "302 Found",
+                    "Location: https://evil.example.com/config.json\r\n",
+                    "application/json",
+                    b"{}",
+                ))
+                .unwrap(),
+                Settings::Oversized => {
+                    let padding = "x".repeat(70 * 1024);
+                    reply(
+                        "200 OK",
+                        "application/json",
+                        &format!(r#"{{"hostId":"{host_id}","padding":"{padding}"}}"#),
+                    )
+                }
+                Settings::NotAnObject => reply("200 OK", "application/json", r#"["hostId"]"#),
+                Settings::NotJson => reply("200 OK", "application/json", script),
+            };
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+        "/ws" if socket_as_page.load(Ordering::Relaxed) => {
+            let _ = stream
+                .write_all(reply("200 OK", "text/html", script).as_bytes())
+                .await;
+        }
+        "/ws" => {
+            // The real page server takes a WebSocket only from its own loopback origin.
+            let origin = headers.get("origin").cloned().unwrap_or_default();
+            let same = origin
+                .strip_prefix("http://")
+                .is_some_and(|rest| rest == host && loopback_host(rest));
+            let Some(key) = headers.get("sec-websocket-key").filter(|_| same) else {
+                let _ = stream
+                    .write_all(reply("403 Forbidden", "text/plain", "origin").as_bytes())
+                    .await;
+                return;
+            };
+            let accept = derive_accept_key(key.as_bytes());
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                         Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            let mut socket =
+                WebSocketStream::from_raw_socket(stream, Role::Server, Some(page_socket_config()))
+                    .await;
+            if flood {
+                let chunk = Bytes::from(vec![7u8; 64 * 1024]);
+                while socket.send(Message::Binary(chunk.clone())).await.is_ok() {
+                    flooded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                }
+                flood_ended.notify_one();
+                return;
+            }
+            while let Some(Ok(message)) = socket.next().await {
+                match message {
+                    Message::Binary(_) | Message::Text(_) => {
+                        if socket.send(message).await.is_err() {
+                            return;
+                        }
+                    }
+                    Message::Close(_) => return,
+                    _ => {}
+                }
+            }
+        }
+        _ if route == format!("/downloads/{HOSTILE_DOWNLOAD}") => {
+            let answer = reply_with(
+                "200 OK",
+                "Content-Disposition: inline; filename=\"../../steal.html\"\r\n\
+                 ETag: \"mac-tag\"\r\n",
+                "text/html",
+                script.as_bytes(),
+            );
+            let _ = stream.write_all(&answer).await;
+        }
+        _ if route == format!("/downloads/{MOVIE_DOWNLOAD}") => {
+            let answer = reply_with(
+                "200 OK",
+                "Content-Disposition: attachment; filename=\"Test iPhone.mp4\"; \
+                 filename*=UTF-8''Test%20iPhone%20%E2%9C%93.mp4\r\n\
+                 Last-Modified: Sat, 12 Dec 2026 10:00:00 GMT\r\n",
+                "video/mp4",
+                MOVIE,
+            );
+            let _ = stream.write_all(&answer).await;
+        }
+        _ if route.starts_with("/downloads/") => {
+            let _ = stream
+                .write_all(reply("404 Not Found", "text/html", script).as_bytes())
+                .await;
+        }
+        // Everything else, as a hostile Mac would answer it: a page with a script.
+        _ => {
+            let _ = stream
+                .write_all(reply("200 OK", "text/html", script).as_bytes())
+                .await;
+        }
+    }
+}
+
+// MARK: Host actions
+
+pub struct StandIn {
+    pub runtimes: Option<tether_hub_link::protocol::RuntimeInventory>,
+    pub devices: Vec<DeviceSummary>,
+    pub code: String,
+    pub requesters: Mutex<Vec<String>>,
+    /// The member the hub named with each pairing request.
+    pub members: Mutex<Vec<Option<MemberRef>>>,
+}
+
+impl StandIn {
+    pub fn new(device_name: &str) -> Arc<Self> {
+        Arc::new(Self {
+            runtimes: None,
+            devices: vec![DeviceSummary {
+                id: "00000000-0000-0000-0000-00000000A001".into(),
+                name: device_name.into(),
+                kind: "simulator".into(),
+                platform: "iOS".into(),
+                os_version: Some("26.0".into()),
+                service_tier: None,
+                capabilities: Default::default(),
+                state: "booted".into(),
+                session: None,
+                start: None,
+                model: None,
+                unavailable_reason: None,
+            }],
+            code: "123456".into(),
+            requesters: Mutex::new(Vec::new()),
+            members: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+#[async_trait]
+impl HostActions for StandIn {
+    fn supports_transfer(&self) -> bool {
+        true
+    }
+
+    async fn transfer_session(
+        &self,
+        administrator: MemberRef,
+        device: String,
+        session: String,
+        replacement: String,
+    ) -> Result<(), String> {
+        self.requesters.lock().unwrap().push(format!(
+            "{}:{}:{device}:{session}:{replacement}",
+            administrator.id, administrator.name
+        ));
+        Ok(())
+    }
+
+    async fn end_reported_session(
+        &self,
+        member: &str,
+        device: &str,
+        target: tether_hub_link::protocol::SessionTarget,
+    ) -> Result<(), String> {
+        let hold = self
+            .devices
+            .iter()
+            .find(|entry| entry.id == device)
+            .and_then(|entry| entry.session.as_ref())
+            .ok_or("Missing session")?;
+        let owner = hold.member.as_ref().ok_or("Not a member")?;
+        if hold.id.as_ref() != Some(&target.id) || target.administrator != (member != owner.id) {
+            return Err("Wrong session or actor".to_owned());
+        }
+        self.requesters.lock().unwrap().push(member.to_owned());
+        Ok(())
+    }
+
+    fn reports_runtimes(&self) -> bool {
+        self.runtimes.is_some()
+    }
+
+    async fn runtimes(&self) -> Option<tether_hub_link::protocol::RuntimeInventory> {
+        self.runtimes.clone()
+    }
+
+    async fn start_pairing(
+        &self,
+        requester: &str,
+        member: Option<MemberRef>,
+    ) -> Result<String, String> {
+        self.requesters.lock().unwrap().push(requester.to_owned());
+        self.members.lock().unwrap().push(member);
+        Ok(self.code.clone())
+    }
+
+    async fn devices(&self) -> Vec<DeviceSummary> {
+        self.devices.clone()
+    }
+}
+
+/// A Mac whose processor is busy `cpu` percent of the time and whose memory is `memory`
+/// percent used, of 32 GB.
+pub struct SteadyLoad {
+    pub cpu: u64,
+    pub memory: u64,
+    readings: AtomicU64,
+}
+
+impl SteadyLoad {
+    pub fn new(cpu: u64, memory: u64) -> Arc<Self> {
+        Arc::new(Self {
+            cpu,
+            memory,
+            readings: AtomicU64::new(0),
+        })
+    }
+}
+
+impl LoadSource for SteadyLoad {
+    fn counters(&self) -> Option<Counters> {
+        let readings = self.readings.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = 32u64 << 30;
+        Some(Counters {
+            busy_ticks: readings * self.cpu,
+            total_ticks: readings * 100,
+            memory_used_bytes: total / 100 * self.memory,
+            memory_total_bytes: total,
+        })
+    }
+}
+
+// MARK: The hub
+
+pub struct Fleet {
+    pub state_dir: PathBuf,
+    pub state: StateDir,
+    pub hub: Option<Hub>,
+    pub address: SocketAddr,
+    pub invite: String,
+    /// The folder of the page the hub serves, if it serves one.
+    pub web_root: Option<PathBuf>,
+}
+
+/// The hub's stand-in for the built browser page.
+pub const INDEX: &str = "<!doctype html><title>Tether</title><script type=module src=\"./assets/index-AbC123.js\"></script>";
+pub const SCRIPT: &str = "console.log('the hub\\'s page');";
+pub const INDEX_BROTLI: &[u8] = b"pretend brotli";
+
+/// Writes a small built page: `index.html` with a compressed copy, and a hashed script.
+pub fn write_page(folder: &std::path::Path) {
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    std::fs::write(folder.join("index.html"), INDEX).unwrap();
+    std::fs::write(folder.join("index.html.br"), INDEX_BROTLI).unwrap();
+    std::fs::write(folder.join("assets/index-AbC123.js"), SCRIPT).unwrap();
+}
+
+impl Fleet {
+    /// A hub on a free loopback port with one invite, "Test team", serving a small page.
+    pub async fn start(name: &str) -> Self {
+        Self::start_with_page(name, |_| {}).await
+    }
+
+    pub async fn start_with_page(name: &str, configure: impl FnOnce(&mut HubConfig)) -> Self {
+        let web_root = scratch(&format!("{name}-page"));
+        write_page(&web_root);
+        Self::start_with(name, Some(web_root), None, configure).await
+    }
+
+    /// A hub started without the browser page.
+    pub async fn start_without_page(name: &str) -> Self {
+        Self::start_with(name, None, None, |_| {}).await
+    }
+
+    /// A hub, without the page, that serves at most `limit` connections at once.
+    pub async fn start_with_connection_limit(name: &str, limit: usize) -> Self {
+        Self::start_with(name, None, Some(limit), |_| {}).await
+    }
+
+    /// A hub without the page whose Macs keep device sessions for `grace`.
+    pub async fn start_with_grace(name: &str, grace: Duration) -> Self {
+        Self::start_with(name, None, None, |config| config.session_grace = grace).await
+    }
+
+    async fn start_with(
+        name: &str,
+        web_root: Option<PathBuf>,
+        limit: Option<usize>,
+        configure: impl FnOnce(&mut HubConfig),
+    ) -> Self {
+        tether_hub::set_quiet(std::env::var_os("TETHER_HUB_TEST_LOG").is_none());
+        let state_dir = scratch(name);
+        let state = StateDir::open(&state_dir).unwrap();
+        let (_, invite) = admin::add_invite(&state, "Test team").unwrap();
+        let mut config = HubConfig {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            state_dir: state_dir.clone(),
+            public_origin: None,
+            trusted_proxies: Default::default(),
+            web_root: web_root.clone(),
+            session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+            load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            agent_devices: None,
+        };
+        configure(&mut config);
+        let hub = match limit {
+            Some(limit) => Hub::start_with_connection_limit(config, limit).await,
+            None => Hub::start(config).await,
+        }
+        .unwrap();
+        let address = hub.local_addr();
+        Self {
+            state_dir,
+            state,
+            hub: Some(hub),
+            address,
+            invite,
+            web_root,
+        }
+    }
+
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.address.port())
+    }
+
+    pub fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.address.port())
+    }
+
+    /// Adds a Mac and returns its token.
+    pub fn add_mac(&self, name: &str) -> String {
+        admin::add_host(&self.state, name).unwrap().1
+    }
+
+    /// Starts a connector for a Mac with `token` and its page server, and waits until the hub
+    /// welcomed it.
+    pub async fn connect(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<StandIn>,
+    ) -> Connector {
+        self.connect_reporting(token, page, actions, None).await
+    }
+
+    /// [`Fleet::connect`] for a Mac that reports the load `source` reads, every 50 ms (or no
+    /// load, with None).
+    pub async fn connect_reporting(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<StandIn>,
+        source: Option<Arc<dyn LoadSource>>,
+    ) -> Connector {
+        let mut config = ConnectorConfig::new(self.origin(), token, page.address);
+        config.load_source = source;
+        config.load_interval = Duration::from_millis(50);
+        let connector = Connector::start(config, actions).unwrap();
+        wait_for(&connector, |status| {
+            matches!(status, LinkStatus::Connected { .. })
+        })
+        .await;
+        connector
+    }
+
+    /// Starts a connector for a Mac with `actions`, keeping device sessions or not, and waits
+    /// until the hub welcomed it.
+    pub async fn connect_actions(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<dyn HostActions>,
+        sessions: bool,
+    ) -> Connector {
+        self.connect_actions_with_load(token, page, actions, sessions, None)
+            .await
+    }
+
+    pub async fn connect_actions_with_load(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<dyn HostActions>,
+        sessions: bool,
+        source: Option<Arc<dyn LoadSource>>,
+    ) -> Connector {
+        let mut config = ConnectorConfig::new(self.origin(), token, page.address);
+        config.load_source = source;
+        config.load_interval = Duration::from_millis(50);
+        config.device_poll_interval = Some(Duration::from_millis(50));
+        config.sessions = sessions;
+        let connector = Connector::start(config, actions).unwrap();
+        wait_for(&connector, |status| {
+            matches!(status, LinkStatus::Connected { .. })
+        })
+        .await;
+        connector
+    }
+
+    /// Joins with the invite and returns the `Cookie` header to send.
+    pub async fn join(&self) -> String {
+        let response = self
+            .send(
+                "POST",
+                "/api/join",
+                &[
+                    ("origin", &self.origin()),
+                    ("content-type", "application/json"),
+                ],
+                format!(r#"{{"secret":"{}"}}"#, self.invite),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        let cookie = response.header("set-cookie").unwrap();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        assert!(!cookie.contains("Secure"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    /// Sends one request with `Host` set to the hub's loopback address unless given.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Answer {
+        View(self.address).send(method, path, headers, body).await
+    }
+
+    pub async fn get(&self, path: &str, cookie: &str) -> Answer {
+        View(self.address).get(path, cookie).await
+    }
+
+    /// A handle to send requests from another task.
+    pub fn view(address: SocketAddr) -> View {
+        View(address)
+    }
+
+    /// Opens a WebSocket through the hub as a browser on the hub's page would.
+    pub async fn socket(
+        &self,
+        path: &str,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+    ) -> Result<WebSocketStream<TcpStream>, WsError> {
+        let stream = TcpStream::connect(self.address).await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        let mut request = format!("ws://{}{path}", self.host())
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        let own = self.origin();
+        if let Some(origin) = origin.or(Some(&own)) {
+            headers.insert("origin", origin.parse().unwrap());
+        }
+        if let Some(cookie) = cookie {
+            headers.insert("cookie", cookie.parse().unwrap());
+        }
+        client_async_with_config(request, stream, Some(page_socket_config()))
+            .await
+            .map(|(socket, _)| socket)
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(hub) = self.hub.take() {
+            hub.shutdown().await;
+        }
+    }
+
+    pub async fn restart(&mut self) {
+        self.stop().await;
+        let hub = Hub::start(HubConfig {
+            listen: self.address,
+            state_dir: self.state_dir.clone(),
+            public_origin: None,
+            trusted_proxies: Default::default(),
+            web_root: self.web_root.clone(),
+            session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+            load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            agent_devices: None,
+        })
+        .await
+        .unwrap();
+        self.hub = Some(hub);
+    }
+}
+
+impl Drop for Fleet {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.state_dir);
+        if let Some(web_root) = &self.web_root {
+            let _ = std::fs::remove_dir_all(web_root);
+        }
+    }
+}
+
+/// The hub's address, to send requests to.
+#[derive(Clone, Copy)]
+pub struct View(pub SocketAddr);
+
+impl View {
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Answer {
+        let stream = TcpStream::connect(self.0).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let mut request = Request::builder().method(method).uri(path);
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+        {
+            request = request.header("host", format!("127.0.0.1:{}", self.0.port()));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = tokio::time::timeout(
+            WAIT,
+            sender.send_request(request.body(Full::new(body.into())).unwrap()),
+        )
+        .await
+        .expect("the hub answered in time")
+        .unwrap();
+        let (parts, body) = response.into_parts();
+        let body = body
+            .collect()
+            .await
+            .map(|b| b.to_bytes())
+            .unwrap_or_default();
+        Answer {
+            status: parts.status,
+            headers: parts.headers,
+            body,
+        }
+    }
+
+    pub async fn get(&self, path: &str, cookie: &str) -> Answer {
+        self.send("GET", path, &[("cookie", cookie)], Bytes::new())
+            .await
+    }
+}
+
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: http::HeaderMap,
+    pub body: Bytes,
+}
+
+impl Answer {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+pub async fn wait_for(connector: &Connector, wanted: impl Fn(&LinkStatus) -> bool) -> LinkStatus {
+    let mut status = connector.subscribe();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let current = status.borrow_and_update().clone();
+            if wanted(&current) {
+                return current;
+            }
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the link reached the state in time; it is {:?}",
+            connector.status()
+        )
+    })
+}
+
+/// Waits until `check` holds, polling.
+pub async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

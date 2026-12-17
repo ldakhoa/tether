@@ -22,6 +22,27 @@ extension RemoteDevice {
             canBoot: device.kind != .physical
         )
     }
+
+    /// The device as a client sees it while its start waits for its turn on a Mac that keeps
+    /// sessions: starting, with why it waits in the reason (no new message, so every client
+    /// version shows it as starting).
+    init(_ device: DeviceDescriptor, waiting: StartWait?) {
+        guard let waiting, device.state == .shutdown || device.state == .shuttingDown else {
+            self.init(device)
+            return
+        }
+        self.init(
+            id: device.id.rawValue,
+            name: device.name,
+            kind: RemoteDeviceKind(device.kind),
+            platform: RemoteDevicePlatform(device.platform),
+            osVersion: device.osVersion,
+            modelName: device.modelName,
+            state: .booting,
+            unavailabilityReason: SessionWording.startWait(waiting.reason),
+            canBoot: device.kind != .physical
+        )
+    }
 }
 
 extension RemoteDeviceKind {

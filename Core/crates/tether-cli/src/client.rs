@@ -14,19 +14,7 @@ use crate::terminal::Asker;
 /// Printed lines are cut here, so a screenshot's base64 does not flood `--verbose`.
 const VERBOSE_LINE_LIMIT: usize = 600;
 
-#[derive(Debug)]
-pub enum RpcError {
-    /// The server answered with a JSON-RPC error.
-    Server {
-        code: i64,
-        message: String,
-    },
-    TimedOut,
-    /// The server hung up.
-    Closed,
-    Io(String),
-    Protocol(String),
-}
+pub use tether_fleet_client::http_client::RpcError;
 
 pub struct Client {
     transport: Transport,

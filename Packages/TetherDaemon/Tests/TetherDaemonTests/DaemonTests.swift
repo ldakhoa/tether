@@ -23,6 +23,20 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: daemon.socket.path))
 }
 
+@Test func killingTheCommandThatStartedTheDaemonStopsTheDaemon() async throws {
+    let daemon = try TestDaemon(supervised: true)
+    _ = try await daemon.event("started")
+    // The daemon still runs while its supervisor does.
+    _ = try TestMCP(socket: daemon.socket).initialize()
+    daemon.killSupervisor()
+    _ = try await daemon.event("stopped")
+    let deadline = ContinuousClock.now + .seconds(5)
+    while FileManager.default.fileExists(atPath: daemon.socket.path), .now < deadline {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(!FileManager.default.fileExists(atPath: daemon.socket.path))
+}
+
 @Test func androidOnlyDemoBootsTheRequestedEmulatorOverMCP() async throws {
     let daemon = try TestDaemon(arguments: [
         "--android-only", "--boot-avd", "Fake Pixel Tablet", "--boot-avd", "FAKE-PIXEL-TABLET",
@@ -54,11 +68,13 @@ final class TestDaemon {
     private let directory: URL
     private let log: URL
     private let process = Process()
+    private var outlivesProcess = false
 
     /// - Parameters:
     ///   - demo: serve the fake devices; pass false only with a `--state-dir` of the test's own.
     ///   - environment: added to the daemon's environment.
-    init(arguments: [String] = [], demo: Bool = true, environment: [String: String] = [:]) throws {
+    ///   - supervised: start it from a shell that stays its parent, as `tether hub serve --join` does.
+    init(arguments: [String] = [], demo: Bool = true, environment: [String: String] = [:], supervised: Bool = false) throws {
         directory = URL(filePath: "/tmp/td-\(UUID().uuidString)")
         socket = directory.appending(path: "mcp.sock")
         log = directory.appending(path: "events")
@@ -71,6 +87,10 @@ final class TestDaemon {
             process.executableURL = Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent()
                 .appending(path: "tether-daemon")
             process.arguments = (demo ? ["--demo"] : []) + ["--detached", "--json", "--socket", socket.path] + arguments
+            if supervised, let daemon = process.executableURL {
+                process.arguments = ["-c", "TETHER_SUPERVISOR_PID=$$ \"$0\" \"$@\" & wait", daemon.path] + (process.arguments ?? [])
+                process.executableURL = URL(filePath: "/bin/sh")
+            }
             process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
             try process.run()
         } catch {
@@ -87,6 +107,13 @@ final class TestDaemon {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    /// Ends the supervising shell the way a crash would, without a chance to stop the daemon.
+    func killSupervisor() {
+        kill(process.processIdentifier, SIGKILL)
+        process.waitUntilExit()
+        outlivesProcess = true
+    }
+
     func event(_ name: String, timeout: Duration = .seconds(15)) async throws -> [String: String] {
         let deadline = ContinuousClock.now + timeout
         var content = ""
@@ -96,7 +123,7 @@ final class TestDaemon {
                 guard let event = try? JSONDecoder().decode([String: String].self, from: Data(line.utf8)) else { continue }
                 if event["event"] == name { return event }
             }
-            if !process.isRunning { break }
+            if !process.isRunning && !outlivesProcess { break }
             try await Task.sleep(for: .milliseconds(25))
         } while .now < deadline
         throw TestFailure("Missing \(name) event in daemon output: \(content)")

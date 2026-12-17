@@ -1,0 +1,35 @@
+//! The link between a Tether Mac and a fleet hub.
+//!
+//! A fleet hub (the `tether-hub` crate) is a server a team opens at one address. Each Mac dials
+//! out to it, so the Mac needs no inbound port, and the hub shows each Mac's own browser page
+//! under `/h/<id>/`. This crate holds what both sides share, the wire protocol
+//! ([`protocol`]) and a WebSocket seen as a byte stream ([`WsByteStream`]), and the Mac's side,
+//! the [`Connector`], which a program that serves Tether's page (the Mac app, `tether serve`)
+//! runs with its own [`HostActions`].
+//!
+//! The connector only ever connects circuits to the one loopback page address it was given, and
+//! it never reads what passes through them: the browser and the Mac speak Tether's encrypted
+//! remote protocol end to end, so the hub forwards ciphertext for the stream and input.
+
+pub mod admission;
+pub mod agent;
+pub mod byte_stream;
+pub mod connector;
+pub mod device_filter;
+pub mod dial;
+pub mod health;
+pub mod load;
+pub mod protocol;
+pub mod sessions;
+pub mod watch;
+
+pub use byte_stream::WsByteStream;
+pub use connector::{
+    ConfigError, Connector, ConnectorConfig, HostActions, LinkStatus, MAX_RETRY_DELAY,
+    REJECTED_RETRY_DELAY,
+};
+pub use dial::{AddressError, HubAddress};
+pub use load::{Counters, LoadMeter, LoadSource, SystemLoad};
+pub use protocol::{
+    DeviceSummary, HostMessage, HubMessage, LoadReport, MemberRef, PROTOCOL_VERSION, SessionSummary,
+};

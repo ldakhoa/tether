@@ -113,13 +113,25 @@ running_emulators() {
             [ -f "$file" ] || continue
             pid="${file##*/pid_}"
             pid="${pid%.ini}"
-            name="$(awk -F= '$1 == "avd.name" { print $2 }' "$file" | tr -d '\r')"
+            name="$(awk -F= '$1 == "avd.id" { id=$2 } $1 == "avd.name" { name=$2 }
+                END { print (id != "" ? id : name) }' "$file" | tr -d '\r')"
             if kill -0 "$pid" 2>/dev/null; then
                 printf '%s\t%s\n' "$pid" "$name"
             fi
         done
     done
 }
+
+# A previous test may still own the slot while this test builds its fixture.
+# Check after acquiring it, before installing the cleanup trap or stopping anything.
+if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    while IFS=$'\t' read -r pid name; do
+        if [[ ${TETHER_NETWORK_LIVE_ANDROID:-0} == 1 || $name == "$prefix"* ]]; then
+            echo 'Another emulator is already running.' >&2
+            exit 1
+        fi
+    done < <(running_emulators)
+fi
 
 port_in_use() {
     /usr/bin/nc -z -G 1 127.0.0.1 "$1" >/dev/null 2>&1
@@ -153,6 +165,7 @@ stop_pid() {
 stop_test_emulators() {
     local pid name
     running_emulators | while IFS=$'\t' read -r pid name; do
+        if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && $name != "$avd" ]]; then continue; fi
         case "$name" in
             "$prefix"*) stop_pid "$pid" ;;
         esac
@@ -172,7 +185,7 @@ cleanup() {
     fi
     if [ -n "$started_pid" ]; then
         stop_pid "$started_pid"
-    elif [ -n "$port" ] && [ "$boot" -eq 0 ] && port_in_use "$port"; then
+    elif [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} != 1 && -n $port && $boot == 0 ]] && port_in_use "$port"; then
         # The command booted on the port chosen for it, which was free when the session began.
         console_kill "$port"
         sleep 3

@@ -91,6 +91,19 @@ struct DescriptorTests {
         #expect(descriptor.backendID == "simulator")
     }
 
+    @Test func announcedFeaturesSurviveBootAndExcludeLiveOnlyServices() throws {
+        let stopped = try #require(SimulatorMapping.descriptor(for: Self.record(state: 1))?.inventoryCapabilities)
+        #expect(stopped.isSuperset(of: [.uiTree, .apps, .settings, .logs, .location]))
+        #expect(stopped.isDisjoint(with: [.display, .keyboard, .rotation, .touch, .multiTouch, .foldable]))
+        for state in [UInt(2), 3, 4] {
+            #expect(SimulatorMapping.descriptor(for: Self.record(state: state))?.inventoryCapabilities == stopped)
+        }
+        let tv = Self.record(runtime: "com.apple.CoreSimulator.SimRuntime.tvOS-26-3", family: "Apple TV")
+        let tvFeatures = try #require(SimulatorMapping.descriptor(for: tv)?.inventoryCapabilities)
+        #expect(!tvFeatures.contains(.location))
+        #expect(tvFeatures.contains(.logs))
+    }
+
     @Test func aTemporarySimulatorSaysSo() throws {
         var record = Self.record()
         #expect(try #require(SimulatorMapping.descriptor(for: record)).isTemporary == false)
@@ -170,6 +183,20 @@ struct AccessibilityMappingTests {
         #expect(SimulatorMapping.traits(subrole: nil, selected: false, focused: true) == ["focused"])
     }
 
+    @Test func focusedFieldTraitsRequireCompleteTextAndNeverTrustTheSubroleAlone() {
+        func traits(_ subrole: String?, focused: Bool = true, verified: Bool = true) -> [String] {
+            SimulatorMapping.traits(subrole: subrole, selected: false, focused: focused, verifiedFieldText: verified)
+        }
+        #expect(traits(nil) == ["focused", "nonSecure"])
+        #expect(traits("AXSearchField") == ["searchField", "focused", "nonSecure"])
+        #expect(traits("AXSecureTextField") == ["secureTextField", "focused", "secure"])
+        #expect(traits(nil, focused: false).isEmpty)
+        #expect(traits(nil, verified: false) == ["focused"])
+        #expect(traits("AXNonSecure", verified: false) == ["focused"])
+        #expect(traits("AXFocused", focused: false).isEmpty)
+        #expect(!traits("AXUnknown").contains("nonSecure"))
+    }
+
     @Test func aFieldIsNamedByItsPlaceholderAndHoldsOnlyWhatWasTyped() {
         // Empty: the translator repeats the placeholder as the value.
         let empty = SimulatorMapping.fieldText(label: nil, value: "Confirm password", placeholder: "Confirm password")
@@ -211,6 +238,15 @@ struct AppParsingTests {
             "b": ["CFBundleDisplayName": "Zebra"], "a": ["CFBundleDisplayName": "apple"], "c": ["CFBundleDisplayName": "Mango"],
         ])
         #expect(apps.map(\.name) == ["apple", "Mango", "Zebra"])
+    }
+
+    @Test func logWatchRequiresOneExactBundleAndAValidListing() throws {
+        let list = "PID\tStatus\tLabel\n42\t0\tUIKitApplication:org.notes[123]\n-\t0\tUIKitApplication:org.other[42]"
+        #expect(try SimulatorMapping.appProcessID(bundleID: "org.notes", fromLaunchctlList: list) == 42)
+        #expect(try SimulatorMapping.appProcessID(bundleID: "org.other", fromLaunchctlList: list) == nil)
+        for invalid in ["", "unavailable", list + "\n43\t0\tUIKitApplication:org.notes[456]"] {
+            #expect(throws: DeviceError.self) { try SimulatorMapping.appProcessID(bundleID: "org.notes", fromLaunchctlList: invalid) }
+        }
     }
 
     @Test func runningAppsFromLaunchctl() {

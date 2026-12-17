@@ -1216,6 +1216,11 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         try await withFocusHint { try await driver.withClient { try await $0.perform(.typeText, request) } }
     }
 
+    static let clipboardReason =
+        "The clipboard of a real iPhone or iPad cannot be reached from here. Pasting still types the text."
+
+    public var clipboardUnavailable: String? { Self.clipboardReason }
+
     public func pressButton(_ button: HardwareButton) async throws {
         if Self.hidButtons.contains(button), capabilities.contains(.hardwareButtons),
             let remoteHID = try await liveInput(for: "the \(button.rawValue) button")
@@ -1579,6 +1584,16 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     }
 
     // MARK: Settings
+
+    /// Why a real iPhone or iPad has no airplane mode here: nothing Apple offers switches it.
+    static let noAirplaneModeReason =
+        "Tether cannot switch a real iPhone’s or iPad’s network. Use Airplane Mode in Control Center on the device."
+
+    public func settingsSupport() async -> DeviceSettingsSupport {
+        var support = await inferredSettingsSupport()
+        support[.airplaneMode] = .unsupported(reason: Self.noAirplaneModeReason)
+        return support
+    }
 
     public func settings() async throws -> DeviceSettingsState {
         let appearance = try await deviceCtl.run(

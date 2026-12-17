@@ -60,31 +60,26 @@ public struct AndroidSDK: Sendable, Hashable {
     /// Checks a Mach-O header quickly (without spawning a process) so an x86_64-only binary from an
     /// old Android SDK is not mistaken for a runnable adb on an arm64 Mac without Rosetta.
     static func binaryMatchesHostArchitecture(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url), let header = try? handle.read(upToCount: 4096) else { return true }
         #if arch(arm64)
-            guard let handle = try? FileHandle(forReadingFrom: url),
-                  let header = try? handle.read(upToCount: 4096),
-                  header.count >= 12
-            else { return true }
-            let magic = header.readBE(UInt32.self, at: 0)
-            // Thin Mach-O 64-bit little-endian (CF FA ED FE): cputype at bytes 4..7 LE.
-            if magic == 0xCFFA_EDFE {
-                let cpuType = header.readLE(UInt32.self, at: 4)
-                return cpuType == 0x0100_000C  // CPU_TYPE_ARM64
-            }
-            // Universal Mach-O fat binary (CA FE BA BE): nfat_arch at bytes 4..7 BE, 20-byte entries.
-            if magic == 0xCAFE_BABE {
-                let count = Int(header.readBE(UInt32.self, at: 4))
-                for index in 0..<min(count, 16) {
-                    let offset = 8 + index * 20
-                    guard offset + 4 <= header.count else { break }
-                    if header.readBE(UInt32.self, at: offset) == 0x0100_000C { return true }
-                }
-                return false
-            }
-            return true
+            return supportsArchitecture(header, cpuType: 0x0100_000C)
         #else
-            return true
+            return supportsArchitecture(header, cpuType: 0x0100_0007)
         #endif
+    }
+
+    static func supportsArchitecture(_ header: Data, cpuType: UInt32) -> Bool {
+        guard header.count >= 4 else { return true }
+        let magic = header.readBE(UInt32.self, at: 0)
+        if magic == 0xCFFA_EDFE {
+            return header.count >= 8 && header.readLE(UInt32.self, at: 4) == cpuType
+        }
+        guard magic == 0xCAFE_BABE || magic == 0xCAFE_BABF else { return true }
+        guard header.count >= 8 else { return false }
+        let count = Int(header.readBE(UInt32.self, at: 4))
+        let stride = magic == 0xCAFE_BABE ? 20 : 32
+        guard count <= (header.count - 8) / stride else { return false }
+        return (0..<count).contains { header.readBE(UInt32.self, at: 8 + $0 * stride) == cpuType }
     }
 
     /// Finds the SDK: `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then `~/Library/Android/sdk`.
@@ -300,11 +295,7 @@ public struct SystemImage: Sendable, Hashable {
 
     /// True when the image's CPU matches this Mac's, which hardware acceleration needs.
     public var runsNatively: Bool {
-        #if arch(arm64)
-            abi == "arm64-v8a"
-        #else
-            abi == "x86_64" || abi == "x86"
-        #endif
+        abi == DeviceCatalog.androidSystemImageABI || (DeviceCatalog.androidSystemImageABI == "x86_64" && abi == "x86")
     }
 }
 
@@ -317,6 +308,8 @@ public struct RunningEmulator: Sendable, Hashable {
     public var grpcPort: Int?
     /// A bearer token the gRPC service wants, when it was started with `-grpc-use-token`.
     public var grpcToken: String?
+    /// False only when its command line says it was started with `-no-window`, as Tether starts them.
+    public var hasWindow: Bool
 
     public var serial: String { "emulator-\(consolePort)" }
 
@@ -325,6 +318,7 @@ public struct RunningEmulator: Sendable, Hashable {
         self.avdName = avdName
         consolePort = listener.consolePort
         adbPort = consolePort + 1
+        hasWindow = true
     }
 
     init?(fileName: String, contents: String) {
@@ -353,5 +347,6 @@ public struct RunningEmulator: Sendable, Hashable {
             ?? "emulator-\(console)"
         grpcPort = values["grpc.port"].flatMap(Int.init)
         grpcToken = values["grpc.token"].flatMap { $0.isEmpty ? nil : $0 }
+        hasWindow = values["cmdline"]?.contains("-no-window") != true
     }
 }

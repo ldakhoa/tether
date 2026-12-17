@@ -25,6 +25,7 @@
 //! - [`app_host`]: Tether's own settings and diagnostics, for `get_tether_settings`,
 //!   `set_tether_setting` and `export_diagnostics`.
 //! - [`browser_host`]: remote control in a web browser, for `start_browser_pairing`.
+//! - [`device_holds`]: one person per device, as agents meet it, and `release_device`.
 //! - [`accessibility`]: the accessibility audit and the VoiceOver navigator, for the
 //!   Accessibility tab and `accessibility_audit`.
 
@@ -40,6 +41,8 @@ pub mod build_history;
 pub mod camera;
 pub mod crash;
 pub mod device;
+pub mod device_holds;
+pub mod flow;
 pub mod host;
 pub mod identity;
 pub mod keyboard;

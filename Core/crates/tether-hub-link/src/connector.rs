@@ -1,0 +1,2179 @@
+//! The Mac's side of the link: keeps a control channel open to the hub, reports devices, answers
+//! pairing requests, and splices the circuits the hub asks for to the Mac's own page server.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::stream::FuturesUnordered;
+use futures_util::{Sink, SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, timeout};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::DeviceAgent;
+use crate::byte_stream::WsByteStream;
+use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
+use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
+use crate::protocol::{
+    CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
+    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
+    FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
+    FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES,
+    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION, RuntimeInventory,
+    control_socket_config,
+};
+
+/// What the program embedding the connector does for the hub. Every method may be called from
+/// any task, several times at once.
+#[async_trait::async_trait]
+pub trait HostActions: Send + Sync + 'static {
+    /// The first status and each transition, in order, on the link task.
+    /// Return promptly. Use Connector::subscribe for a latest-value view.
+    fn link_status_changed(&self, _status: LinkStatus) {}
+
+    fn allows_agents(&self) -> bool {
+        false
+    }
+
+    fn agents_only(&self) -> bool {
+        false
+    }
+
+    fn single_use(&self) -> bool {
+        false
+    }
+
+    fn agent(
+        &self,
+        _device: String,
+        _size: crate::watch::FrameSize,
+    ) -> Option<Arc<dyn DeviceAgent>> {
+        None
+    }
+
+    /// Opens a pairing for one browser and returns its code (the six digits the page takes in
+    /// `#pair=`), or a sentence saying why not. `requester` names the member and their browser,
+    /// as the hub reports them, for the Mac to show or log. `member` says who the member is, for
+    /// a Mac that keeps one person per device to keep with the pairing; a hub from before
+    /// sessions gives none, and the pairing is then a person of its own. The hub asks one at a
+    /// time per Mac.
+    async fn start_pairing(
+        &self,
+        requester: &str,
+        member: Option<MemberRef>,
+    ) -> Result<String, String>;
+
+    /// The Mac's devices now. The connector sends them when they differ from what it last sent,
+    /// checking every [`ConnectorConfig::device_poll_interval`] and whenever
+    /// [`Connector::devices_changed`] is called.
+    async fn devices(&self) -> Vec<DeviceSummary>;
+
+    fn reports_runtimes(&self) -> bool {
+        false
+    }
+
+    async fn runtimes(&self) -> Option<RuntimeInventory> {
+        None
+    }
+
+    fn supports_rescan(&self) -> bool {
+        false
+    }
+
+    async fn rescan(&self) {}
+
+    /// The hub that just welcomed this Mac shows device sessions and keeps one grace period for
+    /// the fleet: how long a session waits for a holder who went away. Called only when
+    /// [`ConnectorConfig::sessions`] is on, after each welcome that gives one.
+    async fn session_grace(&self, _grace: Duration) {}
+
+    fn supports_disconnect_grace(&self) -> bool {
+        false
+    }
+
+    async fn disconnect_grace(&self, _grace: Duration) {}
+
+    /// The ids of every member of the fleet now: end the sessions of members not among them.
+    /// Called only when [`ConnectorConfig::sessions`] is on, after the welcome and whenever the
+    /// hub's members change, one call at a time and in order.
+    async fn members(&self, _members: Vec<String>, _administrators: Vec<String>) {}
+
+    fn supports_confirmation(&self) -> bool {
+        false
+    }
+
+    async fn roster(&self, members: Vec<String>, administrators: Vec<String>, _confirm: bool) {
+        self.members(members, administrators).await;
+    }
+
+    async fn confirmed_sessions(&self, _sessions: Vec<crate::protocol::ConfirmedSession>) {}
+
+    fn manages_devices(&self) -> bool {
+        false
+    }
+
+    /// The hub that just welcomed this Mac sets the fleet's limits on what the Mac takes on.
+    /// Called only when [`ConnectorConfig::sessions`] is on and the hub lists
+    /// [`FEATURE_ADMISSION`], after each welcome.
+    async fn admission(&self, _settings: FleetAdmission) {}
+
+    /// Member `member` asks, from the hub's page, to end their session on device `device`. End it
+    /// only when it is that member's; otherwise fail with a sentence for them. Called only when
+    /// [`ConnectorConfig::sessions`] is on.
+    async fn end_session(&self, _member: &str, _device: &str) -> Result<(), String> {
+        Err("This Mac does not end sessions for the hub.".into())
+    }
+
+    fn supports_transfer(&self) -> bool {
+        false
+    }
+
+    async fn transfer_session(
+        &self,
+        _administrator: MemberRef,
+        _device: String,
+        _session: String,
+        _replacement: String,
+    ) -> Result<(), String> {
+        Err("This Mac cannot transfer a session.".into())
+    }
+
+    async fn end_reported_session(
+        &self,
+        _member: &str,
+        _device: &str,
+        _target: crate::protocol::SessionTarget,
+    ) -> Result<(), String> {
+        Err("This Mac cannot end that session.".into())
+    }
+}
+
+/// The limits a hub sets for every Mac of its fleet, from its welcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FleetAdmission {
+    /// A Mac over this percentage of processor or memory use takes no new session; `None` when
+    /// the hub turned the limit off.
+    pub load_limit_percent: Option<u32>,
+    /// How many devices the agents may keep running; `None` when the hub leaves it to each Mac.
+    pub agent_devices: Option<u32>,
+}
+
+/// How to reach the hub and what to connect circuits to. Its `Debug` leaves the token out.
+#[derive(Clone)]
+pub struct ConnectorConfig {
+    /// The hub's origin, `https://fleet.example.com` (or `http://` on this Mac).
+    pub hub: String,
+    /// This Mac's host token, as `tether-hub host add` printed it.
+    pub token: String,
+    /// The Mac's own page server. It must be a loopback address: circuits connect nowhere else.
+    pub page: SocketAddr,
+    /// The Tether version to report.
+    pub tether_version: String,
+    /// How often to ask [`HostActions::devices`] for changes; `None` only when the embedding
+    /// program calls [`Connector::devices_changed`] itself.
+    pub device_poll_interval: Option<Duration>,
+    /// Where to read this Mac's processor and memory use, reported to a hub that takes them
+    /// every `load_interval`; `None` reports no load.
+    pub load_source: Option<Arc<dyn LoadSource>>,
+    /// How often to report the load ([`LOAD_INTERVAL`] unless a test wants it sooner).
+    pub load_interval: Duration,
+    /// Readings shared with the rest of the Mac. When set, the link reports these rather than
+    /// reading `load_source` itself, so the hub sees the readings the Mac decides with.
+    pub load_watch: Option<Arc<LoadWatch>>,
+    /// Whether this Mac keeps one person per device. The hello then says so, and a hub that shows
+    /// sessions is told who holds each device ([`DeviceSummary::session`]); a hub that does not
+    /// is told nothing about them.
+    pub sessions: bool,
+}
+
+impl ConnectorConfig {
+    pub fn new(hub: impl Into<String>, token: impl Into<String>, page: SocketAddr) -> Self {
+        Self {
+            hub: hub.into(),
+            token: token.into(),
+            page,
+            tether_version: env!("CARGO_PKG_VERSION").into(),
+            device_poll_interval: Some(Duration::from_secs(5)),
+            load_source: Some(SystemLoad::shared()),
+            load_interval: LOAD_INTERVAL,
+            load_watch: None,
+            sessions: false,
+        }
+    }
+}
+
+impl std::fmt::Debug for ConnectorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorConfig")
+            .field("hub", &self.hub)
+            .field("token", &"<redacted>")
+            .field("page", &self.page)
+            .field("tether_version", &self.tether_version)
+            .field("device_poll_interval", &self.device_poll_interval)
+            .field("reports_load", &self.load_source.is_some())
+            .field("load_interval", &self.load_interval)
+            .field("shares_readings", &self.load_watch.is_some())
+            .field("sessions", &self.sessions)
+            .finish()
+    }
+}
+
+/// Why a connector could not start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    #[error(transparent)]
+    Address(#[from] AddressError),
+    #[error("The page address must be a loopback address such as 127.0.0.1:48632.")]
+    PageNotLoopback,
+    #[error("The host token is empty or not a single line of text.")]
+    Token,
+    #[error("{0}")]
+    Tls(String),
+}
+
+/// The state of the link, for a status line in the embedding program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkStatus {
+    /// Opening the control channel (first try or a retry).
+    Connecting,
+    /// The hub welcomed this Mac, under this id and name.
+    Connected { host_id: String, host_name: String },
+    /// The hub refused this Mac, for this reason; the connector retries only rarely.
+    Rejected { reason: String, retry_in: Duration },
+    /// The link failed or dropped, for this reason; the connector retries after `retry_in`.
+    Disconnected { reason: String, retry_in: Duration },
+    /// [`Connector::stop`] was called.
+    Stopped,
+}
+
+/// The longest wait between two attempts after an ordinary failure.
+pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// The wait after the hub refused the token: it will not change its mind until someone acts.
+pub const REJECTED_RETRY_DELAY: Duration = Duration::from_secs(300);
+/// How long the hub has to welcome this Mac after hello.
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most circuits open at once; requests beyond it are dropped and time out at the hub.
+const MAX_CIRCUITS: usize = 128;
+/// How long [`HostActions::start_pairing`] and [`HostActions::devices`] may take.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A running link to a hub. Dropping it stops the link, as [`Connector::stop`] does without
+/// waiting.
+pub struct Connector {
+    status: watch::Receiver<LinkStatus>,
+    devices_changed: Arc<Notify>,
+    cancel: CancellationToken,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Connector {
+    /// Starts the link on the current Tokio runtime.
+    pub fn start(
+        config: ConnectorConfig,
+        actions: Arc<dyn HostActions>,
+    ) -> Result<Self, ConfigError> {
+        let address = HubAddress::parse(&config.hub)?;
+        if !config.page.ip().is_loopback() {
+            return Err(ConfigError::PageNotLoopback);
+        }
+        if config.token.trim().is_empty()
+            || config.token.chars().any(|c| c.is_control() || c == ' ')
+        {
+            return Err(ConfigError::Token);
+        }
+        let dialer = Dialer::new(address).map_err(|error| ConfigError::Tls(error.to_string()))?;
+        let (status_tx, status) = watch::channel(LinkStatus::Connecting);
+        let devices_changed = Arc::new(Notify::new());
+        let cancel = CancellationToken::new();
+        let link = Link {
+            dialer,
+            token: config.token.trim().to_owned(),
+            page: config.page,
+            tether_version: config.tether_version,
+            poll: config.device_poll_interval,
+            load_source: config.load_source,
+            load_interval: config.load_interval.max(Duration::from_millis(10)),
+            load_watch: config.load_watch,
+            sessions: config.sessions,
+            actions,
+            status: status_tx,
+            devices_changed: devices_changed.clone(),
+            circuits: Arc::new(Semaphore::new(MAX_CIRCUITS)),
+            cancel: cancel.clone(),
+        };
+        let task = tokio::spawn(link.run());
+        Ok(Self {
+            status,
+            devices_changed,
+            cancel,
+            task: Some(task),
+        })
+    }
+
+    /// The link's state now.
+    pub fn status(&self) -> LinkStatus {
+        self.status.borrow().clone()
+    }
+
+    /// A snapshot of the current state. Slow receivers may skip transitions.
+    /// Implement HostActions::link_status_changed to observe every transition.
+    pub fn subscribe(&self) -> watch::Receiver<LinkStatus> {
+        self.status.clone()
+    }
+
+    /// Asks the connector to read [`HostActions::devices`] now and report any change.
+    pub fn devices_changed(&self) {
+        self.devices_changed.notify_one();
+    }
+
+    /// Closes the control channel and every circuit, and waits until they are closed.
+    pub async fn stop(mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Connector {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+struct Link {
+    dialer: Dialer,
+    token: String,
+    page: SocketAddr,
+    tether_version: String,
+    poll: Option<Duration>,
+    load_source: Option<Arc<dyn LoadSource>>,
+    load_interval: Duration,
+    load_watch: Option<Arc<LoadWatch>>,
+    sessions: bool,
+    actions: Arc<dyn HostActions>,
+    status: watch::Sender<LinkStatus>,
+    devices_changed: Arc<Notify>,
+    circuits: Arc<Semaphore>,
+    cancel: CancellationToken,
+}
+
+/// How one session on the control channel ended.
+enum Ended {
+    Stopped,
+    /// The hub refused this Mac; retry rarely.
+    Rejected(String),
+    /// Anything else; retry soon. `welcomed` resets the backoff.
+    Dropped {
+        reason: String,
+        welcomed: bool,
+    },
+}
+
+impl Link {
+    async fn run(self) {
+        let mut failures = 0u32;
+        let mut circuits = JoinSet::new();
+        // The watch already starts at Connecting. Notify the host before
+        // polling the first dial, even if it fails immediately.
+        self.actions.link_status_changed(LinkStatus::Connecting);
+        loop {
+            let ended = tokio::select! {
+                () = self.cancel.cancelled() => Ended::Stopped,
+                ended = self.session(&mut circuits) => ended,
+            };
+            let delay = match ended {
+                Ended::Stopped => break,
+                Ended::Rejected(reason) => {
+                    failures = 0;
+                    let delay = jittered(REJECTED_RETRY_DELAY);
+                    self.publish(LinkStatus::Rejected {
+                        reason,
+                        retry_in: delay,
+                    });
+                    delay
+                }
+                Ended::Dropped { reason, welcomed } => {
+                    failures = if welcomed { 1 } else { failures + 1 };
+                    let delay = backoff(failures);
+                    self.publish(LinkStatus::Disconnected {
+                        reason,
+                        retry_in: delay,
+                    });
+                    delay
+                }
+            };
+            tokio::select! {
+                () = self.cancel.cancelled() => break,
+                () = sleep(delay) => {}
+            }
+            self.publish(LinkStatus::Connecting);
+        }
+        circuits.shutdown().await;
+        self.publish(LinkStatus::Stopped);
+    }
+
+    /// Makes `status` the link's state. Subscribers are woken only when it differs from the state
+    /// they hold: the link starts out connecting, and says so again before every attempt.
+    fn publish(&self, status: LinkStatus) {
+        let changed = self.status.send_if_modified(|current| {
+            if *current == status {
+                return false;
+            }
+            *current = status.clone();
+            true
+        });
+        // Foreign code must never run with the watch write lock held.
+        if changed {
+            self.actions.link_status_changed(status);
+        }
+    }
+
+    async fn session(&self, circuits: &mut JoinSet<()>) -> Ended {
+        let mut socket = match self
+            .dialer
+            .open_with_config(
+                CONTROL_PATH,
+                &self.token,
+                control_socket_config(Role::Client),
+            )
+            .await
+        {
+            Ok(socket) => socket,
+            Err(DialError::Rejected(reason)) => return Ended::Rejected(reason),
+            Err(error) => {
+                return Ended::Dropped {
+                    reason: error.to_string(),
+                    welcomed: false,
+                };
+            }
+        };
+        let agents = self.cancel.child_token();
+        let _end_agents = agents.clone().drop_guard();
+        let mut capabilities = Vec::new();
+        let confirm = self.sessions
+            && self.actions.supports_confirmation()
+            && !self.actions.agents_only()
+            && !self.actions.single_use();
+        if confirm {
+            capabilities.push(crate::protocol::FEATURE_CONFIRM_SESSIONS.to_owned());
+        }
+        let updates_grace = self.sessions && self.actions.supports_disconnect_grace();
+        if updates_grace {
+            capabilities.push(FEATURE_DISCONNECT_GRACE.to_owned());
+        }
+        let reports_runtimes = self.actions.reports_runtimes();
+        if reports_runtimes {
+            capabilities.push(FEATURE_RUNTIMES.to_owned());
+        }
+        let supports_rescan = self.actions.supports_rescan();
+        if supports_rescan {
+            capabilities.push(crate::protocol::FEATURE_RESCAN.to_owned());
+        }
+        if self.sessions {
+            capabilities.extend(
+                [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION].map(str::to_owned),
+            );
+            if self.actions.supports_transfer() {
+                capabilities.push(FEATURE_TRANSFER_SESSION.to_owned());
+            }
+            if self.actions.manages_devices() {
+                capabilities.push(crate::protocol::FEATURE_MANAGE_DEVICES.to_owned());
+            }
+            if self.actions.allows_agents() {
+                capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
+                if self.actions.agents_only() {
+                    capabilities.push(crate::protocol::FEATURE_AGENTS_ONLY.to_owned());
+                    if self.actions.single_use() {
+                        capabilities.push(crate::protocol::FEATURE_SINGLE_USE.to_owned());
+                    }
+                }
+            }
+        }
+        let hello = HostMessage::Hello {
+            protocol: PROTOCOL_VERSION,
+            tether_version: self.tether_version.clone(),
+            // A Mac that keeps sessions also keeps its devices within what it can take, and ends
+            // a member's session when the hub asks for them.
+            features: capabilities,
+        };
+        if let Err(error) = send_control(&mut socket, control_text(&hello)).await {
+            return dropped(format!("The hub closed the link: {error}"), false);
+        }
+        let Welcomed {
+            host_id,
+            host_name,
+            features,
+            session_grace,
+            admission,
+        } = match timeout(WELCOME_TIMEOUT, welcome(&mut socket)).await {
+            Err(_) => return dropped("The hub did not answer.".into(), false),
+            Ok(Err(ended)) => return ended,
+            Ok(Ok(welcome)) => welcome,
+        };
+        // Sessions are shared only when both sides keep them: a Mac whose hub does not show them
+        // keeps them to itself.
+        let shares_sessions =
+            self.sessions && features.iter().any(|feature| feature == FEATURE_SESSIONS);
+        let confirm = confirm
+            && shares_sessions
+            && features
+                .iter()
+                .any(|name| name == crate::protocol::FEATURE_CONFIRM_SESSIONS);
+        if shares_sessions && let Some(grace) = session_grace {
+            let _ = timeout(ACTION_TIMEOUT, self.actions.session_grace(grace)).await;
+        }
+        // The fleet's limits count only when both sides apply them: a Mac whose hub does not set
+        // them keeps its own.
+        let shares_admission =
+            self.sessions && features.iter().any(|feature| feature == FEATURE_ADMISSION);
+        if shares_admission {
+            let _ = timeout(ACTION_TIMEOUT, self.actions.admission(admission)).await;
+        }
+        self.publish(LinkStatus::Connected { host_id, host_name });
+
+        let (mut sink, mut stream) = socket.split();
+        let (outgoing, mut queue) = mpsc::channel::<HostMessage>(16);
+        let session = self.cancel.child_token();
+        let _session_guard = session.clone().drop_guard();
+        let (starting_tx, starting) = watch::channel(false);
+        let reporter = tokio::spawn(report_devices(
+            self.actions.clone(),
+            outgoing.clone(),
+            self.devices_changed.clone(),
+            self.poll,
+            Shares {
+                sessions: shares_sessions,
+                admission: shares_admission,
+            },
+            starting_tx,
+            session.clone(),
+        ));
+        let _reporter = AbortOnDrop(reporter);
+        let rescan = supports_rescan
+            && features
+                .iter()
+                .any(|item| item == crate::protocol::FEATURE_RESCAN);
+        let mut last_scan = None::<Instant>;
+        let refresh_runtimes = Arc::new(Notify::new());
+        let _runtimes = (reports_runtimes
+            && features.iter().any(|feature| feature == FEATURE_RUNTIMES))
+        .then(|| {
+            AbortOnDrop(tokio::spawn(report_runtimes(
+                self.actions.clone(),
+                outgoing.clone(),
+                refresh_runtimes.clone(),
+            )))
+        });
+        let (grace_tx, mut grace_rx) = watch::channel(None::<Duration>);
+        let _grace = (updates_grace
+            && shares_sessions
+            && features
+                .iter()
+                .any(|feature| feature == FEATURE_DISCONNECT_GRACE))
+        .then(|| {
+            let actions = self.actions.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                while grace_rx.changed().await.is_ok() {
+                    let grace = *grace_rx.borrow_and_update();
+                    if let Some(grace) = grace {
+                        let _ = timeout(ACTION_TIMEOUT, actions.disconnect_grace(grace)).await;
+                    }
+                }
+            }))
+        });
+        // A hub from before load reports closes the link on a message it does not know, so load
+        // goes only to a hub that says it takes it.
+        let takes_load = features.iter().any(|feature| feature == FEATURE_LOAD);
+        let _load = match (&self.load_watch, &self.load_source) {
+            (Some(watch), _) if takes_load => Some(AbortOnDrop(tokio::spawn(report_load(
+                Readings::Shared(watch.clone()),
+                self.load_interval,
+                starting,
+                outgoing.clone(),
+                session.clone(),
+            )))),
+            (None, Some(source)) if takes_load => Some(AbortOnDrop(tokio::spawn(report_load(
+                Readings::Own(LoadMeter::new(source.clone())),
+                self.load_interval,
+                starting,
+                outgoing.clone(),
+                session.clone(),
+            )))),
+            _ => None,
+        };
+        // Keep end and transfer callbacks concurrent but owned by this exact
+        // control connection. On any exit even an unpolled callback is dropped
+        // before the next handshake. Never replay a request or its reply.
+        let mut changes = FuturesUnordered::new();
+        let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
+        heartbeat.reset();
+        let mut heard = Instant::now();
+        loop {
+            tokio::select! {
+                () = session.cancelled() => {
+                    let _ = send_control(&mut sink, Message::Close(None)).await;
+                    return Ended::Stopped;
+                }
+                Some(()) = changes.next() => {}
+                Some(message) = queue.recv() => {
+                    if let Err(error) = send_control(&mut sink, control_text(&message)).await {
+                        return dropped(format!("The link to the hub failed: {error}"), true);
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if heard.elapsed() > HEARTBEAT_TIMEOUT {
+                        return dropped("The hub stopped answering.".into(), true);
+                    }
+                    if let Err(error) = send_control(&mut sink, Message::Ping(Default::default())).await {
+                        return dropped(format!("The link to the hub failed: {error}"), true);
+                    }
+                }
+                incoming = stream.next() => {
+                    heard = Instant::now();
+                    let message = match incoming {
+                        None => return dropped("The hub closed the link.".into(), true),
+                        Some(Err(error)) => {
+                            return dropped(format!("The link to the hub failed: {error}"), true);
+                        }
+                        Some(Ok(message)) => message,
+                    };
+                    match message {
+                        Message::Text(text) => match serde_json::from_str::<HubMessage>(&text) {
+                            Ok(HubMessage::Rescan) => {
+                                if rescan && last_scan.is_none_or(|last| last.elapsed() >= crate::protocol::RESCAN_INTERVAL) {
+                                    last_scan = Some(Instant::now());
+                                    let actions = self.actions.clone();
+                                    let changed = self.devices_changed.clone();
+                                    let runtimes = refresh_runtimes.clone();
+                                    let cancelled = session.clone();
+                                    circuits.spawn(async move {
+                                        tokio::select! {
+                                            () = cancelled.cancelled() => return,
+                                            _ = timeout(ACTION_TIMEOUT, actions.rescan()) => {}
+                                        }
+                                        changed.notify_one();
+                                        runtimes.notify_one();
+                                    });
+                                }
+                            }
+                            Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, None, circuits),
+                            Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
+                                if self.sessions && self.actions.allows_agents()
+                                    && crate::protocol::agent_device_id(&device)
+                                    && let Some(agent) = self.actions.agent(device, crate::watch::FrameSize::negotiated(watch_edge)) {
+                                    self.open_circuit(circuit, Some((agent, agents.clone(), library_transfers)), circuits);
+                                }
+                            }
+                            Ok(HubMessage::StartPairing { request, requester, member }) => {
+                                let actions = self.actions.clone();
+                                let outgoing = outgoing.clone();
+                                let member = member.map(MemberRef::truncated);
+                                tokio::spawn(async move {
+                                    let reply = match timeout(ACTION_TIMEOUT, actions.start_pairing(&requester, member)).await {
+                                        Ok(Ok(code)) => HostMessage::PairingCode { request, code },
+                                        Ok(Err(reason)) => HostMessage::PairingFailed { request, reason },
+                                        Err(_) => HostMessage::PairingFailed {
+                                            request,
+                                            reason: "The Mac did not open a pairing in time.".into(),
+                                        },
+                                    };
+                                    let _ = outgoing.send(reply).await;
+                                });
+                            }
+                            Ok(HubMessage::DisconnectGrace { seconds }) => {
+                                let grace = Duration::from_secs(seconds);
+                                if (crate::sessions::MIN_GRACE..=crate::sessions::MAX_GRACE).contains(&grace) {
+                                    grace_tx.send_replace(Some(grace));
+                                }
+                            }
+                            Ok(HubMessage::Members { members, administrators }) => {
+                                if self.sessions {
+                                    // A roster is an authorization barrier. Do not let later
+                                    // pairing, circuit or takeover requests overtake revocation.
+                                    let apply = self.actions.roster(members, administrators, confirm);
+                                    tokio::select! {
+                                        () = session.cancelled() => return Ended::Stopped,
+                                        result = timeout(ACTION_TIMEOUT, apply) => {
+                                            if result.is_err() {
+                                                return dropped("The Mac could not apply fleet membership in time.".into(), true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(change @ (HubMessage::TransferSession { .. } | HubMessage::EndSession { .. })) => {
+                                changes.push(answer_session_change(
+                                    self.actions.as_ref(), self.sessions, change, &outgoing, &session,
+                                ));
+                            }
+                            Ok(HubMessage::ConfirmedSessions { sessions }) => {
+                                if confirm {
+                                    if sessions.len() > MAX_DEVICES {
+                                        return dropped("Too many confirmed sessions.".into(), true);
+                                    }
+                                    let apply = self.actions.confirmed_sessions(sessions);
+                                    tokio::select! {
+                                        () = session.cancelled() => return Ended::Stopped,
+                                        result = timeout(ACTION_TIMEOUT, apply) => {
+                                            if result.is_err() {
+                                                return dropped("The Mac could not confirm sessions in time.".into(), true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // A newer hub's message this version does not know, or a repeated
+                            // welcome: neither needs an answer.
+                            Ok(HubMessage::Welcome { .. }) | Err(_) => {}
+                        },
+                        Message::Close(frame) => return closed(frame),
+                        _ => {}
+                    }
+                }
+            }
+            while let Some(finished) = circuits.try_join_next() {
+                drop(finished);
+            }
+        }
+    }
+
+    /// Dials circuit `id` and splices it with a new connection to the page server.
+    fn open_circuit(
+        &self,
+        id: String,
+        agent: Option<(Arc<dyn DeviceAgent>, CancellationToken, bool)>,
+        circuits: &mut JoinSet<()>,
+    ) {
+        let valid = !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        if !valid {
+            return;
+        }
+        let Ok(permit) = self.circuits.clone().try_acquire_owned() else {
+            return;
+        };
+        let dialer = self.dialer.clone();
+        let token = self.token.clone();
+        let page = self.page;
+        let cancel = self.cancel.clone();
+        circuits.spawn(async move {
+            let _permit = permit;
+            if let Some((agent, ended, library_transfers)) = agent {
+                tokio::select! {
+                    () = ended.cancelled() => {}
+                    () = async {
+                        let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
+                        if let Ok(socket) = dialer.open(&path, &token).await {
+                            crate::agent::serve(WsByteStream::new(socket), agent, library_transfers).await;
+                        }
+                    } => {}
+                }
+                return;
+            }
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                () = splice(dialer, token, page, id) => {}
+            }
+        });
+    }
+}
+
+async fn answer_session_change(
+    actions: &dyn HostActions,
+    sessions: bool,
+    change: HubMessage,
+    outgoing: &mpsc::Sender<HostMessage>,
+    session: &CancellationToken,
+) {
+    // Stop can be observed in the same select turn as a pending first poll.
+    if session.is_cancelled() {
+        return;
+    }
+    let (request, result) = match change {
+        HubMessage::TransferSession {
+            request,
+            administrator,
+            device,
+            session,
+            replacement,
+        } if sessions && actions.supports_transfer() => {
+            let transfer = actions.transfer_session(administrator, device, session, replacement);
+            let result = timeout(ACTION_TIMEOUT, transfer)
+                .await
+                .unwrap_or_else(|_| Err("The Mac did not confirm the transfer in time.".into()));
+            (request, result)
+        }
+        HubMessage::EndSession {
+            request,
+            member,
+            device,
+            target,
+        } => {
+            let result = if sessions {
+                let end = match target {
+                    Some(target) => actions.end_reported_session(&member, &device, target),
+                    None => actions.end_session(&member, &device),
+                };
+                timeout(ACTION_TIMEOUT, end)
+                    .await
+                    .unwrap_or_else(|_| Err("The Mac did not end the session in time.".into()))
+            } else {
+                Err("This Mac does not keep one person per device.".into())
+            };
+            (request, result)
+        }
+        _ => return,
+    };
+    let _ = outgoing
+        .send(HostMessage::SessionEndAnswer {
+            request,
+            ended: result.is_ok(),
+            reason: result.err(),
+        })
+        .await;
+}
+
+async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
+    let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
+    let (socket, tcp) = tokio::join!(dialer.open(&path, &token), TcpStream::connect(page));
+    let Ok(socket) = socket else { return };
+    let mut circuit = WsByteStream::new(socket);
+    let Ok(mut tcp) = tcp else {
+        circuit.close().await;
+        return;
+    };
+    let _ = tcp.set_nodelay(true);
+    let _ = tokio::io::copy_bidirectional_with_sizes(
+        &mut circuit,
+        &mut tcp,
+        MAX_CIRCUIT_CHUNK,
+        MAX_CIRCUIT_CHUNK,
+    )
+    .await;
+    circuit.close().await;
+}
+
+/// What a device report tells the hub beyond the base protocol.
+#[derive(Clone, Copy)]
+struct Shares {
+    /// Who holds each device: only to a hub that shows sessions.
+    sessions: bool,
+    /// Which device waits to start: only to a hub that takes the fleet's admission.
+    admission: bool,
+}
+
+async fn report_runtimes(
+    actions: Arc<dyn HostActions>,
+    outgoing: mpsc::Sender<HostMessage>,
+    refresh: Arc<Notify>,
+) {
+    let mut last = None;
+    loop {
+        let inventory = timeout(ACTION_TIMEOUT, actions.runtimes())
+            .await
+            .ok()
+            .flatten()
+            .map(RuntimeInventory::bounded);
+        if inventory != last {
+            last = inventory.clone();
+            if outgoing
+                .send(HostMessage::Runtimes { inventory })
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let _ = timeout(Duration::from_secs(60), refresh.notified()).await;
+    }
+}
+
+/// Sends the devices after the welcome and whenever they change, and says in `starting` whether
+/// one of them is starting up.
+async fn report_devices(
+    actions: Arc<dyn HostActions>,
+    outgoing: mpsc::Sender<HostMessage>,
+    changed: Arc<Notify>,
+    poll: Option<Duration>,
+    shares: Shares,
+    starting: watch::Sender<bool>,
+    cancel: CancellationToken,
+) {
+    let mut last: Option<Vec<DeviceSummary>> = None;
+    loop {
+        if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
+            devices = crate::protocol::bounded_inventory(devices, actions.single_use());
+            for device in &mut devices {
+                if !shares.sessions {
+                    device.session = None;
+                }
+                if !shares.admission {
+                    device.start = None;
+                }
+            }
+            starting.send_if_modified(|current| {
+                let now = devices.iter().any(|device| device.state == "booting");
+                std::mem::replace(current, now) != now
+            });
+            if last.as_ref() != Some(&devices) {
+                last = Some(devices.clone());
+                if outgoing
+                    .send(HostMessage::Devices { devices })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        let wait = async {
+            match poll {
+                Some(interval) => {
+                    let _ = timeout(interval, changed.notified()).await;
+                }
+                None => changed.notified().await,
+            }
+        };
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = wait => {}
+        }
+    }
+}
+
+/// Sends the Mac's load every `interval`, the first one interval after the welcome. A device
+/// counts as starting in a report when it was starting at any time since the last one.
+async fn report_load(
+    mut readings: Readings,
+    interval: Duration,
+    mut starting: watch::Receiver<bool>,
+    outgoing: mpsc::Sender<HostMessage>,
+    cancel: CancellationToken,
+) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.reset();
+    let mut started_since_report = *starting.borrow_and_update();
+    let mut watching = true;
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            changed = starting.changed(), if watching => {
+                match changed {
+                    Ok(()) => started_since_report |= *starting.borrow_and_update(),
+                    Err(_) => watching = false,
+                }
+                continue;
+            }
+            _ = ticker.tick() => {}
+        }
+        let starting_device = started_since_report || *starting.borrow();
+        started_since_report = false;
+        if let Some(report) = readings.read(starting_device)
+            && outgoing.send(HostMessage::Load(report)).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// Where the link's load reports come from: readings shared with the rest of the Mac, or a meter
+/// of the link's own.
+enum Readings {
+    Shared(Arc<LoadWatch>),
+    Own(LoadMeter),
+}
+
+impl Readings {
+    fn read(&mut self, starting_device: bool) -> Option<crate::protocol::LoadReport> {
+        match self {
+            Self::Shared(watch) => {
+                watch
+                    .latest(LOAD_FRESH_FOR)
+                    .map(|reading| crate::protocol::LoadReport {
+                        starting_device,
+                        ..reading.report
+                    })
+            }
+            Self::Own(meter) => meter.read(starting_device),
+        }
+    }
+}
+
+fn control_text(message: &HostMessage) -> Message {
+    Message::text(serde_json::to_string(message).expect("messages serialize"))
+}
+
+async fn send_control(
+    sink: &mut (impl Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    frame: Message,
+) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    // A pending flush blocks the heartbeat loop. Abandon the connection on
+    // timeout even if a prefix was written. Never repeat the message.
+    tokio::select! {
+        biased;
+        _ = sleep(WRITE_TIMEOUT) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "The hub stopped reading control messages.",
+        ).into()),
+        result = sink.send(frame) => result,
+    }
+}
+
+/// What the hub's welcome says.
+struct Welcomed {
+    host_id: String,
+    host_name: String,
+    features: Vec<String>,
+    session_grace: Option<Duration>,
+    admission: FleetAdmission,
+}
+
+/// Waits for the hub's welcome: the id and name it gives this Mac, the features it takes and the
+/// fleet's grace period for sessions.
+async fn welcome(socket: &mut WebSocketStream<HubStream>) -> Result<Welcomed, Ended> {
+    loop {
+        match socket.next().await {
+            None => return Err(dropped("The hub closed the link.".into(), false)),
+            Some(Err(error)) => {
+                return Err(dropped(
+                    format!("The link to the hub failed: {error}"),
+                    false,
+                ));
+            }
+            Some(Ok(Message::Close(frame))) => return Err(closed(frame)),
+            Some(Ok(Message::Text(text))) => match serde_json::from_str::<HubMessage>(&text) {
+                Ok(HubMessage::Welcome {
+                    host_id,
+                    host_name,
+                    features,
+                    session_grace_seconds,
+                    load_limit_percent,
+                    agent_devices,
+                    ..
+                }) => {
+                    // A grace the Mac's own option could not take is clamped into its range.
+                    let session_grace = session_grace_seconds.map(|seconds| {
+                        Duration::from_secs(seconds)
+                            .clamp(crate::sessions::MIN_GRACE, crate::sessions::MAX_GRACE)
+                    });
+                    // No limit given is the default; 0 turns it off; more than 100 can never be
+                    // passed, which is off as well.
+                    let load_limit_percent = match load_limit_percent
+                        .unwrap_or(crate::protocol::DEFAULT_LOAD_LIMIT_PERCENT)
+                    {
+                        0 | 100.. => None,
+                        percent => Some(percent),
+                    };
+                    let admission = FleetAdmission {
+                        load_limit_percent,
+                        agent_devices: agent_devices.map(|count| count.clamp(1, MAX_AGENT_DEVICES)),
+                    };
+                    return Ok(Welcomed {
+                        host_id,
+                        host_name,
+                        features,
+                        session_grace,
+                        admission,
+                    });
+                }
+                _ => {
+                    return Err(dropped(
+                        "The hub sent something other than a welcome.".into(),
+                        false,
+                    ));
+                }
+            },
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+fn dropped(reason: String, welcomed: bool) -> Ended {
+    Ended::Dropped { reason, welcomed }
+}
+
+/// How a close frame from the hub ends the session.
+fn closed(frame: Option<CloseFrame>) -> Ended {
+    let Some(frame) = frame else {
+        return dropped("The hub closed the link.".into(), true);
+    };
+    let reason = frame.reason.to_string();
+    let code = u16::from(frame.code);
+    let reason_or = |fallback: &str| {
+        if reason.is_empty() {
+            fallback.to_owned()
+        } else {
+            reason.clone()
+        }
+    };
+    match code {
+        CLOSE_TOKEN_REVOKED => Ended::Rejected(reason_or("The hub no longer accepts this token.")),
+        CLOSE_UNSUPPORTED_PROTOCOL => Ended::Rejected(reason_or(
+            "The hub runs a version of Tether this Mac cannot talk to.",
+        )),
+        CLOSE_REPLACED => Ended::Rejected(reason_or(
+            "Another connection with this Mac's token took its place on the hub.",
+        )),
+        CLOSE_PROTOCOL_ERROR => dropped(reason_or("The hub refused a message."), true),
+        _ if frame.code == CloseCode::Away => dropped(reason_or("The hub is restarting."), true),
+        _ => dropped(reason_or("The hub closed the link."), true),
+    }
+}
+
+/// The wait before attempt `failures + 1`: half a second doubled per failure up to
+/// [`MAX_RETRY_DELAY`], then jittered so that many Macs do not return to a restarted hub at once.
+fn backoff(failures: u32) -> Duration {
+    let exponent = failures.saturating_sub(1).min(16);
+    let base = Duration::from_millis(500).saturating_mul(1 << exponent);
+    jittered(base.min(MAX_RETRY_DELAY))
+}
+
+/// A random duration between half of `delay` and `delay`.
+fn jittered(delay: Duration) -> Duration {
+    let mut byte = [0u8; 2];
+    let fraction =
+        if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut byte).is_ok() {
+            f64::from(u16::from_le_bytes(byte)) / f64::from(u16::MAX)
+        } else {
+            1.0
+        };
+    delay.mul_f64(0.5 + fraction / 2.0)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wire_size_mac_control_writes_fit_the_entire_payload_and_mask() {
+        use crate::protocol::MAX_MESSAGE_BYTES;
+        use tokio_tungstenite::tungstenite::Error;
+
+        let (client, server) = tokio::io::duplex(MAX_MESSAGE_BYTES + 64);
+        let mut client = WebSocketStream::from_raw_socket(
+            client,
+            Role::Client,
+            Some(control_socket_config(Role::Client)),
+        )
+        .await;
+        let mut server = WebSocketStream::from_raw_socket(
+            server,
+            Role::Server,
+            Some(control_socket_config(Role::Server)),
+        )
+        .await;
+        let message = control_text(&HostMessage::Devices {
+            devices: Vec::new(),
+        });
+        let mut body = message.into_text().unwrap().to_string();
+        body.extend(std::iter::repeat_n(' ', MAX_MESSAGE_BYTES - body.len()));
+        assert!(
+            send_control(&mut client, Message::text(body.clone()))
+                .await
+                .is_ok()
+        );
+        let received = server.next().await.unwrap().unwrap();
+        assert_eq!(received.len(), MAX_MESSAGE_BYTES);
+        assert!(matches!(
+            serde_json::from_str(received.to_text().unwrap()),
+            Ok(HostMessage::Devices { .. })
+        ));
+        body.push(' ');
+        assert!(matches!(
+            send_control(&mut client, Message::text(body)).await,
+            Err(Error::WriteBufferFull(_))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_control_writes_do_not_block_the_next_heartbeat() {
+        use tokio_tungstenite::tungstenite::{Error, protocol::Role};
+        for frame in [
+            Message::text("report"),
+            Message::Ping(Default::default()),
+            Message::Close(None),
+        ] {
+            let (local, _stalled) = tokio::io::duplex(1);
+            let mut socket = WebSocketStream::from_raw_socket(local, Role::Client, None).await;
+            let started = Instant::now();
+            let error = timeout(HEARTBEAT_INTERVAL, send_control(&mut socket, frame))
+                .await
+                .expect("the write must finish before the next heartbeat")
+                .unwrap_err();
+            assert!(matches!(error, Error::Io(ref e) if e.kind() == std::io::ErrorKind::TimedOut));
+            assert_eq!(started.elapsed(), WRITE_TIMEOUT);
+        }
+    }
+
+    #[test]
+    fn backoff_grows_to_the_cap_with_jitter() {
+        for failures in 1..40 {
+            let delay = backoff(failures);
+            assert!(delay <= MAX_RETRY_DELAY, "{delay:?}");
+            assert!(delay >= Duration::from_millis(250));
+        }
+        assert!(backoff(30) >= MAX_RETRY_DELAY / 2);
+        assert!(backoff(1) <= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn close_codes_map_to_outcomes() {
+        let frame = |code: u16, reason: &str| {
+            Some(CloseFrame {
+                code: CloseCode::from(code),
+                reason: reason.to_owned().into(),
+            })
+        };
+        assert!(matches!(
+            closed(frame(CLOSE_TOKEN_REVOKED, "")),
+            Ended::Rejected(_)
+        ));
+        assert!(matches!(closed(frame(CLOSE_REPLACED, "x")), Ended::Rejected(r) if r == "x"));
+        assert!(matches!(closed(frame(1001, "")), Ended::Dropped { .. }));
+        assert!(matches!(closed(None), Ended::Dropped { .. }));
+    }
+
+    struct Nothing;
+
+    #[async_trait::async_trait]
+    impl HostActions for Nothing {
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+            Err("no".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn wakes_subscribers_only_when_the_state_changes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // A port nothing listens on: the first attempt fails at once.
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = closed.local_addr().unwrap().port();
+            drop(closed);
+            let config = ConnectorConfig::new(
+                format!("http://127.0.0.1:{port}"),
+                "token",
+                "127.0.0.1:48632".parse().unwrap(),
+            );
+            let connector = Connector::start(config, Arc::new(Nothing)).unwrap();
+            let mut updates = connector.subscribe();
+            // The link starts out connecting. Saying so before the first attempt is no change,
+            // so the next thing a subscriber hears is how that attempt ended.
+            assert_eq!(*updates.borrow_and_update(), LinkStatus::Connecting);
+            updates.changed().await.unwrap();
+            let next = updates.borrow_and_update().clone();
+            assert!(matches!(next, LinkStatus::Disconnected { .. }), "{next:?}");
+            connector.stop().await;
+            assert_eq!(*updates.borrow(), LinkStatus::Stopped);
+        });
+    }
+
+    #[test]
+    fn refuses_a_page_address_off_this_mac() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let config = ConnectorConfig::new(
+                "http://127.0.0.1:48640",
+                "token",
+                "192.0.2.4:48632".parse().unwrap(),
+            );
+            assert_eq!(
+                Connector::start(config, Arc::new(Nothing)).err(),
+                Some(ConfigError::PageNotLoopback)
+            );
+            let config = ConnectorConfig::new(
+                "http://fleet.example.com",
+                "token",
+                "127.0.0.1:48632".parse().unwrap(),
+            );
+            assert_eq!(
+                Connector::start(config, Arc::new(Nothing)).err(),
+                Some(ConfigError::Address(AddressError::Insecure))
+            );
+        });
+    }
+
+    // MARK: Load reports, with hubs from before and after them
+
+    /// A processor a quarter busy and memory 60% used.
+    #[derive(Default)]
+    struct Steady(std::sync::Mutex<u64>);
+
+    impl LoadSource for Steady {
+        fn counters(&self) -> Option<crate::load::Counters> {
+            let mut readings = self.0.lock().unwrap();
+            *readings += 1;
+            Some(crate::load::Counters {
+                busy_ticks: *readings * 25,
+                total_ticks: *readings * 100,
+                memory_used_bytes: 600,
+                memory_total_bytes: 1000,
+            })
+        }
+    }
+
+    /// A Mac starting its one simulator.
+    struct Booting;
+
+    #[async_trait::async_trait]
+    impl HostActions for Booting {
+        fn reports_runtimes(&self) -> bool {
+            true
+        }
+
+        async fn runtimes(&self) -> Option<RuntimeInventory> {
+            Some(RuntimeInventory {
+                available: vec!["iOS 27".into()],
+                missing: vec![],
+            })
+        }
+
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+            Err("no".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            vec![DeviceSummary {
+                id: "00000000-0000-0000-0000-00000000A001".into(),
+                name: "Test iPhone".into(),
+                kind: "simulator".into(),
+                platform: "iOS".into(),
+                os_version: None,
+                service_tier: None,
+                capabilities: Default::default(),
+                state: "booting".into(),
+                session: None,
+                start: None,
+                model: None,
+                unavailable_reason: None,
+            }]
+        }
+    }
+
+    /// A hub on a loopback port that welcomes one Mac and passes on the type of every message
+    /// it sends. With `features` empty it behaves as hubs from before load reports did: it
+    /// lists no features, and closes the link on a message it does not know.
+    async fn hub(features: &'static [&'static str]) -> (String, mpsc::UnboundedReceiver<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, types) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut welcome = serde_json::json!({
+                "type": "welcome",
+                "protocol": PROTOCOL_VERSION,
+                "host_id": "studio",
+                "host_name": "Studio",
+            });
+            if !features.is_empty() {
+                welcome["features"] = serde_json::json!(features);
+            }
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let kind = value["type"].as_str().unwrap_or_default().to_owned();
+                if kind == "hello" {
+                    socket
+                        .send(Message::text(welcome.to_string()))
+                        .await
+                        .unwrap();
+                }
+                let known = ["hello", "devices", "pairing_code", "pairing_failed"];
+                let old = features.is_empty();
+                let _ = seen.send(kind.clone());
+                if old && !known.contains(&kind.as_str()) {
+                    let _ = socket
+                        .send(Message::Close(Some(CloseFrame {
+                            code: CloseCode::from(CLOSE_PROTOCOL_ERROR),
+                            reason: "Unreadable message.".into(),
+                        })))
+                        .await;
+                    return;
+                }
+            }
+        });
+        (format!("http://{address}"), types)
+    }
+
+    fn reporting(hub: String) -> ConnectorConfig {
+        let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+        config.load_source = Some(Arc::new(Steady::default()));
+        config.load_interval = Duration::from_millis(20);
+        config
+    }
+
+    async fn connected(connector: &Connector) {
+        let mut updates = connector.subscribe();
+        timeout(
+            Duration::from_secs(10),
+            updates.wait_for(|status| matches!(status, LinkStatus::Connected { .. })),
+        )
+        .await
+        .expect("connected in time")
+        .unwrap();
+    }
+
+    #[test]
+    fn sends_no_load_to_a_hub_from_before_load_reports() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[]).await;
+            let connector = Connector::start(reporting(hub), Arc::new(Booting)).unwrap();
+            connected(&connector).await;
+            // Twenty load intervals: a load report would have come, and the hub closed.
+            sleep(Duration::from_millis(400)).await;
+            assert!(
+                matches!(connector.status(), LinkStatus::Connected { .. }),
+                "{:?}",
+                connector.status()
+            );
+            let mut sent = Vec::new();
+            while let Ok(kind) = types.try_recv() {
+                sent.push(kind);
+            }
+            assert_eq!(sent, ["hello", "devices"]);
+            connector.stop().await;
+        });
+    }
+
+    #[test]
+    fn reports_load_to_a_hub_that_takes_it() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[FEATURE_LOAD]).await;
+            let connector = Connector::start(reporting(hub), Arc::new(Booting)).unwrap();
+            connected(&connector).await;
+            let mut loads = 0;
+            while loads < 3 {
+                let kind = timeout(Duration::from_secs(5), types.recv())
+                    .await
+                    .expect("load in time")
+                    .unwrap();
+                loads += usize::from(kind == "load");
+            }
+            connector.stop().await;
+        });
+    }
+
+    #[test]
+    fn a_load_report_says_a_device_was_starting() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (outgoing, mut queue) = mpsc::channel(4);
+            let (starting_tx, starting) = watch::channel(false);
+            let cancel = CancellationToken::new();
+            let task = tokio::spawn(report_load(
+                Readings::Own(LoadMeter::new(Arc::new(Steady::default()))),
+                Duration::from_millis(20),
+                starting,
+                outgoing,
+                cancel.clone(),
+            ));
+            let next = async |queue: &mut mpsc::Receiver<HostMessage>| match queue.recv().await {
+                Some(HostMessage::Load(report)) => report,
+                other => panic!("{other:?}"),
+            };
+            let first = next(&mut queue).await;
+            assert_eq!((first.cpu_percent, first.memory_percent), (25.0, 60.0));
+            assert!(!first.starting_device);
+            // A device that starts and is up again before the next report still counts.
+            starting_tx.send_replace(true);
+            tokio::task::yield_now().await;
+            starting_tx.send_replace(false);
+            assert!(next(&mut queue).await.starting_device);
+            assert!(!next(&mut queue).await.starting_device);
+            cancel.cancel();
+            task.await.unwrap();
+        });
+    }
+
+    // MARK: Sessions, with Macs and hubs from before and after them
+
+    /// A Mac with one device held by a member, recording what the hub asked of it.
+    #[derive(Default)]
+    struct Holding {
+        negotiated: std::sync::Mutex<Vec<bool>>,
+        confirmations: std::sync::Mutex<Vec<Vec<crate::protocol::ConfirmedSession>>>,
+        pairings: std::sync::Mutex<Vec<Option<MemberRef>>>,
+        graces: std::sync::Mutex<Vec<Duration>>,
+        member_lists: std::sync::Mutex<Vec<Vec<String>>>,
+        at_pairing: std::sync::Mutex<Vec<Vec<String>>>,
+        admissions: std::sync::Mutex<Vec<FleetAdmission>>,
+    }
+
+    #[async_trait::async_trait]
+    impl HostActions for Holding {
+        fn supports_confirmation(&self) -> bool {
+            true
+        }
+
+        async fn roster(&self, members: Vec<String>, admins: Vec<String>, confirm: bool) {
+            self.members(members, admins).await;
+            self.negotiated.lock().unwrap().push(confirm);
+        }
+
+        async fn confirmed_sessions(&self, sessions: Vec<crate::protocol::ConfirmedSession>) {
+            assert_eq!(*self.negotiated.lock().unwrap(), [true]);
+            self.confirmations.lock().unwrap().push(sessions);
+        }
+
+        async fn start_pairing(
+            &self,
+            _: &str,
+            member: Option<MemberRef>,
+        ) -> Result<String, String> {
+            *self.at_pairing.lock().unwrap() = self.member_lists.lock().unwrap().clone();
+            self.pairings.lock().unwrap().push(member);
+            Ok("123456".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            vec![DeviceSummary {
+                id: "00000000-0000-0000-0000-00000000A001".into(),
+                name: "Test iPhone".into(),
+                kind: "simulator".into(),
+                platform: "iOS".into(),
+                os_version: None,
+                service_tier: None,
+                capabilities: Default::default(),
+                state: "booted".into(),
+                session: Some(crate::protocol::SessionSummary {
+                    installation: None,
+                    id: None,
+                    state: crate::protocol::SESSION_HELD.into(),
+                    holder: crate::protocol::HOLDER_MEMBER.into(),
+                    member: Some(MemberRef {
+                        id: "member-1".into(),
+                        name: "Test team".into(),
+                    }),
+                    since: 1_800_000_000,
+                    until: None,
+                }),
+                start: Some(crate::protocol::StartSummary {
+                    reason: crate::protocol::START_AFTER_ANOTHER.into(),
+                    until: 1_800_000_060,
+                }),
+                model: None,
+                unavailable_reason: None,
+            }]
+        }
+        async fn session_grace(&self, grace: Duration) {
+            self.graces.lock().unwrap().push(grace);
+        }
+        async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
+            assert!(administrators.is_empty());
+            // Model a suspended host actor while the next hub frame arrives.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.member_lists.lock().unwrap().push(members);
+        }
+        async fn admission(&self, settings: FleetAdmission) {
+            self.admissions.lock().unwrap().push(settings);
+        }
+        async fn end_session(&self, member: &str, device: &str) -> Result<(), String> {
+            if member == "member-1" && device == "00000000-0000-0000-0000-00000000A001" {
+                Ok(())
+            } else {
+                Err("That session is not yours to end.".into())
+            }
+        }
+    }
+
+    /// A hub that welcomes one Mac with `welcome` and then sends `then`, passing on every message
+    /// the Mac sends. A hub from before sessions sends no member with a pairing request and no
+    /// member list; it also ignores the hello's features, as serde does with unknown fields.
+    async fn scripted_hub(
+        welcome: serde_json::Value,
+        then: Vec<serde_json::Value>,
+    ) -> (String, mpsc::UnboundedReceiver<serde_json::Value>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, messages) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "hello" {
+                    let mut welcome = welcome.clone();
+                    welcome["type"] = "welcome".into();
+                    welcome["protocol"] = PROTOCOL_VERSION.into();
+                    welcome["host_id"] = "studio".into();
+                    welcome["host_name"] = "Studio".into();
+                    socket
+                        .send(Message::text(welcome.to_string()))
+                        .await
+                        .unwrap();
+                    for message in &then {
+                        socket
+                            .send(Message::text(message.to_string()))
+                            .await
+                            .unwrap();
+                    }
+                }
+                let _ = seen.send(value);
+            }
+        });
+        (format!("http://{address}"), messages)
+    }
+
+    /// Runs a Mac that does (`sessions`) or does not keep sessions against a scripted hub until
+    /// it has answered the pairing request the hub sends, and returns what the Mac sent and
+    /// what the hub asked of it.
+    fn link_with(
+        sessions: bool,
+        welcome: serde_json::Value,
+        then: Vec<serde_json::Value>,
+    ) -> (Vec<serde_json::Value>, Arc<Holding>) {
+        link_until(sessions, welcome, then, &["pairing_code"])
+    }
+
+    /// As [`link_with`], until the Mac has sent a message of every type in `until`.
+    fn link_until(
+        sessions: bool,
+        welcome: serde_json::Value,
+        then: Vec<serde_json::Value>,
+        until: &[&str],
+    ) -> (Vec<serde_json::Value>, Arc<Holding>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut messages) = scripted_hub(welcome, then).await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            config.sessions = sessions;
+            let actions = Arc::new(Holding::default());
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            let mut sent = Vec::new();
+            loop {
+                let message = timeout(Duration::from_secs(10), messages.recv())
+                    .await
+                    .expect("the Mac answered in time")
+                    .unwrap();
+                sent.push(message);
+                // A type named twice in `until` waits for two messages of it.
+                let done = until.iter().all(|kind| {
+                    let wanted = until.iter().filter(|other| *other == kind).count();
+                    sent.iter()
+                        .filter(|message| message["type"] == *kind)
+                        .count()
+                        >= wanted
+                });
+                if done {
+                    break;
+                }
+            }
+            connector.stop().await;
+            (sent, actions)
+        })
+    }
+
+    fn pairing_request(member: bool) -> serde_json::Value {
+        let mut request = serde_json::json!({
+            "type": "start_pairing", "request": 1, "requester": "Test team (Chrome on Mac)",
+        });
+        if member {
+            request["member"] = serde_json::json!({ "id": "member-1", "name": "Test team" });
+        }
+        request
+    }
+
+    #[tokio::test]
+    async fn the_mac_ignores_unnegotiated_and_repeated_rescans() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Scanner(AtomicUsize);
+
+        #[async_trait::async_trait]
+        impl HostActions for Scanner {
+            fn supports_rescan(&self) -> bool {
+                true
+            }
+            async fn rescan(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            async fn devices(&self) -> Vec<DeviceSummary> {
+                vec![]
+            }
+            async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+                Ok("123456".into())
+            }
+        }
+
+        for (features, count) in [(vec![], 0), (vec!["rescan"], 1)] {
+            let mut requests = vec![serde_json::json!({"type":"rescan"}); 3];
+            requests.push(pairing_request(false));
+            let (hub, mut messages) =
+                scripted_hub(serde_json::json!({"features":features}), requests).await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            let actions = Arc::new(Scanner::default());
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            timeout(Duration::from_secs(5), async {
+                while messages.recv().await.unwrap()["type"] != "pairing_code" {}
+            })
+            .await
+            .unwrap();
+            assert_eq!(actions.0.load(Ordering::SeqCst), count);
+            connector.stop().await;
+        }
+    }
+
+    #[test]
+    fn a_mac_with_sessions_and_a_hub_with_sessions_share_them() {
+        let (sent, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"], "session_grace_seconds": 120 }),
+            vec![
+                serde_json::json!({ "type": "members", "members": ["member-1"] }),
+                pairing_request(true),
+            ],
+        );
+        assert_eq!(
+            sent[0]["features"],
+            serde_json::json!([
+                "confirm_sessions_v1",
+                "sessions",
+                "admission",
+                "end_session"
+            ])
+        );
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert_eq!(devices["devices"][0]["session"]["holder"], "member");
+        assert_eq!(*actions.graces.lock().unwrap(), [Duration::from_secs(120)]);
+        assert_eq!(*actions.member_lists.lock().unwrap(), [vec!["member-1"]]);
+        assert_eq!(
+            *actions.pairings.lock().unwrap(),
+            [Some(MemberRef {
+                id: "member-1".into(),
+                name: "Test team".into()
+            })]
+        );
+    }
+
+    #[test]
+    fn a_mac_with_sessions_keeps_them_from_a_hub_without() {
+        // A hub from before sessions: no features, no grace, no member in the pairing request.
+        let (sent, actions) = link_with(true, serde_json::json!({}), vec![pairing_request(false)]);
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("session").is_none(), "{devices}");
+        assert!(actions.graces.lock().unwrap().is_empty());
+        // Given no member, the Mac treats the pairing as a person of its own.
+        assert_eq!(*actions.pairings.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn confirmation_requires_mutual_support_and_follows_the_roster() {
+        for (features, confirm) in [
+            (vec!["sessions"], false),
+            (vec!["confirm_sessions_v1"], false),
+            (vec!["sessions", "confirm_sessions_v1"], true),
+        ] {
+            let (_, host) = link_with(
+                true,
+                serde_json::json!({"features":features}),
+                vec![
+                    serde_json::json!({"type":"members","members":["qa"]}),
+                    serde_json::json!({"type":"confirmed_sessions","sessions":[{"device":"phone","member":"qa","session":"original"}]}),
+                    serde_json::json!({"type":"confirmed_sessions","sessions":[]}),
+                    pairing_request(true),
+                ],
+            );
+            assert_eq!(*host.negotiated.lock().unwrap(), [confirm]);
+            let observed = host.confirmations.lock().unwrap();
+            if confirm {
+                assert_eq!(
+                    *observed,
+                    [
+                        vec![crate::protocol::ConfirmedSession {
+                            device: "phone".into(),
+                            member: "qa".into(),
+                            session: "original".into()
+                        }],
+                        vec![]
+                    ]
+                );
+            } else {
+                assert!(observed.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn pairing_waits_for_all_preceding_membership_changes() {
+        let (_, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"] }),
+            vec![
+                serde_json::json!({ "type": "members", "members": ["removed"] }),
+                serde_json::json!({ "type": "members", "members": ["member-1"] }),
+                pairing_request(true),
+            ],
+        );
+        assert_eq!(
+            *actions.at_pairing.lock().unwrap(),
+            [vec!["removed"], vec!["member-1"]]
+        );
+    }
+
+    #[test]
+    fn a_mac_without_sessions_ignores_what_a_hub_with_them_sends() {
+        let (sent, actions) = link_with(
+            false,
+            serde_json::json!({ "features": ["load", "sessions"], "session_grace_seconds": 120 }),
+            vec![
+                serde_json::json!({ "type": "members", "members": [] }),
+                pairing_request(true),
+            ],
+        );
+        assert!(sent[0].get("features").is_none(), "{}", sent[0]);
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("session").is_none());
+        assert!(actions.graces.lock().unwrap().is_empty());
+        assert!(actions.member_lists.lock().unwrap().is_empty());
+        // The pairing works; what the Mac does with the member is its own business.
+        assert_eq!(sent.last().unwrap()["code"], "123456");
+    }
+
+    // MARK: Admission and ending sessions, with Macs and hubs from before and after them
+
+    fn end_session(request: u64, member: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "end_session", "request": request, "member": member,
+            "device": "00000000-0000-0000-0000-00000000A001",
+        })
+    }
+
+    #[tokio::test]
+    async fn session_changes_are_dropped_with_their_control_connection() {
+        use tokio::sync::oneshot;
+
+        // Each sender lets the test finish one callback or tell that its future was dropped.
+        struct Suspended {
+            calls: mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
+            changes: mpsc::UnboundedSender<LinkStatus>,
+        }
+
+        impl Suspended {
+            async fn hold(&self, id: &str) -> Result<(), String> {
+                let (finish, pending) = oneshot::channel();
+                self.calls.send((id.to_owned(), finish)).unwrap();
+                pending.await.unwrap();
+                Ok(())
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl HostActions for Suspended {
+            fn link_status_changed(&self, status: LinkStatus) {
+                self.changes.send(status).unwrap();
+            }
+            async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+                unreachable!()
+            }
+            async fn devices(&self) -> Vec<DeviceSummary> {
+                vec![]
+            }
+            fn supports_transfer(&self) -> bool {
+                true
+            }
+            async fn end_session(&self, member: &str, _: &str) -> Result<(), String> {
+                self.hold(member).await
+            }
+            async fn end_reported_session(
+                &self,
+                _: &str,
+                _: &str,
+                target: crate::protocol::SessionTarget,
+            ) -> Result<(), String> {
+                self.hold(&target.id).await
+            }
+            async fn transfer_session(
+                &self,
+                _: MemberRef,
+                _: String,
+                session: String,
+                _: String,
+            ) -> Result<(), String> {
+                self.hold(&session).await
+            }
+        }
+
+        let exercise = async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut config = ConnectorConfig::new(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "token",
+                "127.0.0.1:48632".parse().unwrap(),
+            );
+            config.sessions = true;
+            config.load_source = None;
+            let (started, mut calls) = mpsc::unbounded_channel();
+            let (changes, mut observed) = mpsc::unbounded_channel();
+            let actions = Arc::new(Suspended {
+                calls: started,
+                changes,
+            });
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            let welcome = async || {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello = socket.next().await.unwrap().unwrap();
+                assert!(matches!(
+                    serde_json::from_str(hello.to_text().unwrap()),
+                    Ok(HostMessage::Hello { .. })
+                ));
+                let greeting = serde_json::json!({
+                    "type": "welcome", "protocol": PROTOCOL_VERSION, "features": ["sessions"],
+                    "host_id": "studio", "host_name": "Studio"
+                });
+                socket
+                    .send(Message::text(greeting.to_string()))
+                    .await
+                    .unwrap();
+                socket
+            };
+            let mut socket = welcome().await;
+            let mut exact = end_session(2, "member");
+            exact["target"] = serde_json::json!({"id":"exact","administrator":false});
+            let transfer = serde_json::json!({
+                "type":"transfer_session", "request":3, "administrator":{"id":"admin","name":"Owner"},
+                "device":"tablet","session":"transfer","replacement":"new"
+            });
+            let requests = [end_session(1, "legacy"), exact, transfer];
+            for request in &requests {
+                // A stop can win before the connector first polls a queued callback.
+                let cancelled = CancellationToken::new();
+                let (outgoing, mut answers) = mpsc::channel(1);
+                let queued = answer_session_change(
+                    actions.as_ref(),
+                    true,
+                    serde_json::from_value(request.clone()).unwrap(),
+                    &outgoing,
+                    &cancelled,
+                );
+                cancelled.cancel();
+                queued.await;
+                assert!(calls.try_recv().is_err());
+                assert!(answers.try_recv().is_err());
+            }
+            for request in requests {
+                socket
+                    .send(Message::text(request.to_string()))
+                    .await
+                    .unwrap();
+            }
+            let mut pending = std::collections::BTreeMap::new();
+            for _ in 0..3 {
+                let (id, finish) = calls.recv().await.unwrap();
+                assert!(pending.insert(id, finish).is_none());
+            }
+            assert_eq!(
+                pending.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["exact", "legacy", "transfer"]
+            );
+            socket.close(None).await.unwrap();
+
+            // Reuse the same connector. No work from the first session may run here.
+            let mut next = welcome().await;
+            for (id, finish) in pending {
+                assert!(finish.is_closed(), "{id} callback survived reconnect");
+            }
+            next.send(Message::text(end_session(1, "fresh").to_string()))
+                .await
+                .unwrap();
+            let (id, finish) = calls.recv().await.unwrap();
+            assert_eq!(id, "fresh");
+            connector.stop().await;
+            assert!(finish.is_closed());
+            assert!(calls.try_recv().is_err());
+
+            // The same Mac reconnects under the same name. A watch snapshot
+            // alone could hide the gap and preserve a stale permission.
+            let mut events = Vec::new();
+            while let Ok(event) = observed.try_recv() {
+                events.push(event)
+            }
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        LinkStatus::Connecting,
+                        LinkStatus::Connected { .. },
+                        LinkStatus::Disconnected { .. },
+                        LinkStatus::Connecting,
+                        LinkStatus::Connected { .. },
+                        LinkStatus::Stopped
+                    ]
+                ),
+                "{events:?}"
+            );
+        };
+        timeout(Duration::from_secs(5), exercise)
+            .await
+            .expect("control connection replaced in time");
+    }
+
+    #[test]
+    fn a_new_mac_takes_the_limits_of_a_new_hub_and_ends_sessions_for_it() {
+        let (sent, actions) = link_until(
+            true,
+            serde_json::json!({
+                "features": ["sessions", "admission"], "session_grace_seconds": 120,
+                "load_limit_percent": 70, "agent_devices": 3,
+            }),
+            vec![
+                end_session(1, "member-1"),
+                end_session(2, "member-2"),
+                pairing_request(true),
+            ],
+            &["pairing_code", "session_end_answer", "session_end_answer"],
+        );
+        assert_eq!(
+            *actions.admissions.lock().unwrap(),
+            [FleetAdmission {
+                load_limit_percent: Some(70),
+                agent_devices: Some(3)
+            }]
+        );
+        // A start that waits is shown to a hub that takes it.
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert_eq!(devices["devices"][0]["start"]["reason"], "another_starting");
+        // The member's own session ends; someone else's does not.
+        let answers: Vec<_> = sent
+            .iter()
+            .filter(|m| m["type"] == "session_end_answer")
+            .collect();
+        let mine = answers.iter().find(|m| m["request"] == 1).unwrap();
+        assert_eq!(mine["ended"], true);
+        assert!(mine.get("reason").is_none());
+        let theirs = answers.iter().find(|m| m["request"] == 2).unwrap();
+        assert_eq!(theirs["ended"], false);
+        assert_eq!(theirs["reason"], "That session is not yours to end.");
+    }
+
+    #[test]
+    fn a_new_mac_keeps_its_own_limits_with_an_old_hub() {
+        // A hub from before admission: it lists sessions only and sets no limits, so the Mac is
+        // told nothing and keeps its own, and the hub is not sent the start that waits.
+        let (sent, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"], "session_grace_seconds": 120 }),
+            vec![pairing_request(true)],
+        );
+        assert!(actions.admissions.lock().unwrap().is_empty());
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("start").is_none(), "{devices}");
+        assert_eq!(devices["devices"][0]["session"]["holder"], "member");
+    }
+
+    #[test]
+    fn a_hub_without_a_limit_leaves_the_default_and_zero_turns_it_off() {
+        let (_, defaults) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions", "admission"] }),
+            vec![pairing_request(true)],
+        );
+        assert_eq!(
+            *defaults.admissions.lock().unwrap(),
+            [FleetAdmission {
+                load_limit_percent: Some(80),
+                agent_devices: None
+            }]
+        );
+        let (_, off) = link_with(
+            true,
+            serde_json::json!({
+                "features": ["sessions", "admission"], "load_limit_percent": 0,
+                "agent_devices": 0,
+            }),
+            vec![pairing_request(true)],
+        );
+        assert_eq!(
+            *off.admissions.lock().unwrap(),
+            [FleetAdmission {
+                load_limit_percent: None,
+                agent_devices: Some(1)
+            }]
+        );
+    }
+
+    #[test]
+    fn an_old_mac_answers_an_end_it_cannot_do_with_a_refusal() {
+        // A Mac that keeps no sessions lists none of the features, so a new hub never asks; one
+        // that asks anyway is told no rather than left waiting.
+        let (sent, actions) = link_until(
+            false,
+            serde_json::json!({ "features": ["load", "sessions", "admission"], "load_limit_percent": 50 }),
+            vec![end_session(1, "member-1"), pairing_request(true)],
+            &["pairing_code", "session_end_answer"],
+        );
+        assert!(actions.admissions.lock().unwrap().is_empty());
+        let answer = sent
+            .iter()
+            .find(|m| m["type"] == "session_end_answer")
+            .unwrap();
+        assert_eq!(answer["ended"], false);
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("start").is_none());
+    }
+
+    #[test]
+    fn a_grace_out_of_range_is_clamped() {
+        let (_, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"], "session_grace_seconds": 1 }),
+            vec![pairing_request(true)],
+        );
+        assert_eq!(
+            *actions.graces.lock().unwrap(),
+            [crate::sessions::MIN_GRACE]
+        );
+    }
+}

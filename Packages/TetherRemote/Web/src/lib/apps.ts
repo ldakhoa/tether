@@ -21,6 +21,21 @@ export function isDeveloperApp(app: InstalledAppEntry): boolean {
   return app.developer ?? !app.system;
 }
 
+/** Whether the Apps tab offers to uninstall `app`: one the person installed, on a host that can. */
+export function canUninstall(app: InstalledAppEntry, tools: ReadonlySet<string>): boolean {
+  return tools.has('uninstall_app') && !app.system && (app.removable ?? true);
+}
+
+/** The host asks its person before it uninstalls anything, and the answer may take a while. */
+export function uninstallWaitingMessage(appName: string): string {
+  return `Uninstalling ${appName}: allow it on the Mac.`;
+}
+
+export function uninstalledMessage(appName: string): string {
+  return `Uninstalled ${appName}.`;
+}
+
+
 /** Only offer a data reset for an installed, non-system app on a running virtual device. */
 export function canClearAppData(device: Device, app: InstalledAppEntry, tools: ReadonlySet<string>): boolean {
   return tools.has('clear_app_data') && device.state === 'booted' && Boolean(app.bundleId) && !app.system
@@ -38,7 +53,7 @@ export function clearAppDataPrompt(device: Device, app: InstalledAppEntry) {
     : 'Its local files, preferences and accounts will be erased.';
   return {
     title: `Clear data for “${app.name || app.bundleId}”?`,
-    message: `${app.bundleId} will stop on “${device.name}”. ${scope} The app stays installed. This can’t be undone.`,
+    message: `${app.bundleId} will stop on “${device.name}”. ${scope} The app stays installed. The host Mac must approve this action. This can’t be undone.`,
     button: 'Clear Data',
     busyLabel: 'Clearing…',
   };

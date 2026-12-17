@@ -76,6 +76,10 @@ let project = Project(
                 // files under camera access; without this text macOS ends the app when it asks.
                 // The simulator camera also asks, when the user picks one of this Mac's cameras.
                 "NSCameraUsageDescription": "Tether shows the screen of an iPhone or iPad connected to this Mac, which macOS treats as camera access, and can show this Mac's camera to apps on a simulator when you choose it.",
+                // A simulator's sound is captured with a Core Audio process tap while a paired
+                // browser listens to it (Settings ▸ Remote ▸ Let Browsers Hear Devices, off by
+                // default); macOS asks for System Audio Recording the first time and shows this.
+                "NSAudioCaptureUsageDescription": "Tether sends a simulator's sound to the browser you paired while it listens, and keeps the simulator silent on this Mac meanwhile.",
                 "NSHumanReadableCopyright": "",
                 "NSPrincipalClass": "NSApplication",
                 // The updater's feed and the key updates are signed with, from the build settings
@@ -285,6 +289,7 @@ let project = Project(
                         "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPProbe.h",
                         "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPServer.m",
                         "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPSupport.m",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPWebText.m",
                         "$(SRCROOT)/Scripts/build-view-probe.sh",
                     ],
                     outputPaths: ["$(SRCROOT)/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"]
@@ -327,6 +332,7 @@ let project = Project(
                 // The fakes back `--demo`.
                 .package(product: "TetherCoreTesting"),
                 .package(product: "TetherAgent"),
+                .package(product: "TetherHubLink"),
                 .package(product: "TetherAndroid"),
                 .package(product: "TetherDiagnostics"),
                 .package(product: "TetherInspector"),

@@ -8,11 +8,12 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "npm run typecheck && vite build && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
+    "build": "npm run build:remote && npm --prefix ../../../Fleet/Web run build -- --outDir ../../Packages/TetherRemote/Sources/TetherRemoteHost/Web/dashboard && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
     "build:demo": "npm run typecheck && vite build --mode demo && node scripts/sizes.ts ../../../build/web-demo",
     "screens": "node scripts/screens.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test ../Tests/Web/"
+    "test": "node --test ../Tests/Web/",
+    "build:remote": "npm run typecheck && vite build"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

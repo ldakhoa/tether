@@ -147,6 +147,19 @@ extension SimulatorBackend {
         try await simctl.check(["rename", id.rawValue, name], timeout: .seconds(30), operation: "to rename the simulator")
     }
 
+    /// Erases a shut-down simulator's apps, data and settings with `simctl erase`, which is Erase
+    /// All Content and Settings. The simulator keeps its name, id, device type and runtime.
+    /// Refuses a running one.
+    public func wipeDeviceData(_ id: DeviceID) async throws {
+        guard let device = try await devices().first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard device.state == .shutdown else {
+            throw DeviceError.operationFailed("\(device.name) is running. Shut it down before erasing it.")
+        }
+        let simctl = try await simctlOrThrow()
+        try await simctl.check(["erase", id.rawValue], timeout: .seconds(120), operation: "to erase \(device.name)")
+        SimulatorBootState.shared.forget(id.rawValue)
+    }
+
     /// Shuts the simulator down when it is running, then deletes it and its data.
     public func deleteDevice(_ id: DeviceID) async throws {
         guard let device = try await devices().first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }

@@ -162,7 +162,34 @@ enum TestTailnet {
         }
         #expect(value == nil)
         #expect(ContinuousClock.now - started < .seconds(1.5))
-        #expect(await TailnetNameResolver.withTimeout(1) { "soon" } == "soon")
+        // A long limit: while the tests keep the Mac busy the work may wait for a thread to run on.
+        #expect(await TailnetNameResolver.withTimeout(30) { "soon" } == "soon")
+    }
+
+    /// The limit must not wait for a thread of the shared queue the work runs on: while the Mac
+    /// is busy with more urgent work that queue gets no new thread, and the limit would end only
+    /// after the work it was meant to cut short.
+    @Test func aSlowLookupCountsAsNoneWhileTheSharedQueueIsBusy() async {
+        let busy = Busy()
+        let value: String? = await TailnetNameResolver.withTimeout(0.1) {
+            for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 2 {
+                DispatchQueue.global(qos: .default).async {
+                    let end = ContinuousClock.now + .seconds(1)
+                    while !busy.isOver, ContinuousClock.now < end {}
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+            return "late"
+        }
+        busy.end()
+        #expect(value == nil)
+    }
+
+    /// Keeps every processor busy until the test has its answer.
+    private final class Busy: Sendable {
+        private let over = Mutex(false)
+        var isOver: Bool { over.withLock { $0 } }
+        func end() { over.withLock { $0 = true } }
     }
 }
 

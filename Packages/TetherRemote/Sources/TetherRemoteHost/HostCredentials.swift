@@ -13,13 +13,19 @@ public struct PairedClient: Identifiable, Hashable, Sendable, Codable {
     public let publicKey: Data
     public let pairedAt: Date
     public var lastConnectedAt: Date?
+    /// The fleet member the pairing was made for, when a hub asked for it. Every pairing of one
+    /// member is one person to `DeviceSessions`; a pairing made at the Mac is a person of its own.
+    public var member: FleetMember?
 
-    public init(id: String, name: String, publicKey: Data, pairedAt: Date, lastConnectedAt: Date? = nil) {
+    public init(
+        id: String, name: String, publicKey: Data, pairedAt: Date, lastConnectedAt: Date? = nil, member: FleetMember? = nil
+    ) {
         self.id = id
         self.name = name
         self.publicKey = publicKey
         self.pairedAt = pairedAt
         self.lastConnectedAt = lastConnectedAt
+        self.member = member
     }
 
     /// A short rendering of the public key, the same one the client shows, so a person can match
@@ -27,6 +33,19 @@ public struct PairedClient: Identifiable, Hashable, Sendable, Codable {
     public var fingerprint: String { remoteFingerprint(publicKey: publicKey) }
 
     var trusted: TrustedClient { TrustedClient(clientId: id, clientName: name, publicKey: publicKey) }
+}
+
+/// A member of a fleet hub, as the hub names them when it asks for a pairing. The Mac trusts the
+/// hub about who its members are.
+public struct FleetMember: Hashable, Sendable, Codable {
+    /// The hub's stable identifier for the member. Not a secret.
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
 }
 
 /// This Mac's identity and the clients it trusts, kept in a secure store: the Keychain, or files

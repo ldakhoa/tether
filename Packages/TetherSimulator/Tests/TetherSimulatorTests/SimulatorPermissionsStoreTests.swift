@@ -8,8 +8,10 @@ import TetherCore
 @Suite("Simulator permissions store")
 struct SimulatorPermissionsStoreTests {
     @Test func grantsRevokesLimitsResetsAndListsTCCEntries() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // A device set can be anywhere, so the path may hold characters an address gives a meaning to.
+        let root = folder.appending(path: "Device set #1? 100%")
         try await createTCCDatabase(at: root)
 
         let simctl = Simctl(developerDirectory: root) { _, _, _, _ in

@@ -20,10 +20,11 @@ import {
 import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canvas.ts';
 import { foldableDisplayKind } from '../lib/frame.ts';
 import type { Connection } from '../lib/connection.ts';
-import { describeState, describeSystem, unavailabilityAdvice } from '../lib/devices.ts';
+import { describeState, describeSystem, startingText, unavailabilityAdvice } from '../lib/devices.ts';
 import { InputController } from '../lib/input.ts';
 import { TouchStore } from '../lib/liveStore.ts';
 import { Mirror } from '../lib/mirror.ts';
+import { heldCover } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Point, Protocol, Rect, Size } from '../types.ts';
 import {
@@ -33,6 +34,7 @@ import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { CanvasModel } from './canvasModel.ts';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MediaInput, MediaNotice, useMediaImport } from './MediaImport.tsx';
+import { pageSessions, useSessionClock, useSessions } from './Sessions.tsx';
 import type { StageMode } from './Stage.tsx';
 import { TouchRings } from './Stage.tsx';
 
@@ -89,6 +91,8 @@ interface CanvasPanelProps {
   /** The device photos and videos dropped on the canvas go to: the selected one, when it takes them. */
   mediaDeviceId: string | null;
   mediaInputRef: Ref<HTMLInputElement>;
+  /** Installs app files dropped on the canvas on the device named. */
+  installApps: (deviceId: string | null, files: File[], folders: string[]) => void;
   createInput: (mirror: Mirror, stage: HTMLDivElement, touches: TouchStore) => InputController;
   onSelect: (id: string) => void;
   /** A click on the empty space, which selects nothing. */
@@ -132,7 +136,13 @@ export function CanvasPanel(props: CanvasPanelProps) {
   const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [settledZoom, setSettledZoom] = useState(1);
   const [shapeVersion, setShapeVersion] = useState(0);
-  const media = useMediaImport(connection, mediaDeviceId);
+  // An app dropped on a device goes to that one; dropped between devices, to the selected one.
+  const dropTarget = useRef<string | null>(null);
+  const media = useMediaImport(connection, mediaDeviceId, (files, folders) => {
+    const target = dropTarget.current ?? selectedId;
+    dropTarget.current = null;
+    props.installApps(target, files, folders);
+  });
 
   const byId = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices]);
   const members = model.members;
@@ -408,7 +418,7 @@ export function CanvasPanel(props: CanvasPanelProps) {
   }, []);
 
   // A device dragged from the sidebar is added where it is dropped; anything else dropped here
-  // is a file for the selected device.
+  // is a file for the device under it, or else the selected one.
   const onSurfaceDragOver = (event: ReactDragEvent<HTMLElement>) => {
     if (!event.dataTransfer.types.includes(DEVICE_DRAG_TYPE)) {
       media.onDragOver(event);
@@ -420,6 +430,8 @@ export function CanvasPanel(props: CanvasPanelProps) {
   const onSurfaceDrop = (event: ReactDragEvent<HTMLElement>) => {
     const id = event.dataTransfer.getData(DEVICE_DRAG_TYPE);
     if (!id) {
+      const over = (event.target as Element).closest<HTMLElement>('[data-canvas-device]');
+      dropTarget.current = over?.dataset.canvasDevice ?? null;
       media.onDrop(event);
       return;
     }
@@ -644,7 +656,7 @@ function deviceMessage(
 ): DeviceMessage | null {
   if (shuttingDown || device.state === 'shuttingDown') return { style: 'busy', text: 'Shutting Down…' };
   if (device.state !== 'booted') {
-    if (booting || device.state === 'booting') return { style: 'busy', text: 'Starting…' };
+    if (booting || device.state === 'booting') return { style: 'busy', text: startingText(device) };
     if (device.state === 'shutdown' && device.canBoot) {
       return { style: 'start', button: { label: 'Start', help: `Start ${device.name}`, action: actions.boot } };
     }
@@ -788,8 +800,13 @@ const CanvasDevice = memo(function CanvasDevice({
 
   useEffect(() => engineRef.current?.mirror.setShowsFrame(showsFrame), [showsFrame]);
 
+  // Someone else's device shows who has it instead of its picture.
+  const sessions = useSessions();
+  const hold = sessions.byDevice.get(id);
+  const cover = heldCover(name, hold, useSessionClock(sessions));
+
   // The picture runs while the device does, unless the person stopped it.
-  const streams = device.state === 'booted' && !mirrorStopped && Boolean(connection?.isConnected);
+  const streams = device.state === 'booted' && !mirrorStopped && !cover && Boolean(connection?.isConnected);
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -816,7 +833,11 @@ const CanvasDevice = memo(function CanvasDevice({
 
   const margin = stageMargin(box, showsFrame);
   const live = view.status === 'live';
-  const message = deviceMessage(device, view.status, view.reason, { booting, shuttingDown, mirrorStopped }, {
+  const message: DeviceMessage | null = cover ? {
+    title: cover.title,
+    text: cover.text,
+    button: cover.takeOver ? { label: 'Take Over…', action: () => pageSessions.askTakeOver(device, hold) } : undefined,
+  } : deviceMessage(device, view.status, view.reason, { booting, shuttingDown, mirrorStopped }, {
     boot: () => onBoot(deviceRef.current),
     startMirroring: () => onStartMirroring(deviceRef.current),
     retry: () => engineRef.current?.restart(),
@@ -900,6 +921,7 @@ const CanvasDevice = memo(function CanvasDevice({
       className="canvas-device"
       role="group"
       aria-label={label}
+      data-canvas-device={id}
       data-selected={String(selected)}
       style={style}
       onPointerDownCapture={(event) => {
@@ -931,7 +953,7 @@ const CanvasDevice = memo(function CanvasDevice({
         <div ref={overlayRef} className="screen-overlay" aria-hidden="true" hidden>
           <div ref={highlightRef} className="element-highlight" />
         </div>
-        {showTouches && <TouchRings store={touches} />}
+        <TouchRings store={touches} />
         {inspecting && (
           <div
             className="inspect-layer"

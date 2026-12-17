@@ -162,6 +162,11 @@ final class TailnetNameResolver: Sendable {
 
     // MARK: The system's sources
 
+    /// Where the time limits below end. A queue of its own gets a thread whenever it asks: the
+    /// shared queue the work runs on gets no new thread while the Mac is busy with more urgent
+    /// work, and a limit waiting there may end only after the work it was meant to cut short.
+    private static let deadlines = DispatchQueue(label: "dev.tether.remote.tailnet.deadlines", qos: .userInitiated)
+
     /// Runs `work` on a background thread and returns its result, or nil if it takes longer than
     /// `timeout` (the work then finishes on its own and its result is dropped).
     static func withTimeout<T: Sendable>(_ timeout: TimeInterval, _ work: @escaping @Sendable () -> T?) async -> T? {
@@ -171,7 +176,7 @@ final class TailnetNameResolver: Sendable {
                 let value = work()
                 if once.claim() { continuation.resume(returning: value) }
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            deadlines.asyncAfter(deadline: .now() + timeout) {
                 if once.claim() { continuation.resume(returning: nil) }
             }
         }
@@ -210,7 +215,7 @@ final class TailnetNameResolver: Sendable {
             do { try process.run() } catch { return nil }
             let pid = process.processIdentifier
             let finished = OnceFlag()
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            deadlines.asyncAfter(deadline: .now() + timeout) {
                 if finished.claim() { kill(pid, SIGTERM) }
             }
             let data = output.fileHandleForReading.readDataToEndOfFile()

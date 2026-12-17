@@ -1,0 +1,176 @@
+name: Fleet virtual devices
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-virtual-devices
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: vars.TETHER_DEVICE_CI == '1' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on:
+      group: tether-virtual-devices
+      labels: [self-hosted, macOS, ARM64]
+    timeout-minutes: 60
+    env:
+      FLOW_IOS: ${{ vars.TETHER_TEST_IOS }}
+      FLOW_ANDROID_API: ${{ vars.TETHER_TEST_ANDROID_API }}
+      JOBS: '6'
+      DEBUG: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 24
+      - name: Check the Fleet Action report dependency
+        run: jq --version
+      - name: Build the daemon, bindings and both CLIs
+        run: make standalone-cli fleet-cli
+      - name: Verify cold boot refusal and recovery with a full demo journal
+        env:
+          TETHER_TEST_JOURNAL_FULL: '1'
+        run: Scripts/heavy.sh node --test --test-name-pattern='^full shutdown journal' Scripts/test-flow-fleet.mjs
+      - name: Verify iOS handoff, Watch frames, touch and keyboard readback
+        env:
+          TETHER_TEST_FLEET_RACE: '1'
+          TETHER_TEST_FLEET_INPUT: '1'
+          TETHER_TEST_FLEET_KEYBOARD: '1'
+        run: bash Scripts/test-flow-live.sh ios-frame
+      - name: Verify a cold iOS suite, native identity, live frame and JUnit results
+        env:
+          TETHER_TEST_IOS_LOGIN: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Recover after hub loss during shared iOS boot
+        env:
+          TETHER_TEST_SHARED_HUB_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify iOS driver termination and quarantine after daemon loss
+        env:
+          TETHER_TEST_SHARED_COMMAND_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify shared iOS boot interruption before command dispatch
+        env:
+          TETHER_TEST_SHARED_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify iOS quarantine after daemon loss during Fleet MCP boot
+        env:
+          TETHER_TEST_MCP_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify iOS quarantine after daemon loss during local CLI boot
+        env:
+          TETHER_TEST_LOCAL_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Recover after hub loss during shared iOS shutdown
+        env:
+          TETHER_TEST_SHUTDOWN_HUB_LOSS: '1'
+          TETHER_TEST_SUITE_TIMEOUT: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify shared iOS quarantine after daemon loss during shutdown
+        env:
+          TETHER_TEST_SHUTDOWN_LOSS: '1'
+          TETHER_TEST_SUITE_TIMEOUT: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Check iPhone gestures and silent recording
+        run: bash Scripts/test-flow-live.sh ios
+      - name: Check simulator service tiers
+        run: make test-flow-services
+      - name: Check simulator keyboard reset for capture replay
+        run: make test-flow-keyboard
+      - name: Verify Android retirement and developer file protection
+        run: |
+          export TETHER_TEST_FLEET_IMAGE="system-images/android-${FLOW_ANDROID_API:?}/google_apis/arm64-v8a/"
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
+            --filter 'FleetEmulatorSlotTests/' --xunit-output "$reports/avd.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --emulator "$reports"/avd*.xml
+      - name: Check Android search, touch and silent recording
+        run: bash Scripts/test-flow-live.sh android
+      - name: Verify Android handoff, Watch frames, touch and keyboard readback
+        env:
+          TETHER_TEST_FLEET_RACE: '1'
+          TETHER_TEST_FLEET_INPUT: '1'
+          TETHER_TEST_FLEET_KEYBOARD: '1'
+        run: bash Scripts/test-flow-live.sh android-frame
+      - name: Verify a cold Android suite, native identity, live frame and JUnit results
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Recover after hub loss during shared Android boot
+        env:
+          TETHER_TEST_SHARED_HUB_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android driver termination and quarantine after daemon loss
+        env:
+          TETHER_TEST_SHARED_COMMAND_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify managed AVD exit before external cleanup after daemon loss
+        env:
+          TETHER_TEST_SHARED_COMMAND_LOSS: '1'
+          TETHER_TEST_AVD_IDLE_EXIT: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify shared Android boot interruption before command dispatch
+        env:
+          TETHER_TEST_SHARED_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android quarantine after daemon loss during Fleet MCP boot
+        env:
+          TETHER_TEST_MCP_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android quarantine after daemon loss during local CLI boot
+        env:
+          TETHER_TEST_LOCAL_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Recover after hub loss during shared Android shutdown
+        env:
+          TETHER_TEST_SHUTDOWN_HUB_LOSS: '1'
+          TETHER_TEST_SUITE_TIMEOUT: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify shared Android quarantine after daemon loss during shutdown
+        env:
+          TETHER_TEST_SHUTDOWN_LOSS: '1'
+          TETHER_TEST_SUITE_TIMEOUT: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Check Android worker heartbeat and idle guest exit
+        run: bash Scripts/test-flow-live.sh android-idle
+      - name: Retire a spare warm Android worker under simulated memory pressure
+        run: bash Scripts/test-flow-live.sh android-pressure
+      - name: Verify clipboard isolation across fresh headless Android workers
+        run: bash Scripts/test-flow-live.sh android-clipboard
+      - name: Check stopped worker crash quarantine and disposable Android job isolation
+        env:
+          TETHER_TEST_WORKER_HOST_LOSS: '1'
+          TETHER_TEST_FLEET_WORKER: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Check reporting denial, cancellation and hub loss on cold Android workers
+        env:
+          TETHER_TEST_FLEET_WORKER: '1'
+          TETHER_TEST_WORKER_BOOT_LOSS: '1'
+          TETHER_TEST_WORKER_READ_ONLY: '1'
+          TETHER_TEST_FLEET_LOGIN: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android login isolation and interrupt a command at pool expiry
+        env:
+          TETHER_TEST_FLEET_WORKER: '1'
+          TETHER_TEST_FLEET_WARM: '1'
+          TETHER_TEST_FLEET_LOGIN: '1'
+          TETHER_TEST_WORKER_LEASE_EXPIRY: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android replenishment, idle retirement and queued Action reporting
+        env:
+          TETHER_TEST_FLEET_WORKER: '1'
+          TETHER_TEST_FLEET_WARM: '1'
+          TETHER_TEST_FLEET_REPLENISH: '1'
+          TETHER_TEST_FLEET_LOGIN: '1'
+          TETHER_TEST_FLEET_ACTION: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Check airplane mode and browser replay on Android
+        run: bash Scripts/test-flow-live.sh network
+      - name: Check emulator recovery and both screen transports
+        run: make test-android-display

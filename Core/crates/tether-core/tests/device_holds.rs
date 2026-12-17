@@ -1,0 +1,930 @@
+//! One person per device, as agents meet it: an agent connection's calls on a device ask the
+//! host's device sessions first, `release_device` gives a device back, and a session that does not
+//! keep to them (a paired browser's) is never asked. Against a fake, and once over the socket.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::*;
+use serde_json::{Value, json};
+use tether_core::device_holds::fake::FakeDeviceHolds;
+use tether_core::model::{DeviceKind, DevicePlatform, DeviceState};
+use tether_core::server::AgentServer;
+use tether_core::server::socket::scratch_socket_path;
+use tether_core::settings::{DeviceSetting, DeviceSettingsState, SettingKey};
+use tether_core::testing::{FakeEvent, sample_devices};
+use tether_core::tools::{Tool, ToolFailure};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+
+fn agent(holds: &Arc<FakeDeviceHolds>) -> Harness {
+    let holds = holds.clone();
+    let h = Harness::with(vec![], move |t| t.holds = Some(holds));
+    h.session.keep_to_device_holds();
+    h
+}
+
+#[tokio::test]
+async fn a_pinned_session_never_falls_back_to_names_hardware_or_another_owner() {
+    let host = Harness::new(vec![]);
+    let lease = Arc::new(FakeDeviceHolds::default());
+    let scope = |id: &str| {
+        tether_core::tools::ToolSession::new(
+            host.host.clone(),
+            tether_core::host::AgentClient::new("Fleet agent"),
+        )
+        .pin_virtual_device(id.to_owned(), lease.clone())
+    };
+    for id in ["Fake iPhone", "FAKE-PHONE", "fake-iphone", "unknown"] {
+        let args = json!({"device":id});
+        assert!(matches!(
+            scope(id)
+                .call("screenshot", args.as_object().unwrap())
+                .await,
+            Err(ToolFailure::Denied(_))
+        ));
+    }
+    let id = "FAKE-IPHONE";
+    let session = scope(id);
+    let pinned = json!({"device":id});
+    for (tool, args) in [
+        ("screenshot", json!({})),
+        ("screenshot", json!({"device":"FAKE-IPAD"})),
+        ("release_device", pinned.clone()),
+        (
+            "install_app",
+            json!({"device":id,"path":"/tmp/unstaged.ipa"}),
+        ),
+        ("erase_device", pinned.clone()),
+        ("restart_device", pinned.clone()),
+        ("list_devices", json!({})),
+    ] {
+        assert!(matches!(
+            session.call(tool, args.as_object().unwrap()).await,
+            Err(ToolFailure::Denied(_))
+        ));
+    }
+    assert!(lease.calls.lock().unwrap().is_empty());
+    let args = pinned.as_object().unwrap();
+    assert!(session.call("screenshot", args).await.is_ok());
+    lease.hold_for_person(id);
+    assert!(session.call("screenshot", args).await.is_err());
+    let mut devices = tether_core::testing::sample_devices("fake");
+    devices[2].id = id.to_ascii_lowercase();
+    host.backend.set_devices(devices);
+    assert!(matches!(
+        session.call("screenshot", args).await,
+        Err(ToolFailure::Denied(_))
+    ));
+}
+
+fn pinned(
+    host: &Harness,
+    holds: &Arc<FakeDeviceHolds>,
+    id: &str,
+) -> tether_core::tools::ToolSession {
+    tether_core::tools::ToolSession::new(
+        host.host.clone(),
+        tether_core::host::AgentClient::new("Fleet agent"),
+    )
+    .pin_virtual_device(id.to_owned(), holds.clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_tap_intents_stay_local_and_recheck_ownership_after_hit_testing() {
+    use tether_core::device::TapDecision;
+    use tether_core::model::{Rect, UiElement};
+
+    let host = Harness::new(vec![]);
+    let phone = host.phone();
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let id = "FAKE-IPHONE";
+    let session = pinned(&host, &holds, id);
+    let button = UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 40.0)).label("Continue");
+    let tree = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))
+        .children(vec![button.clone()]);
+    phone.set_ui_tree(tree);
+    phone.set_tap_decision(TapDecision::Choose(0));
+    let ambiguous = json!({"device":id,"intent":"Proceed to the next screen"});
+    let error = session
+        .call("tap", ambiguous.as_object().unwrap())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("handoff:plan"));
+    assert!(phone.decision_inputs().is_empty());
+    assert!(phone.touches().is_empty());
+
+    let exact = json!({"device":id,"intent":"Continue"});
+    session
+        .call("tap", exact.as_object().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(phone.touches().len(), 2);
+    phone.set_hit_test(move |_| {
+        holds.hold_for_person(id);
+        Ok(Some(button.clone()))
+    });
+    let result = session.call("tap", exact.as_object().unwrap()).await;
+    assert!(matches!(result, Err(ToolFailure::Denied(_))));
+    assert_eq!(phone.touches().len(), 2);
+    assert!(phone.decision_inputs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_keyboard_controls_obey_the_hold_and_native_platform_limits() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let mut devices = sample_devices("fake");
+    devices[1].state = DeviceState::Booted;
+    let mut emulator = devices[0].clone();
+    emulator.id = "FAKE-ANDROID".into();
+    emulator.platform = DevicePlatform::Android;
+    emulator.kind = DeviceKind::Emulator;
+    devices.push(emulator);
+    host.backend.set_devices(devices);
+
+    for id in ["FAKE-IPHONE", "FAKE-IPAD", "FAKE-ANDROID"] {
+        let session = pinned(&host, &holds, id);
+        let device = host.backend.fake_session(id).unwrap();
+        let args = json!({"device":id});
+        let args = args.as_object().unwrap();
+        let other = json!({"device":"FAKE-PHONE"});
+        for tool in ["hide_keyboard", "toggle_keyboard"] {
+            assert!(matches!(
+                session.call(tool, other.as_object().unwrap()).await,
+                Err(ToolFailure::Denied(_))
+            ));
+        }
+        device.set_keyboard_up(true);
+        session.call("hide_keyboard", args).await.unwrap();
+        let toggle = session.call("toggle_keyboard", args).await;
+        let event = if id == "FAKE-ANDROID" {
+            assert!(toggle.is_err());
+            FakeEvent::HideKeyboard
+        } else {
+            toggle.unwrap();
+            FakeEvent::ToggleKeyboard
+        };
+        holds.hold_for_person(id);
+        assert!(session.call("toggle_keyboard", args).await.is_err());
+        assert!(session.call("hide_keyboard", args).await.is_err());
+        assert_eq!(device.events(), [event]);
+    }
+    assert!(holds.starts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_the_exact_held_running_emulator_can_be_brought_online() {
+    use tether_core::device::with_cancellation;
+    use tokio_util::sync::CancellationToken;
+
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let mut devices = sample_devices("fake");
+    let mut emulator = devices[0].clone();
+    emulator.id = "FAKE-ANDROID".into();
+    emulator.kind = DeviceKind::Emulator;
+    emulator.platform = DevicePlatform::Android;
+    devices.push(emulator.clone());
+    host.backend.set_devices(devices.clone());
+    let phone = host.backend.fake_session(&emulator.id).unwrap();
+    let offline = DeviceSettingsState {
+        airplane_mode: Some(true),
+        battery_level: Some(59),
+        ..Default::default()
+    };
+    phone.set_settings(offline);
+    let session = pinned(&host, &holds, &emulator.id);
+    for tool in ["get_device_settings", "set_device_setting"] {
+        let args = if tool == "get_device_settings" {
+            json!({"device":emulator.id,"format":"json"})
+        } else {
+            json!({"device":emulator.id,"setting":"airplane_mode","value":false})
+        };
+        assert!(matches!(
+            session.call(tool, args.as_object().unwrap()).await,
+            Err(ToolFailure::Denied(_))
+        ));
+    }
+    assert!(host.session.prepare_flow_network().await.is_err());
+    for id in ["FAKE-PHONE", "FAKE-IPAD", "fake-android", "missing"] {
+        assert!(
+            pinned(&host, &holds, id)
+                .prepare_flow_network()
+                .await
+                .is_err()
+        );
+    }
+    pinned(&host, &holds, "FAKE-IPHONE")
+        .prepare_flow_network()
+        .await
+        .unwrap();
+    assert!(host.phone().events().is_empty());
+    for change in ["physical", "platform", "backend", "shutdown", "duplicate"] {
+        let mut altered = devices.clone();
+        let target = altered.last_mut().unwrap();
+        match change {
+            "physical" => target.kind = DeviceKind::Physical,
+            "platform" => target.platform = DevicePlatform::Ios,
+            "backend" => target.backend_id = "replaced".into(),
+            "shutdown" => target.state = DeviceState::Shutdown,
+            _ => altered.push(emulator.clone()),
+        }
+        host.backend.set_devices(altered);
+        assert!(session.prepare_flow_network().await.is_err(), "{change}");
+    }
+    host.backend.set_devices(devices);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert_eq!(
+        with_cancellation(cancel, session.prepare_flow_network()).await,
+        Err(ToolFailure::Cancelled)
+    );
+    phone.set_unsupported_settings([(SettingKey::AirplaneMode, "unavailable".into())].into());
+    assert!(session.prepare_flow_network().await.is_err());
+    phone.set_unsupported_settings(Default::default());
+    holds.hold_for_person(&emulator.id);
+    assert!(session.prepare_flow_network().await.is_err());
+    assert!(phone.events().is_empty());
+    holds.held_by_person.lock().unwrap().clear();
+    session.prepare_flow_network().await.unwrap();
+    session.prepare_flow_network().await.unwrap();
+    assert_eq!(
+        phone.events(),
+        [FakeEvent::Setting(DeviceSetting::AirplaneMode(false))]
+    );
+    assert_eq!(
+        phone.settings_now(),
+        DeviceSettingsState {
+            airplane_mode: Some(false),
+            ..offline
+        }
+    );
+}
+
+#[tokio::test]
+async fn capture_resets_only_the_held_simulators_recent_keyboard_and_only_when_needed() {
+    use tether_core::device::with_cancellation;
+    use tokio_util::sync::CancellationToken;
+
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let device = "FAKE-IPHONE";
+    let session = pinned(&host, &holds, device);
+    host.phone().set_recent_keyboard(true);
+    session.prepare_flow_network().await.unwrap();
+    assert!(host.session.prepare_flow_capture().await.is_err());
+    for id in ["FAKE-PHONE", "FAKE-IPAD", "fake-iphone", "missing"] {
+        assert!(
+            pinned(&host, &holds, id)
+                .prepare_flow_capture()
+                .await
+                .is_err()
+        );
+    }
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert_eq!(
+        with_cancellation(cancel, session.prepare_flow_capture()).await,
+        Err(ToolFailure::Cancelled)
+    );
+    assert!(host.phone().events().is_empty());
+    session.prepare_flow_capture().await.unwrap();
+    session.prepare_flow_capture().await.unwrap();
+    holds.hold_for_person(device);
+    host.phone().set_recent_keyboard(true);
+    assert!(session.prepare_flow_capture().await.is_err());
+    assert_eq!(host.phone().events(), [FakeEvent::ResetRecentKeyboard]);
+}
+
+#[tokio::test]
+async fn replay_rechecks_the_hold_before_writing_and_before_acknowledging() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tether_core::device_holds::DeviceHolds;
+    use tether_core::host::AgentClient;
+    use tether_core::tools::ToolSession;
+
+    struct Expires(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl DeviceHolds for Expires {
+        async fn agent_call(&self, id: &str) -> Result<(), String> {
+            assert!(matches!(id, "FAKE-ANDROID" | "FAKE-IPHONE"));
+            if self.0.fetch_sub(1, Ordering::Relaxed) == 0 {
+                return Err("Hold ended".into());
+            }
+            Ok(())
+        }
+
+        async fn release(&self, _: &str) -> bool {
+            panic!("network preparation must not release a hold")
+        }
+    }
+
+    for renewals in [1, 2] {
+        let host = Harness::new(vec![]);
+        host.phone().set_recent_keyboard(true);
+        let session = ToolSession::new(host.host.clone(), AgentClient::new("Fleet agent"))
+            .pin_virtual_device(
+                "FAKE-IPHONE".into(),
+                Arc::new(Expires(AtomicUsize::new(renewals))),
+            );
+        assert_eq!(
+            session.prepare_flow_capture().await,
+            Err(ToolFailure::Denied("Hold ended".into()))
+        );
+        assert_eq!(host.phone().events().len(), renewals - 1);
+
+        let host = Harness::new(vec![]);
+        let mut emulator = sample_devices("fake").remove(0);
+        emulator.id = "FAKE-ANDROID".into();
+        emulator.kind = DeviceKind::Emulator;
+        emulator.platform = DevicePlatform::Android;
+        host.backend.set_devices(vec![emulator.clone()]);
+        let phone = host.backend.fake_session(&emulator.id).unwrap();
+        phone.set_settings(DeviceSettingsState {
+            airplane_mode: Some(true),
+            ..Default::default()
+        });
+        let session = ToolSession::new(host.host.clone(), AgentClient::new("Fleet agent"))
+            .pin_virtual_device(emulator.id, Arc::new(Expires(AtomicUsize::new(renewals))));
+        assert_eq!(
+            session.prepare_flow_network().await,
+            Err(ToolFailure::Denied("Hold ended".into()))
+        );
+        assert_eq!(phone.events().len(), renewals - 1);
+        assert_eq!(phone.settings_now().airplane_mode, Some(renewals == 1));
+    }
+}
+
+#[tokio::test]
+async fn a_profile_change_restarts_only_the_pinned_simulator_and_only_once() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let phone = pinned(&host, &holds, "FAKE-IPHONE");
+    let tablet = pinned(&host, &holds, "FAKE-IPAD");
+    assert!(
+        host.session
+            .start_with_services("lean".into(), true)
+            .await
+            .is_err()
+    );
+    assert!(
+        phone
+            .start_with_services("lean".into(), false)
+            .await
+            .is_err()
+    );
+    assert!(
+        tablet
+            .start_with_services("lean".into(), true)
+            .await
+            .is_err()
+    );
+    assert!(host.backend.power().is_empty());
+    tablet
+        .start_with_services("lean".into(), false)
+        .await
+        .unwrap();
+    phone
+        .start_with_services("slim".into(), true)
+        .await
+        .unwrap();
+    *holds.refuse_starts.lock().unwrap() = Some("busy".into());
+    phone
+        .start_with_services("slim".into(), true)
+        .await
+        .unwrap();
+    tablet
+        .start_with_services("lean".into(), true)
+        .await
+        .unwrap();
+    assert!(
+        phone
+            .start_with_services("stock".into(), true)
+            .await
+            .is_err()
+    );
+    *holds.refuse_starts.lock().unwrap() = None;
+    holds.hold_for_person("FAKE-IPHONE");
+    assert!(
+        phone
+            .start_with_services("lean".into(), true)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.backend.power(),
+        ["boot FAKE-IPAD", "shutdown FAKE-IPHONE", "boot FAKE-IPHONE"]
+    );
+}
+
+#[tokio::test]
+async fn a_profile_start_rechecks_state_and_owner_after_waiting_for_the_device() {
+    for (id, running) in [("FAKE-IPHONE", true), ("FAKE-IPAD", false)] {
+        for lose_hold in [true, false] {
+            let host = Harness::new(vec![]);
+            let holds = Arc::new(FakeDeviceHolds::default());
+            let session = pinned(&host, &holds, id);
+            let lock = host.host.locks.lock(id).await;
+            let start = session.start_with_services("lean".into(), running);
+            let change = async {
+                while holds.calls.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                if lose_hold {
+                    holds.hold_for_person(id);
+                } else {
+                    let mut devices = tether_core::testing::sample_devices("fake");
+                    devices
+                        .iter_mut()
+                        .find(|device| device.id == id)
+                        .unwrap()
+                        .state = DeviceState::Unavailable;
+                    host.backend.set_devices(devices);
+                }
+                drop(lock);
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(start, change)
+            })
+            .await
+            .unwrap();
+            assert!(matches!(result, Err(ToolFailure::Denied(_))), "{result:?}");
+            assert!(host.backend.power().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_profile_restart_finishes_on_cancellation_and_holds_the_start_turn() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let phone = pinned(&host, &holds, "FAKE-IPHONE");
+    let gate = host.backend.hold_boots();
+    let token = tokio_util::sync::CancellationToken::new();
+    let start = tether_core::device::with_cancellation(
+        token.clone(),
+        phone.start_with_services("lean".into(), true),
+    );
+    let cancel = async {
+        while host.backend.power().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        token.cancel();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(start, cancel)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(ToolFailure::Cancelled)));
+    assert_eq!(holds.starts.lock().unwrap().len(), 1);
+    gate.add_permits(1);
+    assert_eq!(
+        starts(&holds, 2).await,
+        [
+            ("begin", "FAKE-IPHONE".into()),
+            ("end", "FAKE-IPHONE".into())
+        ]
+    );
+    phone
+        .start_with_services("lean".into(), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        host.backend.power(),
+        ["shutdown FAKE-IPHONE", "boot FAKE-IPHONE"]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_profile_restart_releases_the_turn_without_a_second_attempt() {
+    for operation in ["shutdown", "boot"] {
+        let host = Harness::new(vec![]);
+        let holds = Arc::new(FakeDeviceHolds::default());
+        let phone = pinned(&host, &holds, "FAKE-IPHONE");
+        host.backend.fail_power(operation, "unavailable");
+        assert!(
+            phone
+                .start_with_services("slim".into(), true)
+                .await
+                .is_err()
+        );
+        assert_eq!(starts(&holds, 2).await.len(), 2);
+        assert_eq!(
+            host.backend.power().len(),
+            if operation == "boot" { 2 } else { 1 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn release_device_is_offered_only_where_sessions_are_kept() {
+    let without = Harness::new(vec![]);
+    assert!(!without.host.offers(Tool::ReleaseDevice));
+    assert!(
+        !without
+            .session
+            .offered_tools()
+            .await
+            .contains(&Tool::ReleaseDevice)
+    );
+    let with = agent(&Arc::new(FakeDeviceHolds::default()));
+    assert!(
+        with.session
+            .offered_tools()
+            .await
+            .contains(&Tool::ReleaseDevice)
+    );
+}
+
+#[tokio::test]
+async fn an_agents_call_on_a_free_device_takes_it_and_one_on_a_persons_device_is_refused() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let h = agent(&holds);
+    h.text("screenshot", json!({"device": "FAKE-IPHONE"})).await;
+    assert!(holds.held_by_agents.lock().unwrap().contains("FAKE-IPHONE"));
+
+    holds.hold_for_person("FAKE-IPAD");
+    let refused = h
+        .call("boot_device", json!({"device": "FAKE-IPAD"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, ToolFailure::Failed(m) if m.contains("in use by") && m.contains("another device")),
+        "{refused:?}"
+    );
+    // Refused before anything reached the device, and the activity list says why.
+    let ipad = h
+        .host
+        .registry
+        .devices(true)
+        .await
+        .into_iter()
+        .find(|device| device.id == "FAKE-IPAD")
+        .unwrap();
+    assert_eq!(ipad.state, DeviceState::Shutdown);
+    let finished = h.feed.finished();
+    let last = finished.last().unwrap();
+    assert_eq!(last.device_id.as_deref(), Some("FAKE-IPAD"));
+    assert!(format!("{:?}", last.outcome).contains("in use by"));
+
+    // A call with no device asks nothing.
+    let before = holds.calls.lock().unwrap().len();
+    h.text("list_devices", json!({})).await;
+    assert_eq!(holds.calls.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn release_device_gives_the_device_back_without_taking_it_first() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let h = agent(&holds);
+    h.text("screenshot", json!({"device": "FAKE-IPHONE"})).await;
+    let calls = holds.calls.lock().unwrap().len();
+
+    let text = h
+        .text("release_device", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    assert_eq!(text, "Released Fake iPhone: anyone can use it now.");
+    assert!(holds.held_by_agents.lock().unwrap().is_empty());
+    assert_eq!(holds.calls.lock().unwrap().len(), calls);
+
+    let again = h
+        .text("release_device", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    assert_eq!(
+        again,
+        "The agents did not hold Fake iPhone; nothing changed."
+    );
+    // A person's device is not the agents' to give away.
+    holds.hold_for_person("FAKE-IPAD");
+    let theirs = h
+        .text("release_device", json!({"device": "FAKE-IPAD"}))
+        .await;
+    assert!(theirs.starts_with("The agents did not hold"), "{theirs}");
+    assert!(holds.held_by_person.lock().unwrap().contains("FAKE-IPAD"));
+}
+
+#[tokio::test]
+async fn a_session_that_does_not_keep_to_the_holds_is_never_asked() {
+    // A paired browser's session: the remote control checks its calls itself.
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let shared = holds.clone();
+    let h = Harness::with(vec![], move |t| t.holds = Some(shared));
+    holds.hold_for_person("FAKE-IPHONE");
+    h.text("screenshot", json!({"device": "FAKE-IPHONE"})).await;
+    assert!(holds.calls.lock().unwrap().is_empty());
+}
+
+/// Waits until the fake has heard `count` start events.
+async fn starts(holds: &FakeDeviceHolds, count: usize) -> Vec<(&'static str, String)> {
+    for _ in 0..200 {
+        if holds.starts.lock().unwrap().len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    holds.starts.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn an_agents_start_of_a_device_takes_the_macs_turn_and_says_how_long_it_waited() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let h = agent(&holds);
+    *holds.start_note.lock().unwrap() =
+        Some("It waited 12 seconds for another device on this Mac to start first.".into());
+    let text = h.text("boot_device", json!({"device": "FAKE-IPAD"})).await;
+    assert_eq!(
+        text,
+        "Booted Fake iPad. It waited 12 seconds for another device on this Mac to start first."
+    );
+    assert_eq!(
+        starts(&holds, 2).await,
+        [
+            ("begin", "FAKE-IPAD".to_owned()),
+            ("end", "FAKE-IPAD".to_owned())
+        ]
+    );
+
+    // Booting a device that is already running starts nothing, so it asks nothing.
+    holds.starts.lock().unwrap().clear();
+    h.text("boot_device", json!({"device": "FAKE-IPAD"})).await;
+    // A restart turns the device on again: it takes the turn, and holds it to the end.
+    *holds.start_note.lock().unwrap() = None;
+    let restarted = h
+        .text("restart_device", json!({"device": "FAKE-IPAD"}))
+        .await;
+    assert_eq!(restarted, "Restarted Fake iPad. It is running again.");
+    assert_eq!(
+        starts(&holds, 2).await,
+        [
+            ("begin", "FAKE-IPAD".to_owned()),
+            ("end", "FAKE-IPAD".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_start_the_mac_refuses_leaves_the_device_as_it_was() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let h = agent(&holds);
+    *holds.refuse_starts.lock().unwrap() = Some(
+        "The agents already keep 1 device started on this Mac, as many as it allows. release_device frees one.".into(),
+    );
+    let refused = h
+        .call("boot_device", json!({"device": "FAKE-IPAD"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, ToolFailure::Failed(m) if m.contains("release_device frees one")),
+        "{refused:?}"
+    );
+    let ipad = h
+        .host
+        .registry
+        .devices(true)
+        .await
+        .into_iter()
+        .find(|device| device.id == "FAKE-IPAD")
+        .unwrap();
+    assert_eq!(ipad.state, DeviceState::Shutdown);
+    // Nothing to end: the turn was never given.
+    assert_eq!(starts(&holds, 1).await, [("begin", "FAKE-IPAD".to_owned())]);
+
+    // A paired browser's start is the remote control's to queue, not the agents'.
+    let browser = Harness::with(vec![], {
+        let holds = holds.clone();
+        move |t| t.holds = Some(holds)
+    });
+    holds.starts.lock().unwrap().clear();
+    browser
+        .text("boot_device", json!({"device": "FAKE-IPAD"}))
+        .await;
+    assert!(holds.starts.lock().unwrap().is_empty());
+}
+
+// MARK: Over the socket
+
+struct Wire {
+    lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    write: tokio::net::unix::OwnedWriteHalf,
+    next_id: i64,
+    instructions: String,
+}
+
+impl Wire {
+    async fn connect(path: &std::path::Path) -> Self {
+        Self::with_capabilities(path, json!({})).await
+    }
+
+    async fn with_capabilities(path: &std::path::Path, capabilities: Value) -> Self {
+        let (read, write) = UnixStream::connect(path).await.unwrap().into_split();
+        let mut wire = Self {
+            lines: BufReader::new(read).lines(),
+            write,
+            next_id: 1,
+            instructions: String::new(),
+        };
+        let initialized = wire
+            .request(
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": capabilities, "clientInfo": {"name": "wire", "version": "1"}}),
+            )
+            .await;
+        wire.instructions = initialized["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        wire.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
+        wire
+    }
+
+    async fn send(&mut self, message: Value) {
+        self.write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line())
+                .await
+                .expect("a response in time")
+                .unwrap()
+                .expect("the connection stays open");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+    }
+}
+
+fn text_of(response: &Value) -> String {
+    response["result"]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_replay_gives_back_only_devices_no_other_agent_is_using() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let backend = Arc::new(tether_core::testing::FakeBackend::new());
+    let mut devices = tether_core::testing::sample_devices("fake");
+    devices[1].state = DeviceState::Booted;
+    backend.set_devices(devices);
+    let (mut host, _home) = host(
+        ScriptedApprovals::new(vec![]),
+        Arc::new(Feed::default()),
+        backend,
+    );
+    host.holds = Some(holds.clone());
+    let path = scratch_socket_path("scoped-holds");
+    let server = AgentServer::new(host, path.clone(), "1.0.0");
+    server.start().await.unwrap();
+    let scoped = json!({"experimental":{tether_core::device_holds::RELEASE_ON_CLOSE:{}}});
+    let mut first = Wire::with_capabilities(&path, scoped.clone()).await;
+    let mut second = Wire::with_capabilities(&path, scoped).await;
+    let screenshot = |device| json!({"name":"screenshot","arguments":{"device":device}});
+    first.request("tools/call", screenshot("FAKE-IPHONE")).await;
+    second
+        .request("tools/call", screenshot("FAKE-IPHONE"))
+        .await;
+    second.request("tools/call", screenshot("FAKE-IPAD")).await;
+    assert_eq!(holds.held_by_agents.lock().unwrap().len(), 2);
+    let wait_for_count = async |count| {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while holds.held_by_agents.lock().unwrap().len() != count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    drop(second);
+    wait_for_count(1).await;
+    assert!(holds.held_by_agents.lock().unwrap().contains("FAKE-IPHONE"));
+    drop(first);
+    wait_for_count(0).await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_agent_connection_keeps_to_the_holds_and_is_told_how() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let approvals = ScriptedApprovals::new(vec![]);
+    let feed = Arc::new(Feed::default());
+    let backend = Arc::new(tether_core::testing::FakeBackend::new());
+    let (mut host, _home) = host(approvals, feed, backend);
+    host.holds = Some(holds.clone());
+    let path = scratch_socket_path("holds");
+    let server = AgentServer::new(host, path.clone(), "1.0.0");
+    server.start().await.unwrap();
+    let mut wire = Wire::connect(&path).await;
+
+    assert!(wire.instructions.contains("release_device"));
+    assert!(wire.instructions.contains("every agent counts as one"));
+    let listed = wire.request("tools/list", json!({})).await;
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "release_device")
+    );
+
+    holds.hold_for_person("FAKE-IPHONE");
+    let refused = wire
+        .request(
+            "tools/call",
+            json!({"name": "screenshot", "arguments": {"device": "FAKE-IPHONE"}}),
+        )
+        .await;
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(text_of(&refused).contains("in use by"), "{refused}");
+    server.stop().await;
+
+    // Without sessions, nothing about them is said or offered.
+    let plain = Harness::new(vec![]);
+    let (host, _home) = common::host(
+        ScriptedApprovals::new(vec![]),
+        Arc::new(Feed::default()),
+        plain.backend.clone(),
+    );
+    let path = scratch_socket_path("no-holds");
+    let server = AgentServer::new(host, path.clone(), "1.0.0");
+    server.start().await.unwrap();
+    let wire = Wire::connect(&path).await;
+    assert!(!wire.instructions.contains("release_device"));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn dropped_boot_keeps_the_start_and_device_turns_until_native_completion() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let id = "FAKE-IPAD";
+    let session = pinned(&host, &holds, id);
+    let gate = host.backend.hold_boots();
+    let args = json!({"device": id});
+    {
+        let boot = session.call("boot_device", args.as_object().unwrap());
+        tokio::pin!(boot);
+        tokio::select! {
+            result = &mut boot => panic!("boot ended early: {result:?}"),
+            _ = async {
+                while host.backend.power().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            } => (),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("boot never started"),
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), host.host.locks.lock(id))
+            .await
+            .is_err()
+    );
+    assert_eq!(holds.starts.lock().unwrap().len(), 1);
+    gate.add_permits(1);
+    assert_eq!(
+        starts(&holds, 2).await,
+        [("begin", id.into()), ("end", id.into())]
+    );
+    assert_eq!(host.backend.power(), ["boot FAKE-IPAD"]);
+}
+
+#[tokio::test]
+async fn dropping_a_queued_boot_never_dispatches_after_the_device_unlocks() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let id = "FAKE-IPAD";
+    let session = pinned(&host, &holds, id);
+    let lock = host.host.locks.lock(id).await;
+    let args = json!({"device": id});
+    {
+        tokio::select! {
+            result = session.call("boot_device", args.as_object().unwrap()) => panic!("unexpected result: {result:?}"),
+            events = starts(&holds, 1) => assert_eq!(events, [("begin", id.into())]),
+        }
+    }
+    drop(lock);
+    assert_eq!(
+        starts(&holds, 2).await,
+        [("begin", id.into()), ("end", id.into())]
+    );
+    assert!(host.backend.power().is_empty());
+}

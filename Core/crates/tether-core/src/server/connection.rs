@@ -62,6 +62,8 @@ struct Connection {
     session: Arc<ToolSession>,
     version: String,
     headless: bool,
+    /// The host keeps one person per device ([`crate::tools::ToolHost::holds`]).
+    sessions: bool,
 }
 
 pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
@@ -133,7 +135,7 @@ impl ServerHandler for Connection {
     fn get_info(&self) -> ServerConfig {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, self.version.clone()))
-            .with_instructions(catalog::instructions_for(self.headless))
+            .with_instructions(catalog::instructions_for(self.headless, self.sessions))
     }
 
     async fn initialize(
@@ -142,6 +144,16 @@ impl ServerHandler for Connection {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
         context.peer.set_peer_info(request.clone());
+        if request
+            .capabilities
+            .experimental
+            .as_ref()
+            .is_some_and(|capabilities| {
+                capabilities.contains_key(crate::device_holds::RELEASE_ON_CLOSE)
+            })
+        {
+            self.session.release_on_close();
+        }
         let info = &request.client_info;
         let name = info
             .title
@@ -226,11 +238,15 @@ pub async fn serve(
         token: token.clone(),
     };
     let headless = host.headless;
+    let sessions = host.holds.is_some();
     let session = Arc::new(ToolSession::new(host, AgentClient::new("Unknown agent")));
+    // Every agent is one holder in the remote control's device sessions, when it keeps them.
+    session.keep_to_device_holds();
     let handler = Connection {
         session: session.clone(),
         version,
         headless,
+        sessions,
     };
     let transport = AsyncRwTransport::<RoleServer, _, _>::new_server(read, write)
         .with_max_line_length(MAX_LINE);

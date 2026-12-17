@@ -92,7 +92,7 @@ async fn hit_test_refuses_a_different_control_and_allows_a_child() {
     let target = button("OK", 80.).children(vec![caption.clone()]);
     phone.set_ui_tree(screen(vec![target.clone()]));
     h.text("describe_ui", json!({"refs":true})).await;
-    phone.set_hit_test(Some(button("Dismiss", 80.)));
+    phone.set_hit_test_result(Some(button("Dismiss", 80.)));
     for (tool, args) in [
         ("tap", json!({"label":"OK"})),
         ("double_tap", json!({"ref":"@e1"})),
@@ -101,7 +101,7 @@ async fn hit_test_refuses_a_different_control_and_allows_a_child() {
         assert!(h.call(tool, args).await.is_err());
     }
     assert!(phone.touches().is_empty());
-    phone.set_hit_test(None);
+    phone.set_hit_test_result(None);
     phone.set_ui_tree(screen(vec![
         target.clone(),
         UiElement::new("Alert", Rect::new(5., 200., 300., 300.)),
@@ -109,7 +109,7 @@ async fn hit_test_refuses_a_different_control_and_allows_a_child() {
     assert!(h.call("tap", json!({"label":"OK"})).await.is_err());
     assert!(phone.touches().is_empty());
     phone.set_ui_tree(screen(vec![target]));
-    phone.set_hit_test(Some(caption));
+    phone.set_hit_test_result(Some(caption));
     h.text("tap", json!({"label":"OK"})).await;
     assert_eq!(phone.touches()[0].1, Point::new(100., 100.));
 }
@@ -160,11 +160,11 @@ async fn scoped_scroll_hit_tests_the_swipe_start_and_accepts_a_row_in_the_list()
             .children(vec![row.clone()]),
     ]));
     let args = json!({"inside":"#inbox","direction":"down"});
-    phone.set_hit_test(Some(button("Dismiss", 305.)));
+    phone.set_hit_test_result(Some(button("Dismiss", 305.)));
     let error = h.call("scroll", args.clone()).await.unwrap_err();
     assert!(matches!(error, ToolFailure::Failed(message) if message.contains("Dismiss")));
     assert!(phone.touches().is_empty());
-    phone.set_hit_test(Some(row));
+    phone.set_hit_test_result(Some(row));
     h.text("scroll", args).await;
     assert_eq!(phone.touches()[0].1, Point::new(120., 325.));
 }
@@ -235,7 +235,10 @@ async fn destructive_commands_ask_an_agent_on_every_call_and_never_run_after_den
     use tether_core::host::ApprovalDecision;
     use tether_core::testing::FakeEvent;
     for (tool, args) in [
-        ("clear_app_data", json!({"bundle_id":"com.example.app"})),
+        (
+            "clear_app_data",
+            json!({"device":"FAKE-IPHONE","bundle_id":"com.example.Notes"}),
+        ),
         (
             "clear_notifications",
             json!({"bundle_id":"com.example.app"}),
@@ -254,7 +257,11 @@ async fn destructive_commands_ask_an_agent_on_every_call_and_never_run_after_den
             h.phone()
                 .events()
                 .iter()
-                .filter(|e| matches!(e, FakeEvent::Utility(_)))
+                .filter(|e| if tool == "clear_app_data" {
+                    matches!(e, FakeEvent::ClearAppData(_))
+                } else {
+                    matches!(e, FakeEvent::Utility(_))
+                })
                 .count(),
             1
         );

@@ -127,7 +127,16 @@ final class AppModel {
         let options = LaunchOptions.current
         let store: UserDefaults? = options.usesDemo ? nil : .standard
         // `-DemoRemote` turns the fake on; it never starts the real server.
-        remote = RemoteModel(service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil)
+        let fleet = environment.fleet.map {
+            FleetModel(
+                hosting: $0, secrets: environment.secretStorage.fleetStore(),
+                preferences: environment.secretStorage == .keychain ? store : nil
+            )
+        }
+        remote = RemoteModel(
+            service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil,
+            fleet: fleet
+        )
         // The demo's Agent tab opens on an agent's test of Lakeside a few minutes ago.
         if options.usesDemo, DemoContent.showsLakeside(options: options) {
             for call in LakesideContent.agentActivity() {
@@ -176,7 +185,7 @@ final class AppModel {
         )
         promptMonitor.automation = environment.automation
         // Remote control's clients are sent the devices as the sidebar's Recent order lists them.
-        environment.remoteControl.setDeviceOrder { [weak devices] list in
+        remote.setDeviceOrder { [weak devices] list in
             await devices?.inRecentOrder(list) ?? list
         }
         loginItem = LoginItemModel(service: environment.loginItems)

@@ -1,8 +1,9 @@
 # Tether without the Mac app
 
 You can run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI completely
-independently without installing or opening `Tether.app`. The host needs an Apple silicon Mac with
-macOS 26 or later, and Xcode for iOS simulators.
+independently without installing or opening `Tether.app`. The host needs macOS 26 or later and
+Xcode for iOS simulators. Homebrew and npm ship Apple silicon binaries. For an Intel host, see
+[Intel Macs](#intel-macs).
 
 What the browser page does is in [Remote control](remote.md), and the commands are in
 [The `tether` command](cli.md).
@@ -47,6 +48,29 @@ those directories next to each other for automatic discovery, or point `tether s
 <path>` at the assets after moving them.
 [Daemon guide](../Packages/TetherDaemon/README.md)
 
+### Intel Macs
+
+The standalone host has an experimental `x86_64` source build for Intel Macs running macOS 26.
+Use Xcode with the macOS and iOS SDKs, Rust via rustup, and the [browser build
+prerequisites](../README.md#building-from-source). From the repository root on that Mac:
+
+```sh
+rustup target add x86_64-apple-darwin aarch64-apple-ios x86_64-apple-ios wasm32-unknown-unknown
+make standalone
+build/standalone/bin/tether serve --demo --no-real-devices
+```
+
+Check the demo in the browser before [joining the fleet](fleet.md#adding-macs). Use simulator
+apps with an `x86_64` simulator slice and Android system images for `x86_64`, not `arm64-v8a`.
+Which runtimes can start depends on the host's Xcode and Android SDK. This build does not
+change the architecture of the published Mac app or Homebrew and npm packages.
+
+To cross-build on Apple silicon, install the same Rust targets and run
+`make standalone TETHER_MAC_ARCH=x86_64` in a separate checkout. The command replaces that
+checkout's standalone binaries and generated Swift frameworks. Copy the complete
+`build/standalone` directory to the Intel Mac. For a native build again, omit the override.
+Cross-compiling and checking binary architectures do not test device control on Intel hardware.
+
 ## 2. Run the browser UI and CLI together (one command)
 
 `tether serve` starts `tether-daemon` on the MCP Unix socket. When `web/` is alongside the
@@ -60,6 +84,9 @@ tether serve --port 48635                             # custom browser port (0 p
 tether serve --network                                # also serve over LAN HTTPS + print cert fingerprint
 tether serve --tailscale                              # also serve over HTTPS on the Mac's tailnet (MagicDNS name first)
 tether serve --browser-network-capture                # let paired browsers capture network traffic
+tether serve --no-real-devices                        # simulators and emulators only
+tether serve --device-sessions --session-grace 2m     # keep each device for one person at a time
+tether serve --device-sessions --load-limit 70        # ...and hand out no device past 70% processor or memory use
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -106,6 +133,33 @@ tether-daemon --web --pair --allow start_browser_pairing
 tether remote browser
 tether remote browser --tunnel
 ```
+
+To put this Mac behind a team's fleet hub, start it with `--hub` and the host token the hub's
+owner gave you, kept in a file only you can read (or in `TETHER_HUB_TOKEN`):
+
+```sh
+tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
+```
+
+Every member of the hub can then pair a browser with this Mac without anyone at the Mac
+approving; tool approvals still come to this terminal or from `--allow`. The hub serves the page,
+so this needs no built page here. The Mac reports its processor and memory use to the hub, and
+while it is joined it does not sleep when idle, nor does its display unless you add
+`--allow-display-sleep`. A joined Mac leaves out the real iPhones, iPads and Android devices
+connected to it unless you add `--real-devices`, so a phone plugged in to charge is not shown to
+the team. [A fleet](fleet.md) says how the hub works.
+
+To let [fleet agents](fleet.md#control-a-virtual-device-from-an-agent) read screens and control
+virtual devices, explicitly add `--fleet-agent-access` to `tether serve --hub …` or
+`tether hub serve --join`. This includes requests to install library builds, subject to
+the Mac's install approval policy. Leave it off for browser-only access through the hub.
+
+The hub itself can run on this Mac too, from the same command: `tether hub serve --join` starts a
+hub and joins this Mac to it, makes the Mac's token the first time and keeps it in the hub's
+state folder, and prints the hub's address and a first join link. `tether hub invite add` and
+`tether hub host add` add people and other Macs, the same commands as the hub's server program,
+`tether-hub`, and `tether hub status` shows the Macs, their load and their devices.
+[One Mac, one command](fleet.md#one-mac-one-command) has the details.
 
 To serve the static files from a separate web server, run `tether serve --web-api-only` and proxy
 `/config.json` and the `/ws` WebSocket upgrade from the web server to Tether. Pass
@@ -193,11 +247,56 @@ browser reads and changes the same two settings without being asked, since pairi
 consent. The settings only the person changes in the app (Safety, Automation, remote access and
 the like) cannot be changed from either.
 
+## One person per device
+
+By default every browser paired with `tether serve` and every agent can use every device at once,
+which suits one person with several screens. `tether serve --device-sessions` keeps each device
+for one holder at a time instead, as a Mac joined to a fleet hub always does: a person who opens a
+device holds it, the others see who has it, and every agent together counts as one holder. When the
+person leaves, the device waits for them for the grace period, five minutes unless
+`--session-grace` says otherwise (`90s`, `10m`, from 10 seconds to 24 hours); someone else can
+take it over meanwhile after confirming. A pairing made at this Mac is a person of its own.
+[A fleet](fleet.md#one-person-per-device) says what each holder sees.
+
+With sessions on, a browser start or restart of an Android emulator checks and turns off
+airplane mode when the holder has permission to change it. Leaving the session doesn't change
+airplane mode. Browser Match and Verify require confirmation that it is off before sending
+steps. With **Launch first**, both passes reset the last keyboard selection on a managed
+iPhone or iPad simulator before launch, even without a network filter. A separately signed daemon can offer the optional
+[Tether Network filter](simulator-network.md) with `TETHER_SIMULATOR_NETWORK=1`. It is off by default.
+
+A Mac that keeps sessions also says no when it is full: past its load limit (`--load-limit`, 80%
+processor or memory use by default, or `off`) it hands out no free device, it starts one device at
+a time, and agents may keep only so many devices started (`--agent-devices`, by default half the
+Mac's memory in gigabytes, 1 to 8). [When a Mac is full](fleet.md#when-a-mac-is-full) says how.
+
+When the daemon stops, every session ends, and a simulator or emulator a session started is shut
+down; one that was already running is left running. A daemon that is killed outright cannot do
+that, so what its sessions started keeps running.
+
+## The device's sound
+
+`tether serve --device-sound` lets a paired browser hear the device it shows: a simulator recorded
+with a Core Audio process tap and kept silent on the Mac meanwhile, an emulator over gRPC. It is
+off unless asked for, and `tether serve` says at its start which it is. The first simulator
+recorded makes macOS ask for System Audio Recording on behalf of the terminal app `tether serve`
+was started from; allow that app in System Settings ▸ Privacy & Security ▸ Screen & System Audio
+Recording, under System Audio Recording Only. With `--android-only` nothing asks. [Sound](remote.md#sound)
+says what the page does and what stays silent.
+
+`tether serve --browser-microphone` separately lets a paired browser send its microphone to a
+supported Android emulator or a specially configured iOS or iPadOS simulator. The person using the
+page starts it explicitly each time. See [Browser microphone](remote.md#browser-microphone).
+
 ## Real iPhones and iPads
 
 `tether serve` lists the iPhones and iPads paired with the Mac beside the simulators and emulators,
 for the browser page, the `tether` command and agents. A device must have Developer Mode on and be
 unlocked.
+
+`tether serve --no-real-devices` leaves them out, and real Android devices with them, so only
+simulators and emulators are served. A Mac joined to a fleet hub leaves them out unless you add
+`--real-devices`.
 
 Mirroring needs nothing more. Over USB the live screen stream, about 60 frames a second, is behind
 camera access, and macOS gives that to the app the host runs in (Terminal, for instance), not to

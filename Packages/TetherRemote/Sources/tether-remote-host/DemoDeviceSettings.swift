@@ -3,8 +3,8 @@ import TetherCore
 
 /// get_device_settings and set_device_setting for the demo host, over the fake devices'
 /// settings, in the JSON the Mac app sends: appearance, text size, volume, and an Android
-/// emulator's battery, network link and cellular radio. The Mac app accepts more settings and spellings than
-/// this; the demo takes what the page sends.
+/// emulator's battery, network link and cellular radio, and Android's airplane mode. The Mac app accepts
+/// more settings and spellings than this; the demo takes what the page sends.
 enum DemoDeviceSettings {
     private static let keys: [(name: String, key: DeviceSettingKey)] = [
         ("appearance", .appearance),
@@ -19,6 +19,7 @@ enum DemoDeviceSettings {
         ("cellular_data", .cellularData),
         ("cellular_voice", .cellularVoice),
         ("signal_strength", .signalStrength),
+        ("airplane_mode", .airplaneMode),
     ]
 
     static func read(_ session: any DeviceSession) async throws -> String {
@@ -39,7 +40,10 @@ enum DemoDeviceSettings {
                 "choices": choices(for: key),
             ]
         }
-        let object: [String: Any] = ["settings": settings, "liquidGlassTintOnly": false, "readError": NSNull()]
+        let object: [String: Any] = [
+            "settings": settings, "liquidGlassTintOnly": false,
+            "wifiOnInAirplaneMode": state.wifiOnInAirplaneMode, "readError": NSNull(),
+        ]
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }
@@ -71,6 +75,7 @@ enum DemoDeviceSettings {
                 value.rounded() == value && CellularState.signalStrengths.contains(Int(exactly: value) ?? -1)
                     ? .signalStrength(Int(value)) : nil
             }
+        case .airplaneMode: (value as? Bool).map(DeviceSetting.airplaneMode)
         default: nil
         }
         guard let setting else {
@@ -128,6 +133,7 @@ enum DemoDeviceSettings {
         case .cellularData: state.cellularData?.rawValue
         case .cellularVoice: state.cellularVoice?.rawValue
         case .signalStrength: state.signalStrength
+        case .airplaneMode: state.airplaneMode
         default: nil
         }
         return value ?? NSNull()

@@ -188,6 +188,22 @@ struct AndroidHierarchyReaderTests {
         await reader.close()
     }
 
+    @Test func anotherClientStartsOnlyAfterTheWarmReaderLetGo() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        _ = try await reader.tree(over: adb, geometry: geometry)
+        let closed = try await reader.withUiAutomation { adb.totals.close }
+        #expect(closed == 1)
+        async let held: Void = reader.withUiAutomation { try await Task.sleep(for: .milliseconds(80)) }
+        try await Task.sleep(for: .milliseconds(20))
+        async let waiting = reader.tree(over: adb, geometry: geometry)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(adb.totals.open == 1)
+        _ = try await (held, waiting)
+        #expect(adb.totals.open == 2)
+        await reader.close()
+    }
+
     @Test func existingUiAutomationSessionIsLeftAlone() async {
         let adb = Transport(.peer)
         let reader = AndroidHierarchyReader(dexURL: dex)

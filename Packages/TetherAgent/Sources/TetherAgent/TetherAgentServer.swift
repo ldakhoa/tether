@@ -1,6 +1,6 @@
 import Foundation
 import TetherCore
-internal import TetherCoreFFI
+package import TetherCoreFFI
 public import TetherLookin
 public import TetherPrompts
 public import TetherWebInspector
@@ -67,6 +67,10 @@ public final class TetherAgentServer: AgentServer {
         /// Serves `start_browser_pairing`: remote control in a web browser, turned on for the run
         /// and paired with a fresh code. Offered headless too. Nil: the tool is not offered.
         public var browser: (any AgentBrowserControl)?
+        /// The device sessions of a remote control that keeps one person per device: every agent
+        /// is one holder, its calls on a device a person holds are refused, and `release_device`
+        /// is offered. Nil: agents are not held to sessions.
+        public var deviceHolds: (any AgentDeviceHolds)?
         /// Tether runs headless (`tether headless`): the server's instructions tell agents that
         /// nobody sees a mirror and ask them to show the person screenshots of the steps that
         /// matter. The window tools are not offered then, whatever `window` is.
@@ -99,6 +103,7 @@ public final class TetherAgentServer: AgentServer {
             window: (any AgentWindowControl)? = nil,
             app: (any AgentAppControl)? = nil,
             browser: (any AgentBrowserControl)? = nil,
+            deviceHolds: (any AgentDeviceHolds)? = nil,
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil,
             jevScope: @escaping @Sendable () -> JevScope = {
@@ -123,6 +128,7 @@ public final class TetherAgentServer: AgentServer {
             self.window = window
             self.app = app
             self.browser = browser
+            self.deviceHolds = deviceHolds
             self.headless = headless
             self.screenGate = screenGate
             self.jevScope = jevScope
@@ -135,7 +141,8 @@ public final class TetherAgentServer: AgentServer {
     }
 
     public let socketURL: URL
-    let core: FfiAgentServer
+    package let core: FfiAgentServer
+    package let registry: DeviceRegistry
     private let observer: ObserverAdapter
 
     /// - Parameters:
@@ -178,6 +185,7 @@ public final class TetherAgentServer: AgentServer {
             reviewsFolder: options.reviewsFolder?.filePath
         )
         self.socketURL = socketURL
+        self.registry = registry
         self.observer = observer
         self.core = FfiAgentServer(
             config: config,
@@ -200,6 +208,7 @@ public final class TetherAgentServer: AgentServer {
             app: options.app.map(AppAdapter.init),
             // Remote control in a browser is for a Mac nobody sits at, so headless too.
             browser: options.browser.map(BrowserAdapter.init),
+            holds: options.deviceHolds.map(DeviceHoldsAdapter.init),
             // Visual review requests: Tether's window, or headless (`tether serve`) a paired browser
             // or the daemon's terminal.
             reviews: options.reviews.map(ReviewHostAdapter.init)

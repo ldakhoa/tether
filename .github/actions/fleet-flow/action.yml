@@ -1,0 +1,111 @@
+name: Fleet flow run
+description: Upload or select a build, run mobile flows and publish a numbered job summary.
+inputs:
+  hub:
+    description: Trusted Fleet origin
+    required: true
+  control-token:
+    description: Device control token
+    required: true
+  writer-token:
+    description: Separate build-write token for uploads and run reports
+    required: true
+  flows:
+    description: One flow file or directory relative to the workspace
+    default: flows
+  upload:
+    description: Build archive to upload instead of selecting an existing build
+  build:
+    description: Positive build ID or latest, instead of an upload
+  app-id:
+    description: Numeric Fleet app ID, required for latest and optional for uploads
+  platform:
+    description: ios or android, required for latest only
+  label:
+    description: Upload label or exact label for latest, for example a branch name
+  parallel:
+    description: Number of workers from 1 to 16
+    default: '1'
+  worker-policy:
+    description: "Eligible workers: any permitted device, agents_only for automation hosts, or single_use for disposable leases"
+    default: 'any'
+  queue-seconds:
+    description: Maximum seconds to wait in the Fleet queue (1 to 300), or 0 to disable queuing
+    default: '0'
+  retries:
+    description: Extra attempts per product failure (0 to 3). Actions repeat and flaky passes still fail CI.
+    default: '0'
+  dashboard-origin:
+    description: Optional HTTPS origin to publish in the summary and link outputs, never inferred from hub
+  link-workflow:
+    description: Share the GitHub workflow run URL, including the repository name, with Fleet
+    default: 'false'
+  install:
+    description: Build the locked client from this action revision, or false to use PATH
+    default: 'true'
+outputs:
+  build-id:
+    description: Selected or uploaded build ID
+    value: ${{ steps.test.outputs.build-id }}
+  run-id:
+    description: Hub run ID if a run was created
+    value: ${{ steps.test.outputs.run-id }}
+  run-url:
+    description: Fleet run link, only with dashboard-origin and a recorded run
+    value: ${{ steps.test.outputs.run-url }}
+  first-failure-url:
+    description: First failed flow or step in report order, only with run-url and a failed flow
+    value: ${{ steps.test.outputs.first-failure-url }}
+  exit-code:
+    description: Flow command exit code
+    value: ${{ steps.test.outputs.exit-code }}
+  results:
+    description: Private JSON report path on the runner
+    value: ${{ steps.test.outputs.results }}
+  junit:
+    description: Private JUnit report path on the runner
+    value: ${{ steps.test.outputs.junit }}
+runs:
+  using: composite
+  steps:
+    - name: Prepare Fleet client
+      id: client
+      shell: bash
+      env:
+        INSTALL_CLIENT: ${{ inputs.install }}
+      run: |
+        set -euo pipefail
+        unset TETHER_HUB_API_TOKEN TETHER_HUB_RUN_TOKEN TETHER_HUB_URL
+        command -v jq >/dev/null
+        case "$INSTALL_CLIENT" in
+          true)
+            folder=$(mktemp -d "$RUNNER_TEMP/fleet-cli.XXXXXXXX")
+            cd "$GITHUB_ACTION_PATH/../../../Core"
+            cargo install --locked --jobs 4 --root "$folder" --path crates/tether-fleet
+            client="$folder/bin/tether-fleet" ;;
+          false) client=$(type -P tether-fleet) ;;
+          *) echo 'install must be true or false' >&2; exit 2 ;;
+        esac
+        "$client" --version
+        printf 'client=%s\n' "$client" >> "$GITHUB_OUTPUT"
+    - name: Run flows
+      id: test
+      shell: bash
+      env:
+        CLIENT: ${{ steps.client.outputs.client }}
+        FLEET_ORIGIN: ${{ inputs.hub }}
+        CONTROL_TOKEN: ${{ inputs.control-token }}
+        WRITER_TOKEN: ${{ inputs.writer-token }}
+        FLOWS: ${{ inputs.flows }}
+        UPLOAD: ${{ inputs.upload }}
+        BUILD: ${{ inputs.build }}
+        APP_ID: ${{ inputs.app-id }}
+        PLATFORM: ${{ inputs.platform }}
+        LABEL: ${{ inputs.label }}
+        PARALLEL: ${{ inputs.parallel }}
+        WORKER_POLICY: ${{ inputs.worker-policy }}
+        QUEUE_SECONDS: ${{ inputs.queue-seconds }}
+        RETRIES: ${{ inputs.retries }}
+        DASHBOARD_ORIGIN: ${{ inputs.dashboard-origin }}
+        LINK_WORKFLOW: ${{ inputs.link-workflow }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

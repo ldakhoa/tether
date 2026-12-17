@@ -88,8 +88,15 @@ shutdown_device() {
     esac
 }
 
+fleet_ios=0
+if [[ ${TETHER_LIVE_FRAME:-} == ios && ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    fleet_ios=1
+fi
+
 shutdown_test_devices() {
     all_devices | while IFS=$'\t' read -r udid state name; do
+        if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && ",$devices," != *",$udid,"* ]]; then continue; fi
+        if [[ $fleet_ios == 1 && $name != "${TETHER_FRAME_NAME:?}" ]]; then continue; fi
         case "$name" in
             "$prefix"*)
                 if [ "$state" != "Shutdown" ]; then
@@ -102,6 +109,16 @@ shutdown_test_devices() {
 
 IFS=',' read -r -a wanted <<< "$devices"
 listing="$(all_devices)"
+# Check only after acquiring the slot. Another session may be booted while
+# this one is still building its fixture, then shut down before our turn.
+if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    while IFS=$'\t' read -r udid state name; do
+        if [[ $name == "$prefix"* && $state == Booted && ",$devices," != *",$udid,"* ]]; then
+            echo 'Another test simulator is already running.' >&2
+            exit 1
+        fi
+    done <<< "$listing"
+fi
 for udid in "${wanted[@]}"; do
     name="$(printf '%s\n' "$listing" | awk -F'\t' -v u="$udid" '$1 == u { print $3 }')"
     if [ -z "$name" ]; then
@@ -121,13 +138,27 @@ trap shutdown_test_devices EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+export TETHER_SIM_UDIDS="$devices"
+# Frame tests issue credentials before preboot. The login suite lets Fleet
+# perform the first boot. Both still run under the slot and memory gate.
+if [[ $fleet_ios == 1 && ( ${TETHER_FRAME_MODE:-} == frame ||
+    ( ${TETHER_FRAME_MODE:-} == suite && ${TETHER_TEST_IOS_LOGIN:-} == 1 ) ) ]]; then
+    echo "Leaving the newly created simulator stopped for Fleet setup." >&2
+    TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
+        "$@"
+    exit 0
+fi
 shutdown_test_devices
 # A booting simulator needs a few gigabytes, so wait for memory pressure to ease first: up to
 # five minutes while macOS reports a warning (heavy.sh does the waiting).
 for udid in "${wanted[@]}"; do
+    boot_command=(xcrun simctl bootstatus "$udid" -b)
+    if [[ $fleet_ios == 1 ]]; then
+        echo "Fleet simulator waiting for the boot slot and memory check." >&2
+        boot_command=(/usr/bin/python3 -I "$here/fixtures/flow_simulator.py" boot "${TETHER_FRAME_NAME:?}" "$udid")
+    fi
     TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
-        "$here/heavy.sh" xcrun simctl bootstatus "$udid" -b >/dev/null
+        "$here/heavy.sh" "${boot_command[@]}" >/dev/null
 done
 
-export TETHER_SIM_UDIDS="$devices"
 "$@"

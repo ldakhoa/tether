@@ -42,6 +42,8 @@ pub struct Tty;
 
 impl Asker for Tty {
     fn ask(&mut self, question: &Question) -> Option<Reply> {
+        static PROMPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = PROMPT.lock().ok()?;
         let mut console = TtyConsole::open()?;
         answer(question, &mut console)
     }

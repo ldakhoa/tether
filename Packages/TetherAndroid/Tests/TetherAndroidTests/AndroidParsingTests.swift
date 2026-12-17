@@ -59,6 +59,7 @@ struct AVDTests {
         #expect(emulator.grpcPort == 8600)
         #expect(emulator.grpcToken == "dGVzdC10b2tlbi1ub3QtYS1yZWFsLW9uZQ==")
         #expect(emulator.serial == "emulator-5600")
+        #expect(!emulator.hasWindow)
 
         // Modern Android Emulator writes `avd.id` as the filename-safe AVD ID and `avd.name` as
         // the display name with spaces. `RunningEmulator.avdName` must match `<avd.id>.ini` so
@@ -75,6 +76,8 @@ struct AVDTests {
         #expect(fold.avdName == "Pixel_9_Pro_Fold")
         #expect(fold.consolePort == 5556)
         #expect(fold.grpcPort == 8556)
+        // Without a command line to go by, it may have a window.
+        #expect(fold.hasWindow)
 
         // When `avd.id` is absent, fall back to the `.avd` folder basename before `avd.name`.
         let dirOnly = """
@@ -92,6 +95,39 @@ struct AVDTests {
         #expect(AndroidSDK.avdHome(environment: [:], home: home).path(percentEncoded: false) == "/nonexistent-home/.android/avd/")
         #expect(AndroidSDK.avdHome(environment: ["ANDROID_AVD_HOME": "/a"], home: home).path(percentEncoded: false) == "/a/")
         #expect(AndroidSDK.avdHome(environment: ["ANDROID_USER_HOME": "/u"], home: home).path(percentEncoded: false) == "/u/avd/")
+    }
+
+    @Test func findsTheRequestedAdbSliceAndHandlesIncompleteHeaders() {
+        let arm: UInt32 = 0x0100_000C
+        let intel: UInt32 = 0x0100_0007
+        for cpu in [intel, arm] {
+            var thin = Data([0xCF, 0xFA, 0xED, 0xFE])
+            #expect(!AndroidSDK.supportsArchitecture(thin, cpuType: cpu))
+            thin.appendLE(cpu)
+            #expect(AndroidSDK.supportsArchitecture(thin, cpuType: cpu))
+            #expect(!AndroidSDK.supportsArchitecture(thin, cpuType: cpu == arm ? intel : arm))
+        }
+        for stride in [20, 32] {
+            var both = Data([0xCA, 0xFE, 0xBA, stride == 20 ? 0xBE : 0xBF])
+            both.appendBE(UInt32(2))
+            for cpu in [arm, intel] {
+                both.appendBE(cpu)
+                both.append(Data(repeating: 0, count: stride - 4))
+            }
+            #expect(AndroidSDK.supportsArchitecture(both, cpuType: intel))
+            #expect(AndroidSDK.supportsArchitecture(both, cpuType: arm))
+            #expect(!AndroidSDK.supportsArchitecture(both, cpuType: 7))
+            #expect(!AndroidSDK.supportsArchitecture(both.dropLast(), cpuType: arm))
+        }
+        #expect(AndroidSDK.supportsArchitecture(Data("#!/bin/sh".utf8), cpuType: intel))
+    }
+
+    @Test func suggestsAnImageThatRunsNatively() {
+        let abi = DeviceCatalog.androidSystemImageABI
+        #expect(DeviceCatalog.noAndroidSystemImage.contains(abi))
+        #expect(SystemImage(path: "", apiLevel: 35, tag: "", tagDisplay: "", abi: abi).runsNatively)
+        let incompatible = abi == "x86_64" ? "arm64-v8a" : "x86_64"
+        #expect(!SystemImage(path: "", apiLevel: 35, tag: "", tagDisplay: "", abi: incompatible).runsNatively)
     }
 
     @Test func systemProperties() throws {
@@ -120,6 +156,9 @@ struct DisplayParsingTests {
         #expect(AndroidParsing.displayRotation(try Fixture.text("window-displays-rotation-90.txt")) == 1)
         #expect(AndroidParsing.displayRotation("mRotation=3") == 3)
         #expect(AndroidParsing.displayRotation("SurfaceOrientation: 1") == nil)
+        for invalid in ["mRotation=10", "mRotation=4", "mCurrentRotation=ROTATION_360", "mCurrentRotation=ROTATION_45", "mCurrentRotation=ROTATION_90x"] {
+            #expect(AndroidParsing.displayRotation(invalid) == nil)
+        }
         for orientation in [DeviceOrientation.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight] {
             #expect(AndroidParsing.orientation(rotation: AndroidParsing.rotation(for: orientation)) == orientation)
         }
@@ -171,6 +210,50 @@ struct DisplayParsingTests {
 
 struct AccessibilityTests {
     let portrait = AndroidAccessibility.Geometry(nativePixelSize: CGSize(width: 1080, height: 2340), scale: 2.75, orientation: .portrait)
+
+    @Test func captureNeedsExplicitFocusAndPasswordState() {
+        for password in [nil, "unknown", "false", "true"] {
+            for focus in [nil, "false", "true"] {
+                for role in ["android.widget.EditText", "android.widget.Button"] {
+                    var attributes = ["class": role]
+                    attributes["password"] = password
+                    attributes["focused"] = focus
+                    let field = AndroidAccessibility.element(attributes: attributes, geometry: portrait)
+                    #expect(field.traits.contains("secure") == (password == "true"))
+                    #expect(field.traits.contains("nonSecure") == (role == "android.widget.EditText" && focus == "true" && password == "false"))
+                }
+            }
+        }
+    }
+
+    @Test func passwordTextNeverBecomesAnAccessibilityValueOrFallbackLabel() {
+        for role in ["android.widget.EditText", "android.widget.TextView", "example.CustomView"] {
+            let field = AndroidAccessibility.element(attributes: [
+                "class": role, "resource-id": "account", "password": "true", "focused": "true", "text": "private",
+            ], geometry: portrait)
+            #expect(field.identifier == "account")
+            #expect(field.label == nil)
+            #expect(field.value == nil)
+            #expect(field.traits.contains("secure"))
+            #expect(!field.traits.contains("nonSecure"))
+        }
+    }
+
+    @Test func toggleStateRequiresAnExplicitValueAndKeepsTheLabel() {
+        for checked in [nil, "unknown", "true", "false"] {
+            var attributes = ["class": "custom.Toggle", "text": "Sound", "selected": "true", "checkable": "true"]
+            attributes["checked"] = checked
+            let row = AndroidAccessibility.element(attributes: attributes, geometry: portrait)
+            #expect(row.label == "Sound")
+            #expect(row.traits.contains("selected"))
+            #expect(row.traits.contains("checkable"))
+            #expect(row.traits.contains("checked") == (checked == "true"))
+            #expect(row.value == checked.flatMap { ["true": "1", "false": "0"][$0] })
+        }
+        let field = AndroidAccessibility.element(attributes: ["class": "android.widget.EditText", "text": "1", "checkable": "true", "checked": "true"], geometry: portrait)
+        #expect(!field.traits.contains("checked") && !field.traits.contains("checkable"))
+    }
+
 
     @Test func sliderPreservesTheReportedValueAndNeverGuessesProgress() {
         var attributes = ["class": "android.widget.SeekBar", "content-desc": "Volume", "text": "42%"]
@@ -252,6 +335,41 @@ struct AppParsingTests {
         #expect(AndroidParsing.installFailure("Success\n") == nil)
         #expect(AndroidParsing.installFailure("Failure [INSTALL_FAILED_NO_CERTIFICATES: no signature]") == "INSTALL_FAILED_NO_CERTIFICATES: no signature")
     }
+
+    @Test func aLinkIsViewedAndAnIntentURLIsReadByAm() throws {
+        #expect(
+            try AndroidParsing.openURLCommand("example://item?a=1&b=2")
+                == "am start -a android.intent.action.VIEW -d 'example://item?a=1&b=2'")
+        let intent = "intent://item/7#Intent;scheme=example;package=com.example.app;end"
+        #expect(
+            try AndroidParsing.openURLCommand(intent)
+                == "am start -c android.intent.category.BROWSABLE '\(intent)'")
+        let app = "android-app://com.example.app/example/item"
+        #expect(try AndroidParsing.openURLCommand(app) == "am start -c android.intent.category.BROWSABLE '\(app)'")
+    }
+
+    @Test(arguments: [
+        "intent:#Intent;component=com.example.app/.Secret;end",
+        "intent://x#Intent;scheme=example;SEL;component=com.example.app/.Secret;end",
+        "intent:x#action(android.intent.action.CALL)component(com.example.app/.Secret)end",
+    ])
+    func anIntentURLThatChoosesTheAppItselfIsRefused(url: String) {
+        #expect(throws: DeviceError.self) { try AndroidParsing.openURLCommand(url) }
+    }
+
+    @Test func amSaysWhyItStartedNothing() {
+        let output = """
+            Starting: Intent { act=android.intent.action.VIEW dat=example://item }
+            Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }
+            """
+        #expect(
+            AndroidParsing.activityStartFailure(output)
+                == "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }")
+        #expect(AndroidParsing.activityStartFailure("Starting: Intent { dat=example://Error: }\n") == nil)
+        #expect(
+            AndroidParsing.activityStartFailure(
+                "Warning: Activity not started, intent has been delivered to currently running top-most instance.\n") == nil)
+    }
 }
 
 struct KeyboardAndProcessParsingTests {
@@ -268,6 +386,19 @@ struct KeyboardAndProcessParsingTests {
     @Test func aDumpThatSaysNothingIsNotGuessedAt() {
         #expect(AndroidParsing.keyboardShown(inInputMethodDump: "") == nil)
         #expect(AndroidParsing.keyboardShown(inInputMethodDump: "Input Method Manager Service state:\n") == nil)
+    }
+
+    @Test func logWatchRequiresOneExactAppProcessAndAValidListing() throws {
+        let listing = "123 1000 system_server\n45 10101 org.notes:ui\n46 10101 org.notes.extra"
+        let processes = AndroidLogProcesses(listing: listing)
+        #expect(try processes.appProcessID(package: "org.notes", process: "org.notes:ui") == 45)
+        #expect(try processes.appProcessID(package: "org.notes", process: "org.notes") == nil)
+        #expect(throws: DeviceError.self) { try processes.appProcessID(package: "org.notes", process: "org.notes.extra") }
+        for invalid in ["", "123 2000 system_server", listing + "\n47 20101 org.notes:ui"] {
+            #expect(throws: DeviceError.self) {
+                try AndroidLogProcesses(listing: invalid).appProcessID(package: "org.notes", process: "org.notes:ui")
+            }
+        }
     }
 
     @Test func runningPackagesComeFromProcessNames() {
@@ -295,6 +426,63 @@ struct KeyboardAndProcessParsingTests {
 }
 
 struct LogParsingTests {
+    private let listing = "PID UID NAME\n  501  1000 system_server\n  700  10101 org.other\n"
+    private let lifecycle = """
+        1796328033.100 700 700 E org.notes: not the app
+        1796328033.101 501 600 I am_proc_start: [0,700,10105,org.notes,activity,org.notes/.Main]
+        1796328033.102 700 700 I Notes: opened
+        1796328033.103 700 701 E AndroidRuntime: crash
+        1796328033.104 501 600 I am_proc_died: [0,700,org.notes,0,2]
+        1796328033.105 700 700 E org.notes: stale
+        1796328033.106 501 600 I am_proc_start: [0,700,10101,org.other,activity,org.other/.Main]
+        1796328033.107 700 700 E org.notes: reused
+        1796328033.108 501 600 I am_proc_start: [0,800,10105,org.notes,activity,org.notes/.Main]
+        1796328033.109 800 800 E UI: reopened
+        """
+
+    @Test func liveAndHistoricalLogsRespectProcessLifetimes() throws {
+        let entries = lifecycle.split(separator: "\n").compactMap { AndroidParsing.logEntry($0) }
+        try #require(entries.count == 10)
+        for level in [LogLevel.info, .error] {
+            let filter = LogFilter(process: "org.notes", minimumLevel: level)
+            var live = AndroidLogProcesses(listing: listing)
+            let observed = entries.compactMap { live.resolve($0, filter: filter) }
+            #expect(observed.map(\.message) == (level == .info ? ["opened", "crash", "reopened"] : ["crash", "reopened"]))
+            #expect(observed.allSatisfy { $0.process == "org.notes" })
+            #expect(observed.last?.category == "UI")
+            var history = AndroidLogProcesses(listing: listing + "800 10105 org.notes\n")
+            let previous = entries.reversed().compactMap { history.resolve($0, filter: filter, backwards: true) }
+            #expect(Array(previous.reversed()) == observed)
+        }
+    }
+
+    @Test func scopedLogsRequireKnownProcessesAndSystemEvents() throws {
+        let filter = LogFilter(process: "org.notes", minimumLevel: .info)
+        let unknown = try #require(AndroidParsing.logEntry("1796328033.106 800 800 I org.notes: tag only"))
+        for source in [listing, "", "501 10105 system_server", "501 1000 other"] {
+            var processes = AndroidLogProcesses(listing: source)
+            for event in ["700 700 I am_proc_start: [0,800,10105,org.notes,activity,home]",
+                "501 501 I am_proc_start: [0,800,broken,org.notes,activity,home]",
+                "501 501 I am_proc_start: [0,800]", "501 501 I am_proc_died: [0,800,org.notes]"] {
+                let entry = try #require(AndroidParsing.logEntry(Substring("1796328033.100 \(event)")))
+                #expect(processes.resolve(entry, filter: filter) == nil)
+                #expect(processes.resolve(unknown, filter: filter) == nil)
+            }
+            #expect(processes.resolve(unknown, filter: .everything)?.category == "org.notes")
+        }
+    }
+
+    @Test func lifecycleEventsAreRequestedOnlyForScopedReads() {
+        let filter = LogFilter(process: "org.notes", minimumLevel: .fault)
+        for live in [true, false] {
+            let command = AndroidLogProcesses.command(filter: filter, live: live)
+            #expect(command.contains(live ? "-T 1 " : "-d -t 20000 "))
+            #expect(command.contains("-b default -b events am_proc_start:I am_proc_died:I"))
+            #expect(!command.contains("org.notes"))
+            #expect(!AndroidLogProcesses.command(filter: .everything, live: live).contains("events"))
+        }
+    }
+
     @Test func epochLines() throws {
         let lines = try Fixture.text("logcat-epoch.txt").split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("---------") }
         let entries = lines.compactMap { AndroidParsing.logEntry($0) }
@@ -358,6 +546,16 @@ struct SettingsAndInputTests {
         }
     }
 
+    @Test func wifiInAirplaneMode() {
+        #expect(AndroidParsing.wifiIsOn(status: "Wifi is enabled", setting: "0"))
+        #expect(!AndroidParsing.wifiIsOn(status: "Wifi is disabled", setting: "2"))
+        // A version without `cmd wifi status` has only the setting: 2 is "on in airplane mode",
+        // 1 is what it was before airplane mode turned it off.
+        #expect(AndroidParsing.wifiIsOn(status: "", setting: "2"))
+        #expect(!AndroidParsing.wifiIsOn(status: nil, setting: "1"))
+        #expect(!AndroidParsing.wifiIsOn(status: "cmd: Can't find service: wifi", setting: "null"))
+    }
+
     @Test func keys() {
         #expect(AndroidKey(.home) == .home)
         #expect(AndroidKey(.lock) == .power)
@@ -378,7 +576,7 @@ struct SettingsAndInputTests {
     }
 
     @Test func textEscaping() {
-        #expect(AndroidParsing.inputTextArgument("a b&c") == "a%sb\\&c")
+        #expect(AndroidParsing.inputTextArgument(#"a b&c "d" $HOME"#) == #"a%sb&c%s"d"%s$HOME"#)
         #expect(AndroidParsing.shellQuoted("it's") == "'it'\\''s'")
     }
 }

@@ -86,7 +86,7 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume, an Android emulator's battery, network link and cellular radio, and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume, an Android emulator's battery, network link and cellular radio, an Android device's airplane mode, and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
             "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On an Android emulator, battery_level, charger, battery_status and battery_health set what its battery reports, network_speed and network_latency slow its whole network link, and cellular_data, cellular_voice and signal_strength set what its cellular radio reports. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back. To keep an iPhone or iPad simulator quiet, set volume to 0: it mutes the simulator's apps without touching the Mac's volume or other apps, until the simulator restarts."
@@ -129,7 +129,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat). battery_level (Android emulators): percent from 0 to 100. charger: \"none\" or \"ac\". battery_status: \"unknown\", \"charging\", \"discharging\", \"not-charging\" or \"full\". battery_health: \"good\", \"overheat\", \"dead\", \"overvoltage\" or \"failure\". network_speed (Android emulators): a preset (gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo or full for no limit), kbps for both ways, or \"upload:download\" in kbps. network_latency: a preset (none, umts, edge or gsm), milliseconds, or \"minimum:maximum\" in milliseconds. cellular_data and cellular_voice (Android emulators): \"home\", \"roaming\", \"searching\", \"denied\" or \"off\". signal_strength (Android emulators): a level from 0 (none) to 4, which the device can take half a minute to show."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat). battery_level (Android emulators): percent from 0 to 100. charger: \"none\" or \"ac\". battery_status: \"unknown\", \"charging\", \"discharging\", \"not-charging\" or \"full\". battery_health: \"good\", \"overheat\", \"dead\", \"overvoltage\" or \"failure\". network_speed (Android emulators): a preset (gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo or full for no limit), kbps for both ways, or \"upload:download\" in kbps. network_latency: a preset (none, umts, edge or gsm), milliseconds, or \"minimum:maximum\" in milliseconds. cellular_data and cellular_voice (Android emulators): \"home\", \"roaming\", \"searching\", \"denied\" or \"off\". signal_strength (Android emulators): a level from 0 (none) to 4, which the device can take half a minute to show. airplane_mode (Android): true takes the device off the network and false brings it back; it stays on through a restart."
                 )}),
             );
         }
@@ -381,6 +381,7 @@ fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
         SettingKey::ShowBorders => DeviceSetting::ShowBorders(on_off()?),
         SettingKey::VoiceOver => DeviceSetting::VoiceOver(on_off()?),
         SettingKey::SlowAnimations => DeviceSetting::SlowAnimations(on_off()?),
+        SettingKey::AirplaneMode => DeviceSetting::AirplaneMode(on_off()?),
         SettingKey::LiquidGlass => DeviceSetting::LiquidGlass(fraction()?),
         SettingKey::Volume => DeviceSetting::Volume(fraction()?),
         SettingKey::BatteryLevel => {
@@ -653,7 +654,8 @@ pub async fn run(
             // Ask the device what it holds now, so the agent hears what really happened.
             let simulator_volume =
                 matches!(setting, DeviceSetting::Volume(_)) && is_ios_simulator(device);
-            if let Ok(state) = session.settings().await
+            let read = session.settings().await;
+            if let Ok(state) = &read
                 && let Some(actual) = state.value_text(key)
             {
                 if actual == value {
@@ -675,6 +677,9 @@ pub async fn run(
                 text.push_str(
                     " With VoiceOver on, one tap only selects an element and a double tap activates it; set voice_over to false when you are done.",
                 );
+            }
+            if matches!(setting, DeviceSetting::AirplaneMode(_)) {
+                airplane_note(&mut text, read.ok().as_ref());
             }
             if simulator_volume {
                 text.push_str(&simulator_volume_note(
@@ -804,6 +809,23 @@ async fn fold(
     Ok(ToolOutput::text(text).with_summary(format!("Set {what} on {}", device.name)))
 }
 
+/// What is worth knowing after airplane mode was set, from what the device then `held`.
+fn airplane_note(text: &mut String, held: Option<&DeviceSettingsState>) {
+    let Some((state, on)) = held.and_then(|state| Some((state, state.airplane_mode?))) else {
+        text.push_str(" The device did not say what it holds now.");
+        return;
+    };
+    if state.wifi_on_in_airplane_mode {
+        text.push_str(
+            " Wi-Fi is on in airplane mode on this device, so it is still on the network: turn Wi-Fi off on the device to take it offline.",
+        );
+    } else if on {
+        text.push_str(
+            " Airplane mode is the device's own setting: it stays on through a restart and after you are done, until airplane_mode is set to false.",
+        );
+    }
+}
+
 /// What follows a new signal strength.
 const SIGNAL_STRENGTH_NOTE: &str = " The device can take half a minute to show it. Recent system images then let the strength drift back towards 4, and may show 0 and 1 only briefly; get_device_settings reads what the device shows (for the first 30 seconds, the level asked for).";
 
@@ -897,6 +919,7 @@ async fn get(
                         json!(state.cellular_voice.map(CellularState::as_str))
                     }
                     SettingKey::SignalStrength => json!(state.signal_strength),
+                    SettingKey::AirplaneMode => json!(state.airplane_mode),
                     SettingKey::SimulatedLocation => {
                         json!(state.simulated_location.map(|location| {
                         json!({ "latitude": location.latitude, "longitude": location.longitude })
@@ -955,6 +978,7 @@ async fn get(
                 "settings": settings,
                 "locale": locale_json,
                 "liquidGlassTintOnly": state.liquid_glass_tint_only,
+                "wifiOnInAirplaneMode": state.wifi_on_in_airplane_mode,
                 "readError": read_error.map(|error| error.to_string()),
             })
             .to_string(),
@@ -973,6 +997,9 @@ async fn get(
                     } else {
                         format!("{name}: {value} (the simulator's own volume, applied on top of the Mac's volume; 0 mutes it)")
                     }
+                }
+                (SettingKey::AirplaneMode, Some(value)) if state.wifi_on_in_airplane_mode => {
+                    format!("{name}: {value} (but Wi-Fi is on, so the device is still on the network)")
                 }
                 (_, Some(value)) => format!("{name}: {value}"),
                 (SettingKey::SimulatedLocation, None) => {
