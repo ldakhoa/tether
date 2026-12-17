@@ -1066,7 +1066,7 @@ impl Tool {
                 "Build an Xcode project (with xcodebuild) or an Android Gradle project (with gradlew) for the device, then install and launch the app, after the user approves; on failure it returns the compiler errors."
             }
             Self::RequestUser => {
-                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a sign-in, a purchase, a captcha) and wait until they say it is done or decline."
+                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a purchase, a captcha, a sign-in whose account you were not given) and wait until they say it is done or decline."
             }
             Self::Batch => {
                 "Run known steps in order on one device. Give a step wait_for only for a transition you have seen, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."
@@ -2668,7 +2668,7 @@ pub fn instructions() -> &'static str {
      \n\
      Use fill for forms, batch for known steps (when for a step that may not apply, repeat_until for repeats), return_diff when only the change matters, and screenshot when the picture is the question or the elements do not answer it.\n\
      \n\
-     For sign-in, purchases, passcodes, Face ID, a captcha or needs_person, call request_user and wait. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
+     Sign in with an account the task gives you. For other sign-ins, purchases, passcodes, Face ID, a captcha or needs_person, call request_user and wait. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
      \n\
      Network captures can hold credentials. Give them, pairing links (start_browser_pairing) and other secrets only to the intended person. Respect every approval prompt, and do not retry a declined action. The Mac window is for the person watching: use select_device and the mirror tools only when asked, and set_up_device_control only on request."
 }
@@ -2871,6 +2871,7 @@ mod tests {
             "describe_ui with refs=true",
             "return_ui",
             "never repeat the action blindly",
+            "Sign in with an account the task gives you",
             "request_user",
             "do not retry a declined action",
             "only to the intended person",

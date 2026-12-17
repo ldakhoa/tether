@@ -358,7 +358,7 @@ Every `tools/call` in [`Core/crates/tether-core/src/tools/`](../Core/crates/teth
     → 7. Emit activity event to ServerObserver (Agent tab & v6 web feed)
 ```
 
-- **Human handoff (`request_user`)**: Pauses the tool and prompts the user when Face ID, a passcode, sign-in, or purchase needs a person.
+- **Human handoff (`request_user`)**: Pauses the tool and prompts the user when Face ID, a passcode, a purchase, or a sign-in with an account the agent was not given needs a person.
 - **Temporary simulators**: Tether tracks each temporary simulator by connection `Owner` and deletes it when that connection closes.
 
 ---

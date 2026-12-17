@@ -161,8 +161,9 @@ to ask in), nothing ran: tell the person what to run themselves; never restart T
 
 ## 9. Hand the device to the person
 
-Some things only a person can do: Face ID or Touch ID, a passcode, entering or approving a
-sign-in, a purchase, a captcha, unlocking a phone. Do not try to defeat or guess them.
+When the task gives you an account, sign in with it yourself. Some things only a person can do:
+Face ID or Touch ID, a passcode, any other sign-in or its approval, a purchase, a captcha,
+unlocking a phone. Do not try to defeat or guess them.
 Call `request_user` with `message` (one sentence: what they should do, such as "Approve the
 purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
 `other`). It waits until they say it is done, however long that takes. After "done", read the
