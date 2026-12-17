@@ -414,6 +414,10 @@ person at a time. Without either, nothing here shows and every browser can use e
   up. A call that takes longer still keeps the device refused until it returns, and what it left
   running is stopped then. If stopping a recording or capture fails, the Mac refuses the device
   until remote access restarts.
+- **Captured requests** are read per session: in a session, the Network tab, its details, bodies
+  and Export HAR… show only the requests that started after the session began, also from a
+  capture started at the Mac, so nobody reads what the person before them did. The person at
+  the Mac and agents see every request.
 - **Ending a session or taking a device over** answers at once when nothing needs cleaning up,
   and otherwise after at most ten seconds; the page stays responsive meanwhile. Asking again
   after that wait gives you the device once it is free.

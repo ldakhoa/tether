@@ -65,6 +65,9 @@ pub struct Executor<'a> {
     pub owner: crate::temporary::Owner,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
+    /// The network tools see only requests that started after this (see
+    /// [`super::ToolSession::show_network_since`]).
+    pub network_since: Option<std::time::SystemTime>,
 }
 
 impl Executor<'_> {
@@ -206,7 +209,8 @@ impl Executor<'_> {
                 return super::buffer::run(self.host, require(device)?, call).await;
             }
             ToolCall::Network(call) => {
-                return super::network::run(self.host, require(device)?, call).await;
+                return super::network::run(self.host, require(device)?, call, self.network_since)
+                    .await;
             }
             ToolCall::Accessibility(call) => {
                 return super::accessibility::run(self.host, require(device)?, call, holds_turn)

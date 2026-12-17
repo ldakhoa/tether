@@ -59,6 +59,8 @@ pub struct ToolSession {
     owner: crate::temporary::Owner,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
+    /// Set by [`ToolSession::show_network_since`].
+    network_since: OnceLock<SystemTime>,
     virtual_only: bool,
     /// The person at the caller's own terminal, asked when the host has nobody to ask. Set only
     /// for an agent connection whose client declared one ([`crate::terminal`]); never for a
@@ -171,6 +173,7 @@ impl ToolSession {
             confirmed: Mutex::new(HashSet::new()),
             owner,
             returns_app_files: AtomicBool::new(false),
+            network_since: OnceLock::new(),
             virtual_only: false,
             terminal: Mutex::new(None),
             watching,
@@ -399,6 +402,13 @@ impl ToolSession {
     /// caller that cannot see this Mac (a paired browser).
     pub fn return_app_files(&self) {
         self.returns_app_files.store(true, Ordering::Relaxed);
+    }
+
+    /// Makes the network tools show only requests that started after `since`, and count only
+    /// those: for a paired browser on a Mac that keeps device sessions, the start of the
+    /// person's session, so they never read what someone else's session recorded.
+    pub fn show_network_since(&self, since: SystemTime) {
+        let _ = self.network_since.set(since);
     }
 
     /// Says that `path` is the copy the host keeps of a file the caller sent. Its folder says
@@ -823,6 +833,7 @@ impl ToolSession {
                 .map(|(_, lease)| lease.as_ref()),
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
+            network_since: self.network_since.get().copied(),
         };
         match device {
             Some(device)

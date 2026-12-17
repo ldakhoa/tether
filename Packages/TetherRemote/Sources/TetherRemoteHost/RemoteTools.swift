@@ -16,10 +16,14 @@ public struct RemoteToolCall: Sendable, Hashable {
     /// Whether the person allows network capture in the browser now. The host refuses the
     /// `network_*` tools itself while it is off; a runner refuses them too unless this is set.
     public var allowsNetworkCapture: Bool
+    /// On a Mac that keeps device sessions, when the caller's session on the device began: the
+    /// `network_*` tools then show and count only the requests that started after it, so a
+    /// person never reads what the session before theirs recorded. Nil shows everything.
+    public var networkSince: Date?
 
     public init(
         clientID: String, clientName: String, deviceID: String, tool: String, argumentsJSON: String,
-        allowsNetworkCapture: Bool = false
+        allowsNetworkCapture: Bool = false, networkSince: Date? = nil
     ) {
         self.clientID = clientID
         self.clientName = clientName
@@ -27,6 +31,7 @@ public struct RemoteToolCall: Sendable, Hashable {
         self.tool = tool
         self.argumentsJSON = argumentsJSON
         self.allowsNetworkCapture = allowsNetworkCapture
+        self.networkSince = networkSince
     }
 }
 

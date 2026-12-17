@@ -8,6 +8,8 @@ struct SessionWorkTicket: Sendable, Hashable {
     let deviceID: String
     /// The session the call belongs to (`DeviceSessionState.sessionID`).
     let sessionID: UUID
+    /// When that session began.
+    let since: Date
 }
 
 /// Stops something a session left running on its device, such as a recording or a network
@@ -124,7 +126,7 @@ extension DeviceSessions {
         guard !Task.isCancelled, cleanupRefusal(deviceID) == nil, var hold = holds[deviceID],
               hold.accessGrant === grant, grant.isValid, !needsConfirmation(hold), !hold.isExpired(at: clock.now)
         else { return nil }
-        let ticket = SessionWorkTicket(id: UUID(), deviceID: deviceID, sessionID: hold.sessionID)
+        let ticket = SessionWorkTicket(id: UUID(), deviceID: deviceID, sessionID: hold.sessionID, since: hold.since)
         let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
         hold.work.calls[ticket.id] = SessionWork.Call(limit: seconds, withdraw: withdraw)
         holds[deviceID] = hold

@@ -20,7 +20,8 @@ struct SessionHandoverTests {
         private struct State {
             var recording: Set<String> = []
             var capturing: Set<String> = []
-            var requests: [String: [String]] = [:]
+            /// What each device's capture recorded, and when each request started.
+            var requests: [String: [(url: String, at: Date)]] = [:]
             var started: [String] = []
             var finished: [String] = []
             var released = false
@@ -36,11 +37,13 @@ struct SessionHandoverTests {
         func started(_ tool: String) -> Bool { state.withLock { $0.started.contains(tool) } }
         func finished(_ tool: String) -> Bool { state.withLock { $0.finished.contains(tool) } }
         func release() { state.withLock { $0.released = true } }
+        /// Someone at the Mac starts a capture, past the browser.
+        func startCaptureOnMac(_ device: String) { state.withLock { _ = $0.capturing.insert(device) } }
 
         /// The app on `device` loads `url`, which a capture running there records.
         func traffic(_ device: String, _ url: String) {
             state.withLock { state in
-                if state.capturing.contains(device) { state.requests[device, default: []].append(url) }
+                if state.capturing.contains(device) { state.requests[device, default: []].append((url, Date())) }
             }
         }
 
@@ -70,7 +73,10 @@ struct SessionHandoverTests {
                 state.withLock { _ = $0.capturing.remove(call.deviceID) }
                 return RemoteToolOutput(text: "Stopped.")
             case "network_requests":
-                return RemoteToolOutput(text: state.withLock { $0.requests[call.deviceID, default: []] }.joined(separator: "\n"))
+                // As the core does: a caller with a session sees what was recorded since it began.
+                let requests = state.withLock { $0.requests[call.deviceID, default: []] }
+                    .filter { request in call.networkSince.map { request.at > $0 } ?? true }
+                return RemoteToolOutput(text: requests.map(\.url).joined(separator: "\n"))
             case "network_clear":
                 state.withLock { $0.requests[call.deviceID] = nil }
                 return RemoteToolOutput(text: "Cleared.")
@@ -285,6 +291,21 @@ struct SessionHandoverTests {
         let requests = try await pair.ben.callTool("network_requests", on: Self.phone)
         #expect(!requests.text.contains("example.com"), "Ben reads the requests of Ana's session: \(requests.text)")
         #expect(!pair.runner.capturing(Self.phone))
+    }
+
+    @Test func theNextPersonCannotReadWhatAMacCaptureRecordedInTheLastSession() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.runner.startCaptureOnMac(Self.phone)
+        try await pair.hold(pair.ana, as: Self.ana)
+        pair.runner.traffic(Self.phone, "https://example.com/account?token=ana")
+        let own = try await pair.ana.callTool("network_requests", on: Self.phone)
+        #expect(own.text.contains("token=ana"), "Ana cannot read her own session's requests: \(own.text)")
+        try await pair.ana.endSession(on: Self.phone)
+        try await pair.hold(pair.ben, as: Self.ben)
+        let requests = try await pair.ben.callTool("network_requests", on: Self.phone)
+        #expect(!requests.text.contains("token=ana"), "Ben reads the requests of Ana's session: \(requests.text)")
+        #expect(pair.runner.capturing(Self.phone), "The capture started at the Mac was stopped")
     }
 
     @Test func theNextPersonWaitsForACallThatReachedTheDevice() async throws {

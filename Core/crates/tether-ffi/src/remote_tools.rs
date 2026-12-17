@@ -2,7 +2,7 @@
 //! list and its limits live in `tether_core::tools::remote`; this only carries calls across.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tether_core::host::AgentClient;
 use tether_core::tools::remote::{RemoteTools, asks_the_person};
@@ -216,7 +216,9 @@ impl FfiAgentServer {
     }
 
     /// Starts one remote call on `device_id` (empty for a tool that takes no device), recorded in
-    /// the activity list as `client_name`'s. `network_capture` as for `remote_tools`. Cancelling
+    /// the activity list as `client_name`'s. `network_capture` as for `remote_tools`; with
+    /// `network_since`, the network tools see only requests that started after it (the start of
+    /// the browser's device session, on a Mac that keeps them). Cancelling
     /// what comes back withdraws the call, whether or not it asks the person at the host: the
     /// host withdraws a browser's calls when the browser's session on the device ends.
     #[allow(clippy::too_many_arguments)]
@@ -229,8 +231,11 @@ impl FfiAgentServer {
         arguments_json: String,
         timeout: Duration,
         network_capture: bool,
+        network_since: Option<SystemTime>,
     ) -> Arc<FfiRemoteCall> {
-        let tools = RemoteTools::new(self.tool_host()).with_network_capture(network_capture);
+        let tools = RemoteTools::new(self.tool_host())
+            .with_network_capture(network_capture)
+            .with_network_since(network_since);
         let client = AgentClient {
             id: client_id,
             name: client_name,

@@ -159,7 +159,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -958,6 +958,9 @@ pub struct RemoteTools {
     host: Arc<ToolHost>,
     /// Whether the `network_*` tools are offered: the person's second consent, off unless the host turns it on.
     network_capture: bool,
+    /// The network tools see only requests that started after this: see
+    /// [`RemoteTools::with_network_since`].
+    network_since: Option<SystemTime>,
 }
 
 impl RemoteTools {
@@ -966,12 +969,21 @@ impl RemoteTools {
         Self {
             host,
             network_capture: false,
+            network_since: None,
         }
     }
 
     /// Offers and runs the listed `network_*` tools too, when `allowed`.
     pub fn with_network_capture(mut self, allowed: bool) -> Self {
         self.network_capture = allowed;
+        self
+    }
+
+    /// Shows the caller only the network requests that started after `since`, and counts only
+    /// those: on a Mac that keeps device sessions, the start of the browser's session on the
+    /// device, so a person never reads what the session before theirs recorded.
+    pub fn with_network_since(mut self, since: Option<SystemTime>) -> Self {
+        self.network_since = since;
         self
     }
 
@@ -1045,6 +1057,9 @@ impl RemoteTools {
         }
         // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
         session.return_app_files();
+        if let Some(since) = self.network_since {
+            session.show_network_since(since);
+        }
         if spec.tool == Tool::NetworkStart {
             // The device must be one Tether routes itself; a phone is set up from the Mac.
             let device = self

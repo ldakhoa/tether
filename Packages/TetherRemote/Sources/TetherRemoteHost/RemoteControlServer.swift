@@ -1264,12 +1264,12 @@ public final class RemoteControlServer: Sendable {
         !BrowserNetworkCapture.isNetworkTool(name) || allowsBrowserNetworkCapture
     }
 
-    /// Runs one browser call on `runner`, refusing network tools while they are not allowed and
-    /// noting the captures a browser starts and stops.
-    /// Runs a browser's call that came on the connection `session`.
-    /// Runs one browser call. `work` is the call's place in the device session it belongs to, on a
-    /// Mac that keeps sessions: a recording or network capture it starts is then left to that
-    /// session to clean up when it ends.
+    /// Runs one browser call, which came on the connection `session`, on `runner`, refusing
+    /// network tools while they are not allowed and noting the captures a browser starts and
+    /// stops. `work` is the call's place in the device session it belongs to, on a Mac that keeps
+    /// sessions: a recording or network capture it starts is then left to that session to clean
+    /// up when it ends, and the network tools show only what was recorded since the session
+    /// began.
     func runBrowserTool(
         _ call: RemoteToolCall, session: UUID, work: SessionWorkTicket? = nil, on runner: any RemoteToolRunner,
         deletingFree: Bool = false
@@ -1294,6 +1294,8 @@ public final class RemoteControlServer: Sendable {
                 throw RemoteToolRefusal("The device session changed.")
             }
         }
+        var call = call
+        if let work { call.networkSince = work.since }
         let output = try await browserRecordings.run(call, session: session, deviceSession: work?.sessionID) {
             try await browserCapture.run(call, deviceSession: work?.sessionID, on: runner)
         }

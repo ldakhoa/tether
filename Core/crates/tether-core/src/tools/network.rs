@@ -1220,10 +1220,13 @@ async fn best_effort<T>(
     }
 }
 
+/// Runs one network call on `device`. With `since`, the call sees, lists and counts only the
+/// requests that started after it (see `ToolSession::show_network_since`).
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &NetworkCall,
+    since: Option<SystemTime>,
 ) -> Result<ToolOutput, ToolFailure> {
     let Some(network) = host.network.as_deref() else {
         return Err(ToolFailure::Failed(
@@ -1232,12 +1235,22 @@ pub async fn run(
     };
     let android = device.platform == DevicePlatform::Android;
     let id = device.id.as_str();
+    // What the device recorded that this caller may see.
+    let visible = |requests: Vec<NetworkRequest>| -> Vec<NetworkRequest> {
+        match since {
+            Some(since) => requests
+                .into_iter()
+                .filter(|request| request.started_at > since)
+                .collect(),
+            None => requests,
+        }
+    };
     // How many requests the device has recorded, when the host can say.
     let recorded = || async {
         Ok::<_, ToolFailure>(
             best_effort(network.requests(id))
                 .await?
-                .map(|requests| requests.len()),
+                .map(|requests| visible(requests).len()),
         )
     };
     match call {
@@ -1273,7 +1286,7 @@ pub async fn run(
         }
         NetworkCall::Status { json } => {
             let status = guarded(network.status(id)).await?;
-            let count = guarded(network.requests(id)).await?.len();
+            let count = visible(guarded(network.requests(id)).await?).len();
             Ok(ToolOutput::text(if *json {
                 status_json(&device.name, android, &status, count).to_string()
             } else {
@@ -1286,7 +1299,7 @@ pub async fn run(
             json: true,
         } => {
             let now = SystemTime::now();
-            let requests = guarded(network.requests(id)).await?;
+            let requests = visible(guarded(network.requests(id)).await?);
             let capturing = best_effort(network.status(id))
                 .await?
                 .map(|status| status.is_capturing);
@@ -1295,7 +1308,7 @@ pub async fn run(
             ))
         }
         NetworkCall::Requests { filter, limit, .. } => {
-            let requests = guarded(network.requests(id)).await?;
+            let requests = visible(guarded(network.requests(id)).await?);
             let mut text = request_list(&device.name, &requests, filter, *limit);
             if requests.is_empty()
                 && let Some(status) = best_effort(network.status(id)).await?
@@ -1315,7 +1328,7 @@ pub async fn run(
             curl,
             json,
         } => {
-            let requests = guarded(network.requests(id)).await?;
+            let requests = visible(guarded(network.requests(id)).await?);
             let Some(request) = requests.iter().find(|r| r.id == *request_id) else {
                 return Err(ToolFailure::Failed(format!(
                     "There is no request #{request_id} recorded on {}. network_requests lists the ids that are.",
@@ -1376,7 +1389,12 @@ pub async fn run(
                 .with_summary(format!("Read network request #{request_id}")))
         }
         NetworkCall::Clear => {
-            let count = recorded().await?;
+            // Everything goes, so a caller who sees only part of it is not told how much.
+            let count = if since.is_some() {
+                None
+            } else {
+                recorded().await?
+            };
             guarded(network.clear(id)).await?;
             Ok(ToolOutput::text(match count {
                 Some(0) => format!(
@@ -1434,7 +1452,16 @@ pub async fn run(
             }))
         }
         NetworkCall::ExportHar { path } => {
-            let data = guarded(network.export_har(id, None)).await?;
+            let only = match since {
+                Some(_) => Some(
+                    visible(guarded(network.requests(id)).await?)
+                        .iter()
+                        .map(|request| request.id)
+                        .collect(),
+                ),
+                None => None,
+            };
+            let data = guarded(network.export_har(id, only)).await?;
             let explicit_file = path
                 .as_deref()
                 .filter(|p| p.extension().is_some() && !p.is_dir());

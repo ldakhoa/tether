@@ -56,7 +56,7 @@ final class AgentToolRunner: RemoteAppLogRunner {
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
                 argumentsJSON: call.argumentsJSON,
                 timeout: Self.coreLimit(for: call.tool, asks: await askingTools().contains(call.tool)),
-                networkCapture: call.allowsNetworkCapture
+                networkCapture: call.allowsNetworkCapture, networkSince: call.networkSince
             )
             return RemoteToolOutput(
                 text: output.text,

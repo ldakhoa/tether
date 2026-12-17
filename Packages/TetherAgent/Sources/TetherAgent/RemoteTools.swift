@@ -135,6 +135,10 @@ extension TetherAgentServer {
     /// (`AgentRemoteTool.asksThePerson`) or for its turn, never runs, and one that has started
     /// stops where the tool checks for cancellation, or finishes. This returns once the core is
     /// done with the call.
+    ///
+    /// With `networkSince`, the network tools see, list and count only the requests that started
+    /// after it: the host passes the start of the browser's device session, so nobody reads what
+    /// the session before theirs recorded.
     public func callRemoteTool(
         clientID: String,
         clientName: String,
@@ -142,12 +146,14 @@ extension TetherAgentServer {
         tool: String,
         argumentsJSON: String,
         timeout: Duration,
-        networkCapture: Bool = false
+        networkCapture: Bool = false,
+        networkSince: Date? = nil
     ) async throws(AgentRemoteToolError) -> AgentRemoteToolOutput {
         let output = try await answer(
             to: core.callRemoteTool(
                 clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
-                argumentsJson: argumentsJSON, timeout: timeout.timeInterval, networkCapture: networkCapture))
+                argumentsJson: argumentsJSON, timeout: timeout.timeInterval, networkCapture: networkCapture,
+                networkSince: networkSince))
         return AgentRemoteToolOutput(
             text: output.text,
             images: output.images.map { AgentRemoteToolOutput.Image(mimeType: $0.mimeType, data: $0.data) },
