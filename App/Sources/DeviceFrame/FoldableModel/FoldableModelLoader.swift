@@ -61,6 +61,10 @@ final class FoldableModel {
     /// The model in each colour variant it has, by appearance: both when the file has the colour
     /// variant set, else the file as it loads, for both.
     private static func loadVariants(contentsOf url: URL) async throws -> [FoldableAppearance: Entity] {
+        // RealityKit's shared engine must be created on the main thread. The catalog loads off it,
+        // and on macOS 26 creates the engine there and crashes when nothing has before. Making a
+        // mesh creates it here.
+        _ = MeshResource.generateBox(size: 0.01)
         if let catalog = try? await Entity.ConfigurationCatalog(from: url),
            let set = catalog.configurationSets[colorVariantSet],
            variantNames.values.allSatisfy({ set.configurations[$0] != nil }) {

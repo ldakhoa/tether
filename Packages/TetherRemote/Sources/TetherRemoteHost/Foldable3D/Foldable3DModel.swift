@@ -351,6 +351,10 @@ final class Foldable3DModel {
     private static let variantNames: [Foldable3DAppearance: String] = [.dark: "Dark", .light: "Light"]
 
     private static func loadVariants(contentsOf url: URL) async throws -> [Foldable3DAppearance: Entity] {
+        // RealityKit's shared engine must be created on the main thread. The catalog loads off it,
+        // and on macOS 26 creates the engine there and crashes when nothing has before. Making a
+        // mesh creates it here.
+        _ = MeshResource.generateBox(size: 0.01)
         if let catalog = try? await Entity.ConfigurationCatalog(from: url),
            let set = catalog.configurationSets[colorVariantSet],
            variantNames.values.allSatisfy({ set.configurations[$0] != nil }) {
