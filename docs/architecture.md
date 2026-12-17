@@ -111,8 +111,10 @@ Swift ([`TetherIdentity`](../Packages/TetherCore/Sources/TetherCore/Tether.swift
 - **[`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift)** (Swift `actor`) merges all backends into one `deviceUpdates()` stream. It keeps **one shared `DeviceSession` per booted device**. The Mac window, browser stream, recorder, and MCP tools all use that session. When a device stops or changes control mode, the registry closes the session and sends `sessionClosings()` so active streams open a new one.
   Inventory queries run across backends concurrently, in the background during daemon setup.
   Overlapping callers share the current scan. Each backend retains its last good list on error.
-  A failed Apple lock check leaves the state unknown and suppresses repeated listing probes for
-  five seconds. A transport change or disconnect clears it. Direct checks still retry.
+  A listing shows the last known lock state of a real iPhone or iPad and asks again behind it when
+  the answer is over thirty seconds old (five after a failed check); a changed answer lists again.
+  It waits only for devices it knows nothing about, one second in all. A transport change or
+  disconnect clears the state. Opening a device always has a recent answer.
 - **[`DeviceSession`](../Packages/TetherCore/Sources/TetherCore/DeviceSession.swift)** connects to one booted device. `DeviceCapabilities` lists what the device supports (mirror, touch, keys, buttons, Digital Crown, UI tree, fold, snapshots, camera, proxy route). The session gives access to `display`, `activeDisplayUpdates()`, orientation and posture updates, input calls, `uiTree()`, apps, logs, settings, and location.
 - **[`DeviceDisplay` and `DisplayFrame`](../Packages/TetherCore/Sources/TetherCore/Display.swift)** move video without pixel copies. Each `DisplayFrame` holds a GPU-backed `IOSurface` and a monotonic `sequence: UInt64`. `frames()` uses a [`Broadcaster`](../Packages/TetherCore/Sources/TetherCore/Broadcaster.swift) with `delivery: .latestOnly` and `replaysLatest: true`. Slow consumers skip old frames and never block capture. Foldables also keep a `standInFrame` to show while a newly opened display is still dark.
 
