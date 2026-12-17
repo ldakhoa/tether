@@ -529,3 +529,40 @@ async fn tap_cannot_return_layout_quiet_during_loading() {
     assert_eq!(r["settle"]["reason"], "timeout");
     assert_eq!(phone.touches().len(), 2);
 }
+
+/// A settings row whose switch sits at its far end, as iOS reports it: one element as wide as
+/// the row.
+fn switch_row() -> UiElement {
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new("CheckBox", Rect::new(36.0, 257.0, 330.0, 28.0))
+            .identifier("SHOW_BORDERS")
+            .label("Show Borders")
+            .value("0")
+            .traits(&["switch"]),
+    ])
+}
+
+#[tokio::test]
+async fn a_ref_touches_a_switch_row_where_a_selector_does() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(switch_row());
+    let switch = Point::new(321.0, 271.0);
+
+    h.text("tap", json!({"identifier": "SHOW_BORDERS"})).await;
+    assert_eq!(phone.touches().last(), Some(&(TouchPhase::Ended, switch)));
+
+    let snapshot = output(&h, "describe_ui", json!({"refs": true, "format": "json"})).await;
+    let reference = snapshot["elements"][0]["ref"].clone();
+    let tapped = h.text("tap", json!({"ref": reference})).await;
+    assert!(tapped.contains("at (321, 271)"), "{tapped}");
+    assert_eq!(phone.touches().last(), Some(&(TouchPhase::Ended, switch)));
+    for tool in ["double_tap", "long_press"] {
+        h.text(tool, json!({"ref": reference})).await;
+        assert_eq!(
+            phone.touches().last(),
+            Some(&(TouchPhase::Ended, switch)),
+            "{tool}"
+        );
+    }
+}

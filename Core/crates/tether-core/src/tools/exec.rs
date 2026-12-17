@@ -1223,7 +1223,7 @@ impl Executor<'_> {
                 let (point, verified, name) = if let Some((element, clip)) = known {
                     let rest = reach::Rest::Proven;
                     let (point, verified) =
-                        reach::touch(session, &element, clip, element.center(), rest).await?;
+                        reach::touch(session, &element, clip, element.tap_point(), rest).await?;
                     (point, verified, ui::display_name(&element))
                 } else {
                     let tree = unless_cancelled(session.ui_tree_for_target()).await??;
@@ -1234,8 +1234,10 @@ impl Executor<'_> {
                         .resolve(id, &tree)
                         .map_err(failure)?;
                     let element = target.element;
-                    let center = element.center();
-                    if keyboard.is_some_and(|top| element.frame.y < top && center.y >= top) {
+                    // Where a selector for the same element would touch it: a switch row is
+                    // touched on its switch, not in the middle of its label.
+                    let wanted = element.tap_point();
+                    if keyboard.is_some_and(|top| element.frame.y < top && wanted.y >= top) {
                         return Err(ToolFailure::Failed(format!(
                             "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
                         )));
@@ -1248,7 +1250,7 @@ impl Executor<'_> {
                         .is_some_and(|frame| same_place(element.frame, frame));
                     let rest = reach::Rest::confirmed(unmoved);
                     let (point, verified) =
-                        reach::touch(session, element, target.clip, center, rest).await?;
+                        reach::touch(session, element, target.clip, wanted, rest).await?;
                     super::targeting::check_point(session, &tree, element, point).await?;
                     (point, verified, ui::display_name(element))
                 };
