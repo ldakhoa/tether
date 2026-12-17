@@ -280,7 +280,7 @@
       },
       "driver": {
         "equivalent": false,
-        "note": "WebDriver scrolls with mobile: scroll toVisible, a different mechanism.",
+        "note": "WebDriverAgent scrolls with mobile: scroll toVisible, a different mechanism.",
         "setup": [{"op": "find", "control": "list_status"}],
         "timed": [
           {"op": "scroll_to", "control": "list", "target": "row_150"},

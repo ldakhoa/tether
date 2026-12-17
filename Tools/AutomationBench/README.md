@@ -130,7 +130,8 @@ parse are counted and reported.
 
 ## A WebDriver session as the other side
 
-`--driver SESSION_URL` adds a WebDriver server for iOS or Android beside the MCP servers. The URL is a loopback session URL ending in
+`--driver SESSION_URL` adds a WebDriver server (WebDriverAgent, or Appium with its XCUITest or
+UiAutomator2 driver) beside the MCP servers. The URL is a loopback session URL ending in
 `/session/<id>`; the runner uses the session and leaves it open. Each workload has a `driver`
 entry. Where it is marked equivalent, the same operations run and the same checks apply. Where it
 is not (a web view reachable only through a context switch, say), the table marks the row `*` and

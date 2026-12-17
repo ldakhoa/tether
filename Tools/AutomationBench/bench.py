@@ -173,7 +173,7 @@ def main():
     run.add_argument("--mcp", action="append", metavar="NAME=PATH", help="a tether-mcp (or other MCP stdio) command; repeat for A/B")
     run.add_argument("--daemon", action="append", metavar="NAME=PATH", help="start this host for the named server")
     run.add_argument("--env", action="append", metavar="NAME:KEY=VALUE", help="environment for the named server (and its host)")
-    run.add_argument("--driver", metavar="SESSION_URL", help="a WebDriver session to compare with")
+    run.add_argument("--driver", metavar="SESSION_URL", help="a WebDriverAgent or Appium session to compare with")
     run.add_argument("--driver-strategy", default="accessibility id")
     run.add_argument("--apps", help="comma-separated app ids (default: the apps that are not held out)")
     run.add_argument("--held-out", action="store_true", help="run only the held-out apps, for final validation")
