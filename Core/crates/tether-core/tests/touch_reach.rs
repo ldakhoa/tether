@@ -495,3 +495,75 @@ async fn invalid_and_oversized_queries_are_rejected_before_a_probe() {
     );
     assert_eq!(probes.load(Ordering::Relaxed), 64);
 }
+
+/// The reason a person or agent elsewhere on the network gets for a failed call.
+async fn remote_reason(host: &Harness, tool: &str, arguments: Value) -> (String, Option<String>) {
+    let message = host
+        .call(tool, arguments.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    let reason = reach::remote_reason(&message, arguments.as_object().unwrap());
+    (message, reason)
+}
+
+#[tokio::test]
+async fn a_remote_failure_names_the_cause_and_only_the_requested_target() {
+    let host = Harness::new(vec![]);
+    let phone = host.phone();
+    let mut other = button().label("Open private note").identifier("note");
+    other.frame.y = 300.0;
+    let mut below = button().label("Later").identifier("later");
+    below.frame.y = 900.0;
+    phone.set_ui_tree(screen(vec![
+        button().label("Open public note"),
+        other,
+        below,
+    ]));
+
+    let (_, reason) = remote_reason(&host, "tap", json!({"label":"Send"})).await;
+    let reason = reason.unwrap();
+    assert!(reason.starts_with("No element with label \"Send\" is on screen."));
+
+    let (message, reason) = remote_reason(&host, "tap", json!({"label":"Open"})).await;
+    let reason = reason.unwrap();
+    assert!(message.contains("private") && !reason.contains("private"));
+    assert!(reason.starts_with("More than one element has label \"Open\"."));
+
+    let (_, reason) = remote_reason(&host, "tap", json!({"identifier":"later"})).await;
+    assert!(reason.unwrap().contains("is off screen. Scroll"));
+
+    let (_, reason) = remote_reason(&host, "tap", json!({"ref":"@e9"})).await;
+    assert!(reason.unwrap().starts_with("unknown_ref: "));
+    assert!(phone.touches().is_empty());
+}
+
+#[test]
+fn a_remote_failure_never_repeats_what_the_mac_reported() {
+    let none = serde_json::Map::new();
+    for (error, start) in [
+        (
+            DeviceError::TimedOut("/Users/someone/secret".into()),
+            "The device did not answer in time.",
+        ),
+        (
+            DeviceError::NotBooted("Someone's phone".into()),
+            "The device is not running.",
+        ),
+        (
+            DeviceError::Unsupported("reading /Users/someone".into()),
+            "This device does not support that operation.",
+        ),
+    ] {
+        let reason = reach::remote_reason(&error.to_string(), &none).unwrap();
+        assert!(reason.starts_with(start));
+        assert!(!reason.to_lowercase().contains("someone"));
+    }
+    for private in [
+        "Could not write /Users/someone/file.",
+        "No element with label \"Balance 100\" is on screen.",
+        "stderr: Timed out waiting for something.",
+    ] {
+        assert_eq!(reach::remote_reason(private, &none), None);
+    }
+}

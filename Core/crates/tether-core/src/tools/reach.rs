@@ -5,14 +5,18 @@ use tether_reach::{Answer, Frame, Outcome, Target, UNSUPPORTED};
 
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolOutput};
-use crate::ax_refs::{clipped_elements, intersection};
+use crate::ax_refs::{RefError, clipped_elements, intersection};
 use crate::device::{DeviceSession, current_cancellation};
 use crate::model::{DeviceError, Point, Rect, UiElement};
-use crate::ui::{is_interactive, role_key};
+use crate::ui::{ElementQuery, is_interactive, role_key};
 
 pub const COVERED: &str = "occluded: the target is covered. No touch was sent.";
 pub const UNSTABLE: &str = "unstable: could not confirm the target. No touch was sent.";
 pub const DISABLED: &str = "disabled: the target is disabled. No touch was sent.";
+
+/// What the simulator bridge (`TSBAccessibility.m`) reports when nothing is in front.
+const NO_FRONTMOST: &str =
+    "The simulator did not report a frontmost application. Is it still starting up?";
 
 pub fn refusal(message: &str) -> Option<&'static str> {
     [COVERED, UNSTABLE, DISABLED]
@@ -31,6 +35,85 @@ pub fn target_refusal(message: &str, reference: Option<&str>) -> Option<&'static
         return Some(UNSTABLE);
     }
     refusal(message)
+}
+
+/// What someone using a device over the network is told when an operation fails.
+///
+/// The message a tool reports here can quote the screen, a path on this Mac or another device's
+/// name, so it never leaves the Mac. Its beginning picks one of the fixed sentences below, and the
+/// only text added to them is the target the caller asked for.
+pub fn remote_reason(
+    message: &str,
+    arguments: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let named = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
+    let query = match (named("label"), named("identifier")) {
+        (Some(label), None) => Some(ElementQuery::Label(label.into())),
+        (None, Some(identifier)) => Some(ElementQuery::Identifier(identifier.into())),
+        _ => None,
+    };
+    if let Some(query) = query {
+        let target = query.description();
+        let is = |start: String| message.starts_with(&start);
+        if is(format!("No element with {target} is on screen.")) {
+            let keyboard = if message.contains(" The keyboard is up,") {
+                " The keyboard may cover it: hide the keyboard or scroll."
+            } else {
+                ""
+            };
+            return Some(format!(
+                "No element with {target} is on screen. Read the UI tree to see what is there.{keyboard}"
+            ));
+        }
+        if is(format!("{target} matches ")) {
+            return Some(format!(
+                "More than one element has {target}. Use a more specific label, an identifier or a ref."
+            ));
+        }
+        if is(format!("The element with {target} is off screen at ")) {
+            return Some(format!(
+                "The element with {target} is off screen. Scroll it into view first."
+            ));
+        }
+        let under_keyboard = is(format!("The element with {target} ("))
+            && message.contains(" is partly under the keyboard")
+            || is("Only ".into())
+                && message.contains(&format!(" matches {target}, and the keyboard is up."));
+        if under_keyboard {
+            return Some(format!(
+                "The element with {target} may be under the keyboard. Hide the keyboard first."
+            ));
+        }
+    }
+    if let Some(reference) = named("ref") {
+        for error in [RefError::NoSnapshot, RefError::Unknown, RefError::Offscreen] {
+            if message == error.message(reference) {
+                return Some(
+                    match error {
+                        RefError::Offscreen => {
+                            "offscreen: the target is outside the visible area. No touch was sent. Scroll it into view first."
+                        }
+                        _ => {
+                            "unknown_ref: this ref is not from the current hold. No touch was sent. Read the UI tree for new refs."
+                        }
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+    let fixed = if message == NO_FRONTMOST {
+        "The device has no app in front yet. It may still be starting: wait a moment, then read the UI tree again."
+    } else if message.starts_with("Timed out waiting for ") {
+        "The device did not answer in time. Read the UI tree before repeating any input."
+    } else if message.ends_with(" is not booted.") {
+        "The device is not running. Boot it first."
+    } else if message.starts_with("This device does not support ") {
+        "This device does not support that operation."
+    } else {
+        return None;
+    };
+    Some(fixed.into())
 }
 
 pub fn receipt(text: &str) -> Option<serde_json::Value> {

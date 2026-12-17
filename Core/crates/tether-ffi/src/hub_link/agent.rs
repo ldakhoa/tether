@@ -507,14 +507,18 @@ impl DeviceAgent for RemoteAgent {
                 {
                     return failed(reason);
                 }
-                if targeted
-                    && let Err(ToolFailure::Failed(message)) = other
-                    && let Some(reason) = reach::target_refusal(
-                        &message,
-                        arguments.get("ref").and_then(Value::as_str),
-                    )
-                {
-                    return failed(reason);
+                if let Err(ToolFailure::Failed(message)) = &other {
+                    if targeted
+                        && let Some(reason) = reach::target_refusal(
+                            message,
+                            arguments.get("ref").and_then(Value::as_str),
+                        )
+                    {
+                        return failed(reason);
+                    }
+                    if let Some(reason) = reach::remote_reason(message, &arguments) {
+                        return failed(&reason);
+                    }
                 }
                 return failed(
                     "The device operation failed. Check the device state and refresh the UI tree.",

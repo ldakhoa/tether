@@ -1108,7 +1108,10 @@ a text field and use `toggle_keyboard` to switch the software keyboard on or off
 take only the held `sessionId` and are omitted from flow capture. Check the keyboard state
 after delivery. Repeating a toggle can undo the first action.
 When enabled, `screenshot` returns a PNG or, with `format: "jpeg"`, a JPEG (up to 8 MiB).
-Check each result on the device. Use `run_flow` to [replay a reviewed flow](flows.md#replaying-on-a-fleet-device)
+Check each result on the device. A failed action says why when Tether knows the reason: no element
+matches, the element is off screen or under the keyboard, the ref is from an earlier hold, or the
+device is off or did not answer in time. It never quotes other text from the screen or the Mac.
+Use `run_flow` to [replay a reviewed flow](flows.md#replaying-on-a-fleet-device)
 on the held device. Inline YAML is supported by default; reading files on the agent's machine
 requires `--allow-flow-files`. The CLI offers [build installation](#installing-from-an-agent)
 only when explicitly enabled. To allow reviewed flows to [clear one app's data](flows.md#clearing-one-app),
