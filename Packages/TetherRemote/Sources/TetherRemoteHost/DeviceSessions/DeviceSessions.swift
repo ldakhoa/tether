@@ -91,6 +91,9 @@ public actor DeviceSessions {
         // observer without interrupting the agent or other observers.
         var observers: [UUID: SessionAccessGrant] = [:]
         var since: Date
+        /// When the cleanup after the session before this one was done: what the device did until
+        /// then can still be the last holder's doing.
+        var cleanedUpAt: Date?
         /// Set while no connection of the person shows the device: when the session ends.
         var waitingUntil: Date?
         /// When an agent's session ends without another tool call.

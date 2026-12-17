@@ -8,7 +8,9 @@ struct SessionWorkTicket: Sendable, Hashable {
     let deviceID: String
     /// The session the call belongs to (`DeviceSessionState.sessionID`).
     let sessionID: UUID
-    /// When that session began.
+    /// When the device became that session's alone: when the session began or, when it took the
+    /// device over, when the cleanup after the last holder was done. What the device did before
+    /// is not shown to this session.
     let since: Date
 }
 
@@ -129,7 +131,9 @@ extension DeviceSessions {
         guard !Task.isCancelled, cleanupRefusal(deviceID) == nil, var hold = holds[deviceID],
               hold.accessGrant === grant, grant.isValid, !needsConfirmation(hold), !hold.isExpired(at: clock.now)
         else { return nil }
-        let ticket = SessionWorkTicket(id: UUID(), deviceID: deviceID, sessionID: hold.sessionID, since: hold.since)
+        let ticket = SessionWorkTicket(
+            id: UUID(), deviceID: deviceID, sessionID: hold.sessionID, since: max(hold.since, hold.cleanedUpAt ?? hold.since)
+        )
         let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
         hold.work.calls[ticket.id] = SessionWork.Call(limit: seconds, withdraw: withdraw)
         holds[deviceID] = hold
@@ -287,6 +291,7 @@ extension DeviceSessions {
         for timer in drain.timers { timer.cancel() }
         drain.wake.finish()
         if !clean { failedCleanups.insert(deviceID) }
+        holds[deviceID]?.cleanedUpAt = clock.now
         publishCleanup()
     }
 

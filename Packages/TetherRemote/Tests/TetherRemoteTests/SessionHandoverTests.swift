@@ -46,6 +46,8 @@ struct SessionHandoverTests {
         func recording(_ device: String) -> Bool { state.withLock { $0.recording[device] != nil } }
         func capturing(_ device: String) -> Bool { state.withLock { $0.capturing.contains(device) } }
         func started(_ tool: String) -> Bool { state.withLock { $0.started.contains(tool) } }
+        func startedCount(_ tool: String) -> Int { state.withLock { $0.started.filter { $0 == tool }.count } }
+        func finishedCount(_ tool: String) -> Int { state.withLock { $0.finished.filter { $0 == tool }.count } }
         func finished(_ tool: String) -> Bool { state.withLock { $0.finished.contains(tool) } }
         func release() { state.withLock { $0.released = true } }
         func failStopWhenNotRecording() { state.withLock { $0.strictStop = true } }
@@ -697,5 +699,105 @@ struct SessionHandoverTests {
         _ = await stream.result
         await #expect(throws: (any Error).self) { try await shutdown.value }
         #expect(await pair.loop.registry.devices().first { $0.id == "SLOW" }?.state == .booted, "Ana's shutdown stopped Ben's device")
+    }
+}
+
+/// What outlives a session or a page for a moment, and must not reach the next one.
+extension SessionHandoverTests {
+    /// A capture someone at the Mac runs records the device across sessions. Ben takes the phone
+    /// over while Ana's call still acts on it; what the device does meanwhile is Ana's doing, and
+    /// Ben must not read it once the phone is his.
+    @Test func theNextPersonCannotReadWhatThePreviousSessionsCallDidDuringTheHandover() async throws {
+        let pair = try await Pair()
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        pair.runner.startCaptureOnMac(Self.phone)
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        ana.show([])
+        try await eventually("an offer") { pair.ben.takeoverOffer(for: Self.phone) != nil }
+        let offer = try #require(pair.ben.takeoverOffer(for: Self.phone))
+        let ben = pair.ben
+        let taking = Task { try await ben.takeOver(offer) }
+        try await HostSessionsTests.eventuallyAsync("Ben to hold the phone") {
+            await pair.sessions.state(of: Self.phone)?.holder.person?.memberID == Self.ben.id
+        }
+        // Ana's call, still acting on the phone, signs her in somewhere.
+        try await Task.sleep(for: .milliseconds(50))
+        pair.runner.traffic(Self.phone, "https://example.com/login?token=ana-late")
+        pair.runner.release()
+        _ = await call.result
+        try await taking.value
+        let requests = try await ben.callTool("network_requests", on: Self.phone)
+        #expect(!requests.text.contains("token=ana-late"), "Ben reads what Ana's call did after he took over: \(requests.text)")
+    }
+
+    /// A call outlives the page that sent it, so the calls of a browser's closed pages count
+    /// towards its limit until they return.
+    @Test func reloadingAPageDoesNotLiftTheLimitOnCallsUnderWay() async throws {
+        let runner = Runner(movie: FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4"))
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer {
+            runner.release()
+            loop.cleanUp()
+        }
+        let page = try await loop.pairedSession()
+        let calls = (0..<RemoteToolLimits.maxConcurrentCalls).map { _ in
+            Task { try await page.callTool("clear_app_data", on: Self.phone, argumentsJSON: #"{"bundle_id":"com.example.notes"}"#) }
+        }
+        try await eventually("the calls to reach the phone") {
+            runner.startedCount("clear_app_data") == RemoteToolLimits.maxConcurrentCalls
+        }
+        page.close()
+        try await eventually("the Mac to see the page go") { loop.server.connectedBrowsers.isEmpty }
+        let reloaded = try await loop.pairedSession()
+        let refusal = await HostSessionsTests.failure { _ = try await reloaded.callTool("network_status", on: Self.phone) }
+        #expect(refusal?.code == .busy, "a reloaded page ran more calls than the limit: \(String(describing: refusal))")
+        runner.release()
+        for call in calls { _ = await call.result }
+        // Once they return, the page may call again.
+        try await eventually("the calls to return") { runner.startedCount("clear_app_data") == runner.finishedCount("clear_app_data") }
+        try await HostSessionsTests.eventuallyAsync("the page to be let in again") {
+            await HostSessionsTests.failure { _ = try await reloaded.callTool("set_location", on: Self.phone) } == nil
+        }
+    }
+
+    /// Two calls at once: a status read just before the capture started, answered just after.
+    /// The capture is still the session's to stop.
+    @Test func aStatusReadBeforeACaptureStartedDoesNotForgetWhoseItIs() async throws {
+        let runner = SlowStatusRunner()
+        let capture = BrowserNetworkCapture()
+        capture.allowed = true
+        let session = UUID()
+        func call(_ tool: String, _ argumentsJSON: String = "{}") -> RemoteToolCall {
+            RemoteToolCall(clientID: "ana", clientName: "Ana", deviceID: Self.phone, tool: tool, argumentsJSON: argumentsJSON)
+        }
+        let requests = Task { [read = call("network_requests")] in try await capture.run(read, deviceSession: session, on: runner) }
+        try await eventually("the read to see capture off") { runner.read }
+        _ = try await capture.run(call("network_start"), deviceSession: session, on: runner)
+        runner.answer()
+        _ = try await requests.value
+        #expect(capture.isCapturing(Self.phone, for: session))
+    }
+
+    /// Answers `network_requests` with the state it read when it was called, but only once told to.
+    private final class SlowStatusRunner: RemoteToolRunner {
+        private let state = Mutex((capturing: false, read: false, answered: false))
+        var read: Bool { state.withLock { $0.read } }
+        func answer() { state.withLock { $0.answered = true } }
+        func tools() async -> [RemoteTool] { [] }
+        func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+            let capturing = state.withLock { state in
+                if call.tool == "network_start" { state.capturing = true }
+                if call.tool == "network_requests" { state.read = true }
+                return state.capturing
+            }
+            while call.tool == "network_requests", !state.withLock({ $0.answered }) { try await Task.sleep(for: .milliseconds(5)) }
+            return RemoteToolOutput(text: #"{"capturing":\#(capturing)}"#)
+        }
     }
 }

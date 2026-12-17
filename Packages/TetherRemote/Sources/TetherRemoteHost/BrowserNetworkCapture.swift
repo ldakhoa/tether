@@ -20,7 +20,7 @@ import Synchronization
 /// When that session ends, before anyone else gets the device, the capture is stopped if it still
 /// runs, which puts the device's network settings back (`endCapture`). What it recorded stays, for
 /// the person at the Mac; a person in a browser sees only the requests recorded since their own
-/// session began (`RemoteToolCall.networkSince`), whoever started the capture, so the next holder
+/// session had the device to itself (`RemoteToolCall.networkSince`), whoever started the capture, so the next holder
 /// cannot read them. A capture is known to have stopped when the browser stops it or a reply shows
 /// it off; one stopped at the Mac and started again before either is taken for the session's.
 final class BrowserNetworkCapture: Sendable {
@@ -41,6 +41,7 @@ final class BrowserNetworkCapture: Sendable {
     }
 
     private struct Owner {
+        let id = UUID()
         let clientID: String
         /// The device session the capture was started in, on a Mac that keeps sessions.
         let session: UUID?
@@ -76,6 +77,8 @@ final class BrowserNetworkCapture: Sendable {
         guard allowed else { throw RemoteToolRefusal(refusal, code: .unsupported) }
         var call = call
         call.allowsNetworkCapture = true
+        // A reply says nothing about a capture that another call started while this one ran.
+        let ownerBefore = state.withLock { $0.owners[call.deviceID]?.id }
         var wasCapturing: Bool?
         if call.tool == "network_start" {
             // Only a capture this call turns on is the browser's to have stopped later.
@@ -105,6 +108,8 @@ final class BrowserNetworkCapture: Sendable {
             switch call.tool {
             case "network_start" where wasCapturing == false:
                 state.owners[call.deviceID] = Owner(clientID: call.clientID, session: deviceSession)
+            case _ where state.owners[call.deviceID]?.id != ownerBefore:
+                break
             case "network_stop":
                 state.owners[call.deviceID] = nil
             case "network_status" where Self.isCapturing(output) == false,

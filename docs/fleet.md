@@ -1329,8 +1329,8 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   session manager, as after a failed shutdown. When the daemon stops, calls still under way are
   waited for at most ten seconds.
 - **Captured requests** are read per session: a member's Network tab shows only the requests
-  that started after their session began, also from a capture started at the Mac. The person at
-  the Mac and agents see every request.
+  that started after their session began and the cleanup after the last one was done, also from
+  a capture started at the Mac. The person at the Mac and agents see every request.
 - **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
   device. Fleet reports it as unavailable. Other devices continue working. If shutdown
   fails, the Mac keeps refusing requests for that device for the lifetime of its session

@@ -170,6 +170,7 @@ actor HostClientSession {
         appInstall?.task.cancel()
         for (callID, call) in toolCalls where !callsOutlivingConnection.contains(callID) { call.cancel() }
         toolCalls.removeAll()
+        server.callsOutlived(callsOutlivingConnection, of: clientID ?? "")
         callsOutlivingConnection.removeAll()
         await logWatch.stop()
         replays.removeAll()
@@ -605,7 +606,8 @@ actor HostClientSession {
         guard let runner = server.browserToolRunner else {
             return refuse(.unsupported, "Debugging tools in the browser are turned off on the Mac.")
         }
-        guard toolCalls.count < RemoteToolLimits.maxConcurrentCalls else {
+        // Calls of this browser's closed pages count too: reloading does not lift the limit.
+        guard toolCalls.count + server.outlivedCalls(of: clientID ?? "") < RemoteToolLimits.maxConcurrentCalls else {
             return refuse(.busy, "Too many tool calls are running; wait for one to finish.")
         }
         let call = RemoteToolCall(
@@ -820,6 +822,7 @@ actor HostClientSession {
             // A call its session withdrew still answers: the page is still there.
             if !Task.isCancelled || withdrawal.isWithdrawn { link.send(.reply(requestId: requestID, result: result)) }
             await self?.toolCallEnded(callID)
+            server.outlivedCallEnded(callID)
         }
         withdrawal.attach(task)
         toolCalls[callID] = task

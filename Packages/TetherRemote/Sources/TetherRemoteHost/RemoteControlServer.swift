@@ -165,6 +165,9 @@ public final class RemoteControlServer: Sendable {
     private let soundTasks: [Task<Void, Never>]
     private let soundStop = Mutex<Task<Void, Never>?>(nil)
     private let browserCapture = BrowserNetworkCapture()
+    /// The calls still running after the connection that sent them closed, with the browser's
+    /// client id.
+    private let outlived = Mutex<[UUID: String]>([:])
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
     /// Where apps uploaded by browsers are kept until they are installed.
@@ -1264,12 +1267,23 @@ public final class RemoteControlServer: Sendable {
         !BrowserNetworkCapture.isNetworkTool(name) || allowsBrowserNetworkCapture
     }
 
+    /// The calls `ids` of the browser `clientID` run on after their connection, which just closed.
+    func callsOutlived(_ ids: Set<UUID>, of clientID: String) {
+        outlived.withLock { calls in for id in ids { calls[id] = clientID } }
+    }
+
+    /// The call `id` returned. Does nothing when its connection was still open.
+    func outlivedCallEnded(_ id: UUID) { _ = outlived.withLock { $0.removeValue(forKey: id) } }
+
+    /// How many calls of `clientID` still run after their connections closed.
+    func outlivedCalls(of clientID: String) -> Int { outlived.withLock { $0.values.count { $0 == clientID } } }
+
     /// Runs one browser call, which came on the connection `session`, on `runner`, refusing
     /// network tools while they are not allowed and noting the recordings and captures a browser
     /// starts and stops. `work` is the call's place in the device session it belongs to, on a Mac
     /// that keeps sessions: a recording or network capture it starts is then left to that session
     /// to clean up when it ends, and the network tools show only what was recorded since the
-    /// session began.
+    /// session had the device to itself.
     func runBrowserTool(
         _ call: RemoteToolCall, session: UUID, work: SessionWorkTicket? = nil, on runner: any RemoteToolRunner,
         deletingFree: Bool = false
