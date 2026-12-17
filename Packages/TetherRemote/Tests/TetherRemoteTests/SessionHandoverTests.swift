@@ -192,6 +192,23 @@ struct SessionHandoverTests {
         #expect(stream.isEnded)
     }
 
+    /// Nobody contests the device: the agent lets it go and no one else takes it. The person who
+    /// watched it keeps the picture.
+    @Test func watchingAnAgentGoesOnWhenTheAgentLetsAnUncontestedDeviceGo() async throws {
+        let fleet = try await HostSessionsTests.Fleet()
+        let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)
+        defer { ana.close() }
+        #expect(await fleet.sessions.agentCall(Self.phone) == nil)
+        let stream = try await ana.startStream(deviceID: Self.phone)
+        let (frames, reader) = Self.count(stream)
+        defer { reader.cancel() }
+        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0)
+
+        #expect(await fleet.sessions.agentDone(Self.phone))
+        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0, "Ana's picture ended though nobody took the phone")
+        #expect(!stream.isEnded)
+    }
+
     @Test func aDeviceNoLongerShownStopsStreamingOnceSomeoneElseHoldsIt() async throws {
         let fleet = try await HostSessionsTests.Fleet()
         let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)

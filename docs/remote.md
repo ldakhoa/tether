@@ -414,6 +414,8 @@ person at a time. Without either, nothing here shows and every browser can use e
   fails or does not finish, the Mac refuses the device until remote access restarts.
 - **Reloading or closing the page** stops waiting for its calls but does not cancel them: a call
   under way finishes on the device. Only the end of the session withdraws it.
+- **Watching an agent**: the picture stays while the agent lets the device go and nobody else
+  takes it, and ends as soon as someone else holds the device.
 - **Take Control** and **Take Over** need protocol 14 or later on both ends.
   The Mac checks the exact agent session or the current period of absence.
   If the holder changes or returns, review the new state before confirming again.

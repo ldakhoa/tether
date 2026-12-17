@@ -964,8 +964,8 @@ actor HostClientSession {
     }
 
     /// Ends the stream when the session access it was let in with is revoked: the holder's when
-    /// their session ends, changes hands or is no longer shown, a watcher's when the agent's
-    /// session ends or they may no longer watch it.
+    /// their session ends, changes hands or is no longer shown, a watcher's when someone else takes
+    /// the agent's device or they may no longer watch it.
     private func watchAccess(_ grant: SessionAccessGrant, of streamID: UInt32) {
         let handler = UUID()
         streamAccess[streamID] = (grant, handler)

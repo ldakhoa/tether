@@ -198,6 +198,10 @@ public actor DeviceSessions {
     /// Devices whose cleanup failed or did not finish. Like a failed shutdown, it lasts until
     /// remote access restarts.
     var failedCleanups: Set<String> = []
+    /// The people who watched an agent's session that ended with nobody taking the device, by
+    /// device, then by connection: the person, and the access they watch with. They watch on
+    /// until someone takes the device (`newHold`).
+    private var formerWatchers: [String: [UUID: (person: String, grant: SessionAccessGrant)]] = [:]
 
     func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
         if drains[deviceID] != nil { return .cleaningUp }
@@ -390,6 +394,7 @@ public actor DeviceSessions {
                 end(id, reason: .revoked)
                 revoked = true
             }
+            dropFormerWatchers(of: id)
             devices[id] = nil
         }
         registryTargets = next
@@ -406,6 +411,7 @@ public actor DeviceSessions {
         }
         devices[deviceID] = nil
         end(deviceID, reason: nil)
+        dropFormerWatchers(of: deviceID)
         settle()
         await tellLost(deviceID, to: showing, reason: "The Mac stopped sharing this device.")
     }
@@ -449,6 +455,9 @@ public actor DeviceSessions {
     private func revokeObservation(_ connection: UUID) {
         for id in holds.keys where holds[id]?.observers[connection] != nil {
             holds[id]?.observers.removeValue(forKey: connection)?.revoke()
+        }
+        for id in formerWatchers.keys where formerWatchers[id]?[connection] != nil {
+            formerWatchers[id]?.removeValue(forKey: connection)?.grant.revoke()
         }
     }
 
@@ -772,7 +781,7 @@ public actor DeviceSessions {
     @discardableResult
     public func agentDone(_ deviceID: String, agent: SessionHolder = .anAgent) -> Bool {
         guard holds[deviceID]?.holder.key == agent.key else { return false }
-        end(deviceID, reason: nil)
+        end(deviceID, reason: nil, watchersStay: true)
         settle()
         return true
     }
@@ -830,6 +839,7 @@ public actor DeviceSessions {
         unusedDeadline = nil
         if afterSingleUse != nil { spent = true }
         await endSessions(where: { _ in true }, reason: reason)
+        for deviceID in Array(formerWatchers.keys) { dropFormerWatchers(of: deviceID) }
         following?.cancel()
         timer?.cancel()
         timer = nil
@@ -849,7 +859,7 @@ public actor DeviceSessions {
     func expireDueAgent(_ deviceID: String, at now: Date? = nil) -> SessionHolder? {
         guard let hold = holds[deviceID], let deadline = hold.agentDeadline,
               deadline <= (now ?? clock.now) else { return nil }
-        end(deviceID, reason: .expired)
+        end(deviceID, reason: .expired, watchersStay: true)
         settle()
         return hold.holder
     }
@@ -859,7 +869,7 @@ public actor DeviceSessions {
         let now = clock.now
         checkUnusedWorker(at: now)
         for (deviceID, hold) in holds where hold.isExpired(at: now) {
-            end(deviceID, reason: .expired)
+            end(deviceID, reason: .expired, watchersStay: true)
         }
         settle()
     }
@@ -905,11 +915,30 @@ public actor DeviceSessions {
 
     private func newHold(for holder: SessionHolder, on deviceID: String, at grant: Date? = nil) -> Hold {
         let now = grant ?? clock.now
-        return Hold(
+        var hold = Hold(
             holder: holder, accessGrant: accessGrant(for: holder.person, on: deviceID), since: now,
             agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,
             offWhenTaken: devices[deviceID]?.isRunning == false, lastCall: holder.isAgent ? now : nil
         )
+        // Whoever watched the last agent's session watches on while the device is an agent's, or
+        // their own: then until this session's access ends. Anyone else's session ends it.
+        for (connection, watcher) in formerWatchers.removeValue(forKey: deviceID) ?? [:] {
+            if holder.isAgent {
+                hold.observers[connection] = watcher.grant
+            } else if holder.key == watcher.person {
+                let grant = watcher.grant
+                hold.accessGrant.whenRevoked(UUID()) { grant.revoke() }
+            } else {
+                watcher.grant.revoke()
+            }
+        }
+        return hold
+    }
+
+    /// Ends the pictures of an agent's former session on the device: the device is gone or
+    /// changed, or remote access stops.
+    private func dropFormerWatchers(of deviceID: String) {
+        for watcher in (formerWatchers.removeValue(forKey: deviceID) ?? [:]).values { watcher.grant.revoke() }
     }
 
     /// Persist before granting a Fleet start. A cold hold retains its marker across
@@ -942,7 +971,9 @@ public actor DeviceSessions {
     }
 
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
-    func end(_ deviceID: String, reason: SessionNotice.Reason?) {
+    /// `watchersStay` when an agent let the device go or stopped calling: whoever watched it
+    /// watches on until someone else takes the device. Otherwise their picture ends now.
+    func end(_ deviceID: String, reason: SessionNotice.Reason?, watchersStay: Bool = false) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
         // Seal admission before signalling teardown. A stale inventory or a second
         // call from the same owner cannot acquire another lease on this host.
@@ -951,7 +982,13 @@ public actor DeviceSessions {
             afterSingleUse()
         }
         hold.accessGrant.revoke()
-        for grant in hold.observers.values { grant.revoke() }
+        for (connection, grant) in hold.observers {
+            if watchersStay, let person = connections[connection]?.person.key {
+                formerWatchers[deviceID, default: [:]][connection] = (person, grant)
+            } else {
+                grant.revoke()
+            }
+        }
         drain(deviceID, after: hold)
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
