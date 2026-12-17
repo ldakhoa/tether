@@ -43,6 +43,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// When the last read of the whole screen began.
     private let lastReadBegan = Mutex<ContinuousClock.Instant?>(nil)
     private let treeSpace = Mutex<AccessibilitySpace?>(nil)
+    /// When this session last pressed a hardware button or ended an app, in seconds since 1970. An
+    /// app that began before that has had its turn in front: Home or the end of the app it opened
+    /// over has since put something else there.
+    private let lastSystemInput = Mutex<TimeInterval>(-.infinity)
     /// The settings support from the last read of the settings (see `SimulatorSettingsSupportCache`).
     private let settingsSupportCache = Mutex(SimulatorSettingsSupportCache())
     private let logChildren = LogChildren()
@@ -754,6 +758,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public func pressButton(_ button: HardwareButton) async throws {
         let hid = try buttonClient(for: button)
         try checkOpen()
+        lastSystemInput.withLock { $0 = Date.now.timeIntervalSince1970 }
         switch button {
         case .home: try await click(.home, on: hid)
         case .lock: try await click(.lock, on: hid)
@@ -956,7 +961,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
               treeSpace.withLock({ $0?.interface }) == .portrait else { return nil }
         let tree = try await readTree(nativeOnly: true)
         try Task.checkCancellation()
-        guard !tree.truncated, !tree.applicationWasEmpty,
+        guard !tree.truncated, !tree.applicationWasEmpty, newerApplication(than: tree) == nil,
               simulatorDisplay === display, treeSpace.withLock({ $0?.interface }) == .portrait else { return nil }
         return tree.root
     }
@@ -974,6 +979,17 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             tree = try await firstReadRetried(forTarget: forTarget, observedVersion: 0)
             if let version, tree.hasRemoteContent, tree.truncated || version == 0 || version != display?.frameVersion {
                 try Task.checkCancellation()
+                tree = try await readTree()
+            }
+        }
+        // A launched app is on screen, with its launch screen, seconds before the accessibility
+        // service names it: until then it names the app that was in front before, whose elements
+        // are no longer on screen, or none. Read again until it names the new app, for as long
+        // as that app is young enough to still be starting.
+        if let starting = newerApplication(than: tree) {
+            let deadline = ContinuousClock.now + starting.remaining
+            while ContinuousClock.now < deadline, let newer = newerApplication(than: tree), newer.pid == starting.pid {
+                try await Task.sleep(for: .milliseconds(150))
                 tree = try await readTree()
             }
         }
@@ -1177,6 +1193,127 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         return Date.now.timeIntervalSince1970 - (Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6) < seconds
     }
 
+    /// A process of the simulator, as `newerApplication` weighs it.
+    struct GuestProcess: Equatable {
+        var pid: Int32
+        /// When it began, in seconds since 1970.
+        var started: TimeInterval
+        /// Whether its executable is an app's own, not an extension's, a service's or a daemon's.
+        var isApplication: Bool
+        /// Whether the simulator gives it the role of the app the user works in. An app launched
+        /// into the foreground has it from its first moment; one that starts in the background
+        /// (for a notification, a refresh, or on its own after boot) does not, and an app loses
+        /// it within about a second of Home.
+        var isFocal: Bool = true
+        /// Whether its Info.plist hides it from the Home Screen, as view services do (the share
+        /// sheet, the photo picker, sign-in and autofill panels): they show inside another app's
+        /// screen and are read with it.
+        var isHidden: Bool = false
+    }
+
+    /// An app that started less than this ago may still be starting.
+    static let applicationStartWindow: TimeInterval = 8
+
+    /// The app that began after the one a tree is of, while it may still be starting, and how
+    /// much longer it may be. Nil when the tree is of the newest app, or no app began lately that
+    /// is coming to the front: one in the background, a view service, or one that began before
+    /// `systemInput`, the last Home press or app end this session sent.
+    static func newerApplication(
+        than applicationPID: Int32, among processes: [GuestProcess], now: TimeInterval,
+        systemInput: TimeInterval = -.infinity
+    ) -> (pid: Int32, remaining: Duration)? {
+        let shown = processes.first { $0.pid == applicationPID }?.started ?? -.infinity
+        guard let newest = processes.filter({
+            $0.isApplication && $0.isFocal && !$0.isHidden && $0.pid != applicationPID
+                && $0.started > max(shown, systemInput) && now - $0.started < applicationStartWindow
+        }).max(by: { $0.started < $1.started }) else { return nil }
+        return (newest.pid, .milliseconds(Int((applicationStartWindow - (now - newest.started)) * 1000)))
+    }
+
+    func newerApplication(than tree: AccessibilitySnapshot) -> (pid: Int32, remaining: Duration)? {
+        Self.newerApplication(
+            than: tree.applicationPID, among: Self.guestProcesses(near: tree.guestPID),
+            now: Date.now.timeIntervalSince1970, systemInput: lastSystemInput.withLock { $0 })
+    }
+
+    /// The processes the simulator's launchd started, found from one of them. Empty when `pid` is
+    /// not a simulator's process.
+    static func guestProcesses(near pid: Int32) -> [GuestProcess] {
+        guard let parent = bsdInfo(pid).map({ Int32(bitPattern: $0.pbi_ppid) }), parent > 1 else { return [] }
+        var name = [UInt8](repeating: 0, count: 64)
+        let length = Int(proc_name(parent, &name, UInt32(name.count)))
+        guard length > 0, String(decoding: name.prefix(length), as: UTF8.self) == "launchd_sim" else { return [] }
+        var children = [Int32](repeating: 0, count: 2048)
+        let count = Int(proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<Int32>.size)))
+        guard count > 0 else { return [] }
+        let now = Date.now.timeIntervalSince1970
+        return children.prefix(min(count, children.count)).compactMap { child in
+            guard child > 0, let info = bsdInfo(child) else { return nil }
+            let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6
+            // Only a recent process needs its path and role, to tell an app coming to the front
+            // from the rest.
+            guard now - started < applicationStartWindow, let path = path(of: child),
+                  isApplicationExecutable(path) else {
+                return GuestProcess(pid: child, started: started, isApplication: false)
+            }
+            return GuestProcess(
+                pid: child, started: started, isApplication: true, isFocal: isFocal(child),
+                isHidden: isHiddenApplication(executable: path))
+        }
+    }
+
+    /// `PRIO_DARWIN_ROLE` and its `PRIO_DARWIN_ROLE_UI_FOCAL` value, from the kernel's
+    /// `sys/resource.h`: the role the simulator's RunningBoard gives the app in front.
+    private static let darwinRole: Int32 = 6
+    private static let focalRole: Int32 = 1
+
+    static func isFocal(_ pid: Int32) -> Bool {
+        errno = 0
+        let role = getpriority(darwinRole, id_t(pid))
+        return errno == 0 && role == focalRole
+    }
+
+    private static let hiddenApplications = Mutex<[String: Bool]>([:])
+
+    /// Whether the app whose executable this is says in its Info.plist (`SBAppTags`) that the Home
+    /// Screen does not show it.
+    static func isHiddenApplication(executable: String) -> Bool {
+        let bundle = (executable as NSString).deletingLastPathComponent
+        if let known = hiddenApplications.withLock({ $0[bundle] }) { return known }
+        let plist = (try? Data(contentsOf: URL(fileURLWithPath: bundle + "/Info.plist")))
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let hidden = isHidden(info: plist ?? [:])
+        hiddenApplications.withLock { $0[bundle] = hidden }
+        return hidden
+    }
+
+    static func isHidden(info: [String: Any]) -> Bool {
+        (info["SBAppTags"] as? [String])?.contains("hidden") == true
+    }
+
+    /// Whether an executable is an app's main one: right inside an `.app` bundle, and not inside an
+    /// extension, a service or a framework.
+    static func isApplicationExecutable(_ path: String?) -> Bool {
+        guard let path else { return false }
+        let folders = path.split(separator: "/").dropLast()
+        guard let bundle = folders.last, bundle.hasSuffix(".app") else { return false }
+        return !folders.contains { $0.hasSuffix(".appex") || $0.hasSuffix(".xpc") || $0.hasSuffix(".framework") }
+    }
+
+    private static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info
+    }
+
+    private static func path(of pid: Int32) -> String? {
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(length), as: UTF8.self)
+    }
+
     private func readTree(recheck: Bool = false, nativeOnly: Bool = false, observedVersion: UInt64 = 0) async throws -> AccessibilitySnapshot {
         if !nativeOnly { lastReadBegan.withLock { $0 = .now } }
         let bridgeDevice = self.bridgeDevice
@@ -1206,6 +1343,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                         root: merged, truncated: truncated, applicationWasEmpty: empty,
                         applicationAnsweredHitTests: extras.contains { $0.pid == root.pid },
                         applicationIsStarting: empty && Self.started(root.pid, within: 5),
+                        applicationPID: root.pid,
+                        guestPID: root.pid > 0 ? root.pid : extras.first { $0.pid > 0 }?.pid ?? 0,
                         applicationFrame: root.frame, hasRemoteContent: remote,
                         webContentStarting: root.webContentStarting, webContentPending: root.webContentPending,
                         partial: root.partial,
@@ -1332,6 +1471,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     public func terminateApp(bundleID: String) async throws {
         try checkOpen()
+        lastSystemInput.withLock { $0 = Date.now.timeIntervalSince1970 }
         let output = try await simctl.run(["terminate", device.id.rawValue, bundleID])
         // Terminating an app that is not running is not an error for callers.
         if !output.succeeded && !output.failureMessage.localizedCaseInsensitiveContains("found nothing to terminate") {
@@ -1755,6 +1895,10 @@ struct AccessibilitySnapshot: Sendable {
     var applicationAnsweredHitTests = false
     /// The frontmost app was empty and its process began only seconds ago.
     var applicationIsStarting = false
+    /// The process of the app the tree is of, 0 when the service named none.
+    var applicationPID: Int32 = 0
+    /// A process of the simulator that answered, to find the simulator's other processes by.
+    var guestPID: Int32 = 0
     /// The application element's own frame, in its interface's upright space.
     var applicationFrame: CGRect
     /// Content outside the status bar that only hit testing reached, such as WebKit.
