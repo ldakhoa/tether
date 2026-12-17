@@ -32,6 +32,10 @@ actor HostClientSession {
     /// The app being installed, from the question to the person until the installer returns.
     private var appInstall: (deviceID: String, task: Task<Void, Never>)?
     private var toolCalls: [UUID: Task<Void, Never>] = [:]
+    /// The tool calls in `toolCalls` that run on when the connection closes: a page reload only
+    /// stops waiting for them. On a Mac that keeps sessions they belong to the device session,
+    /// whose end withdraws them; without sessions they run to their own end or time limit.
+    private var callsOutlivingConnection: Set<UUID> = []
     private let logWatch = BrowserLogWatch()
     private var replays: [String: (request: UInt32, call: UUID)] = [:]
 
@@ -141,8 +145,12 @@ actor HostClientSession {
         }
     }
 
+    /// Closes the connection because the client lost its access: its pairing was revoked or
+    /// remote access stopped. That withdraws every call it has under way, unlike a connection
+    /// that only ends (see `callsOutlivingConnection`).
     func close(reason: GoodbyeReason) async {
         guard !closed else { return }
+        for call in toolCalls.values { call.cancel() }
         link.send(.goodbye(reason: reason))
         flushing = true
         link.channel.closeAfterFlush()
@@ -160,8 +168,9 @@ actor HostClientSession {
         mediaImportTask?.cancel()
         appUpload = nil
         appInstall?.task.cancel()
-        for call in toolCalls.values { call.cancel() }
+        for (callID, call) in toolCalls where !callsOutlivingConnection.contains(callID) { call.cancel() }
         toolCalls.removeAll()
+        callsOutlivingConnection.removeAll()
         await logWatch.stop()
         replays.removeAll()
         input.finish()
@@ -795,6 +804,7 @@ actor HostClientSession {
         }
         withdrawal.attach(task)
         toolCalls[callID] = task
+        callsOutlivingConnection.insert(callID)
     }
 
     private static func prepareKeyboard(_ session: any DeviceSession, permitted: @Sendable () -> Bool) async throws {
@@ -814,6 +824,7 @@ actor HostClientSession {
 
     private func toolCallEnded(_ id: UUID) {
         toolCalls[id] = nil
+        callsOutlivingConnection.remove(id)
     }
 
     private func finishReplay(_ deviceID: String, _ result: ReplyResult) {

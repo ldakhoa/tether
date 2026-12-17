@@ -76,7 +76,8 @@ public protocol RemoteToolRunner: Sendable {
     /// run for `RemoteToolLimits.askingTimeout`.
     func askingTools() async -> Set<String>
     /// Runs one call. Throws `RemoteToolRefusal` (or any error, reported as a failure) when the
-    /// call did not run. Cancelled when the client goes away or the call takes too long.
+    /// call did not run. Cancelled when the call is withdrawn (its device session ended, or the
+    /// client lost its access) or takes too long; a client that only goes away stops waiting.
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput
 }
 

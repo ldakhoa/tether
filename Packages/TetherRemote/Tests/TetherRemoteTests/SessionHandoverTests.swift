@@ -315,6 +315,36 @@ struct SessionHandoverTests {
         call.cancel()
     }
 
+    /// A page that reloads or closes only stops waiting for its calls: one under way goes on, on
+    /// a Mac with device sessions or without. Only the end of the session withdraws it.
+    @Test(arguments: [false, true])
+    func aCallGoesOnWhenItsPageCloses(withSessions: Bool) async throws {
+        let runner: Runner
+        let loop: BrowserLoopback
+        let page: RemoteSession
+        if withSessions {
+            let pair = try await Pair()
+            try await pair.hold(pair.ana, as: Self.ana)
+            (runner, loop, page) = (pair.runner, pair.loop, pair.ana)
+            pair.ben.close()
+        } else {
+            runner = Runner(movie: FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4"))
+            loop = try await BrowserLoopback(toolRunner: runner)
+            page = try await loop.pairedSession()
+        }
+        defer {
+            runner.release()
+            loop.cleanUp()
+        }
+        let call = Task { try await page.callTool("clear_app_data", on: Self.phone, argumentsJSON: #"{"bundle_id":"com.example.notes"}"#) }
+        try await eventually("the call to reach the phone") { runner.started("clear_app_data") }
+        page.close()
+        try await eventually("the Mac to see the page go") { loop.server.connectedBrowsers.isEmpty }
+        runner.release()
+        try await eventually("the call to finish") { runner.finished("clear_app_data") }
+        _ = await call.result
+    }
+
     @Test func aShutdownThatWaitedForAStreamStopsNoOneElsesDevice() async throws {
         let backend = SlowStartBackend()
         let pair = try await Pair(backend: backend)

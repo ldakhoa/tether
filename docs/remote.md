@@ -412,6 +412,8 @@ person at a time. Without either, nothing here shows and every browser can use e
   settings are put back. A call that already reached the device is waited for, up to its own time
   limit and ten seconds more; meanwhile the device says it is being cleaned up. If that cleanup
   fails or does not finish, the Mac refuses the device until remote access restarts.
+- **Reloading or closing the page** stops waiting for its calls but does not cancel them: a call
+  under way finishes on the device. Only the end of the session withdraws it.
 - **Take Control** and **Take Over** need protocol 14 or later on both ends.
   The Mac checks the exact agent session or the current period of absence.
   If the holder changes or returns, review the new state before confirming again.
