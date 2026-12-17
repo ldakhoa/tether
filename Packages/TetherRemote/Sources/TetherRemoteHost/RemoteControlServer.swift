@@ -123,6 +123,8 @@ public final class RemoteControlServer: Sendable {
         if let path = environment["PACKAGE_RESOURCE_BUNDLE_PATH"] ?? environment["PACKAGE_RESOURCE_BUNDLE_URL"] {
             directories.insert(URL(filePath: path), at: 0)
         }
+        // Xcode 26's SwiftPM sets neither and leaves the resources beside the test bundle.
+        directories.append(Bundle(for: WebBundleMarker.self).bundleURL.deletingLastPathComponent())
         #endif
         for case let directory? in directories {
             let bundle = Bundle(url: directory.appending(path: "TetherRemote_TetherRemoteHost.bundle"))
