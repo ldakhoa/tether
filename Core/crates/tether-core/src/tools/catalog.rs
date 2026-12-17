@@ -1009,7 +1009,7 @@ impl Tool {
                 "Move a horizontal slider to a percentage (0–100) by ref or selector and verify the new accessibility value."
             }
             Self::WaitFor => {
-                "Wait until one element matches all supplied fields (label, identifier, value, role, state), or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button."
+                "Wait until one element matches all supplied fields (label, identifier, value, role, state), or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button. return_ui adds the screen that met the condition, or the latest one when time runs out, with fresh refs."
             }
             Self::ListApps => {
                 "List the apps installed on the device with their names and bundle ids, and mark the ones running now. running_only lists just the apps running now, system apps included, on devices that can tell which apps run."
@@ -1921,6 +1921,17 @@ impl Tool {
                         "gone",
                         boolean("Wait for the element to disappear instead. Default false."),
                     ),
+                    (
+                        "return_ui",
+                        boolean(
+                            "Also return the screen as a ref snapshot: the one that met the condition, or on a timeout (an error) the latest one.",
+                        ),
+                    ),
+                    ("interactive_only", boolean("Limit return_ui to controls.")),
+                    (
+                        "format",
+                        choice("Format with return_ui. Default json.", &["text", "json"]),
+                    ),
                 ])),
                 &[],
             ),
@@ -2501,7 +2512,7 @@ impl Tool {
             properties.insert(
                 "return_ui".into(),
                 boolean(
-                    "Return a fresh ref snapshot using the tree that satisfied wait_for if given.",
+                    "Return a fresh ref snapshot: of the tree that satisfied wait_for, or of the latest screen when it timed out (an error reply).",
                 ),
             );
             properties.insert("return_diff".into(), boolean("Return changes since the last ref snapshot or diff. Exclusive with return_ui and settle."));
@@ -2521,7 +2532,7 @@ impl Tool {
 pub(super) fn action_condition() -> Value {
     json!({
         "type":"object", "additionalProperties":false, "minProperties":1,
-        "description":"Wait after the action for one element matching all fields. On timeout inspect the UI before retrying.",
+        "description":"Wait after the action for one element matching all fields. On a timeout the action was still delivered: do not repeat it blindly. With return_ui or return_diff the timeout reply includes the latest screen.",
         "properties":{
             "label": string("Exact label."), "identifier": string("Accessibility identifier."),
             "value": string("Exact value."), "role": string("Accessibility role."),

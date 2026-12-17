@@ -301,15 +301,19 @@ async fn invalid_observation_never_taps_and_timeout_never_retaps() {
         h.call("tap", args).await.unwrap_err();
     }
     assert!(phone.touches().is_empty());
-    let e = h
+    // The wait runs out after the tap went out: an error that still carries the screen.
+    let timed_out = h
         .call(
             "tap",
             json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":0},"return_ui":true}),
         )
         .await
-        .unwrap_err();
-    assert!(e.to_string().contains("Tapped"));
-    assert!(e.to_string().contains("Timed out"));
+        .unwrap();
+    assert!(timed_out.is_error);
+    let text = timed_out.joined_text();
+    assert!(text.contains("Tapped"));
+    assert!(text.contains("Timed out"));
+    assert!(text.contains("\"ui\""));
     assert_eq!(phone.touches().len(), 2);
 }
 

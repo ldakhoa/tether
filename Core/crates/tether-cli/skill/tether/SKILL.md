@@ -114,7 +114,7 @@ error. To show the person a page, `open_web_inspector` opens it in Tether's Web 
 ## 5. Wait for elements, never sleep
 
 Use `tap` with `wait_for={"identifier":"save","value":"Saved"}` and `return_ui=true` for fresh refs or `return_diff=true` for changes.
-Other gestures, text and key input, `go_back`, `hide_keyboard` and `launch_app` accept these options too. Inspect before retrying a post-action timeout.
+Other gestures, text and key input, `go_back`, `hide_keyboard` and `launch_app` accept these options too. A post-action timeout means the input was sent: never repeat it blindly. With `return_ui` or `return_diff` the timeout reply is an error that still carries the latest screen, with fresh refs, after naming the condition that failed, so read it and continue from there. Standalone `wait_for` takes `return_ui` too.
 Use `wait_for` for a `label`, `identifier`, `value` or `role` up to `timeout_ms` (default 5000). Set `gone=true` to wait for it to disappear.
 Use `settle` or add `settle=true` to `tap`, `double_tap` or `long_press` for a quiet UI and a diff from your last ref snapshot or diff (default 3000 ms).
 Only standalone `settle` accepts `allow_changing_text=true` for a changing passive label. Check the actual content with `wait_for`.

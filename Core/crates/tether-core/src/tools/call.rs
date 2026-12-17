@@ -107,6 +107,14 @@ impl WaitCondition {
     }
 }
 
+/// The screen a call hands back with its answer: a ref snapshot, as `return_ui` asks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRequest {
+    pub interactive_only: bool,
+    /// JSON (the default) or text.
+    pub json: bool,
+}
+
 /// Read on demand after one delivered action. A matched tree can also be the result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionObservation {
@@ -115,6 +123,9 @@ pub struct ActionObservation {
     pub diff: bool,
     pub interactive_only: bool,
     pub json: bool,
+    /// A batch with `return_ui` sets this on a step whose `wait_for` did not ask for the
+    /// screen: when the wait runs out, the step fails with the current screen, in `ui`.
+    pub screen_on_timeout: bool,
 }
 
 impl ActionObservation {
@@ -161,6 +172,7 @@ impl ActionObservation {
             diff,
             interactive_only,
             json: args.choice("format", &["text", "json"])? != Some("text"),
+            screen_on_timeout: false,
         })))
     }
 }
@@ -407,6 +419,8 @@ pub enum ToolCall {
         query: ElementQuery,
         timeout_ms: u64,
         gone: bool,
+        /// `return_ui`: the screen that met the condition, or the latest one when time ran out.
+        screen: Option<ScreenRequest>,
     },
     ListApps {
         include_system: bool,
@@ -1279,10 +1293,22 @@ impl ToolCall {
                     timeout_ms,
                     gone,
                 } = WaitCondition::parse(args, false)?;
+                let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
+                let json = args.choice("format", &["text", "json"])? != Some("text");
+                let return_ui = args.bool("return_ui")?.unwrap_or(false);
+                if interactive_only && !return_ui {
+                    return Err(invalid(
+                        "wait_for: interactive_only requires return_ui.".into(),
+                    ));
+                }
                 Self::WaitFor {
                     query,
                     timeout_ms,
                     gone,
+                    screen: return_ui.then_some(ScreenRequest {
+                        interactive_only,
+                        json,
+                    }),
                 }
             }
             Tool::ListApps => Self::ListApps {
@@ -1673,6 +1699,21 @@ impl ToolCall {
                         repeat_until,
                         ui_interactive_only,
                     });
+                }
+                if return_ui {
+                    // A wait that runs out in the middle of the batch stops it, and the agent
+                    // gets the screen it was left at, as the final action's return_ui would.
+                    let interactive_only = steps.last().is_some_and(|s| s.ui_interactive_only);
+                    for step in &mut steps {
+                        if let Some(o) = step.parsed.observation.as_deref_mut()
+                            && o.wait.is_some()
+                            && !o.snapshot
+                            && !o.diff
+                        {
+                            o.screen_on_timeout = true;
+                            o.interactive_only = interactive_only;
+                        }
+                    }
                 }
                 Self::Batch { steps, return_ui }
             }

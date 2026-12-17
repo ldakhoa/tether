@@ -653,9 +653,42 @@ impl Executor<'_> {
                 query,
                 timeout_ms,
                 gone,
-            } => wait_for(session, query, *timeout_ms, *gone, None)
-                .await
-                .map(|(message, _)| ToolOutput::text(message)),
+                screen,
+            } => {
+                let waited = wait_for(session, query, *timeout_ms, *gone, None).await?;
+                let Some(screen) = screen else {
+                    return match waited {
+                        Waited::Met(message, _) => Ok(ToolOutput::text(message)),
+                        Waited::TimedOut { message, .. } => Err(ToolFailure::Failed(message)),
+                    };
+                };
+                let (mut message, tree, timed_out) = match waited {
+                    Waited::Met(message, tree) => (message, tree, false),
+                    Waited::TimedOut { message, tree } => (message, tree, true),
+                };
+                let tree = match look::at_rest(session, tree).await {
+                    Ok(tree) => tree,
+                    // The wait did run out: say so even when the screen cannot be read again.
+                    Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+                    Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
+                    Err(error) => return Err(error),
+                };
+                if timed_out {
+                    message.push_str(" The latest screen is included.");
+                }
+                let shown = Shown {
+                    snapshot: true,
+                    diff: false,
+                    interactive_only: screen.interactive_only,
+                    json: screen.json,
+                };
+                let mut output =
+                    self.observed(&device.id, None, Some(&message), tree, shown, timed_out);
+                if timed_out {
+                    output.summary = Some(message);
+                }
+                return Ok(output);
+            }
             ToolCall::ListApps {
                 include_system,
                 running_only,
@@ -979,6 +1012,8 @@ impl Executor<'_> {
         probe: Option<super::tap::Probe>,
         after: Option<UiElement>,
     ) -> Result<ToolOutput, ToolFailure> {
+        let mut shown = Shown::of(request);
+        let mut timed_out = false;
         let (mut message, mut tree) = if let Some(condition) = &request.wait {
             let start = tokio::time::Instant::now();
             if let Some(probe) = probe
@@ -995,7 +1030,7 @@ impl Executor<'_> {
                     format!("{action}\n{message}")
                 }));
             }
-            wait_for(
+            let waited = wait_for(
                 session,
                 &condition.query,
                 condition
@@ -1004,7 +1039,19 @@ impl Executor<'_> {
                 condition.gone,
                 after,
             )
-            .await?
+            .await?;
+            match waited {
+                Waited::Met(message, tree) => (message, tree),
+                Waited::TimedOut { message, tree } => {
+                    if !(shown.snapshot || shown.diff || request.screen_on_timeout) {
+                        return Err(ToolFailure::Failed(message));
+                    }
+                    // The batch asked for the screen in case a wait runs out.
+                    shown.snapshot |= !shown.diff;
+                    timed_out = true;
+                    (message, tree)
+                }
+            }
         } else {
             let tree = match after {
                 Some(tree) => tree,
@@ -1012,52 +1059,90 @@ impl Executor<'_> {
             };
             (String::new(), tree)
         };
-        if request.snapshot || request.diff {
-            tree = look::at_rest(session, tree).await?;
-            if let Some(condition) = &request.wait
-                && ui::matches(&condition.query, &tree).is_empty() != condition.gone
-            {
-                message.push_str(" That changed again before the screen came to rest.");
+        if shown.snapshot || shown.diff {
+            tree = match look::at_rest(session, tree).await {
+                Ok(tree) => tree,
+                Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+                // The wait did run out: keep that error when the screen cannot be read again.
+                Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
+                Err(error) => return Err(error),
+            };
+            if let Some(condition) = &request.wait {
+                let holds = ui::matches(&condition.query, &tree).is_empty() == condition.gone;
+                if timed_out {
+                    message.push_str(if holds {
+                        " The action was delivered: do not repeat it blindly. The condition holds on the latest screen, which is included."
+                    } else {
+                        " The action was delivered: do not repeat it blindly. The latest screen is included."
+                    });
+                } else if !holds {
+                    message.push_str(" That changed again before the screen came to rest.");
+                }
             }
         }
-        let mut result = serde_json::json!({"action":action});
-        let mut lines = vec![action.to_owned()];
-        if request.wait.is_some() {
-            result["wait_for"] = serde_json::json!(message);
-            lines.push(message);
+        let wait = request.wait.is_some().then_some(message.as_str());
+        let mut output = self.observed(device_id, Some(action), wait, tree, shown, timed_out);
+        if timed_out {
+            output.summary = Some("Timed out waiting for the element".into());
         }
-        if request.snapshot {
+        Ok(output)
+    }
+
+    /// The result of an observation: the action and the wait's outcome when there are any, and
+    /// the screen as a ref snapshot or as changes since the last one.
+    fn observed(
+        &self,
+        device_id: &str,
+        action: Option<&str>,
+        wait: Option<&str>,
+        tree: UiElement,
+        shown: Shown,
+        is_error: bool,
+    ) -> ToolOutput {
+        let mut result = serde_json::json!({});
+        let mut lines = Vec::new();
+        if let Some(action) = action {
+            result["action"] = serde_json::json!(action);
+            lines.push(action.to_owned());
+        }
+        if let Some(wait) = wait {
+            result["wait_for"] = serde_json::json!(wait);
+            lines.push(wait.to_owned());
+        }
+        if shown.snapshot {
             let snapshot = ax_refs::lock(&self.host.ax_refs)
                 .entry(device_id.to_owned())
                 .or_default()
                 .snapshot(
                     tree,
                     SnapshotFilter {
-                        interactive_only: request.interactive_only,
+                        interactive_only: shown.interactive_only,
                         include_offscreen: false,
                     },
                 );
-            if request.json {
+            if shown.json {
                 result["ui"] = serde_json::json!(snapshot);
             } else {
                 lines.push(snapshot.text());
             }
-        } else if request.diff {
+        } else if shown.diff {
             let diff = ax_refs::lock(&self.host.ax_refs)
                 .entry(device_id.to_owned())
                 .or_default()
                 .diff(tree);
-            if request.json {
+            if shown.json {
                 result["diff"] = serde_json::json!(diff);
             } else {
                 lines.push(diff.text());
             }
         }
-        Ok(ToolOutput::text(if request.json {
+        let mut output = ToolOutput::text(if shown.json {
             result.to_string()
         } else {
             lines.join("\n")
-        }))
+        });
+        output.is_error = is_error;
+        output
     }
 
     async fn gesture_result(
@@ -1810,13 +1895,39 @@ async fn type_text(
     Ok(ToolOutput::text(sentence))
 }
 
+/// How a wait ended, with the last tree it read.
+enum Waited {
+    Met(String, UiElement),
+    TimedOut { message: String, tree: UiElement },
+}
+
+/// What an observation shows of the screen it read.
+#[derive(Clone, Copy)]
+struct Shown {
+    snapshot: bool,
+    diff: bool,
+    interactive_only: bool,
+    json: bool,
+}
+
+impl Shown {
+    fn of(request: &ActionObservation) -> Self {
+        Self {
+            snapshot: request.snapshot,
+            diff: request.diff,
+            interactive_only: request.interactive_only,
+            json: request.json,
+        }
+    }
+}
+
 async fn wait_for(
     session: &dyn DeviceSession,
     query: &ElementQuery,
     timeout_ms: u64,
     gone: bool,
     mut after: Option<UiElement>,
-) -> Result<(String, UiElement), ToolFailure> {
+) -> Result<Waited, ToolFailure> {
     let start = tokio::time::Instant::now();
     let deadline = start + Duration::from_millis(timeout_ms);
     loop {
@@ -1829,7 +1940,7 @@ async fn wait_for(
         if present != gone {
             let elapsed = start.elapsed().as_millis();
             let what = if gone { "is gone" } else { "appeared" };
-            return Ok((
+            return Ok(Waited::Met(
                 format!(
                     "Element with {} {what} after {elapsed} ms.",
                     query.description()
@@ -1838,15 +1949,17 @@ async fn wait_for(
             ));
         }
         if tokio::time::Instant::now() >= deadline {
-            break;
+            let what = if gone { "to disappear" } else { "to appear" };
+            return Ok(Waited::TimedOut {
+                message: format!(
+                    "Timed out after {timeout_ms} ms waiting for the element with {} {what}.",
+                    query.description()
+                ),
+                tree,
+            });
         }
         look.next(session, deadline).await?;
     }
-    let what = if gone { "to disappear" } else { "to appear" };
-    Err(ToolFailure::Failed(format!(
-        "Timed out after {timeout_ms} ms waiting for the element with {} {what}.",
-        query.description()
-    )))
 }
 
 async fn list_apps(

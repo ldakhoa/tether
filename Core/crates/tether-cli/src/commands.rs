@@ -2221,6 +2221,8 @@ fn wait_for(p: &Parsed) -> Built {
         );
     }
     set_flag(&mut args, "gone", p.has("gone"));
+    set_flag(&mut args, "return_ui", p.has("return-ui"));
+    set_flag(&mut args, "interactive_only", p.has("interactive-only"));
     plan("wait_for", args)
 }
 
@@ -5331,7 +5333,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         name: "wait-for",
         group: Group::Touch,
         summary: "Wait until an element appears (or disappears), or fail.",
-        usage: "[<label>] [--id <id>] [--role <role>] [--state <state>] [--value <text>] [--gone] [--within <seconds>]",
+        usage: "[<label>] [--id <id>] [--role <role>] [--state <state>] [--value <text>] [--gone] [--within <seconds>] [--return-ui [--interactive-only]]",
         options: &[
             ID, ELEMENT_STATE,
             Opt::value("value", "text", "Wait for an element holding this value."),
@@ -5342,9 +5344,14 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             ),
             Opt::flag("gone", "Wait for it to disappear instead."),
             Opt::value("within", "seconds", "Give up after this long. Default 5."),
+            Opt::flag(
+                "return-ui",
+                "Also show the screen with refs: the one that met the condition, or the latest when time runs out.",
+            ),
+            Opt::flag("interactive-only", "With --return-ui, list only controls."),
         ],
         max_positionals: 1,
-        notes: "Exits 1 when the element does not show up in time.",
+        notes: "Exits 1 when the element does not show up in time; with --return-ui the output is still the latest screen.",
         example: "tether wait-for \"Welcome\" --within 20",
         build: wait_for,
     },
@@ -8246,6 +8253,16 @@ mod tests {
             (
                 "wait_for".into(),
                 json!({"label": "Welcome", "timeout_ms": 2500, "gone": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args(
+                "wait-for",
+                &["Welcome", "--return-ui", "--interactive-only"]
+            ),
+            (
+                "wait_for".into(),
+                json!({"label": "Welcome", "return_ui": true, "interactive_only": true})
             )
         );
         assert!(plan_for("wait-for", &[]).is_err());

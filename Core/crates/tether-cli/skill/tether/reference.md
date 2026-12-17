@@ -143,6 +143,8 @@ Tether may offer more tools than this file lists.
   refs. The changed list contains before and after elements for label, value or enabled changes.
   A timeout returns the diff through the last completed UI read.
 - `wait_for`: `label`, `identifier`, `value`, `role`, `state`, `timeout_ms` and `gone`. Combine filters to require an exact match on one node.
+  `return_ui` (with `interactive_only` and `format`, as on actions) also returns the screen that met the condition, or on a timeout
+  the latest one, as an error that says what failed and holds the screen with fresh refs. Without `return_ui` a timeout is a plain error.
 - `assert_ui`: `label`, `identifier`, `value`, `role`, `state` and `predicate`. Checks immediately. Use `visible` (default), `hidden`, `exists` (including offscreen), `absent`, or an element state such as `enabled`, `disabled`, `selected`, `focused`, `checked` or `unchecked`.
 - `get_foreground_app`.
 
@@ -159,8 +161,11 @@ Tether may offer more tools than this file lists.
   for changes from the last snapshot or diff. On a simulator both wait up to about a second for the
   screen to stop moving, and the condition must still hold then. Without a
   condition they return a fresh read, which can still show a page loading. Format defaults
-  to JSON. Use `settle` separately. A failed post-action check means input was sent.
-  Inspect the current screen before retrying. A batch stops at the failed step.
+  to JSON. Use `settle` separately. A failed post-action check means input was sent: never repeat
+  it blindly. With `return_ui` or `return_diff`, a timed-out `wait_for` is an error reply shaped like
+  a success (the action, the timeout sentence naming the condition, and the latest screen or its
+  changes, with fresh refs), so read it and carry on from that screen. Without them the error names the
+  timeout, and you inspect the screen yourself. A batch stops at the failed step.
 - For an unclear `tap`, `intent` replaces the target. Unique exact labels and identifiers
   resolve locally. The host can enable Jev across all apps on iOS Simulator. When asked
   to choose a button, Jev receives this goal and visible button labels. Keep sensitive data out of both.
@@ -230,7 +235,10 @@ Tether may offer more tools than this file lists.
   and after each run once the screen has changed and come to rest; a run that changes nothing
   stops the batch. Give `repeat_until` without the step's own `wait_for` or screen options.
   When the last step was skipped or repeated, `return_ui` returns the live screen that decided it,
-  with `"skipped": true` for a skipped one.
+  with `"skipped": true` for a skipped one. When a step's `wait_for` or `repeat_until` runs out, the
+  batch stops with an error; if the batch has `return_ui`, or that step asked for `return_ui`, the
+  first block is that step's JSON (for a repeat, what happened) with the latest screen and a
+  note of which step failed and which steps did not run.
 
 ## Alerts on Apple devices and Android system permission dialogs
 
@@ -520,7 +528,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard`, `tether toggle-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard`, `toggle_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> \| --x --y [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
-| `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
+| `tether wait-for <label> [--gone] [--within s] [--return-ui [--interactive-only]]` | `wait_for` |
 | `tether clear-app-data <bundle id> --device <id>` | `clear_app_data` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes [--wait s]`, `tether crash <id> \| --latest [--app name] [--wait s]`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |

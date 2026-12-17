@@ -1500,7 +1500,47 @@ impl ToolSession {
                     });
                 }
             };
+            // A step whose wait or repetition ran out stops the batch, with the screen it was
+            // left at when the batch returns one.
+            let outcome = match outcome {
+                StepOutcome::Ran(output) if output.is_error => {
+                    recorder.finish(
+                        ActivityOutcome::Failed(
+                            output.summary.clone().unwrap_or_else(|| "Failed".into()),
+                        ),
+                        output.summary.clone(),
+                    );
+                    return Ok(Self::stopped_at(
+                        content,
+                        (number, total, name),
+                        output.joined_text(),
+                        true,
+                    ));
+                }
+                StepOutcome::Stopped { message, tree } => {
+                    recorder.finish(ActivityOutcome::Failed(message.clone()), None);
+                    let screen = match device {
+                        Some(device) if return_ui => Some(steps::final_screen(
+                            &self.host,
+                            &device.id,
+                            tree,
+                            steps.iter().last().is_some_and(|s| s.ui_interactive_only),
+                            &message,
+                            false,
+                        )),
+                        _ => None,
+                    };
+                    return Ok(match screen {
+                        Some(screen) => {
+                            Self::stopped_at(content, (number, total, name), screen, true)
+                        }
+                        None => Self::stopped_at(content, (number, total, name), message, false),
+                    });
+                }
+                other => other,
+            };
             let output = match outcome {
+                StepOutcome::Stopped { .. } => unreachable!("handled above"),
                 StepOutcome::Ran(output) => {
                     recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
                     // The last action already acquired the matching tree under the
@@ -1597,6 +1637,43 @@ impl ToolSession {
         })
     }
 
+    /// The result of a batch that stopped at step `number` of `total`: `detail` is what the step
+    /// said. A JSON object (the step's result, or the screen it was left at) gets the stop
+    /// stated in a `stopped` key and comes first, as the final screen does; any other text
+    /// follows the earlier steps.
+    fn stopped_at(
+        mut content: Vec<Content>,
+        (number, total, name): (usize, usize, &str),
+        detail: String,
+        has_screen: bool,
+    ) -> ToolOutput {
+        let not_run = match total - number {
+            0 => String::new(),
+            1 => format!(" Step {total} did not run."),
+            _ => format!(" Steps {}–{total} did not run.", number + 1),
+        };
+        let summary = Some(format!("Batch stopped at step {number} of {total}"));
+        if has_screen && let Ok(Value::Object(mut result)) = serde_json::from_str::<Value>(&detail)
+        {
+            result.insert(
+                "stopped".into(),
+                Value::String(format!(
+                    "Stopped at step {number} of {total} ({name}).{not_run}"
+                )),
+            );
+            content.insert(0, Content::Text(Value::Object(result).to_string()));
+        } else {
+            content.push(Content::Text(format!(
+                "Stopped at step {number} of {total} ({name}): {detail}{not_run}"
+            )));
+        }
+        ToolOutput {
+            content,
+            summary,
+            is_error: true,
+        }
+    }
+
     /// One step of a batch: its `when` judged on a live read, then the step itself, once or
     /// under `repeat_until`.
     async fn batch_step(
@@ -1669,7 +1746,18 @@ impl ToolSession {
             if output.is_error {
                 return Err(ToolFailure::Failed(format!("Run {run}: {last}")));
             }
-            match steps::after_run(session, &before, condition, run).await? {
+            let after = match steps::after_run(session, &before, condition, run).await {
+                Err(ToolFailure::Failed(message)) => {
+                    // The screen never came to rest: it is as it is now.
+                    return match steps::read(session).await {
+                        Ok(tree) => Ok(StepOutcome::Stopped { message, tree }),
+                        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+                        Err(_) => Err(ToolFailure::Failed(message)),
+                    };
+                }
+                other => other?,
+            };
+            match after {
                 steps::AfterRun::Met(tree) => {
                     let ran = if run == 1 {
                         "Ran once".to_owned()
@@ -1685,16 +1773,22 @@ impl ToolSession {
                     });
                 }
                 steps::AfterRun::Unchanged => {
-                    return Err(ToolFailure::Failed(format!(
-                        "Run {run} left the screen unchanged, so it was not sent again; {wanted} still does not hold. Last run: {last}"
-                    )));
+                    return Ok(StepOutcome::Stopped {
+                        message: format!(
+                            "Run {run} left the screen unchanged, so it was not sent again; {wanted} still does not hold. Last run: {last}"
+                        ),
+                        tree: before,
+                    });
                 }
                 steps::AfterRun::Changed(tree) => before = tree,
             }
         }
-        Err(ToolFailure::Failed(format!(
-            "Ran {max} times (max_times) and {wanted} still does not hold. Last run: {last}"
-        )))
+        Ok(StepOutcome::Stopped {
+            message: format!(
+                "Ran {max} times (max_times) and {wanted} still does not hold. Last run: {last}"
+            ),
+            tree: before,
+        })
     }
 }
 
@@ -1709,6 +1803,12 @@ enum StepOutcome {
     /// It ran under `repeat_until`, and `tree` is the live read on which the condition held.
     Repeated {
         output: ToolOutput,
+        tree: UiElement,
+    },
+    /// It ran under `repeat_until` and the condition did not come true; `tree` is the latest
+    /// read of the screen.
+    Stopped {
+        message: String,
         tree: UiElement,
     },
 }

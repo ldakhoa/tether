@@ -257,7 +257,10 @@ before relying on a returned screen. `return_ui` alone reads the current screen,
 `settle` checks for a quiet interval.
 
 Use `return_diff` for changes since your last snapshot. A timeout during the post-action
-check means the action was already sent. Inspect the screen before retrying. The
+check means the action was already sent, so never repeat it blindly. With `return_ui` or
+`return_diff` the timeout reply is an error that still carries the latest screen, with fresh refs,
+so the next step can start from it; a batch that runs out of time on a step stops there and
+returns the screen the same way. Without either, inspect the screen before retrying. The
 [tool reference](../Core/crates/tether-cli/skill/tether/reference.md#touch-and-keys) lists
 the actions that accept these options and how to use them in a batch.
 
