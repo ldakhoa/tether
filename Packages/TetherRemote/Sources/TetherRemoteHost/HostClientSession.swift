@@ -42,6 +42,9 @@ actor HostClientSession {
     /// Follows the registry closing sessions, so a stream does not outlive its session.
     private var closingTask: Task<Void, Never>?
     private(set) var streams: [UInt32: StreamPipeline] = [:]
+    /// The session access each stream was let in with, and the handler that ends the stream when
+    /// that access is revoked.
+    private var streamAccess: [UInt32: (grant: SessionAccessGrant, handler: UUID)] = [:]
     /// Preparing an encoder or opening an emulator can take many refreshes. Keep reading
     /// browser pings and input while it runs, preserving replacement order on each device.
     private var starting: [String: Task<Void, Never>] = [:]
@@ -170,6 +173,7 @@ actor HostClientSession {
         await server.deviceSound.unregister(id)
         for stream in streams.values { await stream.stop() }
         streams.removeAll()
+        for id in Array(streamAccess.keys) { forgetAccess(of: id) }
         sessions.removeAll()
         if !flushing { link.channel.close() }
         server.sessionEnded(self)
@@ -236,6 +240,7 @@ actor HostClientSession {
             for (streamID, stream) in streams where stream.deviceID == deviceID {
                 await stream.stop()
                 streams[streamID] = nil
+                forgetAccess(of: streamID)
             }
             sessions[deviceID] = nil
             let registry = self.registry
@@ -861,7 +866,35 @@ actor HostClientSession {
         for (streamID, stream) in streams where stream.deviceID == deviceID {
             await stream.stop()
             streams[streamID] = nil
+            forgetAccess(of: streamID)
             link.send(.streamEnded(streamId: streamID, reason: reason))
+        }
+    }
+
+    /// Ends the stream when the session access it was let in with is revoked: the holder's when
+    /// their session ends, changes hands or is no longer shown, a watcher's when the agent's
+    /// session ends or they may no longer watch it.
+    private func watchAccess(_ grant: SessionAccessGrant, of streamID: UInt32) {
+        let handler = UUID()
+        streamAccess[streamID] = (grant, handler)
+        grant.whenRevoked(handler) { [weak self] in
+            Task { await self?.accessEnded(of: streamID) }
+        }
+    }
+
+    private func forgetAccess(of streamID: UInt32) {
+        guard let access = streamAccess.removeValue(forKey: streamID) else { return }
+        access.grant.removeHandler(access.handler)
+    }
+
+    private func accessEnded(of streamID: UInt32) async {
+        streamAccess[streamID] = nil
+        guard let stream = streams.removeValue(forKey: streamID) else { return }
+        if microphone?.streamID == streamID { stopMicrophone() }
+        await stream.stop()
+        if !closed {
+            let name = sessions[stream.deviceID]?.device.name ?? "this device"
+            link.send(.streamEnded(streamId: streamID, reason: "You no longer have access to \(name)."))
         }
     }
 
@@ -915,7 +948,8 @@ actor HostClientSession {
                 startBitrate: startBitrate,
                 videoSettings: isBrowser ? videoSettings : nil,
                 statisticsLog: server.logsStreamStatistics ? server.log : nil,
-                liveCounts: liveCounts
+                liveCounts: liveCounts,
+                access: grant
             )
             let info = try await pipeline.prepare()
             guard !closed else { await pipeline.stop(); return }
@@ -935,6 +969,7 @@ actor HostClientSession {
                 throw DeviceError.operationFailed("The device's connection changed while starting the stream.")
             }
             streams[streamID] = pipeline
+            if let grant { watchAccess(grant, of: streamID) }
             link.send(.reply(requestId: requestID, result: .streamStarted(info)))
             await pipeline.run()
             if server.microphones.enabled { await reportMicrophone(pipeline) }
@@ -975,6 +1010,7 @@ actor HostClientSession {
         switch message {
         case .stopStream(let streamID):
             streams[streamID] = nil
+            forgetAccess(of: streamID)
         case .touches(let deviceID, let touches):
             let session: any DeviceSession
             do {

@@ -93,6 +93,9 @@ actor StreamPipeline {
     private let statisticsLog: (@Sendable (String) -> Void)?
     /// What the host's statistics log counts this pipeline, its encoders and its animator in.
     private let liveCounts: HostLiveCounts
+    /// The session access the stream was let in with, on a Mac that keeps sessions: no picture
+    /// leaves once it is revoked, even before the stream has been stopped.
+    private let access: SessionAccessGrant?
 
     init(
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
@@ -100,10 +103,12 @@ actor StreamPipeline {
         reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
         videoSettings: BrowserVideoSettings? = nil,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
-        liveCounts: HostLiveCounts = .unowned
+        liveCounts: HostLiveCounts = .unowned,
+        access: SessionAccessGrant? = nil
     ) {
         self.statisticsLog = statisticsLog
         self.liveCounts = liveCounts
+        self.access = access
         self.streamID = streamID
         self.deviceID = deviceID
         self.session = session
@@ -377,7 +382,7 @@ actor StreamPipeline {
                     liveCounts: liveCounts
                 ) { [weak self] message in
                     self?.modelRetired.withLock { retired in
-                        if !retired { link.send(message) }
+                        if !retired { self?.whileAccessed { link.send(message) } }
                     }
                 }
             }
@@ -568,22 +573,30 @@ actor StreamPipeline {
         let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
         videoStopped.withLock { stopped in
             guard !stopped, !session.remoteAccessEnded else { return }
-            statistics.update { counts in
-                counts.sent += 1
-                counts.bytes += size
-                counts.largest = max(counts.largest, size)
-                if frame.keyframe { counts.keyframes += 1 }
-                counts.encodeLatencies.append(latency)
+            whileAccessed {
+                statistics.update { counts in
+                    counts.sent += 1
+                    counts.bytes += size
+                    counts.largest = max(counts.largest, size)
+                    if frame.keyframe { counts.keyframes += 1 }
+                    counts.encodeLatencies.append(latency)
+                }
+                link.send(.videoFrame(VideoFrame(
+                    streamId: streamID,
+                    sequence: sequence.next(),
+                    captureTimeUs: frame.captureMicros,
+                    keyframe: frame.keyframe,
+                    parameterSets: frame.parameterSets,
+                    data: frame.data
+                )))
             }
-            link.send(.videoFrame(VideoFrame(
-                streamId: streamID,
-                sequence: sequence.next(),
-                captureTimeUs: frame.captureMicros,
-                keyframe: frame.keyframe,
-                parameterSets: frame.parameterSets,
-                data: frame.data
-            )))
         }
+    }
+
+    /// Runs `send` unless the stream's session access has been revoked, holding off a revocation
+    /// until it returns: once the access is revoked, no picture of the device leaves.
+    private nonisolated func whileAccessed(_ send: () -> Void) {
+        if let access { access.whileValid(send) } else { send() }
     }
 
     private var congestionLimit: Int {

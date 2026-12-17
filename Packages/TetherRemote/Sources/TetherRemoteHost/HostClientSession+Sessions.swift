@@ -73,7 +73,11 @@ extension HostClientSession {
         default: break
         }
         guard let target = sessionTarget(of: message) else {
-            if case .stopStream(let streamID) = message, let deviceID = streams[streamID]?.deviceID {
+            // A client replacing a stream stops the old one after starting the new one: the
+            // device is left only with its last stream. Leaving it revokes the access every
+            // stream of it was let in with.
+            if case .stopStream(let streamID) = message, let deviceID = streams[streamID]?.deviceID,
+               !streams.contains(where: { $0.key != streamID && $0.value.deviceID == deviceID }) {
                 await sessions.release(id, deviceID)
             }
             return .allowed(nil)
