@@ -1789,6 +1789,7 @@ async fn fill(
             let (tree, _) = tree_with_element_at_rest(session, &field.query).await?;
             let element =
                 resolve_clear_of_keyboard(&field.query, &tree).map_err(ToolFailure::Failed)?;
+            let element = field_around(element, &tree);
             let name = element_name(element, &field.query);
             let needs_clear = match element.value.as_deref() {
                 Some(value) => !value.is_empty(),
@@ -1799,8 +1800,15 @@ async fn fill(
             };
             super::targeting::check_point(session, &tree, element, element.center()).await?;
             session.tap(element.center()).await?;
-            // Give the field a moment to take keyboard focus.
-            pause(Duration::from_millis(250)).await?;
+            // Give the field a moment to take keyboard focus. A Compose text field on Android
+            // moves the cursor to the touch only once Android's double-tap time (300 ms) is over,
+            // which would undo a selection made before then by the clear.
+            let focus = if session.device().platform == DevicePlatform::Android {
+                Duration::from_millis(350)
+            } else {
+                Duration::from_millis(250)
+            };
+            pause(focus).await?;
             if field.clear && needs_clear {
                 clear_focused_field(session).await?;
             }
@@ -1832,6 +1840,32 @@ async fn fill(
         lines.push("Pressed Return.".into());
     }
     Ok(ToolOutput::text(lines.join("\n")))
+}
+
+/// The text field `element` is part of, or `element` itself. A Compose text field that holds
+/// text shows its label as a separate element inside it, which a label finds first; what it holds
+/// and whether it needs clearing are the field's.
+fn field_around<'a>(element: &'a UiElement, tree: &'a UiElement) -> &'a UiElement {
+    fn contains(parent: &UiElement, element: &UiElement) -> bool {
+        parent
+            .children
+            .iter()
+            .any(|child| std::ptr::eq(child, element) || contains(child, element))
+    }
+    fn innermost<'a>(node: &'a UiElement, element: &UiElement) -> Option<&'a UiElement> {
+        if !contains(node, element) {
+            return None;
+        }
+        let inner = node
+            .children
+            .iter()
+            .find_map(|child| innermost(child, element));
+        inner.or(ui::is_text_field(node).then_some(node))
+    }
+    if ui::is_text_field(element) {
+        return element;
+    }
+    innermost(tree, element).unwrap_or(element)
 }
 
 /// Empties the focused field: select all (Command-A, on Android Control-A), then delete.

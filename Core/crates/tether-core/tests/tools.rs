@@ -284,6 +284,42 @@ async fn a_text_field_is_found_by_its_placeholder_when_it_has_no_label() {
     );
 }
 
+/// A Compose text field that holds text lists its label as an element inside it. Filling by that
+/// label fills the field: it touches the field and empties it first, instead of typing into the
+/// middle of what it holds.
+#[tokio::test]
+async fn filling_by_a_label_drawn_inside_a_field_fills_and_clears_the_field() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("TextField", Rect::new(60.0, 374.0, 272.0, 56.0))
+                .value("hello0")
+                .children(vec![
+                    UiElement::new("StaticText", Rect::new(76.0, 382.0, 28.0, 16.0)).label("Note"),
+                ]),
+        ]),
+    );
+    let text = h
+        .text(
+            "fill",
+            json!({"fields": [{"label": "Note", "text": "hello1"}]}),
+        )
+        .await;
+    assert_eq!(text, "Filled TextField \"Note\" with \"hello1\".");
+    let events = h.phone().events();
+    assert!(
+        events.contains(&FakeEvent::Touch(
+            TouchPhase::Began,
+            Point::new(196.0, 402.0)
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&FakeEvent::Key(HidKey::DELETE_BACKWARD, KeyPhase::Down)),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn describes_the_ui_and_takes_screenshots() {
     let h = Harness::new(vec![]);

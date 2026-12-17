@@ -512,7 +512,7 @@ pub fn matches<'a>(query: &ElementQuery, root: &'a UiElement) -> Vec<&'a UiEleme
 }
 
 /// A field the user types into: a text field, secure text field, text area or search field.
-fn is_text_field(element: &UiElement) -> bool {
+pub(crate) fn is_text_field(element: &UiElement) -> bool {
     matches!(
         role_key(&element.role).as_str(),
         "textfield"
