@@ -134,7 +134,9 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
-        await fleet.stop(quitting: true)
+        // The fleet's device sessions end and are cleaned up alongside the rest: that can take
+        // longer than quitting waits, and must not hold up taking simulators off the proxy.
+        async let fleetStopped: Void = fleet.stop(quitting: true)
         await rollingBuffer.stopAll()
         // Takes simulators off the proxy, so none is left pointing at a port that is gone.
         if let network { _ = await network.stopAllCaptures() }
@@ -152,6 +154,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
                 }
             }
         }
+        await fleetStopped
     }
     // `tether headless --no-notifications` posts none, and asks for no permission.
     let notifications: any HandoffNotificationCenter = LaunchOptions.current.headless?.postsNotifications == false
