@@ -2667,7 +2667,7 @@ pub fn instructions() -> &'static str {
      \n\
      An action with return_ui=true returns the next screen with fresh refs, so do not call describe_ui again. Use wait_for only for something already seen or documented: the tapped control's new value or state, or that control being gone. If the next screen is unknown, use return_ui without wait_for and read what came back. Never guess labels or identifiers of screens you have not seen. A timeout can follow a delivered action: read the screen it returns and never repeat the action blindly.\n\
      \n\
-     Use fill for forms, batch for known steps (when for a step that may not apply, repeat_until for repeats), return_diff when only the change matters, and screenshot when the picture is the question or the elements do not answer it.\n\
+     Make few calls. Put known steps in one batch: {\"steps\": [{\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}], \"return_ui\": true} (when for a step that may not apply, repeat_until for repeats). Use fill for forms. Take a screenshot only when the elements do not answer the question.\n\
      \n\
      Sign in with an account the task gives you. For other sign-ins, purchases, passcodes, Face ID, a captcha or needs_person, call request_user and wait. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
      \n\
@@ -2676,7 +2676,7 @@ pub fn instructions() -> &'static str {
 
 /// What the instructions add while Tether runs headless (`tether headless`). It comes first.
 pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: nobody sees a mirror of the device, and the person answers approvals and request_user in a terminal or from Mac notifications. \
-     At the steps that matter (before and after a change, an error, the end of a task), call screenshot and show the person the image: it is the only way they see the device. \
+     When a task ends or stops on an error, call screenshot and show the person the image once: it is their only view of the device. \
      The window tools are not offered.";
 
 /// What the instructions add on a Mac whose remote control keeps one person per device.

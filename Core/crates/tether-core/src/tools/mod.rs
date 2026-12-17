@@ -234,7 +234,7 @@ pub struct ToolHost {
     pub approval_timeout: Duration,
     pub paths: HostPaths,
     /// Tether runs headless (`tether headless`): nobody sees its window or a mirror, so the
-    /// instructions ask agents to show the person screenshots of the steps that matter.
+    /// instructions ask agents to show the person a screenshot when a task ends or fails.
     pub headless: bool,
 }
 

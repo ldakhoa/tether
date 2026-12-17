@@ -680,8 +680,19 @@ pub fn exact_app_id(value: &str) -> bool {
         })
 }
 
+/// What a step of a batch may hold.
+const STEP_KEYS: [&str; 6] = [
+    "tool",
+    "arguments",
+    "wait_for",
+    "when",
+    "repeat_until",
+    "include_image",
+];
+const STEP_SHAPE: &str = r#"A step looks like {"tool": "tap", "arguments": {"ref": "@e2"}}."#;
+
 /// Refuses an argument that is not one of the tool's but is spelled like one: `bundleId` or
-/// `BUNDLE_ID` for `bundle_id`, `deviceId` or `device_id` for `device`. Unknown arguments are
+/// `BUNDLE_ID` for `bundle_id`, `deviceId`, `device_id` or `udid` for `device`. Unknown arguments are
 /// otherwise ignored, and ignoring one of these would act on the wrong device or app.
 fn misspelled_argument(tool: Tool, values: &Map<String, Value>) -> Result<(), ToolFailure> {
     fn squashed(key: &str) -> String {
@@ -703,7 +714,7 @@ fn misspelled_argument(tool: Tool, values: &Map<String, Value>) -> Result<(), To
             .keys()
             .find(|name| squashed(name) == near)
             .or_else(|| {
-                (near == "deviceid")
+                matches!(near.as_str(), "deviceid" | "udid")
                     .then(|| properties.get_key_value("device").map(|(name, _)| name))
                     .flatten()
             });
@@ -1224,6 +1235,15 @@ impl ToolCall {
                 }
             }
             Tool::TypeText => {
+                // Ignoring a target would type into whatever field has the keyboard.
+                if let Some(key) = ["label", "identifier", "ref", "x", "y"]
+                    .into_iter()
+                    .find(|key| args.has(key))
+                {
+                    return Err(invalid(format!(
+                        "type_text: it types into the field that has the keyboard and takes no \"{key}\". Use fill with fields [{{\"ref\": \"@e2\", \"text\": \"…\"}}] to choose the field. Nothing was typed."
+                    )));
+                }
                 // An empty string is a legal (if pointless) text, so do not use required_string.
                 let Some(text) = args.string("text")? else {
                     return Err(invalid("type_text: \"text\" is required.".into()));
@@ -1242,7 +1262,9 @@ impl ToolCall {
             }
             Tool::Fill => {
                 let Some(items) = args.object_array("fields")? else {
-                    return Err(args.required_error("fields"));
+                    return Err(invalid(
+                        "fill: \"fields\" is required, such as [{\"ref\": \"@e2\", \"text\": \"…\"}].".into(),
+                    ));
                 };
                 if items.is_empty() || items.len() > 50 {
                     return Err(args.invalid("fields", "an array of 1 to 50 fields"));
@@ -1697,7 +1719,7 @@ impl ToolCall {
                         |message: String| invalid(format!("batch: step {number}: {message}"));
                     let tool_name = step
                         .required_string("tool")
-                        .map_err(|e| step_error(e.to_string()))?;
+                        .map_err(|_| step_error(format!("\"tool\" is required. {STEP_SHAPE}")))?;
                     let Some(step_tool) = Tool::from_name(&tool_name) else {
                         return Err(step_error(format!("unknown tool \"{tool_name}\".")));
                     };
@@ -1732,20 +1754,31 @@ impl ToolCall {
                             "{tool_name} cannot run inside a batch."
                         )));
                     }
-                    let empty = Map::new();
-                    let arguments = match step.value("arguments") {
-                        None => &empty,
-                        Some(Value::Object(map)) => map,
+                    let mut arguments = match step.value("arguments") {
+                        None => Map::new(),
+                        Some(Value::Object(map)) => map.clone(),
                         Some(_) => {
                             return Err(step_error("\"arguments\" must be an object.".into()));
                         }
                     };
+                    // A step may also carry the tool's arguments beside its name.
+                    let schema = step_tool.input_schema();
+                    for (key, value) in object {
+                        if STEP_KEYS.contains(&key.as_str()) {
+                            continue;
+                        }
+                        if schema["properties"].get(key).is_none() {
+                            return Err(step_error(format!("unknown key {key:?}. {STEP_SHAPE}")));
+                        }
+                        if arguments.insert(key.clone(), value.clone()).is_some() {
+                            return Err(step_error(format!("give {key:?} only once.")));
+                        }
+                    }
                     if arguments.contains_key("device") {
                         return Err(step_error(
                             "give device once, for the whole batch, not in a step.".into(),
                         ));
                     }
-                    let mut arguments = arguments.clone();
                     if let Some(condition) = step.value("wait_for")
                         && arguments
                             .insert("wait_for".into(), condition.clone())
@@ -2079,6 +2112,10 @@ mod tests {
             parse("list_apps", json!({"device-id": "A"})).unwrap_err(),
             "list_apps: unknown argument \"device-id\"; the argument is \"device\". Nothing was done."
         );
+        assert_eq!(
+            parse("tap", json!({"udid": "A", "x": 1, "y": 1})).unwrap_err(),
+            "tap: unknown argument \"udid\"; the argument is \"device\". Nothing was done."
+        );
         let step = parse(
             "batch",
             json!({"steps": [{"tool": "tap", "arguments": {"x": 1, "y": 1, "Return_UI": true}}]}),
@@ -2100,6 +2137,55 @@ mod tests {
                 tool.name()
             );
         }
+    }
+
+    #[test]
+    fn a_batch_step_may_hold_its_arguments_beside_the_tool_and_errors_show_the_shape() {
+        let calls = |steps: Value| match parse("batch", json!({"steps": steps})).unwrap().call {
+            ToolCall::Batch { steps, .. } => steps,
+            other => panic!("{other:?}"),
+        };
+        let wait = json!({"identifier": "next"});
+        assert_eq!(
+            calls(json!([{"tool": "tap", "identifier": "go", "wait_for": wait}])),
+            calls(json!([{"tool": "tap", "arguments": {"identifier": "go"}, "wait_for": wait}]))
+        );
+        let error = |step: Value| parse("batch", json!({"steps": [step]})).unwrap_err();
+        assert_eq!(
+            error(json!({"action": "tap", "identifier": "go"})),
+            "batch: step 1: \"tool\" is required. A step looks like {\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}."
+        );
+        assert_eq!(
+            error(json!({"tool": "tap", "args": {"identifier": "go"}})),
+            "batch: step 1: unknown key \"args\". A step looks like {\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}."
+        );
+        assert_eq!(
+            calls(json!([{"tool": "tap", "arguments": {"ref": "@e2"}, "return_ui": true}])),
+            calls(json!([{"tool": "tap", "arguments": {"ref": "@e2", "return_ui": true}}]))
+        );
+        assert_eq!(
+            error(json!({"tool": "tap", "arguments": {"ref": "@e2"}, "ref": "@e3"})),
+            "batch: step 1: give \"ref\" only once."
+        );
+        // The rules for arguments hold wherever they are written.
+        assert!(
+            error(json!({"tool": "tap", "ref": "@e2", "device": "A"})).contains("give device once")
+        );
+        assert!(error(json!({"tool": "erase_device"})).contains("cannot run inside a batch"));
+    }
+
+    #[test]
+    fn typing_at_a_target_is_refused_instead_of_typing_wherever_the_keyboard_is() {
+        for target in ["label", "identifier", "ref"] {
+            let error = parse("type_text", json!({"text": "a", target: "@e2"})).unwrap_err();
+            assert!(error.contains("Use fill"), "{error}");
+            assert!(error.ends_with("Nothing was typed."), "{error}");
+        }
+        assert!(parse("type_text", json!({"text": "a"})).is_ok());
+        assert_eq!(
+            parse("fill", json!({"ref": "@e2", "text": "a"})).unwrap_err(),
+            "fill: \"fields\" is required, such as [{\"ref\": \"@e2\", \"text\": \"…\"}]."
+        );
     }
 
     #[test]

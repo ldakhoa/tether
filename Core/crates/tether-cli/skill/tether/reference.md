@@ -234,6 +234,7 @@ Tether may offer more tools than this file lists.
   `touch_fingerprint` works on Android emulators only, and does something only when the device has
   a screen lock and that finger is enrolled (touch it a few times while Settings enrolls one).
 - `batch`: up to 200 `steps`* with `tool`*, `arguments` and optional `include_image`.
+  Arguments may also stand beside `tool`: `{"tool":"tap","ref":"@e2"}`.
   Supply `wait_for` on the step or inside its arguments once. It requires an action
   that supports postconditions. `return_ui` on the batch requests the final action’s
   snapshot in the first JSON content block, always in JSON even when the last step says
@@ -793,8 +794,8 @@ reach it, and the file's permissions guard it.
 ~/Library/Logs/Tether/Headless.log; answers then come only from notifications, and
 `tether app quit` stops it. `tether mcp setup claude --headless` (or codex) makes the agent's
 helper start Tether headless instead of hidden. While Tether is headless the server's
-instructions say so, and the window tools are not offered: show the person screenshots of the
-steps that matter.
+instructions say so, and the window tools are not offered: show the person a screenshot when
+a task ends or stops on an error.
 
 ## Running standalone without Tether.app
 
