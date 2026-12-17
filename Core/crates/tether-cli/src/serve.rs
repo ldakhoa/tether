@@ -83,6 +83,10 @@ pub struct Planned {
     pub notes: Vec<String>,
 }
 
+/// Tells the daemon which process supervises it, so that it stops when that process is gone even
+/// if it was killed.
+pub(crate) const SUPERVISOR_VARIABLE: &str = "TETHER_SUPERVISOR_PID";
+
 /// Locates `tether-daemon`: `TETHER_DAEMON`, sibling next to `executable`, `PATH`, or a local
 /// checkout's `build/standalone/bin` / `Packages/TetherDaemon/.build/{release,debug}`.
 pub fn find_daemon(
@@ -415,6 +419,7 @@ fn run_supervised(
         command
             .args(&daemon_args)
             .env(SOCKET_ENVIRONMENT_KEY, socket)
+            .env(SUPERVISOR_VARIABLE, std::process::id().to_string())
             .kill_on_drop(true);
         if pipe_stdout {
             command.stdout(Stdio::piped());

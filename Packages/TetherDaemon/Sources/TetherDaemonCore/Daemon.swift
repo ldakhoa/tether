@@ -40,8 +40,13 @@ public enum Daemon {
             source.resume()
             return source
         }
+        let supervisor = watchSupervisor {
+            shutdown.request()
+            stop.finish()
+        }
         defer {
             signals.forEach { $0.cancel() }
+            supervisor?.cancel()
             stop.finish()
         }
 
@@ -70,6 +75,25 @@ public enum Daemon {
             ) else { break }
         }
         output.emit("stopped", "Tether daemon stopped.")
+    }
+
+    /// Set by a command that starts the daemon and stays its parent, such as `tether hub serve
+    /// --join`, to that command's process ID.
+    static let supervisorVariable = "TETHER_SUPERVISOR_PID"
+
+    /// Stops the daemon once its supervisor is gone. A supervisor that is killed cannot stop it, and
+    /// a daemon left behind would keep the Mac awake and hold the socket a restarted one needs.
+    private static func watchSupervisor(_ gone: @escaping @Sendable () -> Void) -> (any DispatchSourceProcess)? {
+        guard let value = getenv(supervisorVariable).map({ String(cString: $0) }) else { return nil }
+        // Nothing this process starts is watched by the same supervisor.
+        unsetenv(supervisorVariable)
+        guard let supervisor = pid_t(value), supervisor > 1 else { return nil }
+        let source = DispatchSource.makeProcessSource(identifier: supervisor, eventMask: .exit)
+        source.setEventHandler(handler: gone)
+        source.resume()
+        // It may have ended before the source existed, and its ID may belong to another process now.
+        if getppid() != supervisor { gone() }
+        return source
     }
 
     // A rejected preflight must not strand a crash marker. Provider and

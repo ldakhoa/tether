@@ -172,6 +172,7 @@ async fn serve_and_join(
             .env_remove("TETHER_HUB_ADMIN_EMAIL")
             .args(&planned.arguments)
             .env(SOCKET_ENVIRONMENT_KEY, &machine.socket)
+            .env(serve::SUPERVISOR_VARIABLE, std::process::id().to_string())
             .env_remove(HUB_TOKEN_VARIABLE)
             .kill_on_drop(true)
             .spawn()
