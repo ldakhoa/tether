@@ -370,9 +370,17 @@ struct Node<'a> {
 
 impl Node<'_> {
     fn name(&self) -> Option<Name<'_>> {
-        let value = self.value.filter(|_| !self.mutable_value);
+        // Unlabelled time wheels are siblings whose only accessible names are
+        // the selected rows. Retire the ref when its row or column changes.
+        let value = self
+            .value
+            .filter(|_| !self.mutable_value || self.anonymous_wheel());
         (self.label.is_some() || value.is_some() || self.mutable_value)
             .then_some((&self.role, self.label, value))
+    }
+
+    fn anonymous_wheel(&self) -> bool {
+        self.role == "pickerwheel" && self.label.is_none() && self.identifier.is_none()
     }
 
     fn system_clock(&self) -> bool {
@@ -557,7 +565,9 @@ impl<'a> Nodes<'a> {
                     return None;
                 };
                 (earlier_names.get(&name) == Some(&Some(old))
-                    && node.identifier == after.items[new].identifier)
+                    && node.identifier == after.items[new].identifier
+                    && (!node.anonymous_wheel()
+                        || node.element.frame == after.items[new].element.frame))
                     .then_some(new)
             })
             .collect();
@@ -1052,6 +1062,19 @@ mod tests {
         let fresh = snapshot(&mut state, ambiguous.clone());
         assert_eq!(refs(&fresh), ["@e2", "@e3"]);
         assert_eq!(resolve(&mut state, "@e2", ambiguous), Err(RefError::Stale));
+    }
+
+    #[test]
+    fn anonymous_picker_refs_require_a_unique_row_in_the_same_column() {
+        let wheel =
+            |x, value| UiElement::new("PickerWheel", Rect::new(x, 60., 50., 180.)).value(value);
+        let page = |hour, minute| screen(vec![wheel(30., hour), wheel(90., minute)]);
+        for changed in [page("8", "00"), page("00", "7"), page("7", "7")] {
+            let mut state = RefState::default();
+            snapshot(&mut state, page("7", "00"));
+            assert!(resolve(&mut state, "@e1", page("7", "00")).is_ok());
+            assert_eq!(resolve(&mut state, "@e1", changed), Err(RefError::Stale));
+        }
     }
 
     #[test]

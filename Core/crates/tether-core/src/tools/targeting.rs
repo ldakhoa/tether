@@ -278,7 +278,7 @@ pub(super) async fn assert_ui(
 }
 
 impl Executor<'_> {
-    fn element<'a>(
+    pub(super) fn element<'a>(
         &self,
         device: &str,
         tree: &'a UiElement,

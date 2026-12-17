@@ -354,6 +354,28 @@ impl Executor<'_> {
             ToolCall::AssertUi { query, predicate } => {
                 super::targeting::assert_ui(session, query, predicate).await
             }
+            ToolCall::SetPickerValue {
+                target,
+                value,
+                next,
+                max_steps,
+            } => {
+                if device.kind != DeviceKind::Simulator
+                    || !matches!(
+                        device.platform,
+                        DevicePlatform::Ios | DevicePlatform::IpadOs
+                    )
+                {
+                    return Err(ToolFailure::Failed(
+                        "set_picker_value requires an iOS Simulator.".into(),
+                    ));
+                }
+                let (result, tree) = self
+                    .set_picker_value(session, &device.id, target, value, *next, *max_steps)
+                    .await?;
+                after = Some(tree);
+                Ok(result)
+            }
             ToolCall::SetSlider { target, value } => {
                 self.set_slider(session, &device.id, target, *value).await
             }

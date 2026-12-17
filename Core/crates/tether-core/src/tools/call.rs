@@ -250,6 +250,12 @@ pub enum ToolCall {
         query: ElementQuery,
         predicate: String,
     },
+    SetPickerValue {
+        target: TapTarget,
+        value: String,
+        next: Option<bool>,
+        max_steps: u8,
+    },
     SetSlider {
         target: TapTarget,
         value: f64,
@@ -382,6 +388,7 @@ pub enum ToolCall {
     },
     Batch {
         steps: Vec<BatchStep>,
+        return_ui: bool,
     },
     /// The `lookin_*` tools.
     Lookin(LookinCall),
@@ -962,6 +969,26 @@ impl ToolCall {
                     None => Self::EmulatorEvents(super::emulator_events::Call::fingerprint(args)?),
                 }
             }
+            Tool::SetPickerValue => {
+                let target = target()?;
+                if matches!(target, TapTarget::Point(_)) {
+                    return Err(invalid(
+                        "set_picker_value: give a wheel selector or ref.".into(),
+                    ));
+                }
+                let value = args.required_string("value")?;
+                if value.trim().is_empty() {
+                    return Err(args.invalid("value", "a non-blank wheel value"));
+                }
+                Self::SetPickerValue {
+                    target,
+                    value,
+                    next: args
+                        .choice("direction", &["next", "previous"])?
+                        .map(|s| s == "next"),
+                    max_steps: args.int("max_steps", 1, 60)?.unwrap_or(12) as u8,
+                }
+            }
             Tool::SetSlider => {
                 let value = args.required_number("value")?;
                 if !(0.0..=100.0).contains(&value) {
@@ -1227,6 +1254,7 @@ impl ToolCall {
                 },
             },
             Tool::Batch => {
+                let return_ui = args.bool("return_ui")?.unwrap_or(false);
                 let Some(items) = args.object_array("steps")? else {
                     return Err(args.required_error("steps"));
                 };
@@ -1288,7 +1316,36 @@ impl ToolCall {
                             "give device once, for the whole batch, not in a step.".into(),
                         ));
                     }
-                    let parsed = ParsedCall::parse(step_tool, arguments, home)
+                    let mut arguments = arguments.clone();
+                    if let Some(condition) = step.value("wait_for")
+                        && arguments
+                            .insert("wait_for".into(), condition.clone())
+                            .is_some()
+                    {
+                        return Err(step_error("give wait_for only once.".into()));
+                    }
+                    if arguments.contains_key("wait_for") && !step_tool.supports_observation() {
+                        return Err(step_error(format!(
+                            "{tool_name} does not support wait_for."
+                        )));
+                    }
+                    if return_ui && index + 1 == items.len() {
+                        if !step_tool.supports_observation() {
+                            return Err(step_error(format!(
+                                "{tool_name} does not support return_ui."
+                            )));
+                        }
+                        let last = Args::new(&tool_name, &arguments);
+                        if last.bool("return_ui")? == Some(false)
+                            || last.string("format")?.as_deref() == Some("text")
+                        {
+                            return Err(step_error(
+                                "the final action must allow return_ui in JSON format.".into(),
+                            ));
+                        }
+                        arguments.insert("return_ui".into(), Value::Bool(true));
+                    }
+                    let parsed = ParsedCall::parse(step_tool, &arguments, home)
                         .map_err(|e| step_error(e.to_string()))?;
                     let include_image = step
                         .bool("include_image")
@@ -1298,7 +1355,7 @@ impl ToolCall {
                         include_image: include_image.unwrap_or(index + 1 == items.len()),
                     });
                 }
-                Self::Batch { steps }
+                Self::Batch { steps, return_ui }
             }
         })
     }
@@ -1340,6 +1397,7 @@ impl ToolCall {
             Self::LongPress { target, .. } => format!("Long press {}", target.describe()),
             Self::Swipe { motion, .. } => format!("Swipe {}", motion.describe()),
             Self::AssertUi { query, predicate } => format!("Assert {} {predicate}", query.short()),
+            Self::SetPickerValue { target, .. } => format!("Set picker {}", target.describe()),
             Self::SetSlider { target, value } => format!("Set {} to {value}%", target.describe()),
             Self::DragElements { from, to, .. } => {
                 format!("Drag {} to {}", from.describe(), to.describe())
@@ -1474,7 +1532,7 @@ impl ToolCall {
                 )
             }
             Self::RequestUser { message, .. } => format!("Ask the user: {}", abbreviated(message)),
-            Self::Batch { steps } => {
+            Self::Batch { steps, .. } => {
                 if steps.len() == 1 {
                     "Batch of 1 step".into()
                 } else {
@@ -1693,7 +1751,7 @@ mod tests {
             ]}),
         )
         .unwrap();
-        let ToolCall::Batch { steps } = batch.call else {
+        let ToolCall::Batch { steps, .. } = batch.call else {
             panic!()
         };
         assert_eq!(

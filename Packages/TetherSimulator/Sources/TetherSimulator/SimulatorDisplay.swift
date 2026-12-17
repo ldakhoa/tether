@@ -161,7 +161,14 @@ public final class SimulatorDisplay: DeviceDisplay {
     var samplingPlan: TSBAXSamplingPlan {
         state.withLock { state in
             if let plan = state.samplingPlan { return plan }
-            let plan = TSBAXSamplingPlan { [weak self] buttons in self?.samplingVersion(buttons: buttons) ?? 0 }
+            let plan = TSBAXSamplingPlan(
+                frameVersion: { [weak self] buttons in self?.samplingVersion(buttons: buttons) ?? 0 },
+                stripVersion: { [weak self] in
+                    guard let self else { return 0 }
+                    let (surface, scale) = self.state.withLock { ($0.surface, $0.info.scale) }
+                    return Self.statusStripVersion(surface: surface, scale: scale)
+                }
+            )
             state.samplingPlan = plan
             return plan
         }
@@ -169,6 +176,22 @@ public final class SimulatorDisplay: DeviceDisplay {
 
     func touchEnded(at point: CGPoint?) {
         state.withLock { $0.touchEnded(at: .now, point: point) }
+    }
+
+    /// Covers every pixel in the first coarse row, rounded outwards at fractional scales.
+    /// No image or AX values survive the comparison.
+    static func statusStripVersion(surface: IOSurface, scale: CGFloat) -> UInt64 {
+        let height = ceil(60 * scale)
+        guard height > 0, height < CGFloat(surface.height), surface.planeCount <= 1,
+              surface.bytesPerElement == 4, surface.bytesPerRow >= surface.width * 4,
+              surface.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return 0 }
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        var hash = Hasher()
+        hash.combine(surface.width)
+        hash.combine(surface.height)
+        hash.combine(scale)
+        hash.combine(bytes: UnsafeRawBufferPointer(start: surface.baseAddress, count: surface.bytesPerRow * Int(height)))
+        return UInt64(truncatingIfNeeded: hash.finalize())
     }
 
     /// A button can animate long after its value changes. Compare every pixel outside

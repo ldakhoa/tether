@@ -286,3 +286,57 @@ fn hand_written_steps_from_stdin_use_the_normal_video_tools() {
     assert!(stdout.contains("/movies/clip.mov"));
     assert!(stdout.contains("/recordings/take.mov"));
 }
+
+#[test]
+fn streaming_replay_flushes_before_eof_and_never_runs_an_unfinished_line() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    let world = allow();
+    let mut child = cli(&world.socket, &["replay", "-", "--stream"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let _ = tx.send(lines.next().unwrap().unwrap());
+    });
+    writeln!(input, "{DEVICES}").unwrap();
+    let line = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("result before stdin closes");
+    assert!(serde_json::from_str::<Value>(&line).unwrap()["content"].is_array());
+    reader.join().unwrap();
+    write!(input, "{HOME}").unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing newline"));
+    assert!(world.events().is_empty());
+}
+
+#[test]
+fn streaming_replay_stops_at_a_denial_and_rejects_file_input() {
+    let world = World::start(ApprovalDecision::Deny);
+    assert_ne!(world.tether(&["replay", "steps", "--stream"]).code, 0);
+    let mut child = cli(&world.socket, &["replay", "-", "--stream"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"tool":"open_url","arguments":{{"url":"https://example.com"}}}}
+{HOME}"#
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["isError"], true);
+    assert!(world.events().is_empty());
+}

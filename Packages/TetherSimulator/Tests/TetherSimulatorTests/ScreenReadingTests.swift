@@ -90,6 +90,36 @@ struct TouchResponseTests {
         #expect(!page.awaitingWebContent)
     }
 
+    @Test func statusStripCoversTheWholeTopRowOnly() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        func version(_ scale: CGFloat = 2) -> UInt64 {
+            SimulatorDisplay.statusStripVersion(surface: surface, scale: scale)
+        }
+        func flip(_ x: Int, _ y: Int) {
+            surface.lock(options: [], seed: nil)
+            let pixel = surface.baseAddress + y * surface.bytesPerRow + x * 4
+            pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+            surface.unlock(options: [], seed: nil)
+        }
+        let first = version()
+        #expect(first != 0)
+        #expect(version(0) == 0)
+        #expect(version(4) == 0)
+        flip(0, 120)
+        #expect(version() == first)
+        let fractional = version(2.001)
+        flip(0, 120)
+        #expect(version(2.001) != fractional)
+        for (x, y) in [(0, 0), (119, 119), (50, 32)] {
+            flip(x, y)
+            #expect(version() != first)
+            flip(x, y)
+        }
+        #expect(version() == first)
+    }
+
     @Test func touchesInvalidateThePlanBeforeTheNextFrame() throws {
         let surface = try #require(IOSurface(properties: [
             .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),

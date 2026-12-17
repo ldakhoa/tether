@@ -75,10 +75,14 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   `app_switcher`, and on Apple Watch `side` and `action`; `hold_ms` holds it). On a watch, `home`
   presses the Digital Crown and `rotate_crown` turns it to scroll; `system_action` opens Control Center, Notification Center or Spotlight,
   shakes the device, toggles the silent switch, or touches an Android emulator's fingerprint sensor.
-- Use `batch` when you already know a whole sequence (a form, a drawing of several strokes):
-  `steps` is a list of `tool` and `arguments`, run in order on one device, stopping at the
-  first failure and reporting each step. Do not put `device` in the steps. Do not use
-  it to explore: you cannot react between steps.
+- On iOS Simulator, use `set_picker_value` on a `PickerWheel` ref, e.g.
+  `{"ref":"@e4","value":"9","return_ui":true}`. Recheck the other columns before saving.
+- Use `batch` for a known sequence. Set `device` once. Give each step a `tool`, `arguments`
+  and an optional `wait_for` condition for the expected transition. Use `return_ui` on
+  the batch to get fresh refs from the last action. Stop and inspect any failed step.
+- For adaptive CLI clients use `tether replay - --stream`. Send one trusted JSON call per
+  line and read one result before deciding what to send next. A newline commits a call.
+  Regular replay checks the whole script first.
 
 ## 4. Check the result of every action
 

@@ -231,6 +231,117 @@ def measure(client, events, count, reverse, full, by_ref, coordinates):
     return samples, totals
 
 
+def measure_sequences(client, events, count, reverse, stream=None):
+    """Check each transition, request the full screen only at step six."""
+    start = client.prepare()
+    if not re.fullmatch(r"Step (\d+)(?: c[0-9])?", start):
+        raise RuntimeError("Expected a RouteStudy step counter")
+    step = int(start.split()[1])
+    order = [(5 * j + 2 + (3 if reverse else 0)) % 6 for j in range(6)]
+    samples = []
+    for k in range(-1, count):
+        steps = []
+        for j, index in enumerate(order):
+            condition = {"identifier": "status", "label": f"Step {step + j + 1} c{index}", "timeout_ms": 3000}
+            steps.append({"tool": "tap", "arguments": {"identifier": f"c{index}"}, "wait_for": condition})
+        offset = events.stat().st_size
+        begin = time.perf_counter_ns()
+        if isinstance(client, Driver):
+            for j, action in enumerate(steps):
+                if not client.tap(action["arguments"]["identifier"], action["wait_for"]["label"], j == 5):
+                    raise RuntimeError(f"Failed driver step {step + j + 1}")
+        else:
+            if stream is None:
+                reply = client.call("batch", steps=steps, return_ui=True)
+            else:
+                for j, action in enumerate(steps):
+                    action["arguments"].update(wait_for=action.pop("wait_for"), return_ui=j == 5)
+                    print(json.dumps(action), file=stream.stdin, flush=True)
+                    result = json.loads(stream.stdout.readline())
+                    if result.get("isError"):
+                        raise RuntimeError(result["content"])
+                    reply = json.loads(result["content"][0]["text"])
+            labels = {e.get("label") for e in reply["ui"]["elements"]}
+            if not labels.issuperset([*NAMES, f"Step {step + 6} c{order[-1]}"]):
+                raise RuntimeError("Incomplete or stale final screen")
+        end = time.perf_counter_ns()
+        with events.open("rb") as log:
+            log.seek(offset)
+            observed = [line.decode().split()[1:] for line in log]
+        expected = [[event, str(step + j + 1), str(index)]
+                    for j, index in enumerate(order) for event in ("tap", "state")]
+        if observed != expected:
+            raise RuntimeError("Unexpected input or state sequence")
+        step += 6
+        if k >= 0:
+            samples.append((end - begin) / 1e6)
+    return samples
+
+
+@contextlib.contextmanager
+def stream_client(path, device):
+    if not path:
+        yield None
+        return
+    process = subprocess.Popen([path, "replay", "-", "--stream", "--device", device],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                               env={**os.environ, "TETHER_MCP_NO_LAUNCH": "1"})
+    try:
+        yield process
+    finally:
+        process.stdin.close()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait()
+        process.stdout.close()
+    if process.returncode:
+        raise RuntimeError("Streaming replay failed")
+
+
+def check_freshness(client, events):
+    """Check direct returns, a deliberately late update and rejection of pre-change handles."""
+    client.initialize()
+    controls = NAMES + ["Cancel", "Export PDF", "Edit", "Edit"]
+    for index in [*range(6), 6]:
+        step = int(client.read_controls().split()[1]) + 1
+        expected = f"Step {step} c{index}"
+        stale = client.handles["c2"]
+        before = events.stat().st_size
+        # Only Cancel defers its state change (450 ms in the stress fixture).
+        options = {} if index != 6 else {"wait_for": {"identifier": "status", "label": expected}}
+        result = client.call("tap", ref=client.handles[f"c{index}"], return_ui=True, **options)
+        elements = result["ui"]["elements"]
+        refs = {item.get("ref") for item in elements}
+        if None in refs or len(refs) != len(elements):
+            raise RuntimeError("Missing or duplicate UI ref")
+        for i, label in enumerate(controls):
+            matches = [item for item in elements if item.get("identifier") == f"c{i}"]
+            if len(matches) != 1 or matches[0].get("label") != label or not matches[0]["enabled"]:
+                raise RuntimeError(f"Missing, disabled or duplicate control c{i}")
+        if [e.get("label") for e in elements if e.get("identifier") == "status"] != [expected]:
+            raise RuntimeError(f"Expected the new state {expected} in the first response")
+        with events.open("rb") as log:
+            log.seek(before)
+            if [line.decode().split()[1:] for line in log] != [
+                [event, str(step), str(index)] for event in ("tap", "state")
+            ]:
+                raise RuntimeError("Unexpected input or state change")
+    before = events.stat().st_size
+    try:
+        client.text("tap", ref=stale)
+    except RuntimeError as error:
+        if "stale_ref:" not in str(error):
+            raise
+    else:
+        raise RuntimeError("Accepted an obsolete ref")
+    time.sleep(.15)
+    if events.stat().st_size != before:
+        raise RuntimeError("Unexpected touch after stale ref rejection")
+    print("Passed six immediate reads, delayed Cancel and stale ref rejection")
+
+
 def check_webview(client):
     """Use the bundled Lakeside page. Inspect the first response without retrying in the client."""
     labels = [
@@ -289,7 +400,10 @@ def main():
     parser.add_argument("--count", type=int, default=20)
     parser.add_argument("--second-block", action="store_true")
     parser.add_argument("--full-ui", action="store_true")
+    parser.add_argument("--check-freshness", action="store_true", help="Verify immediate and delayed UIKit updates")
     parser.add_argument("--check-webview", action="store_true", help="Verify the first read on the Lakeside demo page")
+    parser.add_argument("--sequence", action="store_true", help="Verify six ID taps with a final full screen")
+    parser.add_argument("--stream-cli", metavar="TETHER_PATH", help="Use streaming replay for the sequence")
     selector = parser.add_mutually_exclusive_group()
     selector.add_argument("--by-ref", action="store_true", help="Use a known handle")
     selector.add_argument("--coordinates", action="store_true", help="Use known fixture coordinates")
@@ -301,6 +415,13 @@ def main():
         parser.error("Choose a booted simulator reserved for testing")
     if args.mobile_tap and not (args.driver and args.coordinates):
         parser.error("--mobile-tap requires --driver and --coordinates")
+    if args.stream_cli and not (args.sequence and args.mcp):
+        parser.error("--stream-cli requires --mcp and --sequence")
+    if args.sequence and (args.install or args.by_ref or args.coordinates or args.full_ui or args.check_webview):
+        parser.error("--sequence uses its own selectors and final UI check")
+    if args.check_freshness and (not args.mcp or args.sequence or args.check_webview or args.by_ref
+                                 or args.coordinates or args.full_ui):
+        parser.error("--check-freshness requires --mcp and uses its own selectors and checks")
     if args.check_webview:
         if not args.mcp:
             parser.error("--check-webview requires --mcp")
@@ -313,8 +434,14 @@ def main():
     events = Path(simctl("get_app_container", args.device, BUNDLE, "data"), "Documents", "bench.events")
     client = MCP(args.mcp, args.device) if args.mcp else Driver(args.driver, args.mobile_tap)
     with contextlib.closing(client):
-        samples, totals = measure(client, events, args.count, args.second_block, args.full_ui,
-                                  args.by_ref, args.coordinates)
+        if args.check_freshness:
+            return check_freshness(client, events)
+        if args.sequence:
+            with stream_client(args.stream_cli, args.device) as stream:
+                samples = measure_sequences(client, events, args.count, args.second_block, stream)
+        else:
+            samples, totals = measure(client, events, args.count, args.second_block, args.full_ui,
+                                      args.by_ref, args.coordinates)
     p95 = sorted(samples)[math.ceil(.95 * len(samples)) - 1]
     report = {"p50_ms": statistics.median(samples), "p95_ms": p95, "samples_ms": samples}
     if args.by_ref and args.mcp:

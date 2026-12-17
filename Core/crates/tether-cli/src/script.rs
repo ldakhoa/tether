@@ -2,7 +2,7 @@
 //! invocation, connection credentials, tool output or answers to approval prompts.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -13,14 +13,17 @@ use tether_core::tools::{Tool, call::ParsedCall, user_defaults::looks_secret};
 
 use crate::render;
 use crate::session::{Failure, Options, Session, exit, has_property};
-use crate::spec::{Action, Cmd, Group, Parsed, Plan};
+use crate::spec::{Action, Cmd, Group, Opt, Parsed, Plan};
 
 pub(crate) const REPLAY: Cmd = Cmd {
     name: "replay",
     group: Group::Touch,
     summary: "Run a saved script in order, stopping at the first failure.",
-    usage: "<file|->",
-    options: &[],
+    usage: "<file|-> [--stream]",
+    options: &[Opt::flag(
+        "stream",
+        "Run each complete stdin line immediately and flush one JSON result per line.",
+    )],
     max_positionals: 1,
     notes: r#"Use --save-script <path> on each command to append a step, or write one JSON object per line.
 
@@ -28,6 +31,8 @@ pub(crate) const REPLAY: Cmd = Cmd {
   {"tool":"press_button","arguments":{"button":"home"}}
 
 Use names from `tether tools`. Omit arguments for a tool that takes none. Give the device at replay time with --device or TETHER_DEVICE. Use - to read standard input. Scripts can be up to 16 MiB. Each step goes through normal approval. --json prints an array of tool results.
+
+With replay - --stream, send one complete JSON object followed by a newline per step. Each line runs before reading the next, with the same session and approvals. Output is always JSON Lines. Earlier steps can already have run when a later line fails. An unterminated line is rejected.
 
 Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
     example: "tether tap \"Sign In\" --save-script login.jsonl\n  tether replay login.jsonl --device \"Test iPhone\"",
@@ -39,6 +44,9 @@ Only replay scripts you trust. Arguments are plain text. Recording potentially s
             .ok_or("give a script path or - for stdin")?;
         if !parsed.rest.is_empty() {
             return Err("replay takes only a script path".into());
+        }
+        if parsed.has("stream") && path != "-" {
+            return Err("--stream requires - for stdin".into());
         }
         Ok(Plan::of(Action::Replay(path.clone())))
     },
@@ -255,12 +263,16 @@ fn existing(path: &str, line: &mut Vec<u8>) -> io::Result<Option<File>> {
 
 pub(crate) fn replay(
     path: &str,
+    stream: bool,
     options: &Options,
     device: Option<&str>,
     json: bool,
 ) -> Result<i32, Failure> {
     if device.is_some_and(|name| name.trim().is_empty()) {
         return Err(Failure::new(exit::USAGE, "--device needs a name or id"));
+    }
+    if stream {
+        return stream_steps(options, device);
     }
     let text = if path == "-" {
         read_script(io::stdin().lock())
@@ -288,35 +300,7 @@ pub(crate) fn replay(
     // validator is authoritative, as with `tether call`.
     for (index, step) in steps.iter_mut().enumerate() {
         let number = index + 1;
-        let schema = session.require(&step.tool).map_err(|failure| {
-            Failure::new(
-                failure.code,
-                format!("Step {number} of {total}: {}", failure.message),
-            )
-        })?;
-        if let Some(device) = device
-            && has_property(schema, "device")
-        {
-            step.arguments.insert("device".into(), json!(device));
-        } else if schema
-            .pointer("/inputSchema/required")
-            .and_then(Value::as_array)
-            .is_some_and(|keys| keys.iter().any(|key| key == "device"))
-        {
-            return Err(Failure::new(
-                exit::USAGE,
-                format!(
-                    "Step {number} ({}) requires --device or TETHER_DEVICE.",
-                    step.tool
-                ),
-            ));
-        }
-        if let Some(tool) = Tool::from_name(&step.tool) {
-            // Only check syntax locally. The server expands ~ under its own home directory.
-            ParsedCall::parse(tool, &step.arguments, Path::new("/")).map_err(|error| {
-                Failure::new(exit::USAGE, format!("Step {number} of {total}: {error}"))
-            })?;
-        }
+        prepare_step(&session, step, device, &format!("Step {number} of {total}"))?;
     }
 
     // Stream even large image results without keeping the whole run in memory.
@@ -353,4 +337,88 @@ pub(crate) fn replay(
         println!("]");
     }
     Ok(code)
+}
+
+fn prepare_step(
+    session: &Session,
+    step: &mut Step,
+    device: Option<&str>,
+    context: &str,
+) -> Result<(), Failure> {
+    let schema = session
+        .require(&step.tool)
+        .map_err(|failure| Failure::new(failure.code, format!("{context}: {}", failure.message)))?;
+    if let Some(device) = device
+        && has_property(schema, "device")
+    {
+        step.arguments.insert("device".into(), json!(device));
+    } else if schema
+        .pointer("/inputSchema/required")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| keys.iter().any(|key| key == "device"))
+    {
+        return Err(Failure::new(
+            exit::USAGE,
+            format!(
+                "{context} ({}) requires --device or TETHER_DEVICE.",
+                step.tool
+            ),
+        ));
+    }
+    if let Some(tool) = Tool::from_name(&step.tool) {
+        // Only check syntax locally. The server expands ~ under its own home directory.
+        ParsedCall::parse(tool, &step.arguments, Path::new("/"))
+            .map_err(|error| Failure::new(exit::USAGE, format!("{context}: {error}")))?;
+    }
+    Ok(())
+}
+
+// A newline is the producer's commit boundary. Never try to repair a partial
+// tool call on disconnect. Reading in lockstep also bounds queued input.
+fn stream_steps(options: &Options, device: Option<&str>) -> Result<i32, Failure> {
+    let mut input = io::stdin().lock().take(MAX_BYTES + 1);
+    let mut output = io::stdout().lock();
+    let mut session = Session::open(options)?;
+    let mut line = String::new();
+    let mut number = 0;
+    let mut executed = false;
+    loop {
+        line.clear();
+        let n = input
+            .read_line(&mut line)
+            .map_err(|err| Failure::new(exit::FAILED, format!("Cannot read stdin: {err}")))?;
+        if n == 0 {
+            break;
+        }
+        number += 1;
+        if input.limit() == 0 {
+            return Err(Failure::new(exit::FAILED, "script exceeds 16 MiB"));
+        }
+        if !line.ends_with('\n') {
+            return Err(Failure::new(
+                exit::USAGE,
+                format!("Step {number}: incomplete line, missing newline."),
+            ));
+        }
+        let Some(mut step) = parse(&line)
+            .map_err(|err| Failure::new(exit::USAGE, format!("stdin line {number}: {err}")))?
+            .pop()
+        else {
+            continue;
+        };
+        prepare_step(&session, &mut step, device, &format!("Step {number}"))?;
+        let result = session.call(&step.tool, step.arguments)?;
+        let code = render::result_code(&result);
+        writeln!(output, "{result}")
+            .and_then(|_| output.flush())
+            .map_err(|err| Failure::new(exit::FAILED, format!("Cannot write result: {err}")))?;
+        executed = true;
+        if code != exit::OK {
+            return Ok(code);
+        }
+    }
+    if !executed {
+        return Err(Failure::new(exit::USAGE, "The script contains no steps."));
+    }
+    Ok(exit::OK)
 }

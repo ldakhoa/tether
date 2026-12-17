@@ -40,6 +40,27 @@ Each run warms up once. For two blocks, use
 `--count 10` for each client, then reverse client order with `--count 10 --second-block`.
 Pool both sets of samples before computing the median and p95. Avoid other input during a run.
 
+## Six actions with one final screen
+
+Run the same fixture with six taps per sample. Each tap targets an identifier and
+must produce its own new counter label. The sixth also returns the screen.
+One untimed sequence warms each client. The runner checks all six tap and state
+events in order in the fixture log.
+
+```sh
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --sequence --count 3 --mcp Core/build/tether-mcp
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --sequence --count 3 --mcp Core/build/tether-mcp --stream-cli Core/build/tether
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --sequence --count 3 --driver "$SESSION_URL"
+```
+
+The first command submits one batch with per-step conditions and final `return_ui`.
+The second opens a CLI stream, sends one complete call at a time and reads each
+answer before writing the next call. Both clients must use the same Tether host.
+The third performs six WebDriver lookups and clicks, reading a status attribute
+after each of the first five and the page source after the last. Include
+`--second-block` on the reverse pass. The client timer excludes setup, model
+inference and reading the fixture log.
+
 ## What the clock includes
 
 - The buttons have identifiers `c0` to `c5`. The app sets `status` to `Step N cI` on touch-up.
@@ -64,6 +85,17 @@ the timed interval. For a known ref, acquire its handle outside that interval. I
 follow-up requests needed to obtain the updated label or screen. For screen comparisons,
 verify the new step and the presence of all six named controls. Record failures separately
 and report how many actions succeeded. Compare medians only for the same task.
+
+## Check the first UIKit response
+
+On the installed RouteStudy fixture, check six taps without an explicit wait and one tap
+on Cancel with a postcondition. Cancel defers the update by 450 ms. Each response must
+contain all ten buttons, distinct refs and the exact next counter value. A final tap
+with an obsolete ref must fail without sending another input.
+
+```sh
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/tether-mcp --check-freshness
+```
 
 ## Check the first WebView response
 

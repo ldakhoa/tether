@@ -242,13 +242,12 @@ fn writes_images(tool: &str, save_to: Option<&str>) -> bool {
     save_to.is_some() || !IMAGES_IN_REVIEW_FOLDER.contains(&tool)
 }
 
-/// Prints the result and returns the exit status.
-pub fn show(result: &Value, output: &Output) -> i32 {
-    let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+pub(crate) fn result_code(result: &Value) -> i32 {
+    if result.get("isError").and_then(Value::as_bool) != Some(true) {
+        return exit::OK;
+    }
     let texts = texts(result);
-    let code = if !is_error {
-        exit::OK
-    } else if texts
+    if texts
         .first()
         .is_some_and(|t| t.starts_with(DECLINED_PREFIX))
     {
@@ -260,7 +259,14 @@ pub fn show(result: &Value, output: &Output) -> i32 {
         exit::NOBODY_HERE
     } else {
         exit::FAILED
-    };
+    }
+}
+
+/// Prints the result and returns the exit status.
+pub fn show(result: &Value, output: &Output) -> i32 {
+    let texts = texts(result);
+    let code = result_code(result);
+    let is_error = code != exit::OK;
 
     if !is_error
         && output.tool == "manage_browser_clients"

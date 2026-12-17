@@ -131,7 +131,7 @@ Tether may offer more tools than this file lists.
 ## Touch and keys
 
 - The tools `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `pinch`, `scroll`, `type_text`, `fill`,
-  `press_key`, `press_button`, `go_back`, `hide_keyboard` and `launch_app` can check the result
+  `press_key`, `press_button`, `go_back`, `hide_keyboard`, `set_picker_value` and `launch_app` can check the result
   in the same call, including in a batch. Use a nested `wait_for` with a condition that
   distinguishes the destination from the current screen. For example, tap with
   `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`
@@ -159,6 +159,11 @@ Tether may offer more tools than this file lists.
 - `long_press`: the same, and `duration_ms`.
 - `swipe`: `from_x`, `from_y`, `to_x`, `to_y`, or `path` (2 to 500 points of `x`,`y`), and `duration_ms`.
 - `drag`: the same path as `swipe` or two elements in `from` and `to`, plus `hold_ms` and `duration_ms`. Element endpoints can be labels, `#identifier`, `@eN` or selector objects.
+- `set_picker_value`: a current iOS Simulator wheel `ref` or selector and
+  a string `value`*. Give the full accessible row or its leading whole number. Set
+  `direction` to `next` or `previous` for text rows. Numbers and AM/PM infer direction.
+  `max_steps` defaults to 12 and accepts 1–60. Use `return_ui` to read all columns again.
+  A failed adjustment can leave the wheel partway to its destination.
 - `set_slider`: a `ref` or selector and numeric `value`* (0–100 percent). It verifies the result on a horizontal slider.
 - `gesture`: `kind`* (`rotate`, `pan`, `transform`, `tap`, `swipe` or `path`). Combine `degrees`, `scale`, `dx` and `dy` with a transform. A path takes `samples` of `{at_ms,points:[{x,y},…]}` with one or two fingers.
 - `fold_timeline`: 2–32 `keyframes`* of `{at_ms,angle}` starting at 0 ms on a device with a controllable hinge.
@@ -182,8 +187,11 @@ Tether may offer more tools than this file lists.
   `toggle_mute`, `touch_fingerprint`), `finger` (1 to 10, default 1, for `touch_fingerprint`).
   `touch_fingerprint` works on Android emulators only, and does something only when the device has
   a screen lock and that finger is enrolled (touch it a few times while Settings enrolls one).
-- `batch`: `steps`* (each `tool`*, `arguments`, `include_image`); up to 200 steps;
-  `batch` and `request_user` cannot be steps.
+- `batch`: up to 200 `steps`* with `tool`*, `arguments` and optional `include_image`.
+  Supply `wait_for` on the step or inside its arguments once. It requires an action
+  that supports postconditions. `return_ui` on the batch requests the final action’s
+  snapshot in the first JSON content block. End on an action that supports it.
+  A failed step stops the sequence. Nested batches and `request_user` are unavailable.
 
 ## Alerts on Apple devices and Android system permission dialogs
 
@@ -441,9 +449,11 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether settle [--timeout <ms>] [--json]` | `settle` |
 | `tether watch [--fps n] [--native] [--view-only]` (the live screen for a person at a terminal, who can click, type, pinch, zoom, record, switch devices and open an inspector in it; it needs a tty, so not for agents) | `watch_frame`, repeatedly (`screenshot` against an older Tether), and the person's taps, swipes, pinches, keys, buttons, recordings, device-list actions and inspector actions as their own tools (`list_devices`, `boot_device`, `shutdown_device`, `rename_simulator`, `delete_simulator`, `start_recording`, `stop_recording`, `recording_status`, `list_apps`, `launch_app`, `terminate_app`, `uninstall_app`, `install_app`, `download_app_data`, `read_logs`, `list_crash_reports`, `read_crash_report`, `get_device_settings`, `set_device_setting`, `set_location`, `clear_location`, `set_device_language`, `incoming_call`, `incoming_sms`, `list_emulator_snapshots`, `save_emulator_snapshot`, `load_emulator_snapshot`, `delete_emulator_snapshot`, `send_push_notification`, `set_app_permission`, `list_app_permissions`, `set_status_bar`, `clear_status_bar`, `reset_keychain`, `network_status`, `network_start`, `network_stop`, `network_requests`, `network_request`, `network_clear`, `network_export_har`, `network_set_conditions`, `list_schemes`, `build_and_run`, `build_history`, `accessibility_audit`, `describe_ui`) |
 | `tether tap @eN`, `tether double-tap @eN`, `tether long-press @eN` (each accepts `--settle [--timeout <ms>]`) | `tap`, `double_tap`, `long_press` |
+| `tether picker @e2 --value 9 --return-ui` | `set_picker_value` |
 | `tether assert`, `tether slider`, `tether gesture`, `tether fold --keyframes`, `tether key-sequence` | `assert_ui`, `set_slider`, `gesture`, `fold_timeline`, `press_key` |
 | `tether sim-clone`, `tether sim-erase`, `tether biometric`, `tether radio`, `tether timezone`, `tether clear-app-data`, `tether split-view` | `clone_simulator`, `erase_simulator`, `simulate_biometric`, `set_radio`, `set_time_zone`, `clear_app_data`, `split_view` |
 | `tether contacts`, `tether photos clear`, `tether notifications`, `tether media-feed` | `list_contacts`, `import_contacts`, `clear_contacts`, `clear_photos`, `list_notifications`, `clear_notifications`, `simulate_media` |
+| `tether replay - --stream` | Stream trusted newline-terminated tool calls on stdin. Each executes immediately after validation. Read one JSON result per line. Earlier calls can already have run if a later line fails. |
 | `tether replay steps.jsonl` | Runs the calls saved with `--save-script steps.jsonl` in order. Arguments are plain text. Avoid storing secrets. |
 | `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |

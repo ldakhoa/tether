@@ -41,6 +41,7 @@ pub enum Tool {
     SystemAction,
     AssertUi,
     SetSlider,
+    SetPickerValue,
     WaitFor,
     ListApps,
     LaunchApp,
@@ -169,7 +170,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 148] = [
+    pub const ALL: [Self; 149] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -204,6 +205,7 @@ impl Tool {
         Self::SystemAction,
         Self::AssertUi,
         Self::SetSlider,
+        Self::SetPickerValue,
         Self::WaitFor,
         Self::ListApps,
         Self::LaunchApp,
@@ -399,6 +401,7 @@ impl Tool {
             Self::SystemAction => "system_action",
             Self::AssertUi => "assert_ui",
             Self::SetSlider => "set_slider",
+            Self::SetPickerValue => "set_picker_value",
             Self::WaitFor => "wait_for",
             Self::ListApps => "list_apps",
             Self::LaunchApp => "launch_app",
@@ -533,6 +536,7 @@ impl Tool {
                 | Self::FoldTimeline
                 | Self::Scroll
                 | Self::SetSlider
+                | Self::SetPickerValue
                 | Self::TypeText
                 | Self::Fill
                 | Self::PressKey
@@ -754,6 +758,7 @@ impl Tool {
             Self::SystemAction => "System action",
             Self::AssertUi => "Assert UI state",
             Self::SetSlider => "Set slider",
+            Self::SetPickerValue => "Set picker value",
             Self::WaitFor => "Wait for element",
             Self::ListApps => "List apps",
             Self::LaunchApp => "Launch app",
@@ -949,6 +954,9 @@ impl Tool {
             Self::AssertUi => {
                 "Check an exact selector on the current accessibility tree. All supplied fields must match one node. Defaults to visible. Use exists for offscreen nodes too."
             }
+            Self::SetPickerValue => {
+                "Set a vertical iOS Simulator picker wheel by ref or selector. Verifies each change against the live wheel. For a time picker use the hour, minute and AM/PM refs separately and check the resulting time before saving."
+            }
             Self::SetSlider => {
                 "Move a horizontal slider to a percentage (0–100) by ref or selector and verify the new accessibility value."
             }
@@ -1010,7 +1018,7 @@ impl Tool {
                 "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a sign-in, a purchase, a captcha) and wait until they say it is done or decline."
             }
             Self::Batch => {
-                "Run several tool calls in order on one device in a single request, such as a series of strokes or a whole form; it stops at the first failure and reports each step."
+                "Run steps in order on one device. Use per-action wait_for to verify transitions, and return_ui on the batch for the final screen. Stops at the first failed step."
             }
             Self::LookinStatus => {
                 "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
@@ -1261,6 +1269,7 @@ impl Tool {
                 | Self::GoBack
                 | Self::HideKeyboard
                 | Self::LaunchApp
+                | Self::SetPickerValue
         )
     }
 
@@ -1758,6 +1767,22 @@ impl Tool {
                     ),
                 );
                 object(with_device(selector), &[])
+            }
+            Self::SetPickerValue => {
+                selector.insert(
+                    "ref".into(),
+                    string("Current wheel ref from describe_ui, instead of a selector."),
+                );
+                selector.insert("value".into(), string("Exact accessible row text, or its leading integer such as 9 for 9 o’clock."));
+                selector.insert(
+                    "direction".into(),
+                    choice(
+                        "Search direction for text rows. Inferred for numbers and AM/PM.",
+                        &["next", "previous"],
+                    ),
+                );
+                selector.insert("max_steps".into(), json!({"type":"integer","minimum":1,"maximum":60,"default":12,"description":"Maximum number of row changes."}));
+                object(with_device(selector), &["value"])
             }
             Self::SetSlider => {
                 selector.insert(
@@ -2311,24 +2336,33 @@ impl Tool {
                 &["message"],
             ),
             Self::Batch => object(
-                with_device(props(&[(
-                    "steps",
-                    json!({
-                        "type": "array",
-                        "description": "Tool calls to run in order, 1 to 200. Give device once, for the whole batch, not in the steps.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch and request_user cannot be steps."},
-                                "arguments": {"type": "object", "description": "The tool's arguments, without device."},
-                                "include_image": {"type": "boolean", "description": "Return the image this step produces, for a step that takes a screenshot; other steps have none. Only the last step's is returned by default."},
+                with_device(props(&[
+                    (
+                        "return_ui",
+                        boolean(
+                            "Return the last action’s verified UI and fresh refs in the first content block. End on an action supporting return_ui.",
+                        ),
+                    ),
+                    (
+                        "steps",
+                        json!({
+                            "type": "array",
+                            "description": "Tool calls to run in order, 1 to 200. Give device once, for the whole batch, not in the steps.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch and request_user cannot be steps."},
+                                    "arguments": {"type": "object", "description": "The tool's arguments, without device."},
+                                    "wait_for": action_condition(),
+                                    "include_image": {"type": "boolean", "description": "Return the image this step produces, for a step that takes a screenshot; other steps have none. Only the last step's is returned by default."},
+                                },
+                                "required": ["tool"],
                             },
-                            "required": ["tool"],
-                        },
-                        "minItems": 1,
-                        "maxItems": 200,
-                    }),
-                )])),
+                            "minItems": 1,
+                            "maxItems": 200,
+                        }),
+                    ),
+                ])),
                 &["steps"],
             ),
             Self::RequestReview

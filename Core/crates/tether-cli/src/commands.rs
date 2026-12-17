@@ -104,6 +104,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("press_key", "key"),
     ("assert_ui", "assert"),
     ("set_slider", "slider"),
+    ("set_picker_value", "picker"),
     ("wait_for", "wait-for"),
     ("set_device_language", "language"),
     ("list_apps", "apps"),
@@ -1796,6 +1797,23 @@ fn assert_ui(p: &Parsed) -> Built {
     }
     args.insert("predicate".into(), json!(predicate));
     plan("assert_ui", args)
+}
+
+fn picker(p: &Parsed) -> Built {
+    let mut args = target(p)?;
+    let value = p
+        .value("value")
+        .filter(|v| !v.trim().is_empty())
+        .ok_or("--value is required")?;
+    args.insert("value".into(), json!(value));
+    set_text(&mut args, "direction", p.value("direction"));
+    if let Some(limit) = opt_number(p, "max-steps")? {
+        args.insert("max_steps".into(), limit);
+    }
+    if p.has("return-ui") {
+        args.insert("return_ui".into(), json!(true));
+    }
+    plan("set_picker_value", args)
 }
 
 fn slider(p: &Parsed) -> Built {
@@ -4587,6 +4605,17 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         build: assert_ui,
     },
     Cmd {
+        name: "picker",
+        group: Group::Touch,
+        summary: "Set and verify an iOS Simulator wheel by its accessible value.",
+        usage: "(@eN | <label> | --id <id>) --value <row> [--direction <next|previous>] [--max-steps <n>] [--return-ui]",
+        options: &[ID, ELEMENT_ROLE, ELEMENT_STATE, Opt::value("value", "row", "Exact row text or leading integer."), Opt::value("direction", "next|previous", "Search direction for a text row."), Opt::value("max-steps", "n", "Maximum row changes, 1–60. Default 12."), Opt::flag("return-ui", "Return the verified screen with refs.")],
+        max_positionals: 1,
+        notes: "Pick each wheel separately. Check hour, minute and AM/PM together before saving.",
+        example: "tether picker @e2 --value 9 --return-ui",
+        build: picker,
+    },
+    Cmd {
         name: "slider",
         group: Group::Touch,
         summary: "Set and verify a horizontal slider by percentage.",
@@ -4640,7 +4669,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         usage: "<file.json|->",
         options: &[],
         max_positionals: 1,
-        notes: "The file holds a list of steps, each {\"tool\": <name>, \"arguments\": {…}}, or an object with that list as \"steps\". The steps run in order on one device and stop at the first failure; a step that needs approval is asked about as usual.",
+        notes: "The file holds a list of steps, each {\"tool\": <name>, \"arguments\": {…}}, or an object with that list as \"steps\". Steps run in order with normal approvals. Use wait_for per action and return_ui on the batch to get the last action’s snapshot. A failed step stops the batch.",
         example: "tether batch steps.json",
         build: batch,
     },
@@ -6041,6 +6070,12 @@ mod tests {
                 vec!["disabled", "Save", "--role", "Button"],
                 "assert_ui",
                 json!({"predicate":"disabled","label":"Save","role":"Button"}),
+            ),
+            (
+                "picker",
+                vec!["@e2", "--value", "9", "--return-ui"],
+                "set_picker_value",
+                json!({"ref":"@e2","value":"9","return_ui":true}),
             ),
             (
                 "slider",

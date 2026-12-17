@@ -272,3 +272,111 @@ async fn exact_labels_still_read_the_whole_screen_and_require_a_stable_display()
     h.call("tap", json!({"label":"Send"})).await.unwrap_err();
     assert!(phone.touches().is_empty());
 }
+
+#[tokio::test]
+async fn batch_returns_the_verified_last_tree_and_preserves_prior_results() {
+    let h = fixture(screen("Before")).await;
+    let phone = h.phone();
+    phone.set_tree_after_tap(screen("Done"));
+    let result = h.call("batch",json!({"return_ui":true,"steps":[
+        {"tool":"tap","arguments":{"x":30,"y":170},"wait_for":{"identifier":"receipt","label":"Done"}},
+        {"tool":"tap","arguments":{"x":30,"y":180},"wait_for":{"label":"Done"}}
+    ]})).await.unwrap();
+    assert!(!result.is_error);
+    let tether_core::tools::Content::Text(text) = &result.content[0] else {
+        panic!()
+    };
+    let answer: Value = serde_json::from_str(text).unwrap();
+    assert!(answer["wait_for"].as_str().unwrap().contains("Done"));
+    let items = answer["ui"]["elements"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|e| e["label"] == "Done" && e["ref"].is_string())
+    );
+    assert!(!text.contains("Before"));
+    assert!(result.joined_text().contains("Step 1"));
+    assert_eq!(phone.touches().len(), 4);
+}
+
+#[tokio::test]
+async fn batch_validates_even_the_last_condition_before_starting() {
+    let h = fixture(screen("Before")).await;
+    for last in [
+        json!({"tool":"tap","arguments":{"x":20,"y":30,"wait_for":{"label":"X"}},"wait_for":{"label":"Z"}}),
+        json!({"tool":"tap","arguments":{"x":20,"y":30,"return_diff":true}}),
+        json!({"tool":"tap","arguments":{"x":20,"y":30},"wait_for":{"typo":true}}),
+        json!({"tool":"list_devices","wait_for":{"label":"X"}}),
+        json!({"tool":"tap","arguments":{"x":20,"y":30,"format":"text"}}),
+    ] {
+        assert!(
+            h.call(
+                "batch",
+                json!({"return_ui":true,"steps":[{"tool":"tap","arguments":{"x":20,"y":20}},last]})
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(h.phone().touches().is_empty());
+}
+
+fn wheel(value: &str) -> UiElement {
+    UiElement::new("PickerWheel", Rect::new(105., 160., 60., 220.)).value(value)
+}
+
+#[tokio::test(start_paused = true)]
+async fn picker_reads_live_hits_and_returns_the_verified_full_tree() {
+    let before = screen("Before").children(vec![wheel("7 o’clock")]);
+    let h = fixture(before).await;
+    let phone = h.phone();
+    let a = Some(wheel("7 o’clock"));
+    let b = Some(wheel("8 o’clock"));
+    let c = Some(wheel("9 o’clock"));
+    phone.set_hit_sequence(vec![
+        a.clone(),
+        a.clone(),
+        a,
+        b.clone(),
+        b.clone(),
+        b.clone(),
+        b,
+        c.clone(),
+        c.clone(),
+        c,
+    ]);
+    phone.set_tree_after_tap(screen("Done").children(vec![wheel("9 o’clock"), status("Done")]));
+    let answer = h
+        .text(
+            "set_picker_value",
+            json!({"ref":"@e1","value":"9","return_ui":true}),
+        )
+        .await;
+    assert!(answer.contains("Done") && answer.contains("9 o’clock"));
+    assert_eq!(phone.touches().len(), 4);
+    assert_eq!(phone.remaining_hits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn picker_stops_on_missing_or_moved_wheels_and_stuck_values() {
+    let h = fixture(screen("Before").children(vec![wheel("7 o’clock")])).await;
+    let phone = h.phone();
+    assert!(
+        h.call(
+            "set_picker_value",
+            json!({"ref":"@e1","value":"   ","direction":"next"})
+        )
+        .await
+        .is_err()
+    );
+    let args = json!({"ref":"@e1","value":"9"});
+    assert!(h.call("set_picker_value", args.clone()).await.is_err());
+    let mut moved = wheel("7 o’clock");
+    moved.frame.x += 10.;
+    phone.set_hit_test(Some(moved));
+    assert!(h.call("set_picker_value", args.clone()).await.is_err());
+    assert!(phone.touches().is_empty());
+    phone.set_hit_test(Some(wheel("7 o’clock")));
+    assert!(h.call("set_picker_value", args).await.is_err());
+    assert_eq!(phone.touches().len(), 2);
+}

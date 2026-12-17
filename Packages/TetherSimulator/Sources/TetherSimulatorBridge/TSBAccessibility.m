@@ -276,13 +276,29 @@ static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArra
             placeholder = nil;
         }
     }
+    NSString *value = TSBAXString(element.accessibilityValue);
+    // iOS wheel pickers report a backing row index (e.g. 4998). Their value
+    // description is the actual selected row, including its unit and locale.
+    CGRect frame = element.accessibilityFrame;
+    if ([role isEqual:NSAccessibilitySliderRole] && frame.size.height >= 100 && frame.size.height > frame.size.width) {
+        @try {
+            NSString *spoken = TSBAXString(element.accessibilityValueDescription);
+            if (spoken.length && ![spoken isEqual:value] && [element.accessibilityMinValue isEqual:@0] &&
+                [element.accessibilityMaxValue isEqual:@0]) {
+                role = @"AXPickerWheel";
+                value = spoken;
+            }
+        } @catch (NSException *exception) {
+            // Some accessibility clients expose only the underlying value.
+        }
+    }
     TSBAXNode *node = [[TSBAXNode alloc] initWithRole:role
                                    subrole:TSBAXString(element.accessibilitySubrole)
                                      label:TSBAXString(element.accessibilityLabel)
-                                     value:TSBAXString(element.accessibilityValue)
+                                     value:value
                                 identifier:TSBAXString(element.accessibilityIdentifier)
                                       help:TSBAXString(element.accessibilityHelp)
-                                     frame:element.accessibilityFrame
+                                     frame:frame
                                    enabled:element.isAccessibilityEnabled
                                   selected:element.isAccessibilitySelected
                                    focused:NO
@@ -555,12 +571,16 @@ static TSBAXNode *TSBAXWithout(TSBAXNode *node, NSSet<TSBAXNode *> *removed) {
 @property (nonatomic, copy) NSArray<NSValue *> *statusFrames;
 @property (nonatomic, copy) NSArray<NSString *> *statusRoles;
 @property (nonatomic) int statusPID;
+@property (nonatomic, copy) uint64_t (^stripVersion)(void);
+@property (nonatomic) uint64_t stripHash;
+@property (nonatomic) NSTimeInterval stripExpires;
 @end
 
 @implementation TSBAXSamplingPlan
-- (instancetype)initWithFrameVersion:(uint64_t (^)(NSArray<NSValue *> *))frameVersion {
+- (instancetype)initWithFrameVersion:(uint64_t (^)(NSArray<NSValue *> *))frameVersion stripVersion:(uint64_t (^)(void))stripVersion {
     if ((self = [super init])) {
         _frameVersion = [frameVersion copy];
+        _stripVersion = [stripVersion copy];
         _buttons = @[];
     }
     return self;
@@ -647,22 +667,52 @@ static void TSBAXRememberStatus(TSBAXSamplingPlan *plan, uint64_t version, NSArr
 /// in its rectangle return nil until WebContent registers its AX connection.
 /// Limit the startup hint to children of this app's simulator launchd. Failure
 /// to inspect a process must never prevent the regular scan.
-static BOOL TSBAXWebContentStarting(int appPID) {
+typedef NS_ENUM(NSInteger, TSBAXWebPresence) {
+    TSBAXWebUnknown, TSBAXWebAbsent, TSBAXWebRunning, TSBAXWebStarting,
+};
+static TSBAXWebPresence TSBAXWebState(int appPID) {
     struct proc_bsdinfo app = {0};
-    if (appPID <= 0 || proc_pidinfo(appPID, PROC_PIDTBSDINFO, 0, &app, sizeof(app)) != sizeof(app) || app.pbi_ppid <= 1) return NO;
+    if (appPID <= 0 || proc_pidinfo(appPID, PROC_PIDTBSDINFO, 0, &app, sizeof(app)) != sizeof(app) || app.pbi_ppid <= 1) return TSBAXWebUnknown;
     char name[128] = {0};
-    if (proc_name(app.pbi_ppid, name, sizeof(name)) <= 0 || strcmp(name, "launchd_sim") != 0) return NO;
+    if (proc_name(app.pbi_ppid, name, sizeof(name)) <= 0 || strcmp(name, "launchd_sim") != 0) return TSBAXWebUnknown;
     enum { capacity = 1024 };
     pid_t children[capacity] = {0};
     int count = proc_listchildpids(app.pbi_ppid, children, sizeof(children));
+    TSBAXWebPresence state = count > 0 && count < capacity ? TSBAXWebAbsent : TSBAXWebUnknown;
     NSTimeInterval cutoff = NSDate.date.timeIntervalSince1970 - 4;
     for (int i = 0; i < count && i < capacity; i++) {
         if (!TSBAXWebContentProcess(children[i])) continue;
+        state = TSBAXWebRunning;
         struct proc_bsdinfo web = {0};
         if (proc_pidinfo(children[i], PROC_PIDTBSDINFO, 0, &web, sizeof(web)) == sizeof(web) &&
-            web.pbi_ppid == app.pbi_ppid && web.pbi_start_tvsec + web.pbi_start_tvusec / 1e6 >= cutoff) return YES;
+            web.pbi_ppid == app.pbi_ppid && web.pbi_start_tvsec + web.pbi_start_tvusec / 1e6 >= cutoff) return TSBAXWebStarting;
     }
-    return NO;
+    return state;
+}
+
+static void TSBAXCoarseRows(TSBAXSampler *sampler, CGFloat width, CGFloat fromY, CGFloat toY,
+                            NSMutableArray<NSValue *> *interesting, NSMutableArray<NSValue *> *silent) {
+    for (CGFloat y = fromY + TSBAXCoarseStep / 2; y < toY && !TSBAXSamplerExhausted(sampler); y += TSBAXCoarseStep) {
+        for (CGFloat x = TSBAXCoarseStep / 2; x < width && !TSBAXSamplerExhausted(sampler); x += TSBAXCoarseStep) {
+            NSValue *cell = [NSValue valueWithRect:NSMakeRect(x - TSBAXCoarseStep / 2, y - TSBAXCoarseStep / 2, TSBAXCoarseStep, TSBAXCoarseStep)];
+            switch (TSBAXSamplePoint(sampler, NSMakePoint(x, y))) {
+                case TSBAXSampleWorthACloserLook: [interesting addObject:cell]; break;
+                case TSBAXSampleSilent: [silent addObject:cell]; break;
+                case TSBAXSampleNothingNew: break;
+            }
+        }
+    }
+}
+
+static BOOL TSBAXCanLearnStrip(TSBAXNode *root, NSArray<TSBAXNode *> *items) {
+    // A top bar, app-drawn clock or sheet can share the same pixels. Require
+    // one real SpringBoard clock and no native child touching that row.
+    for (TSBAXNode *child in root.children) {
+        if (NSMinY(child.frame) < TSBAXCoarseStep) return NO;
+    }
+    NSUInteger clocks = 0;
+    for (TSBAXNode *item in items) if (item.springBoardClock) clocks++;
+    return clocks == 1;
 }
 
 /// Elements on screen that the tree walk did not reach: content drawn by other processes (web
@@ -726,14 +776,29 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     plan.version = 0;
     NSMutableArray<NSValue *> *interesting = [NSMutableArray array];
     NSMutableArray<NSValue *> *silent = [NSMutableArray array];
-    for (CGFloat y = TSBAXCoarseStep / 2; y < size.height && !TSBAXSamplerExhausted(&sampler); y += TSBAXCoarseStep) {
-        for (CGFloat x = TSBAXCoarseStep / 2; x < size.width && !TSBAXSamplerExhausted(&sampler); x += TSBAXCoarseStep) {
-            NSValue *cell = [NSValue valueWithRect:NSMakeRect(x - TSBAXCoarseStep / 2, y - TSBAXCoarseStep / 2, TSBAXCoarseStep, TSBAXCoarseStep)];
-            switch (TSBAXSamplePoint(&sampler, NSMakePoint(x, y))) {
-                case TSBAXSampleWorthACloserLook: [interesting addObject:cell]; break;
-                case TSBAXSampleSilent: [silent addObject:cell]; break;
-                case TSBAXSampleNothingNew: break;
+    // Always search the entire app. On a known native screen defer just the first
+    // row. The status probes return fresh AX nodes or we scan that row too, with
+    // the same sampler, deadline and WebKit / remote-window handling.
+    BOOL deferTop = layout && !occluded.count && plan.stripHash && [layout isEqual:plan.layout] &&
+        NSProcessInfo.processInfo.systemUptime < plan.stripExpires && plan.stripVersion() == plan.stripHash;
+    TSBAXCoarseRows(&sampler, size.width, deferTop ? TSBAXCoarseStep : 0, size.height, interesting, silent);
+    BOOL checkedTop = NO;
+    if (deferTop && !TSBAXSamplerExhausted(&sampler)) {
+        NSArray *status = nil;
+        if (!found.count && !interesting.count && !unplaced.count && !TSBAXPlacedRemoteWindow(offsets) &&
+            TSBAXWebState(root.pid) == TSBAXWebAbsent) {
+            @try {
+                status = TSBAXReadStatus(plan, &sampler);
+            } @catch (NSException *exception) {
+                // Fall through to the grid on inconclusive translation.
             }
+        }
+        if (status && plan.stripVersion() == plan.stripHash && plan.currentVersion == version) {
+            checkedTop = YES;
+            [found addObjectsFromArray:status];
+        } else {
+            plan.stripHash = 0;
+            TSBAXCoarseRows(&sampler, size.width, 0, TSBAXCoarseStep, interesting, silent);
         }
     }
     // A sheet another process presents answers hit tests only on its controls, so its empty
@@ -756,12 +821,18 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     root.onlyButtonAnimating = context.samplingIncomplete && context.needsRescan && sameLayout && stable &&
         !occluded.count && (version >> 63) && plan.currentVersion == version;
     // A pending web page must not teach a subsequent lookup to skip the grid.
-    root.webContentStarting = plan && !context.samplingIncomplete && silent.count >= 4 && !foreign && TSBAXWebContentStarting(root.pid);
+    root.webContentStarting = plan && !context.samplingIncomplete && silent.count >= 4 && !foreign && TSBAXWebState(root.pid) == TSBAXWebStarting;
     if (layout && !context.samplingIncomplete && !root.webContentStarting &&
         !unplaced.count && !TSBAXPlacedRemoteWindow(offsets) && plan.currentVersion == version) {
         TSBAXRememberStatus(plan, version, layout, root, &sampler);
+        if (!checkedTop) {
+            // Only a complete grid teaches the strip. A fast read never extends its lifetime.
+            plan.stripHash = plan.version && TSBAXCanLearnStrip(root, found) ? plan.stripVersion() : 0;
+            plan.stripExpires = NSProcessInfo.processInfo.systemUptime + 8;
+        }
     }
     if (getenv("TETHER_SIM_DEBUG")) {
+        if (checkedTop) NSLog(@"[tether-sim] status row rechecked");
         NSLog(@"[tether-sim] %lu hit tests found %lu elements, %lu leaves hidden, in %.3f s%@", (unsigned long)sampler.probes, (unsigned long)found.count,
               (unsigned long)occluded.count, CFAbsoluteTimeGetCurrent() - start, TSBAXSamplerExhausted(&sampler) ? @" (stopped at the limit)" : @"");
     }

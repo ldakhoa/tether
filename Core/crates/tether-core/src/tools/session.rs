@@ -252,7 +252,9 @@ impl ToolSession {
             ToolCall::Review(call) => {
                 super::review::run(&self.host, &self.client(), device.as_ref(), call).await
             }
-            ToolCall::Batch { steps } => self.batch(steps, device.as_ref()).await,
+            ToolCall::Batch { steps, return_ui } => {
+                self.batch(steps, device.as_ref(), *return_ui).await
+            }
             _ => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
@@ -895,6 +897,7 @@ impl ToolSession {
         &self,
         steps: &[BatchStep],
         device: Option<&DeviceDescriptor>,
+        return_ui: bool,
     ) -> Result<ToolOutput, ToolFailure> {
         let _turn = match device {
             Some(device) => Some(unless_cancelled(self.host.locks.lock(&device.id)).await?),
@@ -920,6 +923,13 @@ impl ToolSession {
             match result {
                 Ok(output) => {
                     recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
+                    // The last action already acquired the matching tree under the
+                    // device lock. Forward its JSON unchanged, without a second read.
+                    if return_ui && number == total {
+                        let mut result = output;
+                        result.content.extend(content);
+                        return Ok(result);
+                    }
                     let text = output.joined_text();
                     content.push(Content::Text(format!(
                         "Step {number} ({}): {text}",

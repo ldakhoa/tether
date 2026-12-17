@@ -300,7 +300,8 @@ NS_SWIFT_SENDABLE
 NS_SWIFT_SENDABLE
 @interface TSBAXSamplingPlan : NSObject
 - (instancetype)init NS_UNAVAILABLE;
-- (instancetype)initWithFrameVersion:(uint64_t (NS_SWIFT_SENDABLE ^)(NSArray<NSValue *> *buttons))frameVersion;
+- (instancetype)initWithFrameVersion:(uint64_t (NS_SWIFT_SENDABLE ^)(NSArray<NSValue *> *buttons))frameVersion
+                   stripVersion:(uint64_t (NS_SWIFT_SENDABLE ^)(void))stripVersion;
 /// A thread-safe sample for deciding when to start the next accessibility walk.
 @property (nonatomic, readonly) uint64_t currentVersion;
 @end

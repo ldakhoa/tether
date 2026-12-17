@@ -21,6 +21,7 @@ pub mod locks;
 pub mod lookin;
 pub mod navigation;
 pub mod network;
+mod picker;
 pub mod remote;
 pub mod review;
 mod routing;

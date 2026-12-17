@@ -58,6 +58,7 @@ tether wait-for Receipt --role Button --state enabled
 tether assert enabled Receipt --role Button
 tether tap Receipt --role Button --state enabled
 tether slider Volume --value 75
+tether picker @e2 --value 9 --return-ui
 tether drag @e1 @e2 --hold 600
 ```
 
@@ -72,6 +73,12 @@ moving or it reaches the swipe limit (default 10, maximum 50). Both ends of a dr
 on one live tree. The slider command needs a horizontal slider with a readable percentage or
 normalized value. It checks the result within one percentage point. The Mac and browser inspectors
 offer these actions in **Accessibility → Elements**.
+
+On iOS Simulator, `picker` accepts a current `PickerWheel` ref or selector. It checks the
+wheel before each touch and verifies the final value. Give the exact row text or a leading
+integer. For text rows, add `--direction next` or `--direction previous`. It stops after 12
+changes by default (`--max-steps` accepts 1 to 60). A failed call may have changed the
+selection. Read the wheels again and check the whole time before saving.
 
 ## Gestures, keyboard layouts and replay
 
@@ -103,6 +110,30 @@ hinge timeline editor in **Device → Posture**.
 input also needs `--save-script-input`. Leave recording off for secrets. Choose the device when
 replaying and use labels or identifiers that will still be valid. Replay asks for the usual
 approvals and stops at the first failure. Only replay files you trust.
+
+For an interactive client, `tether replay - --stream` keeps one session open. Send one
+complete tool call per line. Each newline commits that step, and the CLI flushes one JSON
+result before reading the next step. The CLI rejects an unfinished line at EOF. Earlier
+steps may have run when a later line fails. Send only trusted, validated actions.
+
+```jsonl
+{"tool":"tap","arguments":{"identifier":"settings","wait_for":{"label":"Account"}}}
+{"tool":"tap","arguments":{"label":"Account","return_ui":true}}
+```
+
+If the steps are known in advance, `tether batch steps.json` accepts an object like this.
+A failed condition stops the batch. The last action must support a JSON screen response.
+The first text block contains the verified final action and UI, followed by earlier results.
+
+```json
+{
+  "steps": [
+    {"tool":"tap","arguments":{"identifier":"settings"},"wait_for":{"label":"Account"}},
+    {"tool":"tap","arguments":{"label":"Account"},"wait_for":{"label":"Account details"}}
+  ],
+  "return_ui": true
+}
+```
 
 ## Device and simulator controls
 
