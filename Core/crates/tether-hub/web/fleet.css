@@ -203,8 +203,21 @@ button:disabled { color: var(--secondary); border-color: var(--separator); curso
 .finder label { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 13px; }
 .finder label:first-child { flex: 1 1 260px; }
 .finder input[type="search"], select {
-  font: inherit; font-size: 14px; color: var(--text); background: var(--card);
+  font: inherit; font-size: 14px; color: var(--text); background-color: var(--card);
   border: 1px solid var(--separator); border-radius: 6px; padding: 4px 8px;
+}
+/* Browsers draw a select's arrow against its border whatever the padding, so the page draws its own.
+   Two gradients make the chevron because the content policy allows no data: images. Rules for a
+   panel's fields set their own padding; the arrow needs its room in all of them. */
+select:not([data-slot], [multiple], [size]) {
+  appearance: none;
+  padding-right: 28px !important;
+  background-image:
+    linear-gradient(45deg, transparent 42%, var(--secondary) 42% 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, var(--secondary) 42% 58%, transparent 58%);
+  background-position: right 14px center, right 9px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 .finder input[type="search"] { flex: 1; min-width: 0; }
 input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -295,7 +308,7 @@ nav, #builds .actions { flex-wrap: wrap; }
 #library-feedback { overflow-wrap: anywhere; }
 #library-feedback:empty { display: none; }
 #builds form label { display: grid; gap: 5px; font-size: 13px; min-width: 0; }
-#builds form :is(input, textarea, select) { font: inherit; font-size: 14px; width: 100%; min-width: 0; border: 1px solid var(--separator); color: var(--text); background: var(--card); padding: 6px 8px; border-radius: 6px; }
+#builds form :is(input, textarea, select) { font: inherit; font-size: 14px; width: 100%; min-width: 0; border: 1px solid var(--separator); color: var(--text); background-color: var(--card); padding: 6px 8px; border-radius: 6px; }
 #builds textarea { resize: vertical; }
 #builds input[type="file"] { padding: 14px; border-style: dashed; }
 #library-dialog { width: min(440px, 94vw); background: var(--card); color: var(--text); border: 1px solid var(--separator); border-radius: 12px; padding: 20px; }
@@ -356,7 +369,7 @@ nav, #builds .actions { flex-wrap: wrap; }
 #flow-video input { width: 100%; height: 18px; padding: 0; margin: 0; accent-color: var(--accent); }
 #flow-video .movie-row { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; margin: 6px 0; }
 #flow-video .movie-row button { min-width: 62px; }
-#flow-video select { margin-left: auto; font: inherit; padding: 4px 7px; border: 1px solid var(--separator); border-radius: 6px; background: var(--background); }
+#flow-video select { margin-left: auto; font: inherit; padding: 4px 7px; border: 1px solid var(--separator); border-radius: 6px; background-color: var(--background); }
 #flow-video .movie-steps { display: flex; align-items: center; gap: 6px; }
 #flow-video .movie-steps select { flex: 1; min-width: 0; text-overflow: ellipsis; }
 #flow-video .movie-steps button { font-size: 12px; padding: 5px 8px; }
