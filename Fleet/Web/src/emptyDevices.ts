@@ -22,7 +22,7 @@ export function emptyDevicesState(hosts: { connected: boolean }[], admin: boolea
       kind: 'no-macs', title: 'Add your first Mac',
       text: 'Devices appear here when a Mac joins this fleet. On the computer that runs the hub, add the Mac:',
       command: ADD_MAC_COMMAND,
-      note: 'The command prints the Mac’s token once. On that Mac, open Tether ▸ Settings ▸ Remote, choose Join Fleet… and enter this hub’s address and the token.',
+      note: 'The command prints the Mac’s token once. On that Mac, open Tether ▸ Settings ▸ Remote, turn on Allow Remote Control, choose Join Fleet… and enter this hub’s address and the token.',
     } : {
       kind: 'no-macs', title: 'No Macs yet',
       text: 'No Mac has been added to this fleet, so there are no devices to show. Ask an administrator to add one.',
@@ -32,7 +32,7 @@ export function emptyDevicesState(hosts: { connected: boolean }[], admin: boolea
     const which = hosts.length === 1 ? 'The Mac in this fleet is not' : `None of the ${hosts.length} Macs in this fleet is`;
     return {
       kind: 'offline', title: hosts.length === 1 ? 'The Mac is offline' : 'Every Mac is offline',
-      text: `${which} connected to the hub right now, so its devices cannot be listed. They appear as soon as a Mac reconnects.`,
+      text: `${which} connected to the hub right now, so ${hosts.length === 1 ? 'its' : 'their'} devices cannot be listed. They appear as soon as a Mac reconnects.`,
       note: admin ? 'If it stays offline, check that Tether is running on the Mac, that it is online and that Allow Fleet Access is on.'
         : 'If it stays offline, ask an administrator.',
     };

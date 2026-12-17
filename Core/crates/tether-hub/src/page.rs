@@ -112,6 +112,11 @@ pub fn missing(what: Missing) -> Response<Body> {
              have been removed.",
         ),
         Missing::Page => ("Page not found", "There is nothing at this address."),
+        Missing::Reserved => (
+            "Reserved for automation",
+            "This Mac's devices are kept for agents and CI, so they do not open in a browser. \
+             The person who runs that Mac can change this in how it joins the fleet.",
+        ),
     };
     let mut response = file(
         format!(
@@ -126,17 +131,28 @@ pub fn missing(what: Missing) -> Response<Body> {
         ),
         "text/html; charset=utf-8",
     );
-    *response.status_mut() = StatusCode::NOT_FOUND;
+    *response.status_mut() = what.status();
     response
 }
 
-/// What a page that is not there is about.
+/// Why an address has no page to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
     /// The address names a Mac that the fleet does not have.
     Mac,
     /// Any other address.
     Page,
+    /// The address names a Mac whose devices only automation uses.
+    Reserved,
+}
+
+impl Missing {
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::Mac | Self::Page => StatusCode::NOT_FOUND,
+            Self::Reserved => StatusCode::FORBIDDEN,
+        }
+    }
 }
 
 /// What a Mac's address shows when the hub was started without the browser page.

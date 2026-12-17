@@ -63,6 +63,15 @@ function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
   return init?.method ?? (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET');
 }
 
+/**
+ * Whether this is a reverse proxy's own page saying it could not reach the hub behind it. The hub's
+ * errors are JSON; the codes from 520 are what some hosted proxies use for the same thing.
+ */
+function fromProxy(response: Response): boolean {
+  const gateway = [502, 503, 504].includes(response.status) || (response.status >= 520 && response.status <= 530);
+  return gateway && !/^application\/(problem\+)?json\b/i.test(response.headers.get('content-type') ?? '');
+}
+
 function sameOrigin(input: RequestInfo | URL, scope: HubScope): boolean {
   try {
     const address = typeof input === 'string' || input instanceof URL ? input : input.url;
@@ -74,8 +83,8 @@ function sameOrigin(input: RequestInfo | URL, scope: HubScope): boolean {
 
 /**
  * Replaces `scope.fetch` with one that tells the pages when the hub does not answer. A request to
- * the hub that fails without any answer rejects with a `HubUnreachable`; a request that is
- * cancelled, and anything the hub did answer, passes through as it was. Returns what undoes it.
+ * the hub that fails without any answer, or that only the proxy in front of the hub answered,
+ * rejects with a `HubUnreachable`; a request that is cancelled, and anything the hub did answer, passes through as it was. Returns what undoes it.
  *
  * A hub behind a lost VPN, or on a Mac that went to sleep, refuses nothing: requests to it only
  * wait. One that waits for `SILENCE_MS` makes the page ask `/healthz`, which a working hub answers
@@ -96,8 +105,7 @@ export function installHubLink(scope: HubScope = globalThis as unknown as HubSco
     const asked = new AbortController();
     const timer = scope.setTimeout(() => asked.abort(), CHECK_TIMEOUT_MS);
     try {
-      await original('/healthz', { cache: 'no-store', signal: asked.signal });
-      return true;
+      return (await original('/healthz', { cache: 'no-store', signal: asked.signal })).ok;
     } catch {
       return false;
     } finally {
@@ -139,9 +147,14 @@ export function installHubLink(scope: HubScope = globalThis as unknown as HubSco
     try {
       const response = await original(input, read
         ? { ...init, signal: signal ? AbortSignal.any([signal, givenUp.signal]) : givenUp.signal } : init);
-      up();
-      return response;
+      if (!fromProxy(response)) {
+        up();
+        return response;
+      }
+      down();
+      throw new HubUnreachable(method);
     } catch (error) {
+      if (error instanceof HubUnreachable) throw error;
       if (!givenUp.signal.aborted && !(error instanceof TypeError)) throw error;
       down();
       throw new HubUnreachable(method);

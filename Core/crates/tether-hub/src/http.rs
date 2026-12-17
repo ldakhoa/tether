@@ -130,7 +130,7 @@ fn wants_page(method: &Method, headers: &HeaderMap) -> bool {
         })
 }
 
-/// A 404: a page for a browser that opened the address, JSON for everything else.
+/// Says that an address has nothing to open: a page for a browser, JSON for everything else.
 fn missing(
     shared: &Shared,
     method: &Method,
@@ -143,8 +143,9 @@ fn missing(
     let sentence = match what {
         page::Missing::Mac => "There is no Mac by that name in this fleet.",
         page::Missing::Page => "Nothing here.",
+        page::Missing::Reserved => "This Mac is reserved for automation.",
     };
-    error(shared, StatusCode::NOT_FOUND, sentence)
+    error(shared, what.status(), sentence)
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
@@ -1002,10 +1003,11 @@ async fn mac_address(
         );
     }
     if shared.browser_disabled(id) {
-        return error(
+        return missing(
             shared,
-            StatusCode::FORBIDDEN,
-            "This Mac is reserved for automation.",
+            request.method(),
+            request.headers(),
+            page::Missing::Reserved,
         );
     }
     let method = request.method().clone();

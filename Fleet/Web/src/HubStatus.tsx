@@ -1,5 +1,5 @@
 import { WifiOff } from 'lucide-react';
-import { useLayoutEffect } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './components/ui/button.tsx';
 import { isNoAnswerMessage } from './hubLink.ts';
@@ -21,6 +21,14 @@ function clearLegacyNotes() {
   }
 }
 
+/** Moves the keyboard to the page's title, for someone whose focus was in the banner as it goes. */
+function focusTitle() {
+  const title = [...document.querySelectorAll<HTMLElement>('main h1')].find(heading => heading.offsetParent);
+  if (!title) return;
+  title.tabIndex = -1;
+  title.focus();
+}
+
 /**
  * The one sentence every page shows while the hub does not answer. What is on the page is from the
  * last answer; the actions that need the hub are off until it is back, and the page asks again on
@@ -28,12 +36,18 @@ function clearLegacyNotes() {
  */
 export function HubBanner() {
   const reachable = useHubReachable();
-  useHubRecovered(clearLegacyNotes);
+  const [back, setBack] = useState(false);
+  useEffect(() => { if (!reachable) setBack(false); }, [reachable]);
+  useHubRecovered(useCallback(() => {
+    clearLegacyNotes();
+    setBack(true);
+    if (slot.contains(document.activeElement)) focusTitle();
+  }, []));
   useLayoutEffect(() => {
     document.querySelector('main')?.prepend(slot);
     return () => slot.remove();
   }, []);
-  if (reachable) return null;
+  if (reachable) return back ? createPortal(<p className="sr-only">The hub is answering again.</p>, slot) : null;
   return createPortal(<div data-hub-banner
     className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-[13px]">
     <WifiOff size={16} className="shrink-0 text-warning" aria-hidden />

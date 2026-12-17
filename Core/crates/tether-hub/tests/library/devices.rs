@@ -1715,6 +1715,18 @@ async fn automation_only_host_refuses_browser_routes_even_for_admin() {
             StatusCode::FORBIDDEN
         );
     }
+    // A person who opens the Mac's link reads why, and is led back to Devices.
+    let opened = fleet
+        .send(
+            "GET",
+            &format!("/h/{id}/"),
+            &[("cookie", &cookie), ("accept", "text/html")],
+            "",
+        )
+        .await;
+    assert_eq!(opened.status, StatusCode::FORBIDDEN);
+    assert!(opened.text().contains("Reserved for automation"));
+    assert!(opened.text().contains("href=\"/#macs\""));
     assert_eq!(
         send(
             &fleet,
