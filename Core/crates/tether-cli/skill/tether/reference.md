@@ -152,8 +152,9 @@ Tether may offer more tools than this file lists.
 
 - The tools `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `pinch`, `scroll`, `type_text`, `fill`,
   `press_key`, `press_button`, `go_back`, `hide_keyboard`, `set_picker_value` and `launch_app` can check the result
-  in the same call, including in a batch. Use a nested `wait_for` with a condition that
-  distinguishes the destination from the current screen. For example, tap with
+  in the same call, including in a batch. Use a nested `wait_for` only for what you have seen or the
+  tool documents, with a condition that distinguishes the destination from the current screen. When the
+  destination is unknown, give `return_ui` and no `wait_for`, and read the screen it returns. For example, tap with
   `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`
   or type with `{"text":"lake","submit":true,"wait_for":{"label":"Search results"},"return_diff":true}`.
   Put `gone` or `timeout_ms` (default 5000) inside `wait_for`, or give `timeout_ms` once beside it. With

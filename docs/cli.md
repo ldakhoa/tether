@@ -250,6 +250,8 @@ matched. For example, a tap can wait until the app reports a saved item.
 {"identifier":"save","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}
 ```
 
+Wait only for something you have already seen on screen or that is documented, and never guess the
+labels of a screen you have not seen: without `wait_for`, `return_ui` returns whatever the next screen is.
 Choose a condition that only becomes true **after** the action. A control that was
 already present can match immediately. With asynchronous content such as a web view,
 the display can be quiet while the page is still loading. Use `wait_for` on the new content

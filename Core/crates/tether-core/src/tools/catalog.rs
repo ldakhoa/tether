@@ -952,10 +952,10 @@ impl Tool {
                 "Read the current screen's accessibility tree with roles, labels, values, identifiers and frames in points. To find a tap target, use refs=true and interactive_only=true. Use the returned ref for the gesture. A ref snapshot also sets the baseline for settle."
             }
             Self::Settle => {
-                "Wait for the UI to become quiet and return a diff from the last ref snapshot or settle result on this device."
+                "Wait for the UI to become quiet and return a diff from the last ref snapshot or settle result on this device. On tap, double_tap and long_press, settle=true does this after the gesture."
             }
             Self::Tap => {
-                "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Use wait_for with return_ui to verify the result and get fresh refs in one call. Set settle for a quiet UI and diff."
+                "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Add return_ui for the next screen with fresh refs. Add wait_for only for something already seen on screen, and return_diff for just the change."
             }
             Self::DoubleTap => {
                 "Double-tap a point or an element by ref, label or identifier. Checks the touch point where supported."
@@ -985,7 +985,7 @@ impl Tool {
                 "Type text into the field that currently has keyboard focus, and optionally press Return afterwards. With clear, replace its contents (Android emulators require Android 13 or newer); empty text with clear just empties the field."
             }
             Self::Fill => {
-                "Fill several text fields in one call: each field is found by label or identifier, tapped, cleared and typed into; optionally press Return after the last one."
+                "Fill several text fields in one call (the way to fill a form): each field is found by label or identifier, tapped, cleared and typed into; optionally press Return after the last one."
             }
             Self::PressKey => {
                 "Press a sequence of keys and shortcuts, or one hardware-keyboard key, with optional modifiers. Use ime_action without modifiers for the focused field's keyboard action, such as Next, Search or Done, on an Android 11+ emulator or a visible iPhone or iPad simulator keyboard. This can submit a form."
@@ -1009,7 +1009,7 @@ impl Tool {
                 "Move a horizontal slider to a percentage (0–100) by ref or selector and verify the new accessibility value."
             }
             Self::WaitFor => {
-                "Wait until one element matches all supplied fields (label, identifier, value, role, state), or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button. return_ui adds the screen that met the condition, or the latest one when time runs out, with fresh refs."
+                "Wait until one element matches all supplied fields (label, identifier, value, role, state), or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button. Wait only for something already seen or documented. return_ui adds the screen that met the condition, or the latest one when time runs out, with fresh refs."
             }
             Self::ListApps => {
                 "List the apps installed on the device with their names and bundle ids, and mark the ones running now. running_only lists just the apps running now, system apps included, on devices that can tell which apps run."
@@ -1069,7 +1069,7 @@ impl Tool {
                 "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a sign-in, a purchase, a captcha) and wait until they say it is done or decline."
             }
             Self::Batch => {
-                "Run steps in order on one device. Use per-action wait_for to verify transitions, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."
+                "Run known steps in order on one device. Give a step wait_for only for a transition you have seen, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."
             }
             Self::LookinStatus => {
                 "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
@@ -2519,7 +2519,7 @@ impl Tool {
             properties.insert(
                 "return_ui".into(),
                 boolean(
-                    "Return a fresh ref snapshot: of the tree that satisfied wait_for, or of the latest screen when it timed out (an error reply).",
+                    "Return the next screen with fresh refs: the one that satisfied wait_for, or the latest when it timed out (an error reply). Use it without wait_for when the next screen is unknown.",
                 ),
             );
             properties.insert(
@@ -2650,40 +2650,45 @@ fn array(items: Value, description: &str) -> Value {
     json!({"type": "array", "items": items, "description": description})
 }
 
-/// The `initialize` instructions: what Tether is and when to use which tool.
+/// The `initialize` instructions: what Tether is and how to work with it. Every session pays for
+/// this text, so it holds the advice an agent needs first and leaves out what the tool names and
+/// descriptions already say.
 pub fn instructions() -> &'static str {
-    "Tether controls iOS devices and simulators and Android emulators. Use list_devices and specify device when several are booted. Coordinates are display points from the top left as the person sees the screen. \
-     Find controls with describe_ui with refs=true and interactive_only=true. Prefer the ref from the latest snapshot or diff. Refresh stale refs. Tap a known identifier or label directly. Plan multi-step goals yourself. Use tap with intent for one ambiguous control. On handoff, inspect fresh refs, clarify or replan. \
-     Verify taps with wait_for using an identifier and the expected new label or value. For fresh refs add return_ui=true. Use settle=true for a quiet UI and a diff. A timeout can follow a delivered tap. Inspect before retrying. Never replay a delivered action blindly. \
-     Use batch for known steps with a wait_for on each transition, fill for forms, and screenshot for visual checks. Use rotate, go_back, hide_keyboard, toggle_keyboard and list_apps with running_only as needed. Get selected text off a device with copy_selection. set_clipboard changes a device's clipboard without pasting. \
-     Read prompts with get_alert and respond with handle_alert. If needs_person, or for sign-in, purchases, passcodes, Face ID or a captcha, call request_user and wait. Ask for visual feedback with request_review and follow up via list_reviews, get_review and resolve_note. \
-     For web content on a simulator use list_webviews and inspect_webview_element to find a tap point by CSS. Check markup and logs with get_webview_html and get_webview_console. Run page JavaScript only with approval. \
-     Use build_and_run for Xcode changes. Check failures with list_crash_reports, read_crash_report or read_logs. Use accessibility_audit for accessibility and lookin_status for UIKit inspection. Network captures may contain credentials. \
-     Test with get_device_settings, set_device_setting, set_location, play_route, send_push_notification, set_app_permission, get_user_defaults and launch_app with language or locale. Use set_status_bar with clean for screenshots and restore it with clear_status_bar. \
-     For simulator management use create_simulator, clone_simulator, erase_simulator and delete_simulator. restart_device restarts a running device and erase_device erases one after approval. For Android use create_emulator, duplicate_emulator and boot_device with cold_boot. Emulator snapshots can restore or overwrite existing state. \
-     The Mac window is for the person watching. Use select_device and mirror tools only when requested. Real device input and UI reading need control set up. Only on request use set_up_device_control, remove_device_control, unpair_device or start_browser_pairing. Give pairing links and secrets only to the intended person. \
-     Use get_tether_settings and set_tether_setting for Tether preferences. export_diagnostics writes a local archive. Respect all approval prompts, including installs, opening URLs, builds, app data, reading a clipboard with get_clipboard, network capture, camera access, device control, resetting the keychain and erasing or deleting a simulator. Do not retry a declined action."
+    "Tether controls iOS devices and simulators and Android emulators. With several booted, pass device (see list_devices). Coordinates are display points from the top left.\n\
+     \n\
+     Find controls with describe_ui with refs=true and interactive_only=true, and tap by ref. Refs go stale, so refresh them. A label or identifier you have already seen works too. For one ambiguous control use tap with intent; on a handoff, inspect fresh refs and clarify or replan.\n\
+     \n\
+     An action with return_ui=true returns the next screen with fresh refs, so do not call describe_ui again. Use wait_for only for something already seen or documented: the tapped control's new value or state, or that control being gone. If the next screen is unknown, use return_ui without wait_for and read what came back. Never guess labels or identifiers of screens you have not seen. A timeout can follow a delivered action: read the screen it returns and never repeat the action blindly.\n\
+     \n\
+     Use fill for forms, batch for known steps (when for a step that may not apply, repeat_until for repeats), return_diff when only the change matters, and screenshot when the picture is the question or the elements do not answer it.\n\
+     \n\
+     For sign-in, purchases, passcodes, Face ID, a captcha or needs_person, call request_user and wait. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
+     \n\
+     Network captures can hold credentials. Give them, pairing links (start_browser_pairing) and other secrets only to the intended person. Respect every approval prompt, and do not retry a declined action. The Mac window is for the person watching: use select_device and the mirror tools only when asked, and set_up_device_control only on request."
 }
 
-/// What the instructions add while Tether runs headless (`tether headless`).
-pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: it has no window, nobody sees a mirror of the device, and the person answers approvals and request_user in a terminal or from Mac notifications. \
-     At the steps that matter (before and after a change, an error, the end of a task), call screenshot and show the person the image, since it is the only way they see the device. \
-     The window tools (select_device and the mirroring tools) are not offered.";
+/// What the instructions add while Tether runs headless (`tether headless`). It comes first.
+pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: nobody sees a mirror of the device, and the person answers approvals and request_user in a terminal or from Mac notifications. \
+     At the steps that matter (before and after a change, an error, the end of a task), call screenshot and show the person the image: it is the only way they see the device. \
+     The window tools are not offered.";
 
 /// What the instructions add on a Mac whose remote control keeps one person per device.
 pub const SESSIONS_INSTRUCTIONS: &str = "This Mac keeps each device for one holder at a time, a person or the agents (every agent counts as one). \
      A call on a free device keeps it for the agents; a call on a device a person holds is refused with a sentence saying so: try again later or use another device, and do not retry in a loop. \
      When your work on a device is finished, call release_device so a person can use it at once; a device nobody calls for a few minutes is released on its own.";
 
-/// The `initialize` instructions, with the headless paragraph when Tether runs headless and the
-/// sessions paragraph when it keeps one person per device.
+/// The longest the instructions may be, in characters, with the headless paragraph included.
+pub const INSTRUCTIONS_LIMIT: usize = 2_200;
+
+/// The `initialize` instructions, with the headless paragraph first when Tether runs headless and
+/// the sessions paragraph last when it keeps one person per device.
 pub fn instructions_for(headless: bool, sessions: bool) -> String {
     let mut text = instructions().to_owned();
     if headless {
-        text = format!("{text} {HEADLESS_INSTRUCTIONS}");
+        text = format!("{HEADLESS_INSTRUCTIONS}\n\n{text}");
     }
     if sessions {
-        text = format!("{text} {SESSIONS_INSTRUCTIONS}");
+        text = format!("{text}\n\n{SESSIONS_INSTRUCTIONS}");
     }
     text
 }
@@ -2842,17 +2847,41 @@ mod tests {
     fn agents_get_ref_and_post_action_guidance() {
         let guide = instructions();
         assert!(guide.contains("describe_ui with refs=true"));
-        assert!(guide.contains("Prefer the ref"));
+        assert!(guide.contains("tap by ref"));
         assert!(guide.contains("wait_for"));
         assert!(Tool::DescribeUi.description().contains("refs=true"));
+    }
+
+    #[test]
+    fn the_instructions_stay_short_and_keep_the_advice_that_matters() {
+        let headless = instructions_for(true, false);
+        assert!(
+            headless.chars().count() <= INSTRUCTIONS_LIMIT,
+            "{} characters",
+            headless.chars().count()
+        );
+        assert!(instructions().chars().count() < headless.chars().count());
+        for needle in [
+            "describe_ui with refs=true",
+            "return_ui",
+            "never repeat the action blindly",
+            "request_user",
+            "do not retry a declined action",
+            "only to the intended person",
+            "Never guess labels or identifiers",
+            "screenshot",
+        ] {
+            assert!(headless.contains(needle), "{needle}");
+        }
+        assert!(!instructions().contains("Verify taps with wait_for"));
     }
 
     #[test]
     fn headless_instructions_add_the_screenshot_advice_only_while_headless() {
         assert_eq!(instructions_for(false, false), instructions());
         let headless = instructions_for(true, false);
-        assert!(headless.starts_with(instructions()));
-        assert!(headless.len() <= 4096);
+        assert!(headless.starts_with(HEADLESS_INSTRUCTIONS));
+        assert!(headless.ends_with(instructions()));
         assert!(headless.contains("running headless"));
         assert!(headless.contains("call screenshot and show the person"));
         assert!(!instructions().contains("headless"));
@@ -3075,7 +3104,7 @@ mod tests {
         }
         assert_eq!(
             Tool::Tap.description(),
-            "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Use wait_for with return_ui to verify the result and get fresh refs in one call. Set settle for a quiet UI and diff."
+            "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Add return_ui for the next screen with fresh refs. Add wait_for only for something already seen on screen, and return_diff for just the change."
         );
         let tap = Tool::Tap.input_schema();
         assert_eq!(
@@ -3266,21 +3295,6 @@ mod tests {
                     || Tool::SetUserDefault.description().contains(needle),
                 "{needle}"
             );
-        }
-    }
-
-    #[test]
-    fn the_instructions_tell_an_agent_the_app_actions_exist() {
-        let text = instructions();
-        for needle in [
-            "get_user_defaults",
-            "send_push_notification",
-            "set_app_permission",
-            "set_status_bar with clean",
-            "clear_status_bar",
-            "resetting the keychain",
-        ] {
-            assert!(text.contains(needle), "{needle}");
         }
     }
 }

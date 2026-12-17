@@ -51,7 +51,7 @@ struct ServerTests {
         try await headless.server.start()
         let client = try MCPTestClient(socket: headless.socketURL)
         let text = try await client.initialize()["instructions"]?.string ?? ""
-        #expect(text.hasPrefix(plainText))
+        #expect(text.hasSuffix(plainText))
         #expect(text.contains("Tether is running headless"))
         #expect(text.contains("call screenshot and show the person"))
         client.close()
