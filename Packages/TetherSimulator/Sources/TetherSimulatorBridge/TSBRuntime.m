@@ -5,6 +5,7 @@
 #import <os/lock.h>
 
 NSErrorDomain const TSBErrorDomain = @"dev.tether.simulator";
+NSString *const TSBNoFrontmostApplication = @"The simulator did not report a frontmost application. Is it still starting up?";
 
 NSError *TSBMakeError(TSBErrorCode code, NSString *description, NSError *underlying) {
     NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:description forKey:NSLocalizedDescriptionKey];

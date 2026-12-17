@@ -10,6 +10,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSErrorDomain const TSBErrorDomain;
 
+/// The description of the error a tree read reports when the simulator names no application in
+/// front and nothing answers hit tests either. `tether-core` (`tools/reach.rs`) matches it too.
+FOUNDATION_EXPORT NSString *const TSBNoFrontmostApplication;
+
 typedef NS_ERROR_ENUM(TSBErrorDomain, TSBErrorCode) {
     /// A private framework could not be found or loaded.
     TSBErrorFrameworkUnavailable = 1,

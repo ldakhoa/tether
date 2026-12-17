@@ -1106,23 +1106,51 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         return result.map { SimulatorOrientation.nativeTree($0, orientation: space.interface, nativeSize: space.size) }
     }
 
-    /// Reads the tree, once more when the session's first read times out. The first question to a
+    /// Reads the tree, with patience for the session's first read. The first question to a
     /// simulator's accessibility service after it boots, or from a process that just started,
     /// can take longer than a read's deadline: the frontmost app (or SpringBoard) loads its
     /// accessibility support when first asked, and AccessibilityPlatformTranslation sets itself
-    /// up on the first read. Whatever was loaded stays loaded, and the next read takes about a
-    /// second, so one retry turns that first failure into a slow answer. Later timeouts are
-    /// reported at once: by then the simulator really is not answering.
+    /// up on the first read. Until then the service may also answer that no app is in front.
+    /// Whatever was loaded stays loaded, and the next read takes about a second, so asking again
+    /// turns that first failure into a slow answer. Later failures are reported at once: by then
+    /// the simulator really is not answering.
     private func firstReadRetried(forTarget: Bool, observedVersion: UInt64) async throws -> AccessibilitySnapshot {
-        do {
-            let tree = try await readTree(recheck: forTarget, observedVersion: observedVersion)
-            hasReadTree.withLock { $0 = true }
-            return tree
-        } catch DeviceError.timedOut(let operation) {
-            guard !hasReadTree.withLock({ $0 }) else { throw DeviceError.timedOut(operation) }
-            let tree = try await readTree()
-            hasReadTree.withLock { $0 = true }
-            return tree
+        let first = !hasReadTree.withLock { $0 }
+        let tree = try await Self.reading(first: first, retryingFor: Self.uiTreeTimeout) { attempt in
+            guard attempt > 0 else {
+                return try await self.readTree(recheck: forTarget, observedVersion: observedVersion)
+            }
+            try self.checkOpen()
+            return try await self.readTree()
+        }
+        hasReadTree.withLock { $0 = true }
+        return tree
+    }
+
+    /// Calls `read` until it answers. Only a `first` read is tried again: once after a timeout,
+    /// and after "no app in front" for as long as `limit` has not passed since the start.
+    static func reading<Tree>(
+        first: Bool, retryingFor limit: Duration, pause: Duration = .milliseconds(250),
+        _ read: (_ attempt: Int) async throws -> Tree
+    ) async throws -> Tree {
+        let clock = ContinuousClock()
+        let start = clock.now
+        var attempt = 0
+        var timedOut = false
+        while true {
+            do {
+                return try await read(attempt)
+            } catch let error as DeviceError where first {
+                switch error {
+                case .timedOut where !timedOut:
+                    timedOut = true
+                case .operationFailed(TSBNoFrontmostApplication) where clock.now - start < limit:
+                    try await Task.sleep(for: pause)
+                default:
+                    throw error
+                }
+                attempt += 1
+            }
         }
     }
 
