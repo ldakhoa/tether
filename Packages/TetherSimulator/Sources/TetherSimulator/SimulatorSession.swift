@@ -42,6 +42,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     private let lastTree = Mutex<UIElement?>(nil)
     /// When the last read of the whole screen began.
     private let lastReadBegan = Mutex<ContinuousClock.Instant?>(nil)
+    /// The app the last read was of, and a process of the simulator to find its others by.
+    private let lastApplication = Mutex<ApplicationRead?>(nil)
     private let treeSpace = Mutex<AccessibilitySpace?>(nil)
     /// When this session last pressed a hardware button or ended an app, in seconds since 1970. An
     /// app that began before that has had its turn in front: Home or the end of the app it opened
@@ -948,6 +950,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     public var uiTreeAge: Duration? { lastReadBegan.withLock { $0 }.map { ContinuousClock.now - $0 } }
 
+    public var uiTreeProcessID: Int32? {
+        lastApplication.withLock { $0 }.flatMap { $0.application > 0 ? $0.application : nil }
+    }
+
     public func uiTreeForTarget() async throws -> UIElement {
         try await uiTree(forTarget: true)
     }
@@ -975,6 +981,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         if let display, let follower {
             tree = try await self.tree(after: follower, on: display, forTarget: forTarget)
         } else {
+            // An app launched since the last read may not be named by the accessibility service
+            // yet: wait for it first, so the full read below is not spent on the app before it.
+            if let last = lastApplication.withLock({ $0 }), let starting = newerApplication(than: last) {
+                try await awaitNamed(starting, from: last)
+            }
             let version = display?.frameVersion
             tree = try await firstReadRetried(forTarget: forTarget, observedVersion: 0)
             if let version, tree.hasRemoteContent, tree.truncated || version == 0 || version != display?.frameVersion {
@@ -986,12 +997,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         // service names it: until then it names the app that was in front before, whose elements
         // are no longer on screen, or none. Read again until it names the new app, for as long
         // as that app is young enough to still be starting.
-        if let starting = newerApplication(than: tree) {
-            let deadline = ContinuousClock.now + starting.remaining
-            while ContinuousClock.now < deadline, let newer = newerApplication(than: tree), newer.pid == starting.pid {
-                try await Task.sleep(for: .milliseconds(150))
-                tree = try await readTree()
-            }
+        if let starting = newerApplication(than: ApplicationRead(tree)) {
+            try await awaitNamed(starting, from: ApplicationRead(tree))
+            tree = try await readTree()
         }
         // Apps answer once they have reloaded their accessibility settings, about a second after
         // the notification. Nothing tells the host when that happened, so retry briefly.
@@ -1044,6 +1052,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             tree = try await readTree()
         }
         readRemoteContent.withLock { $0 = tree.hasRemoteContent }
+        lastApplication.withLock { $0 = ApplicationRead(tree) }
         lastTree.withLock { $0 = tree.root }
         if let display, treeSpace.withLock({ $0?.interface }) == .portrait { display.rememberControls(in: tree.root) }
         return tree.root
@@ -1231,9 +1240,46 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     }
 
     func newerApplication(than tree: AccessibilitySnapshot) -> (pid: Int32, remaining: Duration)? {
+        newerApplication(than: ApplicationRead(tree))
+    }
+
+    func newerApplication(than read: ApplicationRead) -> (pid: Int32, remaining: Duration)? {
         Self.newerApplication(
-            than: tree.applicationPID, among: Self.guestProcesses(near: tree.guestPID),
+            than: read.application, among: Self.guestProcesses(near: read.guest),
             now: Date.now.timeIntervalSince1970, systemInput: lastSystemInput.withLock { $0 })
+    }
+
+    /// Which app a read was of, as `newerApplication` needs it.
+    struct ApplicationRead: Equatable {
+        /// The process of the app the tree is of, 0 when the service named none.
+        var application: Int32
+        /// A process of the simulator that answered.
+        var guest: Int32
+
+        init(application: Int32, guest: Int32) {
+            self.application = application
+            self.guest = guest
+        }
+
+        init(_ tree: AccessibilitySnapshot) {
+            self.init(application: tree.applicationPID, guest: tree.guestPID)
+        }
+    }
+
+    /// How often `awaitNamed` asks which app the accessibility service names.
+    static let namingPoll: Duration = .milliseconds(50)
+
+    /// Waits until the accessibility service names `starting`, the app that began after the one
+    /// `read` is of, or until that app is too old to still be starting. Asks with reads of the
+    /// native tree alone: they say which app the service names as well as a full read does, and
+    /// skip the hit tests that a full read spends on a screen it would throw away.
+    func awaitNamed(_ starting: (pid: Int32, remaining: Duration), from read: ApplicationRead) async throws {
+        let deadline = ContinuousClock.now + starting.remaining
+        var current = read
+        while ContinuousClock.now < deadline, let newer = newerApplication(than: current), newer.pid == starting.pid {
+            try await Task.sleep(for: Self.namingPoll)
+            current = ApplicationRead(try await readTree(nativeOnly: true))
+        }
     }
 
     /// The processes the simulator's launchd started, found from one of them. Empty when `pid` is

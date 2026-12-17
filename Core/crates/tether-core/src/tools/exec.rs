@@ -758,7 +758,7 @@ impl Executor<'_> {
                 let pid =
                     crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
                         .await?;
-                let drawn = wait_until_drawn(session, &bundle_id, &mut after).await?;
+                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
@@ -955,7 +955,7 @@ impl Executor<'_> {
                     .await
                     .map_err(failed)?;
                 drop(turn);
-                let drawn = wait_until_drawn(session, &product.bundle_id, &mut None).await?;
+                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 Ok(ToolOutput::text(format!(
                     "Built {} and launched {}{pid} on {} in {:.1} s.{}",
@@ -1724,28 +1724,64 @@ fn shows_app_content(tree: &UiElement) -> bool {
     })
 }
 
+/// Whether a tree shows the launched app, judged by the process the device says the tree came
+/// from. None when the device cannot say, or the launch did not report a process.
+fn tree_of_launched(session: &dyn DeviceSession, launched: Option<i32>) -> Option<bool> {
+    let launched = launched?;
+    session.ui_tree_process_id().map(|read| read == launched)
+}
+
 /// Waits, for at most [`DRAW_WAIT`], until `bundle_id` is the frontmost app and its tree shows
 /// more than the status bar. A launch answers when the process starts, before the first screen
 /// is drawn, so a screenshot or a tree read right after it shows an empty screen. The wait never
 /// fails the launch: a device that cannot tell is not waited on.
+///
+/// A device that says which process a tree came from answers whether the tree is the launched
+/// app's by itself, and nothing else is asked. Otherwise the frontmost app is asked before each
+/// read, so that a tree with content is known to have been read with the app in front. So is a
+/// session's first read, before which the device has named no process, and every read after one
+/// that showed content of another process: a system alert over the app comes from the system's
+/// process, although the launched app is the one in front.
 async fn wait_until_drawn(
     session: &dyn DeviceSession,
     bundle_id: &str,
+    launched: Option<i32>,
     observed: &mut Option<UiElement>,
 ) -> Result<Drawn, ToolFailure> {
     let deadline = tokio::time::Instant::now() + DRAW_WAIT;
+    let mut by_process = true;
     loop {
         let look = Look::begin(session);
-        let in_front = match crate::trace::during("front_app", session.foreground_app()).await {
-            Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
-            Err(DeviceError::Unsupported(_)) => true,
-            Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
-            Err(_) => false,
+        let in_front = if by_process && tree_of_launched(session, launched).is_some() {
+            None
+        } else {
+            Some(
+                match crate::trace::during("front_app", session.foreground_app()).await {
+                    Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
+                    Err(DeviceError::Unsupported(_)) => true,
+                    Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+                    Err(_) => false,
+                },
+            )
         };
+        let mut read_again = false;
         match crate::trace::during("ui_discovery", session.ui_tree()).await {
-            Ok(tree) if in_front && shows_app_content(&tree) => {
-                *observed = Some(tree);
-                return Ok(Drawn::Yes);
+            Ok(tree) if shows_app_content(&tree) => {
+                let ours = match (tree_of_launched(session, launched), in_front) {
+                    (Some(true), _) => true,
+                    (_, Some(in_front)) => in_front,
+                    (Some(false), None) => {
+                        // Another process's content: ask for the front app with the next read.
+                        by_process = false;
+                        read_again = true;
+                        false
+                    }
+                    (None, None) => false,
+                };
+                if ours {
+                    *observed = Some(tree);
+                    return Ok(Drawn::Yes);
+                }
             }
             Err(DeviceError::Unsupported(_)) => return Ok(Drawn::CannotTell),
             Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
@@ -1754,7 +1790,9 @@ async fn wait_until_drawn(
         if tokio::time::Instant::now() >= deadline {
             return Ok(Drawn::NotYet);
         }
-        look.next(session, deadline).await?;
+        if !read_again {
+            look.next(session, deadline).await?;
+        }
     }
 }
 

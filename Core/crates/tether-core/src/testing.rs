@@ -402,6 +402,14 @@ struct SessionState {
     display_change_tokens: VecDeque<u64>,
     display_still_since: Option<tokio::time::Instant>,
     tree_read_at: Option<tokio::time::Instant>,
+    /// The process each read of the tree reports, one per read; the last one stays. Empty for a
+    /// device that cannot say.
+    tree_process_ids: VecDeque<i32>,
+    tree_process_id: Option<i32>,
+    /// How many times the foreground app was asked for.
+    foreground_reads: usize,
+    /// Launches leave the app that was in front there.
+    launches_stay_behind: bool,
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
@@ -610,6 +618,10 @@ impl FakeSession {
                 display_change_tokens: VecDeque::new(),
                 display_still_since: None,
                 tree_read_at: None,
+                tree_process_ids: VecDeque::new(),
+                tree_process_id: None,
+                foreground_reads: 0,
+                launches_stay_behind: false,
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
@@ -758,6 +770,22 @@ impl FakeSession {
 
     pub fn set_ui_tree(&self, tree: UiElement) {
         self.state().tree = tree;
+    }
+
+    /// Makes the next reads of the tree report these processes, one per read, the last one for
+    /// every read after.
+    pub fn set_tree_process_ids(&self, ids: &[i32]) {
+        self.state().tree_process_ids = ids.iter().copied().collect();
+    }
+
+    /// Makes launches leave the app that was in front there.
+    pub fn set_launches_stay_behind(&self, behind: bool) {
+        self.state().launches_stay_behind = behind;
+    }
+
+    /// How many times the foreground app has been asked for.
+    pub fn foreground_reads(&self) -> usize {
+        self.state().foreground_reads
     }
 
     pub fn set_hit_test(
@@ -1117,6 +1145,10 @@ impl DeviceSession for FakeSession {
         self.state().tree_read_at.map(|read| read.elapsed())
     }
 
+    fn ui_tree_process_id(&self) -> Option<i32> {
+        self.state().tree_process_id
+    }
+
     fn orientation(&self) -> DeviceOrientation {
         self.state().orientation
     }
@@ -1355,6 +1387,11 @@ impl DeviceSession for FakeSession {
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         let mut state = self.state();
         state.tree_read_at = Some(tokio::time::Instant::now());
+        if state.tree_process_ids.len() > 1 {
+            state.tree_process_id = state.tree_process_ids.pop_front();
+        } else if let Some(&last) = state.tree_process_ids.front() {
+            state.tree_process_id = Some(last);
+        }
         if let Some(earlier) = state.earlier_trees.pop_front() {
             return Ok(earlier);
         }
@@ -1389,7 +1426,8 @@ impl DeviceSession for FakeSession {
     }
 
     async fn foreground_app(&self) -> DeviceResult<Option<AppInfo>> {
-        let state = self.state();
+        let mut state = self.state();
+        state.foreground_reads += 1;
         Ok(state
             .apps
             .iter()
@@ -1410,7 +1448,9 @@ impl DeviceSession for FakeSession {
         }
         state.launches.push((bundle_id.into(), options.clone()));
         state.events.push(FakeEvent::Launch(bundle_id.into()));
-        state.foreground = Some(bundle_id.into());
+        if !state.launches_stay_behind {
+            state.foreground = Some(bundle_id.into());
+        }
         Ok(Some(4242))
     }
 

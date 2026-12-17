@@ -107,6 +107,10 @@ impl DeviceSession for UprightSession {
         self.inner.ui_tree_age()
     }
 
+    fn ui_tree_process_id(&self) -> Option<i32> {
+        self.inner.ui_tree_process_id()
+    }
+
     /// Already upright.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait
