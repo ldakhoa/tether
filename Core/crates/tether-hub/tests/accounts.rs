@@ -1808,3 +1808,37 @@ async fn demoting_an_admin_revokes_their_connected_mac() {
             .is_empty()
     );
 }
+
+// The join page asks, before showing its form, whether a link still works, by sending it with an
+// empty password (`checkLink` in web/account.js). That probe must change nothing: no account, no
+// link used up, no wait added to anyone's sign-in, however often the page is opened.
+#[tokio::test]
+async fn the_join_pages_link_check_uses_nothing_up() {
+    let fleet = Fleet::start("account-link-check").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let link = invite(&fleet, &admin, "developer").await;
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let probe = json!({"action":"accept", "secret":secret, "name":"", "password":""});
+    for _ in 0..12 {
+        let answer = action(&fleet, "", probe.clone()).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.text());
+        assert!(answer.header("set-cookie").is_none());
+    }
+    assert_eq!(
+        pending(&fleet, &admin).await.len(),
+        1,
+        "the invitation is still pending"
+    );
+    let members = fleet.get("/api/account", &admin).await.json()["members"].clone();
+    assert_eq!(members.as_array().unwrap().len(), 1, "no account was made");
+    // The real join still works, and its first sign-in is not held up by the probes.
+    let tester = cookie(action(&fleet, "", accept(&link)).await);
+    assert!(!tester.is_empty());
+    let login = json!({"action":"sign_in","email":"tester@example.com","password":"new password"});
+    assert_eq!(action(&fleet, "", login).await.status, StatusCode::OK);
+    // A dead link answers 403, which is what the page reads as "used, revoked or expired".
+    assert_eq!(
+        action(&fleet, "", probe).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
