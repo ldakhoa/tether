@@ -1,4 +1,4 @@
-"""A small WebDriver client for an existing WebDriverAgent or Appium session.
+"""A small WebDriver client for an existing session on an iOS or Android device.
 
 It needs the loopback session URL (`http://127.0.0.1:<port>/session/<id>`) and leaves the session
 open. Work that Tether does in one call (return the full UI, a verified tap) takes several
@@ -28,7 +28,7 @@ def parse_session_url(url):
 
 
 def elements_from_source(source):
-    """Normalize WebDriverAgent or UiAutomator2 page source to the fields Tether's UI uses."""
+    """Normalize the iOS or Android page source to the fields Tether's UI uses."""
     root = ET.fromstring(source)
     elements = []
     for node in root.iter():

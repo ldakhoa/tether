@@ -132,40 +132,30 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 #### How long does a confirmed tap take?
 
 On a flat UIKit screen, a tap with a known ref and the updated accessibility tree took
-**264.2 ms** in Tether MCP at revision `49ed3e1a`. Fetching a fresh ref first brought the median
-to **402.5 ms**. The ID test checks just the new label. The other tests request the whole screen.
+**264.2 ms** at revision `49ed3e1a`. Fetching a fresh ref first brought the median to
+**402.5 ms**. The ID test checks just the new label. The other tests return the whole screen.
+
+| Tether MCP | ID + new label | Ref + updated screen | Coordinates + updated screen |
+| --- | ---: | ---: | ---: |
+| `49ed3e1a` | **109.1** | **264.2** | **174.3** |
+| 0.6.1 (measured earlier) | 1,151.6 | 876.0 | 827.3 |
+
+Each cell shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator,
+iOS 27.0, M5 Pro. Timings exclude session setup and model inference.
 
 That revision lifted the finger at once, which a button notices but a switch does not. A tap now
 holds it for 60 ms, so expect each tap to take about that much longer than in the table. The
-current version has not been timed against the other clients.
-
-| Client | ID + new label | Ref + updated screen | Coordinates + updated screen |
-| --- | ---: | ---: | ---: |
-| Tether MCP (49ed3e1a) | **109.1** | **264.2** | **174.3** |
-| Tether MCP (dfe8d93d) | — | 533.3 (2.02×) | — |
-| WebDriverAgent 17.3.2 | 359.9 (3.30×) | 402.2 (1.52×) | 417.8 (2.40×) |
-| Appium 4.1.0 | 366.5 (3.36×) | 405.8 (1.54×) | 425.3 (2.44×) |
-| Tether MCP 0.6.1 † | 1,151.6 (10.55×) | 876.0 (3.32×) | 827.3 (4.75×) |
-| Appium MCP 1.99.5 † | 372.4 (3.41×) | — | — |
-| Mobile MCP 1.0.22 † | — | 777.9 (2.94×) | 782.1 (4.49×) |
-| XcodeBuildMCP 2.7.0 † | — | 2,418.1 (9.15×) | — |
-| iOS Simulator MCP 2.2.1 † | — | — | 342.4 (1.96×) |
-
-Each cell shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator,
-iOS 27.0, M5 Pro. Ratios divide each median by that of `49ed3e1a` in the same column.
-A dash means untested. † marks earlier runs on the same fixture. Both drivers used zero
-idle and animation waits. Screen formats vary. XcodeBuildMCP used `touch` with a 40 ms
-hold. iOS Simulator MCP used idb 1.8.0. Timings exclude session setup and model inference.
+current version has not been timed yet.
 
 A six-tap sequence checking each new label and reading the whole screen at the end took
-**1.11 s** in a batch of the same Tether revision, **1.27 s** with streaming CLI replay, **2.20 s** in
-WebDriverAgent and **2.24 s** in Appium (six runs each). Nested views and WebKit can
-require more work. [Reproduce the test](Tools/TapTiming/README.md) or see
+**1.11 s** in a batch of the same revision and **1.27 s** with streaming CLI replay (six runs
+each). Nested views and WebKit can require more work.
+[Reproduce the test](Tools/TapTiming/README.md) or see
 [p95 and Android results](https://github.com/ldakhoa/tether/pull/5).
 
-On an Android 15 emulator, a ref tap with the updated UI took **63.8 ms** in Tether MCP,
-down from 3,918.8 ms in 0.6.1. Appium with default waits took 47.9 ms. These are medians of
-20 warm actions with a check for the new label and all ten controls.
+On an Android 15 emulator, a ref tap with the updated UI took **63.8 ms**, down from 3,918.8 ms
+in 0.6.1. These are medians of 20 warm actions on a small test app, with a check for the new label
+and all ten controls. Other apps can take much longer.
 
 ### The `tether` command
 
