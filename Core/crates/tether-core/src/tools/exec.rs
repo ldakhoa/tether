@@ -741,7 +741,9 @@ impl Executor<'_> {
                     environment: environment.clone(),
                     terminate_running: *terminate_running,
                 });
-                let pid = session.launch_app(&bundle_id, &options).await?;
+                let pid =
+                    crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
+                        .await?;
                 let drawn = wait_until_drawn(session, &bundle_id, &mut after).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
@@ -1586,13 +1588,13 @@ async fn wait_until_drawn(
     let deadline = tokio::time::Instant::now() + DRAW_WAIT;
     loop {
         let look = Look::begin(session);
-        let in_front = match session.foreground_app().await {
+        let in_front = match crate::trace::during("front_app", session.foreground_app()).await {
             Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
             Err(DeviceError::Unsupported(_)) => true,
             Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
             Err(_) => false,
         };
-        match session.ui_tree().await {
+        match crate::trace::during("ui_discovery", session.ui_tree()).await {
             Ok(tree) if in_front && shows_app_content(&tree) => {
                 *observed = Some(tree);
                 return Ok(Drawn::Yes);
