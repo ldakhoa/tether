@@ -245,7 +245,8 @@ impl Motion {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FillField {
-    pub query: ElementQuery,
+    /// An element query or a ref; never a point.
+    pub target: TapTarget,
     pub text: String,
     pub clear: bool,
 }
@@ -1253,12 +1254,25 @@ impl ToolCall {
                     let field = Args::new("fill", object);
                     let label = field.non_empty("label")?;
                     let identifier = field.non_empty("identifier")?;
-                    let query = match (label, identifier) {
-                        (Some(label), None) => ElementQuery::Label(label),
-                        (None, Some(identifier)) => ElementQuery::Identifier(identifier),
+                    let reference = field.non_empty("ref")?;
+                    let target = match (label, identifier, reference) {
+                        (Some(label), None, None) => TapTarget::Element(ElementQuery::Label(label)),
+                        (None, Some(identifier), None) => {
+                            TapTarget::Element(ElementQuery::Identifier(identifier))
+                        }
+                        (None, None, Some(reference))
+                            if crate::ax_refs::is_element_ref(&reference) =>
+                        {
+                            TapTarget::Ref(reference)
+                        }
+                        (None, None, Some(reference)) => {
+                            return Err(invalid(format!(
+                                "fill: field {number} has ref {reference:?}; a ref looks like @e2, from describe_ui with refs=true."
+                            )));
+                        }
                         _ => {
                             return Err(invalid(format!(
-                                "fill: field {number} needs exactly one of label or identifier."
+                                "fill: field {number} needs exactly one of label, identifier or ref."
                             )));
                         }
                     };
@@ -1266,7 +1280,7 @@ impl ToolCall {
                         return Err(invalid(format!("fill: field {number} needs \"text\".")));
                     };
                     fields.push(FillField {
-                        query,
+                        target,
                         text,
                         clear: field.bool("clear")?.unwrap_or(true),
                     });
@@ -2333,18 +2347,33 @@ mod tests {
         assert_eq!(
             fields[1],
             FillField {
-                query: ElementQuery::Identifier("pw".into()),
+                target: TapTarget::Element(ElementQuery::Identifier("pw".into())),
                 text: "x".into(),
                 clear: false
             }
         );
+        let ToolCall::Fill { fields, .. } =
+            parse("fill", json!({"fields": [{"ref": "@e12", "text": "a"}]}))
+                .unwrap()
+                .call
+        else {
+            panic!()
+        };
+        assert_eq!(fields[0].target, TapTarget::Ref("@e12".into()));
+        for field in [
+            json!({"label": "a", "identifier": "b", "text": "x"}),
+            json!({"label": "a", "ref": "@e2", "text": "x"}),
+            json!({"identifier": "b", "ref": "@e2", "text": "x"}),
+            json!({"text": "x"}),
+        ] {
+            assert_eq!(
+                parse("fill", json!({"fields": [field]})).unwrap_err(),
+                "fill: field 1 needs exactly one of label, identifier or ref."
+            );
+        }
         assert_eq!(
-            parse(
-                "fill",
-                json!({"fields": [{"label": "a", "identifier": "b", "text": "x"}]})
-            )
-            .unwrap_err(),
-            "fill: field 1 needs exactly one of label or identifier."
+            parse("fill", json!({"fields": [{"ref": "e2", "text": "x"}]})).unwrap_err(),
+            "fill: field 1 has ref \"e2\"; a ref looks like @e2, from describe_ui with refs=true."
         );
         assert_eq!(
             parse("fill", json!({"fields": [{"label": "a"}]})).unwrap_err(),

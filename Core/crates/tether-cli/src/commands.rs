@@ -2228,17 +2228,20 @@ fn wait_for(p: &Parsed) -> Built {
 
 fn fill(p: &Parsed) -> Built {
     if p.positionals.is_empty() {
-        return Err("missing fields: label=text, or #identifier=text".into());
+        return Err("missing fields: label=text, #identifier=text or @eN=text".into());
     }
     let mut fields = Vec::new();
     for word in &p.positionals {
         let (name, text) = word
             .split_once('=')
             .filter(|(name, _)| !name.is_empty() && *name != "#")
-            .ok_or_else(|| format!("\"{word}\" is not label=text or #identifier=text"))?;
+            .ok_or_else(|| format!("\"{word}\" is not label=text, #identifier=text or @eN=text"))?;
         let mut field = Map::new();
         match name.strip_prefix('#') {
             Some(identifier) => field.insert("identifier".into(), json!(identifier)),
+            None if tether_core::ax_refs::is_element_ref(name) => {
+                field.insert("ref".into(), json!(name))
+            }
             None => field.insert("label".into(), json!(name)),
         };
         field.insert("text".into(), json!(text));
@@ -5365,7 +5368,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             Opt::flag("no-clear", "Keep what the fields hold; type after it."),
         ],
         max_positionals: usize::MAX,
-        notes: "Each field is a label and its text; #identifier=text finds the field by accessibility identifier.",
+        notes: "Each field is a label and its text; #identifier=text finds the field by accessibility identifier, and @eN=text by a ref from tether elements --refs.",
         example: "tether fill Email=me@example.com Password=hunter2 --submit",
         build: fill,
     },
@@ -8267,12 +8270,16 @@ mod tests {
         );
         assert!(plan_for("wait-for", &[]).is_err());
         assert_eq!(
-            tool_and_args("fill", &["Email=a=b@example.com", "#pw=secret", "--submit"]),
+            tool_and_args(
+                "fill",
+                &["Email=a=b@example.com", "#pw=secret", "@e12=x", "--submit"]
+            ),
             (
                 "fill".into(),
                 json!({"fields": [
                     {"label": "Email", "text": "a=b@example.com"},
                     {"identifier": "pw", "text": "secret"},
+                    {"ref": "@e12", "text": "x"},
                 ], "submit": true})
             )
         );

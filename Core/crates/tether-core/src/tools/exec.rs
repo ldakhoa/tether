@@ -58,6 +58,18 @@ pub const RAW_REPORT_LIMIT: usize = 64 * 1024;
 pub const LOG_OUTPUT_LIMIT: usize = 64 * 1024;
 pub const LOG_LINE_LIMIT: usize = 1000;
 
+/// The point a ref is touched at, from `Executor::resolve_ref`.
+struct RefTouch {
+    point: Point,
+    /// Whether hit tests confirmed the point.
+    verified: bool,
+    /// How to name the element in the result.
+    name: String,
+    note: String,
+    /// The element as the read that confirmed it had it.
+    element: UiElement,
+}
+
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
     pub virtual_lease: Option<&'a dyn crate::device_holds::DeviceHolds>,
@@ -575,7 +587,9 @@ impl Executor<'_> {
                 )
                 .await
             }
-            ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
+            ToolCall::Fill { fields, submit } => {
+                self.fill(session, &device.id, fields, *submit).await
+            }
             ToolCall::ImeAction => super::navigation::ime_action(session, device).await,
             ToolCall::PressKey {
                 stroke,
@@ -1211,55 +1225,13 @@ impl Executor<'_> {
                 return Ok((*point, format::point(*point), String::new(), String::new()));
             }
             TapTarget::Ref(reference) => {
-                let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
-                let id = ax_refs::lock(&self.host.ax_refs)
-                    .get(device_id)
-                    .ok_or_else(|| failure(RefError::NoSnapshot))?
-                    .check(reference)
-                    .map_err(failure)?;
-                let known = if leased {
-                    None
-                } else {
-                    super::tap::known_ref(self.host, session, id).await?
-                };
-                let (point, verified, name, note) = if let Some((element, clip)) = known {
-                    let rest = reach::Rest::Proven;
-                    let (point, verified) =
-                        reach::touch(session, &element, clip, element.tap_point(), rest).await?;
-                    (point, verified, ui::display_name(&element), String::new())
-                } else {
-                    let tree = unless_cancelled(session.ui_tree_for_target()).await??;
-                    let keyboard = navigation::keyboard_top(&tree);
-                    let target = ax_refs::lock(&self.host.ax_refs)
-                        .get_mut(device_id)
-                        .ok_or_else(|| failure(RefError::NoSnapshot))?
-                        .resolve(id, &tree)
-                        .map_err(failure)?;
-                    let element = target.element;
-                    // Where a selector for the same element would touch it: a switch row is
-                    // touched on its switch, not in the middle of its label.
-                    let wanted = element.tap_point();
-                    if keyboard.is_some_and(|top| element.frame.y < top && wanted.y >= top) {
-                        return Err(ToolFailure::Failed(format!(
-                            "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
-                        )));
-                    }
-                    if !element.is_enabled {
-                        return Err(ToolFailure::Failed(reach::DISABLED.into()));
-                    }
-                    super::targeting::check_bar(&tree, element, wanted)?;
-                    let unmoved = target
-                        .previous
-                        .is_some_and(|frame| same_place(element.frame, frame));
-                    let rest = reach::Rest::confirmed(unmoved);
-                    let (point, verified) =
-                        reach::touch(session, element, target.clip, wanted, rest).await?;
-                    super::targeting::check_point(session, &tree, element, point).await?;
-                    let note = super::targeting::bar_note(&tree, element, point);
-                    (point, verified, ui::display_name(element), note)
-                };
-                let at = format!("{reference} {} at {}", name, format::point(point));
-                (point, at, note, verified)
+                let found = self.resolve_ref(session, device_id, reference).await?;
+                let at = format!(
+                    "{reference} {} at {}",
+                    found.name,
+                    format::point(found.point)
+                );
+                (found.point, at, found.note, found.verified)
             }
             TapTarget::Element(query) => {
                 let (tree, at_rest) = match proof {
@@ -1300,6 +1272,178 @@ impl Executor<'_> {
         };
         let check = self.check_touch(device_id, point, verified).await?;
         Ok((point, at, note, check))
+    }
+
+    /// Where to touch the element a ref names, after the same live checks a tap by ref makes.
+    ///
+    /// The ref must still identify one element (see `RefState::resolve`). An element that is no
+    /// longer where the read that issued the ref had it, because the keyboard came up and moved
+    /// the form, for example, is touched at its new place only once two reads in a row find it
+    /// there and a hit test a moment later still lands on it. Anything else refuses, and no touch
+    /// is sent.
+    async fn resolve_ref(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        reference: &str,
+    ) -> Result<RefTouch, ToolFailure> {
+        let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
+        let id = ax_refs::lock(&self.host.ax_refs)
+            .get(device_id)
+            .ok_or_else(|| failure(RefError::NoSnapshot))?
+            .check(reference)
+            .map_err(failure)?;
+        // Whoever leases the device over the network gets a receipt for the point touched, which
+        // always takes the second full look at the screen.
+        let known = if self.virtual_lease.is_some() {
+            None
+        } else {
+            super::tap::known_ref(self.host, session, id).await?
+        };
+        if let Some((element, clip)) = known {
+            let rest = reach::Rest::Proven;
+            let (point, verified) =
+                reach::touch(session, &element, clip, element.tap_point(), rest).await?;
+            return Ok(RefTouch {
+                point,
+                verified,
+                name: ui::display_name(&element),
+                note: String::new(),
+                element,
+            });
+        }
+        let resolve = |tree: &UiElement| -> Result<(Rect, Option<Rect>), ToolFailure> {
+            let target = ax_refs::lock(&self.host.ax_refs)
+                .get_mut(device_id)
+                .ok_or_else(|| failure(RefError::NoSnapshot))?
+                .resolve(id, tree)
+                .map_err(failure)?;
+            Ok((target.element.frame, target.previous))
+        };
+        let mut tree = unless_cancelled(session.ui_tree_for_target()).await??;
+        let (mut frame, previous) = resolve(&tree)?;
+        let mut unmoved = previous.is_some_and(|before| same_place(frame, before));
+        // Moved since the ref was issued: wait for it to come to rest where it is now.
+        for _ in 1..REST_READS {
+            if unmoved {
+                break;
+            }
+            crate::trace::during("waiting", pause(REST_PAUSE)).await?;
+            tree = unless_cancelled(session.ui_tree_for_target()).await??;
+            let (now, _) = resolve(&tree)?;
+            unmoved = same_place(now, frame);
+            frame = now;
+        }
+        let keyboard = navigation::keyboard_top(&tree);
+        let target = ax_refs::lock(&self.host.ax_refs)
+            .get_mut(device_id)
+            .ok_or_else(|| failure(RefError::NoSnapshot))?
+            .resolve(id, &tree)
+            .map_err(failure)?;
+        let element = target.element;
+        // Where a selector for the same element would touch it: a switch row is
+        // touched on its switch, not in the middle of its label.
+        let wanted = element.tap_point();
+        if keyboard.is_some_and(|top| element.frame.y < top && wanted.y >= top) {
+            return Err(ToolFailure::Failed(format!(
+                "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
+            )));
+        }
+        if !element.is_enabled {
+            return Err(ToolFailure::Failed(reach::DISABLED.into()));
+        }
+        super::targeting::check_bar(&tree, element, wanted)?;
+        let rest = reach::Rest::confirmed(unmoved);
+        let (point, verified) = reach::touch(session, element, target.clip, wanted, rest).await?;
+        super::targeting::check_point(session, &tree, element, point).await?;
+        Ok(RefTouch {
+            point,
+            verified,
+            name: ui::display_name(element),
+            note: super::targeting::bar_note(&tree, element, point),
+            element: element.clone(),
+        })
+    }
+
+    async fn fill(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        fields: &[FillField],
+        submit: bool,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let mut lines = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            let result: Result<String, ToolFailure> = async {
+                let (point, name, needs_clear) = match &field.target {
+                    TapTarget::Ref(reference) => {
+                        // A ref takes the checks a tap by ref takes; its point is the confirmed one.
+                        let found = self.resolve_ref(session, device_id, reference).await?;
+                        self.check_touch(device_id, found.point, false).await?;
+                        let name =
+                            format!("{reference} {}", ui::display_name_with_role(&found.element));
+                        (found.point, name, needs_clearing(&found.element))
+                    }
+                    TapTarget::Element(query) => {
+                        let (tree, _) = tree_with_element_at_rest(session, query).await?;
+                        let element =
+                            resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
+                        let element = field_around(element, &tree);
+                        super::targeting::check_point(session, &tree, element, element.center())
+                            .await?;
+                        (
+                            element.center(),
+                            element_name(element, query),
+                            needs_clearing(element),
+                        )
+                    }
+                    TapTarget::Point(_) => {
+                        return Err(ToolFailure::Invalid(
+                            "fill: a field is found by label, identifier or ref.".into(),
+                        ));
+                    }
+                };
+                session.tap(point).await?;
+                // Give the field a moment to take keyboard focus. A Compose text field on Android
+                // moves the cursor to the touch only once Android's double-tap time (300 ms) is
+                // over, which would undo a selection made before then by the clear.
+                let focus = if session.device().platform == DevicePlatform::Android {
+                    Duration::from_millis(350)
+                } else {
+                    Duration::from_millis(250)
+                };
+                pause(focus).await?;
+                if field.clear && needs_clear {
+                    clear_focused_field(session).await?;
+                }
+                session.type_text(&field.text).await?;
+                Ok(format!(
+                    "Filled {name} with {}.",
+                    format::quoted(&field.text, 60)
+                ))
+            }
+            .await;
+            match result {
+                Ok(line) => lines.push(line),
+                Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+                Err(error) => {
+                    let mut text = format!(
+                        "Could not fill field {} ({}): {error}",
+                        index + 1,
+                        field.target.describe()
+                    );
+                    if !lines.is_empty() {
+                        text.push_str(&format!("\nFilled before it:\n{}", lines.join("\n")));
+                    }
+                    return Err(ToolFailure::Failed(text));
+                }
+            }
+        }
+        if submit {
+            session.press(Keystroke::plain(HidKey::RETURN)).await?;
+            lines.push("Pressed Return.".into());
+        }
+        Ok(ToolOutput::text(lines.join("\n")))
     }
 
     // A target lookup can outlive the holder. Renew the exact virtual
@@ -1786,68 +1930,15 @@ async fn scroll(
     )))
 }
 
-async fn fill(
-    session: &dyn DeviceSession,
-    fields: &[FillField],
-    submit: bool,
-) -> Result<ToolOutput, ToolFailure> {
-    let mut lines = Vec::new();
-    for (index, field) in fields.iter().enumerate() {
-        let result: Result<String, ToolFailure> = async {
-            let (tree, _) = tree_with_element_at_rest(session, &field.query).await?;
-            let element =
-                resolve_clear_of_keyboard(&field.query, &tree).map_err(ToolFailure::Failed)?;
-            let element = field_around(element, &tree);
-            let name = element_name(element, &field.query);
-            let needs_clear = match element.value.as_deref() {
-                Some(value) => !value.is_empty(),
-                None => {
-                    element.role == "SecureTextField"
-                        || element.traits.iter().any(|name| name == "secure")
-                }
-            };
-            super::targeting::check_point(session, &tree, element, element.center()).await?;
-            session.tap(element.center()).await?;
-            // Give the field a moment to take keyboard focus. A Compose text field on Android
-            // moves the cursor to the touch only once Android's double-tap time (300 ms) is over,
-            // which would undo a selection made before then by the clear.
-            let focus = if session.device().platform == DevicePlatform::Android {
-                Duration::from_millis(350)
-            } else {
-                Duration::from_millis(250)
-            };
-            pause(focus).await?;
-            if field.clear && needs_clear {
-                clear_focused_field(session).await?;
-            }
-            session.type_text(&field.text).await?;
-            Ok(format!(
-                "Filled {name} with {}.",
-                format::quoted(&field.text, 60)
-            ))
-        }
-        .await;
-        match result {
-            Ok(line) => lines.push(line),
-            Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
-            Err(error) => {
-                let mut text = format!(
-                    "Could not fill field {} ({}): {error}",
-                    index + 1,
-                    field.query.description()
-                );
-                if !lines.is_empty() {
-                    text.push_str(&format!("\nFilled before it:\n{}", lines.join("\n")));
-                }
-                return Err(ToolFailure::Failed(text));
-            }
+/// Whether a field holds something a clear has to remove. A secure field does not show what
+/// it holds, so it is cleared whenever it reports no value.
+fn needs_clearing(element: &UiElement) -> bool {
+    match element.value.as_deref() {
+        Some(value) => !value.is_empty(),
+        None => {
+            element.role == "SecureTextField" || element.traits.iter().any(|name| name == "secure")
         }
     }
-    if submit {
-        session.press(Keystroke::plain(HidKey::RETURN)).await?;
-        lines.push("Pressed Return.".into());
-    }
-    Ok(ToolOutput::text(lines.join("\n")))
 }
 
 /// The text field `element` is part of, or `element` itself. A Compose text field that holds

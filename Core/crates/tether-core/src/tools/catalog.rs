@@ -985,7 +985,7 @@ impl Tool {
                 "Type text into the field that currently has keyboard focus, and optionally press Return afterwards. With clear, replace its contents (Android emulators require Android 13 or newer); empty text with clear just empties the field."
             }
             Self::Fill => {
-                "Fill several text fields in one call (the way to fill a form): each field is found by label or identifier, tapped, cleared and typed into; optionally press Return after the last one."
+                "Fill several text fields in one call (the way to fill a form): each field is found by label, identifier or ref, tapped, cleared and typed into; optionally press Return after the last one. A ref still names its field after the keyboard moves the form."
             }
             Self::PressKey => {
                 "Press a sequence of keys and shortcuts, or one hardware-keyboard key, with optional modifiers. Use ime_action without modifiers for the focused field's keyboard action, such as Next, Search or Done, on an Android 11+ emulator or a visible iPhone or iPad simulator keyboard. This can submit a form."
@@ -1737,12 +1737,13 @@ impl Tool {
                         "fields",
                         json!({
                             "type": "array",
-                            "description": "The fields to fill, in order. Each has label or identifier, and text.",
+                            "description": "The fields to fill, in order. Each has one of label, identifier or ref, and text.",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "label": {"type": "string", "description": "Accessibility label of the field."},
                                     "identifier": {"type": "string", "description": "Accessibility identifier of the field."},
+                                    "ref": {"type": "string", "description": "Element ref of the field, such as @e2, from a snapshot or diff."},
                                     "text": {"type": "string", "description": "What to type."},
                                     "clear": {"type": "boolean", "description": "Delete what the field holds first. Default true."},
                                 },

@@ -55,8 +55,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
 - Use coordinates only for content missing from the tree. Take them from a fresh `screenshot`.
-- Text: `fill` completes several fields at once (`fields` holds `label` or `identifier`
-  and `text` for each; `submit=true` presses Return after the last). `type_text` types into
+- Text: `fill` completes several fields at once (`fields` holds `label`, `identifier` or `ref`
+  and `text` for each; `submit=true` presses Return after the last). A ref read before the
+  keyboard came up still names its field or button once the form has moved. `type_text` types into
   the focused field (`clear=true` replaces it, Android 13+ on emulators). Only when safe to submit, use `press_key` with `key=ime_action` for the field's action. Otherwise `press_key` sends one key
   (return, tab, escape, a letter) with `modifiers` held. On a simulator, text the US keyboard layout cannot type goes in through the pasteboard, only while Simulator's Automatically Sync Pasteboard is off on the Mac; the refusal says so. An Android emulator with a window of its own takes only what its keys type, for the same reason. `copy_selection` (`cut`) returns what is selected on the device and `set_clipboard` puts text on its clipboard, on simulators and Android emulators.
 - `scroll` reveals more content in the chosen `direction`. Use `until` for a target and `inside` for a container.

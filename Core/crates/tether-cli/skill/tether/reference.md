@@ -179,7 +179,9 @@ Tether may offer more tools than this file lists.
   Inspect fresh refs, clarify the goal or plan in the client.
 
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
-  unknown_ref, stale_ref, disabled or offscreen. `settle=true` adds the settle status and diff
+  unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
+  read (the keyboard came up, say) is touched at its new place once it holds still there; when that
+  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs. `settle=true` adds the settle status and diff
   after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
   and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
   `ref`, is refused and nothing is sent.
@@ -206,7 +208,8 @@ Tether may offer more tools than this file lists.
   with the helper), `submit` (hardware Return). Set `layout` for explicit hardware keystrokes. By default a simulator is typed to
   with the US keyboard layout; text it has no key for goes in through the pasteboard, only while
   Simulator's Automatically Sync Pasteboard is off on the Mac, and is refused otherwise.
-- `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
+- `fill`: `fields`* (each one of `label`, `identifier` or `ref`, `text`*, `clear`), `submit`. A
+  `ref` field takes the same live checks as a tap by ref, and is refused the same way.
 - `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
   `key: ime_action` takes no modifiers. It invokes the focused field's action on Android 11+

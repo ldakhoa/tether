@@ -273,6 +273,12 @@ text or confirm the field was empty. A missing trait is not permission to read t
 Secure text fields have the `secure` trait and no value. `fill` still replaces their contents
 unless you request `clear: false`.
 
+A ref still names its element after the element moves, as when the on-screen keyboard comes up
+and pushes a form up. `tap`, `double_tap`, `long_press`, `pinch` and `fill` (whose fields take
+`label`, `identifier` or `ref`) touch the element at its new place once two reads in a row find it holding still
+there and a hit test a moment later still lands on it. When that cannot be confirmed, the touch is
+refused with `unstable` and nothing is sent: read the screen again for fresh refs.
+
 ## When nothing answers
 
 When no Tether answers, a command starts one: the app this `tether` belongs to, or the standalone
