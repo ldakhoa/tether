@@ -16,29 +16,48 @@ struct SessionHandoverTests {
     private static let ben = FleetMember(id: "member-b", name: "Ben")
 
     /// Tools that keep working on a device after the call that started them, as the core's do.
-    private final class Runner: RemoteToolRunner {
+    private final class Runner: RemoteToolRunner, RemoteRecordingLookup {
         private struct State {
-            var recording: Set<String> = []
+            /// Device to the movie its recording writes.
+            var recording: [String: URL] = [:]
+            var movies = 0
+            var lastMovie: URL?
+            /// Stopping a recording that is not running fails, as it does in the core.
+            var strictStop = false
             var capturing: Set<String> = []
             /// What each device's capture recorded, and when each request started.
             var requests: [String: [(url: String, at: Date)]] = [:]
             var started: [String] = []
             var finished: [String] = []
             var released = false
+            /// Starting a recording or a capture takes effect, then fails, as a call given up on
+            /// while the device acted does.
+            var startsThenFails = false
+            /// Devices erased, whose network settings can no longer be put back.
+            var erased: Set<String> = []
         }
 
         private let state = Mutex(State())
         private let movie: URL
 
+        /// Movies are written next to `movie`, numbered.
         init(movie: URL) { self.movie = movie }
 
-        func recording(_ device: String) -> Bool { state.withLock { $0.recording.contains(device) } }
+        func recording(_ device: String) -> Bool { state.withLock { $0.recording[device] != nil } }
         func capturing(_ device: String) -> Bool { state.withLock { $0.capturing.contains(device) } }
         func started(_ tool: String) -> Bool { state.withLock { $0.started.contains(tool) } }
         func finished(_ tool: String) -> Bool { state.withLock { $0.finished.contains(tool) } }
         func release() { state.withLock { $0.released = true } }
+        func failStopWhenNotRecording() { state.withLock { $0.strictStop = true } }
+        func failAfterStarting() { state.withLock { $0.startsThenFails = true } }
+        /// Someone at the Mac, or an agent, stops the recording, past the browser.
+        func stopRecordingOnMac(_ device: String) { state.withLock { _ = $0.recording.removeValue(forKey: device) } }
+        /// Someone at the Mac, or an agent, starts a recording, past the browser.
+        func startRecordingOnMac(_ device: String) { record(device) }
         /// Someone at the Mac starts a capture, past the browser.
         func startCaptureOnMac(_ device: String) { state.withLock { _ = $0.capturing.insert(device) } }
+        /// Someone at the Mac stops the capture, past the browser.
+        func stopCaptureOnMac(_ device: String) { state.withLock { _ = $0.capturing.remove(device) } }
 
         /// The app on `device` loads `url`, which a capture running there records.
         func traffic(_ device: String, _ url: String) {
@@ -47,10 +66,22 @@ struct SessionHandoverTests {
             }
         }
 
+        func runningRecording(on deviceID: String) async throws -> URL? {
+            state.withLock { $0.recording[deviceID] }
+        }
+
+        private func record(_ device: String) {
+            let movie = self.movie
+            state.withLock { state in
+                state.movies += 1
+                state.recording[device] = movie.deletingPathExtension().appendingPathExtension("\(state.movies).mp4")
+            }
+        }
+
         func tools() async -> [RemoteTool] {
             [
                 "start_recording", "stop_recording", "network_status", "network_start", "network_stop", "network_requests",
-                "network_clear", "clear_app_data", "set_location",
+                "network_clear", "clear_app_data", "set_location", "erase_device",
             ].map { RemoteTool(name: $0, title: $0) }
         }
 
@@ -58,19 +89,33 @@ struct SessionHandoverTests {
             state.withLock { $0.started.append(call.tool) }
             switch call.tool {
             case "start_recording":
-                state.withLock { _ = $0.recording.insert(call.deviceID) }
+                record(call.deviceID)
+                if state.withLock({ $0.startsThenFails }) { throw RemoteToolRefusal("start_recording took too long.") }
                 return RemoteToolOutput(text: "Recording Test iPhone.")
             case "stop_recording":
-                state.withLock { _ = $0.recording.remove(call.deviceID) }
-                try Data("movie".utf8).write(to: movie)
-                return RemoteToolOutput(text: #"{"file":"\#(movie.path)","message":"Saved the recording of Test iPhone."}"#)
+                let (running, strict, last) = state.withLock { state in
+                    (state.recording.removeValue(forKey: call.deviceID), state.strictStop, state.lastMovie)
+                }
+                guard let file = running ?? (strict ? nil : last ?? movie) else {
+                    throw RemoteToolRefusal("Device \(call.deviceID) is not being recorded.")
+                }
+                try Data("movie".utf8).write(to: file)
+                state.withLock { $0.lastMovie = file }
+                return RemoteToolOutput(text: #"{"file":"\#(file.path)","message":"Saved the recording of Test iPhone."}"#)
             case "network_status":
                 return RemoteToolOutput(text: #"{"capturing":\#(capturing(call.deviceID))}"#)
             case "network_start":
                 state.withLock { _ = $0.capturing.insert(call.deviceID) }
+                if state.withLock({ $0.startsThenFails }) { throw RemoteToolRefusal("network_start took too long.") }
                 return RemoteToolOutput(text: "Started.")
             case "network_stop":
-                state.withLock { _ = $0.capturing.remove(call.deviceID) }
+                // As the Mac's capture service does: the capture stops even when the device's
+                // network settings cannot be put back, and the stop then fails.
+                let erased = state.withLock { state in
+                    state.capturing.remove(call.deviceID)
+                    return state.erased.contains(call.deviceID)
+                }
+                if erased { throw RemoteToolRefusal("Test iPhone is not running.") }
                 return RemoteToolOutput(text: "Stopped.")
             case "network_requests":
                 // As the core does: a caller with a session sees what was recorded since it began.
@@ -80,6 +125,13 @@ struct SessionHandoverTests {
             case "network_clear":
                 state.withLock { $0.requests[call.deviceID] = nil }
                 return RemoteToolOutput(text: "Cleared.")
+            case "erase_device":
+                // The recording ends with the device; the movie stays as far as it got.
+                state.withLock { state in
+                    _ = state.recording.removeValue(forKey: call.deviceID)
+                    state.erased.insert(call.deviceID)
+                }
+                return RemoteToolOutput(text: "Erased.")
             case "clear_app_data":
                 // Waits for someone at the Mac to allow it, then acts on the device.
                 while !state.withLock({ $0.released }) { try await Task.sleep(for: .milliseconds(5)) }
@@ -291,6 +343,78 @@ struct SessionHandoverTests {
         let requests = try await pair.ben.callTool("network_requests", on: Self.phone)
         #expect(!requests.text.contains("example.com"), "Ben reads the requests of Ana's session: \(requests.text)")
         #expect(!pair.runner.capturing(Self.phone))
+    }
+
+    @Test func aRecordingStoppedElsewhereLeavesTheDeviceUsable() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.runner.failStopWhenNotRecording()
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("start_recording", on: Self.phone)
+        pair.runner.stopRecordingOnMac(Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        let unavailable = await pair.sessions.fleetInventory().unavailable[Self.phone]
+        #expect(unavailable == nil, "The phone is refused to everyone: \(unavailable ?? "")")
+        try await pair.hold(pair.ben, as: Self.ben)
+    }
+
+    @Test func aRecordingSomeoneElseStartedSinceGoesOnAfterTheSession() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("start_recording", on: Self.phone)
+        pair.runner.stopRecordingOnMac(Self.phone)
+        pair.runner.startRecordingOnMac(Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        #expect(pair.runner.recording(Self.phone), "Ana's session stopped the recording the Mac started")
+        #expect(await pair.sessions.fleetInventory().unavailable[Self.phone] == nil)
+
+        // Nor is Ana offered the Mac's movie if she stops it in her next session.
+        try await pair.hold(pair.ana, as: Self.ana)
+        let stopped = try await pair.ana.callTool("stop_recording", on: Self.phone)
+        #expect(!stopped.text.contains("download"), "Ana is handed the movie the Mac recorded: \(stopped.text)")
+    }
+
+    /// A member can end what records their device without anyone's help, by erasing it; that
+    /// must not leave the device refused to everyone.
+    @Test func erasingTheDeviceWhileRecordingAndCapturingLeavesItUsable() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.runner.failStopWhenNotRecording()
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("start_recording", on: Self.phone)
+        _ = try await pair.ana.callTool("network_start", on: Self.phone)
+        _ = try await pair.ana.callTool("erase_device", on: Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        let unavailable = await pair.sessions.fleetInventory().unavailable[Self.phone]
+        #expect(unavailable == nil, "The phone is refused to everyone: \(unavailable ?? "")")
+        #expect(!pair.runner.capturing(Self.phone))
+        try await pair.hold(pair.ben, as: Self.ben)
+    }
+
+    @Test func aCaptureTheMacRestartedAfterThePageSawItStopGoesOn() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("network_start", on: Self.phone)
+        pair.runner.stopCaptureOnMac(Self.phone)
+        _ = try await pair.ana.callTool("network_status", on: Self.phone, argumentsJSON: #"{"format":"json"}"#)
+        pair.runner.startCaptureOnMac(Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        #expect(pair.runner.capturing(Self.phone), "Ana's session stopped the capture the Mac started")
+    }
+
+    @Test(arguments: ["start_recording", "network_start"])
+    func aStartThatFailedAfterTakingEffectIsCleanedUp(tool: String) async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.runner.failAfterStarting()
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try? await pair.ana.callTool(tool, on: Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        #expect(!pair.runner.recording(Self.phone), "Ana's recording goes on after her session")
+        #expect(!pair.runner.capturing(Self.phone), "Ana's capture goes on after her session")
+        #expect(await pair.sessions.fleetInventory().unavailable[Self.phone] == nil)
     }
 
     @Test func theNextPersonCannotReadWhatAMacCaptureRecordedInTheLastSession() async throws {

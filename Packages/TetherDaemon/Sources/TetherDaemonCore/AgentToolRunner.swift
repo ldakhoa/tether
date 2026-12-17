@@ -65,6 +65,13 @@ final class AgentToolRunner: RemoteAppLogRunner {
     }
 }
 
+extension AgentToolRunner: RemoteRecordingLookup {
+    func runningRecording(on deviceID: String) async throws -> URL? {
+        guard let server else { throw CancellationError() }
+        return await server.runningRecording(on: deviceID)
+    }
+}
+
 extension AgentToolRunner: RemoteFlowRunner {
     func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
         guard let server else { throw CancellationError() }

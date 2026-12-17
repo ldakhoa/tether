@@ -17,9 +17,12 @@ import Synchronization
 /// started on the Mac, is never the browser's and is never stopped this way.
 ///
 /// On a Mac that keeps device sessions, a capture belongs to the session that started it as well.
-/// When that session ends, before anyone else gets the device, the capture is stopped (which puts
-/// the device's network settings back) and the requests recorded are cleared, also when the
-/// session had stopped the capture itself: the next person cannot read them (`endCapture`).
+/// When that session ends, before anyone else gets the device, the capture is stopped if it still
+/// runs, which puts the device's network settings back (`endCapture`). What it recorded stays, for
+/// the person at the Mac; a person in a browser sees only the requests recorded since their own
+/// session began (`RemoteToolCall.networkSince`), whoever started the capture, so the next holder
+/// cannot read them. A capture is known to have stopped when the browser stops it or a reply shows
+/// it off; one stopped at the Mac and started again before either is taken for the session's.
 final class BrowserNetworkCapture: Sendable {
     /// Network tools have this prefix in the core's catalog.
     static func isNetworkTool(_ name: String) -> Bool { name.hasPrefix("network_") }
@@ -81,13 +84,32 @@ final class BrowserNetworkCapture: Sendable {
             status.argumentsJSON = #"{"format":"json"}"#
             wasCapturing = (try? await runner.call(status)).flatMap(Self.isCapturing)
         }
-        let output = try await runner.call(call)
+        let output: RemoteToolOutput
+        do {
+            output = try await runner.call(call)
+        } catch {
+            // A start withdrawn with its session, or given up on, can still have turned capture
+            // on as it went: if it is on now, it is the session's to stop.
+            if call.tool == "network_start", wasCapturing == false, deviceSession != nil {
+                var status = call
+                status.tool = "network_status"
+                status.argumentsJSON = #"{"format":"json"}"#
+                if (try? await runner.call(status)).flatMap(Self.isCapturing) == true {
+                    state.withLock { $0.owners[call.deviceID] = Owner(clientID: call.clientID, session: deviceSession) }
+                }
+            }
+            throw error
+        }
         guard !output.isError else { return output }
         state.withLock { state in
             switch call.tool {
             case "network_start" where wasCapturing == false:
                 state.owners[call.deviceID] = Owner(clientID: call.clientID, session: deviceSession)
             case "network_stop":
+                state.owners[call.deviceID] = nil
+            case "network_status" where Self.isCapturing(output) == false,
+                 "network_requests" where Self.isCapturing(output) == false:
+                // It stopped some other way: a capture started later is not the browser's.
                 state.owners[call.deviceID] = nil
             default:
                 break
@@ -101,19 +123,20 @@ final class BrowserNetworkCapture: Sendable {
         state.withLock { $0.owners[deviceID]?.session == session }
     }
 
-    /// Ends what the device session `session` captured on `deviceID`, once the session has ended:
-    /// stops its capture if it still runs, which puts the device's network settings back, and
-    /// clears the requests recorded, so the next holder cannot read them. `clientID` and `name`
-    /// are the browser's that started it, for the activity list. Throws when either fails, or the
-    /// capture still runs after.
+    /// Stops the capture the device session `session` started on `deviceID`, once the session
+    /// has ended, if it still runs: that puts the device's network settings back. What it recorded
+    /// stays. Does nothing when the capture already stopped another way. `clientID` and `name` are
+    /// the browser's that started it, for the activity list. Throws when the capture still runs
+    /// after the stop, or the device cannot say.
     func endCapture(
         on deviceID: String, of session: UUID, clientID: String, name: String, runner: any RemoteToolRunner
     ) async throws {
-        let running = state.withLock { state in
+        let ours = state.withLock { state in
             guard state.owners[deviceID]?.session == session else { return false }
             state.owners[deviceID] = nil
             return true
         }
+        guard ours else { return }
         func call(_ tool: String, _ argumentsJSON: String = "{}") async throws -> RemoteToolOutput {
             let output = try await runner.call(RemoteToolCall(
                 clientID: clientID, clientName: name, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON,
@@ -122,11 +145,12 @@ final class BrowserNetworkCapture: Sendable {
             if output.isError { throw RemoteToolRefusal(output.text) }
             return output
         }
-        if running { _ = try await call("network_stop") }
-        _ = try await call("network_clear")
-        if running, Self.isCapturing(try await call("network_status", #"{"format":"json"}"#)) != false {
-            throw RemoteToolRefusal("The network capture still runs.")
+        func capturing() async throws -> Bool {
+            Self.isCapturing(try await call("network_status", #"{"format":"json"}"#)) != false
         }
+        guard try await capturing() else { return }
+        _ = try? await call("network_stop")
+        if try await capturing() { throw RemoteToolRefusal("The network capture still runs.") }
     }
 
     /// `capturing` from `network_status` with `"format": "json"`, or nil if it is not there.

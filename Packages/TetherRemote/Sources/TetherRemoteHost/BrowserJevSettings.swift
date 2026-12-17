@@ -4,7 +4,7 @@ import TetherCore
 
 /// Adds host operations only to the paired browser's tool list. An MCP caller
 /// cannot authorize its own requests through the general settings tools.
-public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAppInstaller {
+public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAppInstaller, RemoteRecordingLookup {
     public typealias Runner = RemoteAppLogRunner & RemoteFlowRunner & RemoteAppInstaller
     private let base: any Runner
     private let keys: JevAPIKeyStore
@@ -65,6 +65,13 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
     public func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         guard [Self.get, Self.set, Self.key].contains(call.tool) else { return try await base.call(call) }
         return try await settings(call)
+    }
+
+    public func runningRecording(on deviceID: String) async throws -> URL? {
+        guard let lookup = base as? any RemoteRecordingLookup else {
+            throw RemoteToolRefusal("This runner cannot tell which recording runs.")
+        }
+        return try await lookup.runningRecording(on: deviceID)
     }
 
     private struct Status: Encodable {

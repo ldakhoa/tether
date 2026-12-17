@@ -71,6 +71,12 @@ final class AgentToolRunner: RemoteAppLogRunner {
     }
 }
 
+extension AgentToolRunner: RemoteRecordingLookup {
+    func runningRecording(on deviceID: String) async throws -> URL? {
+        await server.runningRecording(on: deviceID)
+    }
+}
+
 extension AgentToolRunner: RemoteFlowRunner {
     func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
         if let fleetRegistry { try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry) }

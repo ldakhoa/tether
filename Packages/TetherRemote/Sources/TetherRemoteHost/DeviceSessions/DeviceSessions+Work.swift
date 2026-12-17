@@ -13,7 +13,8 @@ struct SessionWorkTicket: Sendable, Hashable {
 }
 
 /// Stops something a session left running on its device, such as a recording or a network
-/// capture, once the session has ended. Throws when it could not.
+/// capture, once the session has ended. Succeeds when nothing the session started still runs,
+/// also when it had already stopped some other way; throws when it still runs.
 typealias SessionCleanup = @Sendable () async throws -> Void
 
 /// Cancels a task from outside it, even before the task exists: how the end of a session
@@ -60,8 +61,10 @@ final class SessionWithdrawal: Sendable {
 ///    allow it or for the device's turn, never runs. One that already reached the device can still
 ///    act on it, so it is waited for, up to its own time limit and `callSlack` more.
 /// 2. Then what the session left running is stopped: its recording, kept on the Mac and offered to
-///    nobody, and its network capture, whose requests are cleared and whose proxy settings are
-///    put back. Each cleanup has `cleanupLimit`.
+///    nobody, and its network capture, whose proxy settings are put back. Only what the session
+///    itself started and still runs is stopped: something that already stopped another way (at
+///    the Mac, by an agent, with the device) needs nothing, and a recording or capture someone
+///    else started since is left alone. Each cleanup has `cleanupLimit`.
 ///
 /// Until both are done the device is refused with `.cleaningUp`, and its new holder (after a
 /// takeover) is let in only then. A call that outlives its wait leaves the device refused with

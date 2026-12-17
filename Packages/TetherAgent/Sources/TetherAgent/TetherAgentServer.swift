@@ -144,6 +144,7 @@ public final class TetherAgentServer: AgentServer {
     package let core: FfiAgentServer
     package let registry: DeviceRegistry
     private let observer: ObserverAdapter
+    private let recording: (any RecordingService)?
 
     /// - Parameters:
     ///   - registry: Where devices and their sessions come from.
@@ -187,6 +188,7 @@ public final class TetherAgentServer: AgentServer {
         self.socketURL = socketURL
         self.registry = registry
         self.observer = observer
+        self.recording = recording
         self.core = FfiAgentServer(
             config: config,
             devices: RegistryDeviceHost(
@@ -281,5 +283,14 @@ public struct TetherAgentServerError: LocalizedError, Hashable, Sendable {
         case .NotASocket(let path, let message): (kind, self.path, self.message) = (.notASocket, path, message)
         case .System(let message): (kind, self.path, self.message) = (.system, nil, message)
         }
+    }
+}
+
+extension TetherAgentServer {
+    /// The movie the recording running on the device `deviceID` writes, or nil when it is not
+    /// being recorded. How the host tells the recording a browser's device session started from
+    /// one started since, by someone else.
+    public func runningRecording(on deviceID: String) async -> URL? {
+        await recording?.activeRecordings().first { $0.deviceID.rawValue == deviceID }?.url
     }
 }

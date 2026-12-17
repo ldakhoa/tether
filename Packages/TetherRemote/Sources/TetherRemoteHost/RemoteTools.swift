@@ -111,6 +111,15 @@ public protocol RemoteAppInstaller: Sendable {
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws
 }
 
+/// A `RemoteToolRunner` that can tell which recording runs on a device. When a device session
+/// ends, the host stops the recording the session started only while that same recording runs:
+/// nothing when it already stopped another way, and never one somebody else started since.
+public protocol RemoteRecordingLookup: Sendable {
+    /// The movie the recording running on `deviceID` writes, or nil when the device is not being
+    /// recorded. Throws when the runner cannot tell.
+    func runningRecording(on deviceID: String) async throws -> URL?
+}
+
 public protocol RemoteFlowRunner: RemoteToolRunner {
     func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String
 }
