@@ -138,7 +138,8 @@ Tether may offer more tools than this file lists.
   or type with `{"text":"lake","submit":true,"wait_for":{"label":"Search results"},"return_diff":true}`.
   Put `gone` or `timeout_ms` (default 5000) inside `wait_for`.
   Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
-  for changes from the last snapshot or diff. Both use the matching tree. Without a
+  for changes from the last snapshot or diff. On a simulator both wait up to about a second for the
+  screen to stop moving, and the condition must still hold then. Without a
   condition they return a fresh read, which can still show a page loading. Format defaults
   to JSON. Use `settle` separately. A failed post-action check means input was sent.
   Inspect the current screen before retrying. A batch stops at the failed step.

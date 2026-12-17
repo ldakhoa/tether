@@ -165,7 +165,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   for content loaded asynchronously, including later changes to an existing page.
   When the system clock changes, its own reference expires. Other controls keep their references only if the usual identity
   checks pass. This exception requires a clock supplied by SpringBoard in the status bar.
-  Set `TETHER_SIM_FAST_TAPS=0` in the host process to disable short taps and targeted checks.
+  Set `TETHER_SIM_FAST_TAPS=0` in the host process to disable the targeted checks.
 - **Reading the screen ([`TSBAccessibility.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBAccessibility.m))**:
   One read walks the frontmost app's elements and then hit-tests a grid of points for what that
   walk does not list: the status bar, web pages and whatever another process draws. That is

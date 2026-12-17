@@ -132,12 +132,16 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 #### How long does a confirmed tap take?
 
 On a flat UIKit screen, a tap with a known ref and the updated accessibility tree took
-**264.2 ms** in Tether MCP. Fetching a fresh ref first brought the median to **402.5 ms**.
-The ID test checks just the new label. The other tests request the whole screen.
+**264.2 ms** in Tether MCP at revision `49ed3e1a`. Fetching a fresh ref first brought the median
+to **402.5 ms**. The ID test checks just the new label. The other tests request the whole screen.
+
+That revision lifted the finger at once, which a button notices but a switch does not. A tap now
+holds it for 60 ms, so expect each tap to take about that much longer than in the table. The
+current version has not been timed against the other clients.
 
 | Client | ID + new label | Ref + updated screen | Coordinates + updated screen |
 | --- | ---: | ---: | ---: |
-| Tether MCP (source) | **109.1** | **264.2** | **174.3** |
+| Tether MCP (49ed3e1a) | **109.1** | **264.2** | **174.3** |
 | Tether MCP (dfe8d93d) | — | 533.3 (2.02×) | — |
 | WebDriverAgent 17.3.2 | 359.9 (3.30×) | 402.2 (1.52×) | 417.8 (2.40×) |
 | Appium 4.1.0 | 366.5 (3.36×) | 405.8 (1.54×) | 425.3 (2.44×) |
@@ -148,13 +152,13 @@ The ID test checks just the new label. The other tests request the whole screen.
 | iOS Simulator MCP 2.2.1 † | — | — | 342.4 (1.96×) |
 
 Each cell shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator,
-iOS 27.0, M5 Pro. Ratios divide each median by the source build's median in that column.
+iOS 27.0, M5 Pro. Ratios divide each median by that of `49ed3e1a` in the same column.
 A dash means untested. † marks earlier runs on the same fixture. Both drivers used zero
 idle and animation waits. Screen formats vary. XcodeBuildMCP used `touch` with a 40 ms
 hold. iOS Simulator MCP used idb 1.8.0. Timings exclude session setup and model inference.
 
 A six-tap sequence checking each new label and reading the whole screen at the end took
-**1.11 s** in a Tether MCP batch, **1.27 s** with streaming CLI replay, **2.20 s** in
+**1.11 s** in a batch of the same Tether revision, **1.27 s** with streaming CLI replay, **2.20 s** in
 WebDriverAgent and **2.24 s** in Appium (six runs each). Nested views and WebKit can
 require more work. [Reproduce the test](Tools/TapTiming/README.md) or see
 [p95 and Android results](https://github.com/ldakhoa/tether/pull/5).

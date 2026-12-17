@@ -556,11 +556,10 @@ public final class SimulatorSession: DeviceSession {
 
     private var tracksTouchResponse: Bool { device.platform == .iOS || device.platform == .iPadOS }
 
-    /// CoreSimulator queues both HID events in order. A regular iOS tap need
-    /// not keep the finger down after delivery of the first event.
+    /// The finger stays down about as briefly as a person's. A button also answers one that lifts at
+    /// once, but a switch does not change.
     public func tap(at point: CGPoint) async throws {
-        let immediate = tracksTouchResponse && ProcessInfo.processInfo.environment["TETHER_SIM_FAST_TAPS"] != "0"
-        try await holdTouch(at: point, for: immediate ? .zero : .milliseconds(60))
+        try await holdTouch(at: point, for: .milliseconds(60))
     }
 
     public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
