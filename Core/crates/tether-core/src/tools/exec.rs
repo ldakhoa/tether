@@ -755,6 +755,9 @@ impl Executor<'_> {
                     environment: environment.clone(),
                     terminate_running: *terminate_running,
                 });
+                if options.terminate_running {
+                    last_touch_answered(session).await?;
+                }
                 let pid =
                     crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
                         .await?;
@@ -771,6 +774,7 @@ impl Executor<'_> {
                 )))
             }
             ToolCall::TerminateApp { bundle_id } => {
+                last_touch_answered(session).await?;
                 session.terminate_app(bundle_id).await?;
                 Ok(ToolOutput::text(format!("Terminated {bundle_id}.")))
             }
@@ -1685,6 +1689,8 @@ pub(crate) fn resolve_clear_of_keyboard<'a>(
 
 /// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen.
 const DRAW_WAIT: Duration = Duration::from_secs(5);
+/// How long an app that is about to be ended may take to act on the touch before.
+const TOUCH_ANSWER: Duration = Duration::from_millis(800);
 
 /// The band at the top of the screen that the status bar takes; an element below it is the
 /// app's own.
@@ -1722,6 +1728,22 @@ fn shows_app_content(tree: &UiElement) -> bool {
             && e.frame.height > 0.0
             && e.frame.y + e.frame.height > band
     })
+}
+
+/// Gives an app about to be ended the time to act on the touch before. A tap answers when it is
+/// delivered, and a switch changes up to half a second later: ended before that, the app would
+/// lose a change the agent was told it had made. Waits only while the display is drawing or a
+/// touch has yet to show its effect, and never longer than [`TOUCH_ANSWER`].
+async fn last_touch_answered(session: &dyn DeviceSession) -> DeviceResult<()> {
+    let deadline = tokio::time::Instant::now() + TOUCH_ANSWER;
+    while session
+        .display_still_for()
+        .is_some_and(|still| still < look::SETTLED)
+        && tokio::time::Instant::now() < deadline
+    {
+        crate::trace::during("waiting", pause(Duration::from_millis(10))).await?;
+    }
+    Ok(())
 }
 
 /// Whether a tree shows the launched app, judged by the process the device says the tree came
