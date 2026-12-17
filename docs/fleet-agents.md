@@ -113,4 +113,4 @@ Treat 2 as a problem with the fleet, not the app.
 | "signed by a certificate authority … does not trust" | The hub uses a private certificate authority, or does not send its intermediate certificates. Trust the root certificate on this machine, or serve the full chain: see [Operating a fleet](fleet-operations.md#a-private-certificate-authority). |
 | "has expired" or "is not issued for" | Renew the hub's certificate, or use the host name it names. |
 | "Cannot reach" | Check the address, the port and the network, then run `tether-fleet doctor hub --hub https://fleet.example.com`. |
-| A passing run is missing from **Runs** | `TETHER_HUB_RUN_TOKEN` is missing or was refused. The result of the flows still counts. |
+| "The hub did not record this run" | `TETHER_HUB_RUN_TOKEN` was refused or may not record runs, or the hub could not be reached. The sentence says which; the result of the flows still counts. |

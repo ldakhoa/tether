@@ -347,14 +347,30 @@ fn failure_url(run: &str, index: usize, case: &Case) -> Option<String> {
     Some(format!("{run}&case={}{step}#runs", index + 1))
 }
 
-fn markdown(cases: &[Case], code: i32, id: Option<&str>, run: Option<&str>) -> String {
-    let outcome = match code {
+/// The run's result as the summary's heading says it.
+pub(super) fn outcome(code: i32) -> &'static str {
+    match code {
         exit::OK => "Passed",
         exit::FAILED => "Product failure",
         130 | 143 => "Cancelled",
         _ => "Environment or reporting problem",
-    };
+    }
+}
+
+fn markdown(
+    cases: &[Case],
+    code: i32,
+    id: Option<&str>,
+    run: Option<&str>,
+    reporting: Option<(super::record::Reporting, bool)>,
+) -> String {
+    let outcome = outcome(code);
     let mut text = format!("\n## Fleet flow run · {outcome}\n\n");
+    if let Some((reporting, automatic)) =
+        reporting.filter(|(reporting, _)| *reporting != super::record::Reporting::Recorded)
+    {
+        text.push_str(&format!("> {}\n\n", reporting.sentence(automatic)));
+    }
     if let Some(id) = id {
         if let Some(run) = run {
             text.push_str(&format!("[Open run]({run}#runs) · "));
@@ -426,14 +442,21 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
         }
     }
     let id = recording.run_id().map(str::to_owned);
-    let mut code = recording.finish(code);
+    let automatic = recording.automatic();
+    let (mut code, reporting) = recording.finish(code);
     let run = parsed
         .value("dashboard-origin")
         .and_then(|raw| dashboard_origin(raw).ok())
         .zip(id.as_deref())
         .map(|(origin, id)| format!("{origin}/?run={id}"));
     if let Some(path) = parsed.value("summary") {
-        let mut text = markdown(cases, code, id.as_deref(), run.as_deref());
+        let mut text = markdown(
+            cases,
+            code,
+            id.as_deref(),
+            run.as_deref(),
+            reporting.map(|reporting| (reporting, automatic)),
+        );
         if unconfirmed {
             text.push_str(&format!("{RELEASE_WARNING}\n\n"));
         }
@@ -457,6 +480,9 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
         }
         if let Some(id) = id {
             report["run_id"] = json!(id);
+        }
+        if let Some(reporting) = reporting {
+            report["reporting"] = json!(reporting.code());
         }
         if let Some(run) = run {
             report["run_url"] = json!(format!("{run}#runs"));

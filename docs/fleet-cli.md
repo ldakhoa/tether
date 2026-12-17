@@ -296,7 +296,9 @@ ID, not version numbers. A completed review still needs reopening before a test 
 
 In the test job, supply a **device control** token. To publish reports, set a separate write
 token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. The run
-still produces local results if the hub cannot store the report. For local validation use
+still produces local results if the hub cannot store the report: it says why on standard error
+and in the summary, keeps its exit code, and sets the JSON report's `reporting` field (see
+[reporting](flows.md#run-on-a-fleet)). For local validation use
 `flow check` without `--hub`.
 
 ```sh
