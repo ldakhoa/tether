@@ -15,6 +15,11 @@ import Synchronization
 /// short drop comes back), the capture is stopped, so a closed tab does not leave a device's
 /// traffic recorded. A capture that was already running when the browser asked, such as one
 /// started on the Mac, is never the browser's and is never stopped this way.
+///
+/// On a Mac that keeps device sessions, a capture belongs to the session that started it as well.
+/// When that session ends, before anyone else gets the device, the capture is stopped (which puts
+/// the device's network settings back) and the requests recorded are cleared, also when the
+/// session had stopped the capture itself: the next person cannot read them (`endCapture`).
 final class BrowserNetworkCapture: Sendable {
     /// Network tools have this prefix in the core's catalog.
     static func isNetworkTool(_ name: String) -> Bool { name.hasPrefix("network_") }
@@ -27,9 +32,15 @@ final class BrowserNetworkCapture: Sendable {
         var refusal = BrowserNetworkCapture.turnedOff
         var grace: Duration = .seconds(60)
         /// Device id to the paired browser that started its capture.
-        var owners: [String: String] = [:]
+        var owners: [String: Owner] = [:]
         /// Waits that end in stopping a gone browser's captures, by client id.
         var releases: [String: Task<Void, Never>] = [:]
+    }
+
+    private struct Owner {
+        let clientID: String
+        /// The device session the capture was started in, on a Mac that keeps sessions.
+        let session: UUID?
     }
 
     private let state = Mutex(State())
@@ -52,12 +63,12 @@ final class BrowserNetworkCapture: Sendable {
 
     /// The devices whose capture `clientID` started and has not stopped. For tests.
     func devices(startedBy clientID: String) -> [String] {
-        state.withLock { $0.owners.filter { $0.value == clientID }.map(\.key).sorted() }
+        state.withLock { $0.owners.filter { $0.value.clientID == clientID }.map(\.key).sorted() }
     }
 
     /// Runs one browser call: refuses a network tool while capture is not allowed, and notes
-    /// which browser started or stopped a capture.
-    func run(_ call: RemoteToolCall, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
+    /// which browser, and which device session, started or stopped a capture.
+    func run(_ call: RemoteToolCall, deviceSession: UUID? = nil, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
         guard Self.isNetworkTool(call.tool) else { return try await runner.call(call) }
         guard allowed else { throw RemoteToolRefusal(refusal, code: .unsupported) }
         var call = call
@@ -75,7 +86,7 @@ final class BrowserNetworkCapture: Sendable {
         state.withLock { state in
             switch call.tool {
             case "network_start" where wasCapturing == false:
-                state.owners[call.deviceID] = call.clientID
+                state.owners[call.deviceID] = Owner(clientID: call.clientID, session: deviceSession)
             case "network_stop":
                 state.owners[call.deviceID] = nil
             default:
@@ -83,6 +94,39 @@ final class BrowserNetworkCapture: Sendable {
             }
         }
         return output
+    }
+
+    /// Whether the device session `session` started the capture running on `deviceID`.
+    func isCapturing(_ deviceID: String, for session: UUID) -> Bool {
+        state.withLock { $0.owners[deviceID]?.session == session }
+    }
+
+    /// Ends what the device session `session` captured on `deviceID`, once the session has ended:
+    /// stops its capture if it still runs, which puts the device's network settings back, and
+    /// clears the requests recorded, so the next holder cannot read them. `clientID` and `name`
+    /// are the browser's that started it, for the activity list. Throws when either fails, or the
+    /// capture still runs after.
+    func endCapture(
+        on deviceID: String, of session: UUID, clientID: String, name: String, runner: any RemoteToolRunner
+    ) async throws {
+        let running = state.withLock { state in
+            guard state.owners[deviceID]?.session == session else { return false }
+            state.owners[deviceID] = nil
+            return true
+        }
+        func call(_ tool: String, _ argumentsJSON: String = "{}") async throws -> RemoteToolOutput {
+            let output = try await runner.call(RemoteToolCall(
+                clientID: clientID, clientName: name, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON,
+                allowsNetworkCapture: true
+            ))
+            if output.isError { throw RemoteToolRefusal(output.text) }
+            return output
+        }
+        if running { _ = try await call("network_stop") }
+        _ = try await call("network_clear")
+        if running, Self.isCapturing(try await call("network_status", #"{"format":"json"}"#)) != false {
+            throw RemoteToolRefusal("The network capture still runs.")
+        }
     }
 
     /// `capturing` from `network_status` with `"format": "json"`, or nil if it is not there.
@@ -104,7 +148,7 @@ final class BrowserNetworkCapture: Sendable {
         _ clientID: String, name: String, runner: any RemoteToolRunner, log: @escaping @Sendable (String) -> Void
     ) {
         state.withLock { state in
-            guard state.owners.values.contains(clientID) else { return }
+            guard state.owners.values.contains(where: { $0.clientID == clientID }) else { return }
             let grace = state.grace
             state.releases[clientID]?.cancel()
             state.releases[clientID] = Task { [weak self] in
@@ -114,7 +158,7 @@ final class BrowserNetworkCapture: Sendable {
                     // A return just before the wait ended cancelled it under the same lock.
                     guard state.releases[clientID] != nil else { return [] }
                     state.releases[clientID] = nil
-                    let devices = state.owners.filter { $0.value == clientID }.map(\.key)
+                    let devices = state.owners.filter { $0.value.clientID == clientID }.map(\.key)
                     for device in devices { state.owners[device] = nil }
                     return devices
                 }
@@ -134,7 +178,7 @@ final class BrowserNetworkCapture: Sendable {
             for release in state.releases.values { release.cancel() }
             state.releases.removeAll()
             defer { state.owners.removeAll() }
-            return state.owners
+            return state.owners.mapValues(\.clientID)
         }
         guard !owners.isEmpty else { return }
         Task {

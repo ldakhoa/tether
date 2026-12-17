@@ -404,6 +404,14 @@ person at a time. Without either, nothing here shows and every browser can use e
 - **A device an agent drives** shows its live picture with a line above it saying so; it takes no
   input from the page until you choose Take Control… and confirm, after which the agents' calls
   on it are refused until your session ends.
+- **When a session ends**, however it ends (you end it, someone takes the device over, its time
+  runs out or your access is removed), what it started on the device ends with it before anyone
+  else gets the device. Its live pictures stop. Calls, flow steps and app installs still waiting
+  never run. A recording it started on the Mac stops, and the movie stays on the Mac, offered to
+  no one. A network capture it started stops, its requests are cleared and the device's network
+  settings are put back. A call that already reached the device is waited for, up to its own time
+  limit and ten seconds more; meanwhile the device says it is being cleaned up. If that cleanup
+  fails or does not finish, the Mac refuses the device until remote access restarts.
 - **Take Control** and **Take Over** need protocol 14 or later on both ends.
   The Mac checks the exact agent session or the current period of absence.
   If the holder changes or returns, review the new state before confirming again.
@@ -641,8 +649,9 @@ clear a photo library. The browser cannot open these files by path on the Mac.
 ### Screenshots, recordings and settings
 
 The page's screenshots can include the device frame. When connected directly to a Mac, a
-recording is saved on that Mac and downloaded by the browser that made it. No other files on
-the Mac are reachable that way.
+recording is saved on that Mac and downloaded by the browser that made it, and, with [one person
+per device](#one-person-per-device), only in the session that made it. No other files on the Mac
+are reachable that way.
 
 On a fleet, the browser records the device picture without sound. Use the recording control or
 ⇧⌘Y to start and stop. On iPhone, iPad and Android the page requests the screen's own resolution

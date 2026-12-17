@@ -14,9 +14,20 @@ import Synchronization
 /// as a download (`BrowserDownloads`), and the answer carries the download's reference, the file's
 /// name and its size. Any other browser, or one stopping a recording the Mac or an agent started,
 /// is only told that the recording was saved on the Mac.
+///
+/// On a Mac that keeps device sessions, a recording belongs to the session that started it: only
+/// a stop in that same session is offered the movie. A recording the session leaves running is
+/// stopped when the session ends, before anyone else gets the device, and its movie stays on the
+/// Mac, offered to nobody (`stopLeftRunning`).
 final class BrowserRecordings: Sendable {
-    /// Device id to the paired browser that started its recording.
-    private let owners = Mutex<[String: String]>([:])
+    private struct Owner: Equatable {
+        let clientID: String
+        /// The device session the recording was started in, on a Mac that keeps sessions.
+        let session: UUID?
+    }
+
+    /// Device id to who started its recording.
+    private let owners = Mutex<[String: Owner]>([:])
     let downloads: BrowserDownloads
 
     init(downloads: BrowserDownloads) {
@@ -24,21 +35,41 @@ final class BrowserRecordings: Sendable {
     }
 
     /// Runs one browser call through `runner`, noting who starts a recording and answering a
-    /// stop in the browser's terms. `session` is the connection the call came on.
-    func run(_ call: RemoteToolCall, session: UUID, next: () async throws -> RemoteToolOutput) async throws -> RemoteToolOutput {
+    /// stop in the browser's terms. `session` is the connection the call came on, `deviceSession`
+    /// the device session it belongs to on a Mac that keeps them.
+    func run(
+        _ call: RemoteToolCall, session: UUID, deviceSession: UUID? = nil, next: () async throws -> RemoteToolOutput
+    ) async throws -> RemoteToolOutput {
+        let caller = Owner(clientID: call.clientID, session: deviceSession)
         switch call.tool {
         case "start_recording":
             let output = try await next()
-            if !output.isError { owners.withLock { $0[call.deviceID] = call.clientID } }
+            if !output.isError { owners.withLock { $0[call.deviceID] = caller } }
             return output
         case "stop_recording":
             let output = try await next()
             guard !output.isError else { return output }
             let owner = owners.withLock { $0.removeValue(forKey: call.deviceID) }
-            return answer(output.text, owned: owner == call.clientID, session: session)
+            return answer(output.text, owned: owner == caller, session: session)
         default:
             return try await next()
         }
+    }
+
+    /// Stops the recording the device session `session` started on `deviceID` and left running,
+    /// with `stop`, once that session has ended. The movie stays on the Mac and is offered to
+    /// nobody. Does nothing when the recording was stopped already, or is no longer that
+    /// session's.
+    func stopLeftRunning(
+        on deviceID: String, by session: UUID, _ stop: () async throws -> RemoteToolOutput
+    ) async throws {
+        let left = owners.withLock { owners in
+            guard owners[deviceID]?.session == session else { return false }
+            owners[deviceID] = nil
+            return true
+        }
+        // An error says nothing is recording any more, which is what this is for.
+        if left { _ = try await stop() }
     }
 
     /// The browser's answer to a stop the core answered with `text`.

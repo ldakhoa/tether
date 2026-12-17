@@ -235,6 +235,25 @@ actor HostClientSession {
         case .shutdown(let requestID, let deviceID):
             await starting[deviceID]?.value
             guard !closed else { return }
+            // The session may have ended while the stream started, and the device be someone
+            // else's now: the shutdown goes ahead only under the access it was let in with.
+            let holds = server.deviceSessions
+            let withdrawal = SessionWithdrawal()
+            var work: SessionWorkTicket?
+            if let holds, let grant {
+                work = await holds.beginWork(
+                    on: deviceID, under: grant, limit: RemoteToolLimits.timeout, withdraw: withdrawal.withdraw
+                )
+                guard work != nil, !closed else {
+                    if let work { await holds.endWork(work) }
+                    if !closed {
+                        link.send(.reply(requestId: requestID, result: .failed(RemoteError(
+                            code: .busy, message: "The device session ended before the device could shut down."
+                        ))))
+                    }
+                    return
+                }
+            }
             if microphone?.deviceID == deviceID { stopMicrophone() }
             let id = DeviceID(deviceID)
             for (streamID, stream) in streams where stream.deviceID == deviceID {
@@ -245,14 +264,16 @@ actor HostClientSession {
             sessions[deviceID] = nil
             let registry = self.registry
             let link = self.link
-            Task {
+            withdrawal.attach(Task {
                 do {
+                    try Task.checkCancellation()
                     try await registry.shutdown(id)
                     link.send(.reply(requestId: requestID, result: .done))
                 } catch {
                     link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
                 }
-            }
+                if let holds, let work { await holds.endWork(work) }
+            })
         case .startStream(let requestID, let request):
             if isBrowser {
                 await startBrowserStream(requestID: requestID, request: request, grant: grant)
@@ -304,7 +325,7 @@ actor HostClientSession {
             subscribeAgents()
         case .appUploadChunk(let requestID, let deviceID, let fileName, let offset, let totalBytes, let data):
             await receiveAppChunk(requestID: requestID, deviceID: deviceID, fileName: fileName,
-                                  offset: Int(offset), totalBytes: Int(totalBytes), data: data)
+                                  offset: Int(offset), totalBytes: Int(totalBytes), data: data, grant: grant)
         case .cancelAppUpload(let deviceID):
             cancelAppUpload(deviceID: deviceID)
         case .showDevices(let devices):
@@ -373,7 +394,8 @@ actor HostClientSession {
     // MARK: App installs
 
     private func receiveAppChunk(
-        requestID: UInt32, deviceID: String, fileName: String, offset: Int, totalBytes: Int, data: Data
+        requestID: UInt32, deviceID: String, fileName: String, offset: Int, totalBytes: Int, data: Data,
+        grant: SessionAccessGrant?
     ) async {
         do {
             guard isBrowser, clientID != nil, version >= 9 else {
@@ -410,27 +432,44 @@ actor HostClientSession {
             }
             appUpload = nil
             let file = try upload.finish()
-            appInstall = (deviceID, Task { await finishAppInstall(upload, file: file, requestID: requestID) })
+            let withdrawal = SessionWithdrawal()
+            let task = Task {
+                await finishAppInstall(upload, file: file, requestID: requestID, grant: grant, withdrawal: withdrawal)
+            }
+            withdrawal.attach(task)
+            appInstall = (deviceID, task)
         } catch {
             appUpload = nil
             link.send(.reply(requestId: requestID, result: .failed(Self.installFailure(error))))
         }
     }
 
-    private func finishAppInstall(_ upload: BrowserAppUpload, file: URL, requestID: UInt32) async {
+    private func finishAppInstall(
+        _ upload: BrowserAppUpload, file: URL, requestID: UInt32, grant: SessionAccessGrant?, withdrawal: SessionWithdrawal
+    ) async {
         // The file stays until the installer has returned, even when the client has gone.
         defer {
             withExtendedLifetime(upload) {}
             appInstall = nil
         }
+        let holds = server.deviceSessions
+        var work: SessionWorkTicket?
         let result: ReplyResult
         do {
             try Task.checkCancellation()
             guard let installer = server.browserToolRunner as? any RemoteAppInstaller, let clientID else {
                 throw RemoteToolRefusal("Installing apps from a browser is turned off on the Mac.", code: .unsupported)
             }
-            if let sessionID = upload.sessionID, await server.deviceSessions?.installSession(id, upload.deviceID) != sessionID {
+            if let sessionID = upload.sessionID, await holds?.installSession(id, upload.deviceID) != sessionID {
                 throw RemoteToolRefusal("The device session changed. Start the installation again.")
+            }
+            // The install belongs to the session: it is withdrawn when the session ends, and the
+            // next holder waits for one already under way.
+            if let holds, let grant {
+                work = await holds.beginWork(
+                    on: upload.deviceID, under: grant, limit: RemoteToolLimits.installTimeout, withdraw: withdrawal.withdraw
+                )
+                guard work != nil else { throw RemoteToolRefusal("The device session changed. Start the installation again.") }
             }
             try await installer.installUploadedApp(
                 clientID: clientID, clientName: clientName ?? "Browser", deviceID: upload.deviceID, file: file)
@@ -440,11 +479,15 @@ actor HostClientSession {
             result = .done
             server.log("browser app install: \(upload.fileName)")
         } catch {
-            result = .failed(Self.installFailure(error))
+            result = .failed(withdrawal.isWithdrawn ? RemoteError(code: .failed, message: Self.withdrawn) : Self.installFailure(error))
             server.log("browser app install of \(upload.fileName) failed: \(error.localizedDescription)")
         }
+        if let holds, let work { await holds.endWork(work) }
         if !closed { link.send(.reply(requestId: requestID, result: result)) }
     }
+
+    /// What a client is told about a call that the end of its device session withdrew.
+    static let withdrawn = "The device session ended, so the call was withdrawn."
 
     /// Gives up the upload to `deviceID`, and withdraws the question about installing it. An
     /// install that has already started finishes, and its request then says so.
@@ -620,13 +663,24 @@ actor HostClientSession {
             let keyboard = argumentsJSON.wholeMatch(of: /[ \t\r\n]*\{[ \t\r\n]*"mode"[ \t\r\n]*:[ \t\r\n]*"prepare_keyboard"[ \t\r\n]*\}[ \t\r\n]*/) != nil
             let session = sessions[deviceID]
             replays[deviceID] = (requestID, callID)
-            toolCalls[callID] = Task { [weak self] in
-                let access = await server.deviceSessions?.currentAccess(sessionID, deviceID)
+            let withdrawal = SessionWithdrawal()
+            let task = Task { [weak self] in
+                let holds = server.deviceSessions
+                let access = await holds?.currentAccess(sessionID, deviceID)
                 let permitted: @Sendable () -> Bool = {
-                    permission.isValid && (access?.isValid ?? (server.deviceSessions == nil))
+                    permission.isValid && (access?.isValid ?? (holds == nil))
+                }
+                // The step belongs to the session: it is withdrawn when the session ends, and the
+                // next holder waits for one that is acting on the device.
+                var work: SessionWorkTicket?
+                if let holds, let access {
+                    work = await holds.beginWork(
+                        on: deviceID, under: access, limit: RemoteToolLimits.askingTimeout, withdraw: withdrawal.withdraw
+                    )
                 }
                 let result: ReplyResult
                 do {
+                    guard holds == nil || work != nil else { throw CancellationError() }
                     let text = try await withTimeout(RemoteToolLimits.askingTimeout, what: "Replay") {
                         try Task.checkCancellation()
                         guard permitted() else { throw CancellationError() }
@@ -660,11 +714,15 @@ actor HostClientSession {
                 } catch {
                     result = .failed(RemoteError(code: .failed, message: "Replay stopped or the step was refused."))
                 }
+                if let holds, let work { await holds.endWork(work) }
                 await self?.finishReplay(deviceID, result)
             }
+            withdrawal.attach(task)
+            toolCalls[callID] = task
             return
         }
-        toolCalls[callID] = Task.detached { [weak self] in
+        let withdrawal = SessionWithdrawal()
+        let task = Task.detached { [weak self] in
             let result: ReplyResult
             do {
                 guard await runner.tools().contains(where: { $0.name == tool }) else {
@@ -689,19 +747,39 @@ actor HostClientSession {
                 if let sessions, case .refused(let sentence) = await sessions.beginBrowserStart(deviceID, connection: sessionID, grant: grant) {
                     throw RemoteToolRefusal(sentence)
                 }
+                // The call belongs to the device session it was let in under. Checked again here,
+                // just before the call reaches the device: the session may have ended while the
+                // call waited. Its end withdraws the call, and the next holder waits for one that
+                // already reached the device.
+                let holds = deviceID.isEmpty ? nil : server.deviceSessions
+                let work: SessionWorkTicket?
+                if let holds, let grant {
+                    work = await holds.beginWork(on: deviceID, under: grant, limit: limit, withdraw: withdrawal.withdraw)
+                    if work == nil {
+                        await sessions?.endBrowserStart(deviceID, connection: sessionID)
+                        throw RemoteToolRefusal("The device session ended before the call could run.", code: .busy)
+                    }
+                } else {
+                    work = nil
+                }
                 let output: RemoteToolOutput
                 do {
                     output = try await withTimeout(limit, what: tool) {
-                        try await server.runBrowserTool(call, session: sessionID, on: runner, deletingFree: deletingFree)
+                        try await server.runBrowserTool(call, session: sessionID, work: work, on: runner, deletingFree: deletingFree)
                     }
                     if !output.isError { try await recovery?.restore() }
                 } catch {
+                    if let holds, let work { await holds.endWork(work) }
                     await sessions?.endBrowserStart(deviceID, connection: sessionID)
                     throw error
                 }
+                if let holds, let work { await holds.endWork(work) }
                 await sessions?.endBrowserStart(deviceID, connection: sessionID)
                 result = .tool(RemoteToolLimits.reply(output))
                 server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
+            } catch where withdrawal.isWithdrawn {
+                result = .failed(RemoteError(code: .failed, message: Self.withdrawn))
+                server.log("tool: \(tool) withdrawn: the device session ended")
             } catch let refusal as RemoteToolRefusal {
                 result = .failed(RemoteError(code: refusal.code, message: refusal.message))
                 server.log("tool: \(tool) refused: \(refusal.message)")
@@ -711,9 +789,12 @@ actor HostClientSession {
                 result = .failed(RemoteError(code: .failed, message: error.localizedDescription))
                 server.log("tool: \(tool) failed: \(error.localizedDescription)")
             }
-            if !Task.isCancelled { link.send(.reply(requestId: requestID, result: result)) }
+            // A call its session withdrew still answers: the page is still there.
+            if !Task.isCancelled || withdrawal.isWithdrawn { link.send(.reply(requestId: requestID, result: result)) }
             await self?.toolCallEnded(callID)
         }
+        withdrawal.attach(task)
+        toolCalls[callID] = task
     }
 
     private static func prepareKeyboard(_ session: any DeviceSession, permitted: @Sendable () -> Bool) async throws {

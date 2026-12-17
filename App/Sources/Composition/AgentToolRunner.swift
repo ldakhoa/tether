@@ -81,15 +81,12 @@ extension AgentToolRunner: RemoteFlowRunner {
 }
 
 extension AgentToolRunner: RemoteAppInstaller {
-    /// How long an upload's install may take, waiting for the person's answer included.
-    static let installTimeout: Duration = .seconds(15 * 60)
-
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {
         if let fleetRegistry { try await Self.checkFleetDevice(deviceID, in: fleetRegistry) }
         do {
             try await server.installUploadedApp(
                 clientID: clientID, clientName: clientName, deviceID: deviceID, file: file,
-                timeout: Self.installTimeout)
+                timeout: RemoteToolLimits.installTimeout)
         } catch .refused(let message), .failed(let message) {
             throw RemoteToolRefusal(message)
         } catch .cancelled {

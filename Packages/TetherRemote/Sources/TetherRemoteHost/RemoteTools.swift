@@ -131,6 +131,9 @@ public enum RemoteToolLimits {
     /// The same for a call that starts a device: an emulator that starts cold takes minutes on a
     /// busy Mac.
     public static let bootTimeout: Duration = .seconds(6 * 60)
+    /// How long installing an app a person uploaded may take, with the question to the person at
+    /// the host: a large app takes minutes to copy to a device.
+    public static let installTimeout: Duration = .seconds(15 * 60)
     /// The tools that start a device and answer once it is ready.
     public static let bootingTools: Set<String> = ["boot_device", "restart_device", "erase_device"]
 

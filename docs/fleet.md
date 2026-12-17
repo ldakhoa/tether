@@ -1317,6 +1317,14 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
   stops, every session ends and what the sessions started is shut down; a daemon killed outright
   cannot, so what its sessions started keeps running.
+- **Before the next person gets a device**, what the last session started on it ends: its live
+  pictures stop, its tool calls, flow steps and app installs still waiting never run, a recording
+  it started on the Mac stops (the movie stays on the Mac, offered to no one), and a network
+  capture it started stops, with its requests cleared and the device's network settings put back.
+  A call that already reached the device is waited for, up to its own time limit and ten seconds
+  more. Until then the device is refused as being cleaned up. If the cleanup fails or does not
+  finish in time, the Mac keeps refusing the device for the lifetime of its session manager, as
+  after a failed shutdown.
 - **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
   device. Fleet reports it as unavailable. Other devices continue working. If shutdown
   fails, the Mac keeps refusing requests for that device for the lifetime of its session

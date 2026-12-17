@@ -106,6 +106,8 @@ public actor DeviceSessions {
         var bootMarker: SessionShutdownStore.Marker?
         /// An agent's latest tool call on the device.
         var lastCall: Date?
+        /// The calls under way and what to stop when the session ends: see `DeviceSessions+Work.swift`.
+        var work = SessionWork()
 
         func isExpired(at now: Date) -> Bool {
             if let deadline = confirmationDeadline, deadline <= now { return true }
@@ -191,8 +193,15 @@ public actor DeviceSessions {
     // Whether this session took the device cold. A restart of a developer's
     // already-running simulator must leave it powered on.
     private var releasedStarts: [String: (cold: Bool, marker: SessionShutdownStore.Marker?)] = [:]
+    /// The cleanups after sessions that ended, by device: see `DeviceSessions+Work.swift`.
+    var drains: [String: SessionDrain] = [:]
+    /// Devices whose cleanup failed or did not finish. Like a failed shutdown, it lasts until
+    /// remote access restarts.
+    var failedCleanups: Set<String> = []
 
     func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
+        if drains[deviceID] != nil { return .cleaningUp }
+        if failedCleanups.contains(deviceID) { return .cleanupFailed }
         if shutdowns[deviceID] != nil { return .shuttingDown }
         if failedShutdowns.contains(deviceID) { return .shutdownFailed }
         if holds[deviceID] == nil, devices[deviceID]?.isReal != true, shutdownStore?.pending(deviceID) == true {
@@ -238,7 +247,7 @@ public actor DeviceSessions {
     /// Snapshot retirement alongside holds so release cannot look like fresh capacity.
     public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String], retiring: Bool) {
         var unavailable: [String: String] = [:]
-        for id in failedShutdowns.union(shutdowns.keys) {
+        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups).union(drains.keys) {
             guard let refusal = cleanupRefusal(id) else { continue }
             unavailable[id] = SessionWording.refusal(refusal, deviceName: name(of: id), canTakeOver: false, now: clock.now)
         }
@@ -284,7 +293,8 @@ public actor DeviceSessions {
     func currentAccess(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
         guard let entry = activeConnection(connection), entry.shows(deviceID),
               entry.accepts(deviceID, hold: holds[deviceID], now: clock.now),
-              let hold = holds[deviceID], !needsConfirmation(hold), case .person(let owner) = hold.holder, owner.key == entry.person.key
+              let hold = holds[deviceID], !needsConfirmation(hold), case .person(let owner) = hold.holder, owner.key == entry.person.key,
+              drains[deviceID] == nil, !failedCleanups.contains(deviceID)
         else { return nil }
         return hold.accessGrant
     }
@@ -526,6 +536,8 @@ public actor DeviceSessions {
         end(deviceID, reason: nil)
         await tellLost(deviceID, to: showing, reason: "You ended your session on \(name(of: deviceID)).")
         settle()
+        // The page asks for the device again once this answers: by then it should be clean.
+        await finishCleanup(deviceID)
         return nil
     }
 
@@ -564,6 +576,8 @@ public actor DeviceSessions {
             hold.accessGrant = accessGrant(for: entry.person, on: deviceID)
             for grant in hold.observers.values { grant.revoke() }
             hold.observers.removeAll()
+            drain(deviceID, after: hold)
+            hold.work = SessionWork()
             hold.holder = me
             hold.sessionID = UUID()
             hold.confirmed = false
@@ -584,6 +598,9 @@ public actor DeviceSessions {
         if !displaced.isEmpty {
             await tellLost(deviceID, to: displaced, reason: "\(entry.person.name) took control of \(name(of: deviceID)).")
         }
+        // The previous session's calls and recordings stop before this one may use the device.
+        await finishCleanup(deviceID)
+        if let refusal = cleanupRefusal(deviceID) { return refusal }
         guard await confirmedAccess(connection, deviceID, hold: hold) != nil else { return .notHeld }
         return nil
     }
@@ -606,6 +623,8 @@ public actor DeviceSessions {
         }
         hold.accessGrant.revoke()
         hold.accessGrant = accessGrant(for: administrator, on: deviceID)
+        drain(deviceID, after: hold)
+        hold.work = SessionWork()
         hold.holder = .person(administrator)
         hold.sessionID = replacement
         hold.confirmed = false
@@ -619,6 +638,7 @@ public actor DeviceSessions {
         tell(previous, SessionNotice(deviceID: deviceID, deviceName: device, reason: .takenOver(by: hold.holder), at: hold.since))
         settle()
         await tellLost(deviceID, to: showing, reason: "\(administrator.name) took control of \(device).")
+        await finishCleanup(deviceID)
         return nil
     }
 
@@ -744,6 +764,7 @@ public actor DeviceSessions {
             : "A fleet administrator ended your session on \(name(of: deviceID))."
         await tellLost(deviceID, to: showing, reason: reason)
         settle()
+        await finishCleanup(deviceID)
         return nil
     }
 
@@ -816,10 +837,10 @@ public actor DeviceSessions {
         await finishShutdowns()
     }
 
-    /// Waits for the shutdowns under way.
+    /// Waits for the cleanups and shutdowns under way.
     public func finishShutdowns() async {
         // Each task removes itself before returning. A waiter must never clear a later shutdown.
-        while let task = shutdowns.values.first { await task.value }
+        while let task = drains.values.first?.task ?? shutdowns.values.first { await task.value }
     }
 
     /// After sleep the actor can receive a request before its timer fires.
@@ -931,6 +952,7 @@ public actor DeviceSessions {
         }
         hold.accessGrant.revoke()
         for grant in hold.observers.values { grant.revoke() }
+        drain(deviceID, after: hold)
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
         }
@@ -1000,7 +1022,7 @@ public actor DeviceSessions {
         publishCleanup()
     }
 
-    private func publishCleanup() {
+    func publishCleanup() {
         let snapshot = states()
         for observer in observers.values { observer.yield(snapshot) }
     }
@@ -1012,6 +1034,8 @@ public actor DeviceSessions {
         // Install the barrier in the same actor turn that removed the hold. Inventory
         // updates can arrive out of order, so a reported power change cannot lift it.
         shutdowns[deviceID] = Task {
+            // What the session left running stops before the device does.
+            while let drain = drains[deviceID]?.task { await drain.value }
             do {
                 if let target {
                     try await target.stop()

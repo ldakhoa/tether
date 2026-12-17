@@ -20,6 +20,7 @@ struct SessionHandoverTests {
         private struct State {
             var recording: Set<String> = []
             var capturing: Set<String> = []
+            var requests: [String: [String]] = [:]
             var started: [String] = []
             var finished: [String] = []
             var released = false
@@ -36,9 +37,18 @@ struct SessionHandoverTests {
         func finished(_ tool: String) -> Bool { state.withLock { $0.finished.contains(tool) } }
         func release() { state.withLock { $0.released = true } }
 
+        /// The app on `device` loads `url`, which a capture running there records.
+        func traffic(_ device: String, _ url: String) {
+            state.withLock { state in
+                if state.capturing.contains(device) { state.requests[device, default: []].append(url) }
+            }
+        }
+
         func tools() async -> [RemoteTool] {
-            ["start_recording", "stop_recording", "network_status", "network_start", "network_stop", "network_requests", "clear_app_data"]
-                .map { RemoteTool(name: $0, title: $0) }
+            [
+                "start_recording", "stop_recording", "network_status", "network_start", "network_stop", "network_requests",
+                "network_clear", "clear_app_data", "set_location",
+            ].map { RemoteTool(name: $0, title: $0) }
         }
 
         func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
@@ -59,12 +69,22 @@ struct SessionHandoverTests {
             case "network_stop":
                 state.withLock { _ = $0.capturing.remove(call.deviceID) }
                 return RemoteToolOutput(text: "Stopped.")
+            case "network_requests":
+                return RemoteToolOutput(text: state.withLock { $0.requests[call.deviceID, default: []] }.joined(separator: "\n"))
+            case "network_clear":
+                state.withLock { $0.requests[call.deviceID] = nil }
+                return RemoteToolOutput(text: "Cleared.")
             case "clear_app_data":
                 // Waits for someone at the Mac to allow it, then acts on the device.
                 while !state.withLock({ $0.released }) { try await Task.sleep(for: .milliseconds(5)) }
                 try Task.checkCancellation()
                 state.withLock { $0.finished.append(call.tool) }
                 return RemoteToolOutput(text: "Cleared.")
+            case "set_location":
+                // Already acting on the device, and slow to notice it was withdrawn.
+                while !state.withLock({ $0.released }) { try? await Task.sleep(for: .milliseconds(5)) }
+                state.withLock { $0.finished.append(call.tool) }
+                return RemoteToolOutput(text: "Moved.")
             default:
                 return RemoteToolOutput(text: "{}")
             }
@@ -79,11 +99,11 @@ struct SessionHandoverTests {
         let ana: RemoteSession
         let ben: RemoteSession
 
-        init() async throws {
+        init(clock: any SessionClock = SystemSessionClock(), backend: (any DeviceBackend)? = nil) async throws {
             let movie = FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4")
             runner = Runner(movie: movie)
-            sessions = DeviceSessions { _ in }
-            loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions)
+            sessions = DeviceSessions(clock: clock) { _ in }
+            loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions, backend: backend)
             loop.server.setAllowsBrowserNetworkCapture(true)
             ana = try await Self.browser(of: SessionHandoverTests.ana, on: loop)
             ben = try await Self.browser(of: SessionHandoverTests.ben, on: loop)
@@ -95,13 +115,21 @@ struct SessionHandoverTests {
             loop.cleanUp()
         }
 
-        func hold(_ session: RemoteSession, as member: FleetMember) async throws {
+        func hold(_ session: RemoteSession, as member: FleetMember, device: String = SessionHandoverTests.phone) async throws {
             // A page that ended its session asks again by leaving the device and coming back.
             session.show([])
-            session.show([SessionHandoverTests.phone])
-            try await HostSessionsTests.eventuallyAsync("\(member.name) to hold the phone") {
-                await sessions.state(of: SessionHandoverTests.phone)?.holder.person?.memberID == member.id
+            session.show([device])
+            try await HostSessionsTests.eventuallyAsync("\(member.name) to hold \(device)") {
+                await sessions.state(of: device)?.holder.person?.memberID == member.id
             }
+        }
+
+        /// Whether `member` holds the phone after asking for it and waiting a moment.
+        func gets(_ session: RemoteSession, as member: FleetMember) async throws -> Bool {
+            session.show([])
+            session.show([SessionHandoverTests.phone])
+            try await Task.sleep(for: .milliseconds(300))
+            return await sessions.state(of: SessionHandoverTests.phone)?.holder.person?.memberID == member.id
         }
 
         private static func browser(of member: FleetMember, on loop: BrowserLoopback) async throws -> RemoteSession {
@@ -224,5 +252,89 @@ struct SessionHandoverTests {
         pair.runner.release()
         _ = await call.result
         #expect(!pair.runner.finished("clear_app_data"), "Ana's call cleared an app's data on the phone Ben holds")
+    }
+
+    @Test(arguments: [false, true])
+    func theNextPersonCannotReadTheRequestsCapturedBefore(stoppedFirst: Bool) async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("network_start", on: Self.phone)
+        pair.runner.traffic(Self.phone, "https://example.com/account?token=ana")
+        if stoppedFirst { _ = try await pair.ana.callTool("network_stop", on: Self.phone) }
+        try await pair.ana.endSession(on: Self.phone)
+
+        try await pair.hold(pair.ben, as: Self.ben)
+        let requests = try await pair.ben.callTool("network_requests", on: Self.phone)
+        #expect(!requests.text.contains("example.com"), "Ben reads the requests of Ana's session: \(requests.text)")
+        #expect(!pair.runner.capturing(Self.phone))
+    }
+
+    @Test func theNextPersonWaitsForACallThatReachedTheDevice() async throws {
+        let pair = try await Pair()
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        let ending = Task { try await ana.endSession(on: Self.phone) }
+        #expect(try await !pair.gets(pair.ben, as: Self.ben), "Ben got the phone while Ana's call still acted on it")
+
+        pair.runner.release()
+        try await ending.value
+        _ = await call.result
+        try await pair.hold(pair.ben, as: Self.ben)
+    }
+
+    @Test func aCallThatOutlivesItsSessionKeepsTheDeviceFromEveryone() async throws {
+        let clock = ManualSessionClock()
+        let pair = try await Pair(clock: clock)
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        let ending = Task { try await ana.endSession(on: Self.phone) }
+        try await HostSessionsTests.eventuallyAsync("the phone to be cleaned up") {
+            await pair.sessions.fleetInventory().unavailable[Self.phone] != nil
+        }
+
+        // Past the call's own minute and the time a withdrawn call is given on top.
+        clock.advance(by: 60 + DeviceSessions.callSlack + 1)
+        try await ending.value
+        let unavailable = await pair.sessions.fleetInventory().unavailable[Self.phone]
+        #expect(unavailable?.contains("could not finish cleaning up") == true, "\(unavailable ?? "available")")
+        #expect(try await !pair.gets(pair.ben, as: Self.ben), "Ben got a phone Ana's call may still act on")
+        #expect(try await !pair.gets(pair.ana, as: Self.ana))
+        call.cancel()
+    }
+
+    @Test func aShutdownThatWaitedForAStreamStopsNoOneElsesDevice() async throws {
+        let backend = SlowStartBackend()
+        let pair = try await Pair(backend: backend)
+        defer {
+            backend.gate.continuation.finish()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana, device: "SLOW")
+        let ana = pair.ana
+        let stream = Task { try await ana.startStream(deviceID: "SLOW") }
+        try await eventually("the stream to wait for the device") { backend.opening.withLock { $0 } }
+        // The shutdown waits for the stream to start.
+        let shutdown = Task { try await ana.shutdown("SLOW") }
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(await pair.sessions.endSession(ofMember: Self.ana.id, "SLOW") == nil)
+        try await pair.hold(pair.ben, as: Self.ben, device: "SLOW")
+        backend.gate.continuation.finish()
+        _ = await stream.result
+        await #expect(throws: (any Error).self) { try await shutdown.value }
+        #expect(await pair.loop.registry.devices().first { $0.id == "SLOW" }?.state == .booted, "Ana's shutdown stopped Ben's device")
     }
 }
