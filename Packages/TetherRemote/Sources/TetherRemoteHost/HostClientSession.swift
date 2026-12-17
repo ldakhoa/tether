@@ -323,7 +323,7 @@ actor HostClientSession {
             callTool(requestID: requestID, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON, grant: grant)
         case .mediaUploadChunk(let requestID, let deviceID, let fileExtension, let offset, let totalBytes, let data):
             receiveMediaChunk(requestID: requestID, deviceID: deviceID, fileExtension: fileExtension,
-                              offset: Int(offset), totalBytes: Int(totalBytes), data: data)
+                              offset: Int(offset), totalBytes: Int(totalBytes), data: data, grant: grant)
         case .configureFoldableModel(let streamID, let enabled, let viewWidth, let viewHeight, let pixelsPerPoint, let appearance):
             await streams[streamID]?.configureFoldableModel(
                 enabled: enabled, viewWidth: viewWidth, viewHeight: viewHeight, pixelsPerPoint: pixelsPerPoint, appearance: appearance
@@ -353,7 +353,8 @@ actor HostClientSession {
     }
 
     private func receiveMediaChunk(
-        requestID: UInt32, deviceID: String, fileExtension: String, offset: Int, totalBytes: Int, data: Data
+        requestID: UInt32, deviceID: String, fileExtension: String, offset: Int, totalBytes: Int, data: Data,
+        grant: SessionAccessGrant?
     ) {
         do {
             guard isBrowser, clientID != nil, version >= 5 else {
@@ -375,7 +376,10 @@ actor HostClientSession {
                 return
             }
             mediaUpload = nil
-            mediaImportTask = Task { await finishMediaImport(complete, requestID: requestID) }
+            let withdrawal = SessionWithdrawal()
+            let task = Task { await finishMediaImport(complete, requestID: requestID, grant: grant, withdrawal: withdrawal) }
+            withdrawal.attach(task)
+            mediaImportTask = task
         } catch {
             mediaUpload = nil
             let refusal = error as? RemoteToolRefusal
@@ -385,18 +389,33 @@ actor HostClientSession {
         }
     }
 
-    private func finishMediaImport(_ upload: BrowserMediaUpload, requestID: UInt32) async {
+    private func finishMediaImport(
+        _ upload: BrowserMediaUpload, requestID: UInt32, grant: SessionAccessGrant?, withdrawal: SessionWithdrawal
+    ) async {
         defer { mediaImportTask = nil }
+        let holds = server.deviceSessions
+        var work: SessionWorkTicket?
         let result: ReplyResult
         do {
+            // The import belongs to the session, as an app install does: it is withdrawn when the
+            // session ends, and the next holder waits for one already under way.
+            if let holds, let grant {
+                work = await holds.beginWork(
+                    on: upload.deviceID, under: grant, limit: RemoteToolLimits.timeout, withdraw: withdrawal.withdraw
+                )
+                guard work != nil else { throw RemoteToolRefusal("The device session changed. Import the media again.") }
+            }
             try await upload.importMedia(using: deviceSession(upload.deviceID))
             result = .done
+        } catch where withdrawal.isWithdrawn {
+            result = .failed(RemoteError(code: .failed, message: Self.withdrawn))
         } catch let refusal as RemoteToolRefusal {
             result = .failed(RemoteError(code: refusal.code, message: refusal.message))
         } catch {
             result = .failed(RemoteError(code: .failed, message: "The simulator could not import the media."))
             server.log("browser media import failed: \(error.localizedDescription)")
         }
+        if let holds, let work { await holds.endWork(work) }
         if !closed { link.send(.reply(requestId: requestID, result: result)) }
     }
 

@@ -464,6 +464,43 @@ struct SessionHandoverTests {
         _ = await call.result
     }
 
+    @Test func theNextPersonWaitsForAMediaImportUnderWay() async throws {
+        let pair = try await Pair()
+        let gate = Shared(false)
+        defer {
+            gate.withLock { $0 = true }
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.startStream(deviceID: Self.phone)
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(Self.phone)) as? FakeSession)
+        let importing = Shared(false)
+        device.setMediaImporter { _ in
+            importing.withLock { $0 = true }
+            // Already copying into the device, and slow to notice it was withdrawn.
+            while !gate.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        let ana = pair.ana
+        // A one-pixel PNG.
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jpNQAAAAASUVORK5CYII="))
+        let upload = Task {
+            try await ana.core.request {
+                .mediaUploadChunk(requestId: $0, deviceId: Self.phone, fileExtension: "png", offset: 0,
+                                  totalBytes: UInt32(png.count), data: png)
+            }
+        }
+        try await eventually("the import to reach the phone") { importing.withLock { $0 } }
+        let ending = Task { try await ana.endSession(on: Self.phone) }
+        try await HostSessionsTests.eventuallyAsync("the phone to be cleaned up") {
+            await pair.sessions.fleetInventory().unavailable[Self.phone] != nil
+        }
+        #expect(try await !pair.gets(pair.ben, as: Self.ben), "Ben got the phone while Ana's import still ran")
+        gate.withLock { $0 = true }
+        try await ending.value
+        _ = await upload.result
+        try await pair.hold(pair.ben, as: Self.ben)
+    }
+
     /// A page that reloads or closes only stops waiting for its calls: one under way goes on, on
     /// a Mac with device sessions or without. Only the end of the session withdraws it.
     @Test(arguments: [false, true])

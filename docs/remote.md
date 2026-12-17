@@ -406,14 +406,14 @@ person at a time. Without either, nothing here shows and every browser can use e
   on it are refused until your session ends.
 - **When a session ends**, however it ends (you end it, someone takes the device over, its time
   runs out or your access is removed), what it started on the device ends with it before anyone
-  else gets the device. Its live pictures stop. Calls, flow steps and app installs still waiting
-  never run. A recording it started on the Mac stops, and the movie stays on the Mac, offered to
-  no one. A network capture it started stops, its requests are cleared and the device's network
-  settings are put back. A call that already reached the device is waited for, up to its own time
-  limit and ten seconds more; meanwhile the device says it is being cleaned up. A call that takes
-  longer still keeps the device refused until it returns, and what it left running is stopped
-  then. If stopping a recording or capture fails, the Mac refuses the device until remote access
-  restarts.
+  else gets the device. Its live pictures stop. Calls, flow steps, app installs and media imports
+  still waiting never run. A recording it started on the Mac stops, and the movie stays on the
+  Mac, offered to no one. A network capture it started stops, its requests are cleared and the
+  device's network settings are put back. A call that already reached the device is waited for,
+  up to its own time limit and ten seconds more; meanwhile the device says it is being cleaned
+  up. A call that takes longer still keeps the device refused until it returns, and what it left
+  running is stopped then. If stopping a recording or capture fails, the Mac refuses the device
+  until remote access restarts.
 - **Ending a session or taking a device over** answers at once when nothing needs cleaning up,
   and otherwise after at most ten seconds; the page stays responsive meanwhile. Asking again
   after that wait gives you the device once it is free.
