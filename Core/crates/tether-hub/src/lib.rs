@@ -194,24 +194,46 @@ impl Hub {
             Some(folder) => Some(webpage::WebPage::load(folder).map_err(StartError::Config)?),
             None => None,
         };
-        let state = StateDir::open(&config.state_dir)?;
-        let status_listener = status::bind(state.path())?;
+        let unusable = |error: io::Error| {
+            StartError::Config(format!(
+                "Cannot use the state folder {}: {error}. The hub needs a folder it can write to, on a disk with free space; choose one with --state-dir.",
+                config.state_dir.display()
+            ))
+        };
+        let state = StateDir::open(&config.state_dir).map_err(unusable)?;
+        let status_listener = status::bind(state.path()).map_err(|error| match error {
+            StartError::Io(error) => unusable(error),
+            other => other,
+        })?;
         let socket = SocketFile(
             status_listener
                 .as_ref()
                 .map(|_| status::socket_path(state.path())),
         );
-        let listener = TcpListener::bind(config.listen).await?;
+        let listener = TcpListener::bind(config.listen).await.map_err(|error| {
+            let remedy = match error.kind() {
+                io::ErrorKind::AddrInUse => {
+                    " Another program uses that port, perhaps another hub. Stop it, or choose another port with --listen."
+                }
+                io::ErrorKind::AddrNotAvailable => {
+                    " This computer does not have that address. Choose one it has with --listen."
+                }
+                _ => "",
+            };
+            StartError::Config(format!("Cannot listen on {}: {error}.{remedy}", config.listen))
+        })?;
         let local = listener.local_addr()?;
         // Remembered for the links `host add` and `invite add` print.
         let opened = match &public {
             Some(public) => public.serialized(),
             None => format!("http://localhost:{}", local.port()),
         };
-        state.update(|fleet| {
-            fleet.public_origin = Some(opened);
-            Ok::<_, io::Error>(())
-        })?;
+        state
+            .update(|fleet| {
+                fleet.public_origin = Some(opened);
+                Ok::<_, io::Error>(())
+            })
+            .map_err(unusable)?;
         match &page {
             Some(page) => log(&format!(
                 "serving the browser page from {} ({} files, {} KiB)",

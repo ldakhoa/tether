@@ -1873,3 +1873,44 @@ fn keeps_one_host_and_one_token_for_the_mac_the_hub_runs_on() {
     assert_eq!(admin::fleet(&state).unwrap().hosts.len(), 2);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[tokio::test]
+async fn a_hub_that_cannot_start_says_which_folder_or_address_is_the_problem() {
+    use std::os::unix::fs::PermissionsExt;
+    let config = |listen, state_dir| tether_hub::HubConfig {
+        listen,
+        state_dir,
+        public_origin: None,
+        trusted_proxies: Default::default(),
+        web_root: None,
+        session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+        load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+        agent_devices: None,
+    };
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap();
+    let folder = support::scratch("taken-port");
+    let error = tether_hub::Hub::start(config(address, folder.clone()))
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains(&address.to_string()), "{error}");
+    assert!(error.contains("--listen"), "{error}");
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let parent = support::scratch("read-only");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let folder = parent.join("hub");
+    let error = tether_hub::Hub::start(config("127.0.0.1:0".parse().unwrap(), folder.clone()))
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains(&folder.display().to_string()), "{error}");
+    assert!(error.contains("--state-dir"), "{error}");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_dir_all(&parent).unwrap();
+}

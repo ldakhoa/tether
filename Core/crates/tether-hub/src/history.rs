@@ -251,7 +251,7 @@ impl History {
         connection.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > MIGRATIONS.len() as i64 {
-            return Err(rusqlite::Error::InvalidQuery);
+            return Err(newer(version));
         }
         let last_seen = if version == 0 {
             HashMap::new()
@@ -518,18 +518,24 @@ fn read_last_seen(connection: &Connection) -> rusqlite::Result<HashMap<String, i
         .collect()
 }
 
+/// What a hub says about a database that a later version has already changed.
+fn newer(version: i64) -> rusqlite::Error {
+    let latest = MIGRATIONS.len();
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
+        Some(format!(
+            "the database is from a newer version of the hub (schema {version}, this hub knows up to {latest})"
+        )),
+    )
+}
+
 /// Brings the schema to the latest version. A database from a newer hub is refused rather than
 /// changed.
 pub(crate) fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let latest = MIGRATIONS.len() as i64;
     if version > latest {
-        return Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
-            Some(format!(
-                "the database is from a newer version of the hub (schema {version}, this hub knows up to {latest})"
-            )),
-        ));
+        return Err(newer(version));
     }
     for (index, step) in MIGRATIONS.iter().enumerate().skip(version as usize) {
         let transaction = connection.transaction()?;
@@ -826,6 +832,8 @@ mod tests {
         connection.pragma_update(None, "user_version", 99).unwrap();
         drop(connection);
         let error = History::open(&folder, T0).err().unwrap();
+        assert!(error.to_string().contains("newer version"), "{error}");
+        let error = History::open_to_read(&folder).err().unwrap();
         assert!(error.to_string().contains("newer version"), "{error}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
