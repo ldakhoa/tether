@@ -3,7 +3,9 @@
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
 exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models` and
 `create_simulator` take none, and `boot_device`, `shutdown_device`, `restart_device` and
-`erase_device` require it. Arguments marked * are required. Ask `tools/list` (or
+`erase_device` require it. Arguments marked * are required. An argument spelled like one of the
+tool's in other case or punctuation, such as deviceId or bundleId, is refused before anything is
+done, and the error names the right one. Ask `tools/list` (or
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
 

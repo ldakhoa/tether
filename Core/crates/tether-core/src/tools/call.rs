@@ -679,6 +679,43 @@ pub fn exact_app_id(value: &str) -> bool {
         })
 }
 
+/// Refuses an argument that is not one of the tool's but is spelled like one: `bundleId` or
+/// `BUNDLE_ID` for `bundle_id`, `deviceId` or `device_id` for `device`. Unknown arguments are
+/// otherwise ignored, and ignoring one of these would act on the wrong device or app.
+fn misspelled_argument(tool: Tool, values: &Map<String, Value>) -> Result<(), ToolFailure> {
+    fn squashed(key: &str) -> String {
+        key.chars()
+            .filter(|c| !matches!(c, '_' | '-' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    if values.is_empty() {
+        return Ok(());
+    }
+    let schema = tool.input_schema();
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    for key in values.keys().filter(|key| !properties.contains_key(*key)) {
+        let near = squashed(key);
+        let meant = properties
+            .keys()
+            .find(|name| squashed(name) == near)
+            .or_else(|| {
+                (near == "deviceid")
+                    .then(|| properties.get_key_value("device").map(|(name, _)| name))
+                    .flatten()
+            });
+        if let Some(meant) = meant {
+            return Err(ToolFailure::Invalid(format!(
+                "{}: unknown argument {key:?}; the argument is \"{meant}\". Nothing was done.",
+                tool.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl ParsedCall {
     pub fn parse(
         tool: Tool,
@@ -686,6 +723,7 @@ impl ParsedCall {
         home: &Path,
     ) -> Result<Self, ToolFailure> {
         let args = Args::new(tool.name(), values);
+        misspelled_argument(tool, values)?;
         if tool == Tool::ClearAppData
             && let Some(device) = args.string("device")?
             && device.trim() != device
@@ -2015,6 +2053,39 @@ mod tests {
             Path::new("/Users/test"),
         )
         .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn an_argument_spelled_like_one_of_the_tools_is_refused_and_others_are_ignored() {
+        assert_eq!(
+            parse("launch_app", json!({"bundleID": "com.example.Notes"})).unwrap_err(),
+            "launch_app: unknown argument \"bundleID\"; the argument is \"bundle_id\". Nothing was done."
+        );
+        assert_eq!(
+            parse("list_apps", json!({"device-id": "A"})).unwrap_err(),
+            "list_apps: unknown argument \"device-id\"; the argument is \"device\". Nothing was done."
+        );
+        let step = parse(
+            "batch",
+            json!({"steps": [{"tool": "tap", "arguments": {"x": 1, "y": 1, "Return_UI": true}}]}),
+        )
+        .unwrap_err();
+        assert!(step.contains("unknown argument \"Return_UI\""), "{step}");
+        assert!(parse("tap", json!({"x": 1, "y": 1, "why": "test"})).is_ok());
+        // A tool without a device argument does not refuse one it would not have used.
+        assert!(parse("list_devices", json!({"device_id": "A"})).is_ok());
+        // Every documented argument of every tool is its own spelling.
+        for tool in Tool::ALL {
+            let schema = tool.input_schema();
+            let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            assert!(
+                misspelled_argument(tool, properties).is_ok(),
+                "{}",
+                tool.name()
+            );
+        }
     }
 
     #[test]
