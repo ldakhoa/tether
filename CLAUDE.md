@@ -57,7 +57,9 @@ a Mac of your own the wrappers cost nothing.
   (the app, a server, a log stream).
 - Boot simulators only through `Scripts/with-simulator.sh <udid>[,<udid>...] <command>`. It accepts
   only devices named `TetherTest-...`; create your own and delete only the UDIDs you created. Take
-  the simulator slot first, then `heavy.sh`. `Scripts/with-emulator.sh` does the same for Android.
+  the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run
+  side by side, each on its own device, which is right for checks and wrong for measuring time.
+  `Scripts/with-emulator.sh` does the same for Android, always alone.
 
 `make` lists the commands that string the scripts together, each already wrapped in `heavy.sh`
 with 8 jobs: `make setup` for a clean checkout, `make build`, `make run`, `make check` for the full

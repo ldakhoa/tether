@@ -77,7 +77,7 @@ if [ "$inside" -eq 0 ]; then
     export TETHER_SIM_HELD=1
     flags=()
     [ "$boot" -eq 1 ] || flags+=("--no-boot")
-    exec /usr/bin/lockf -k "${TETHER_SIM_LOCK:-/tmp/tether-simulator.lock}" \
+    exec /usr/bin/python3 -I "$here/lib/simulator-slot.py" alone \
         "$here/with-emulator.sh" --inside-slot ${flags[@]+"${flags[@]}"} "$avd" "$@"
 fi
 
