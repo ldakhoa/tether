@@ -248,6 +248,25 @@ pub(super) async fn check_point(
     Ok(())
 }
 
+/// Whether a live hit test at the target's centre finds the target itself. Unlike `check_point`
+/// this takes no answer for a no, since the tree may lack what another process shows there.
+pub(super) async fn is_under_finger(
+    session: &dyn DeviceSession,
+    tree: &UiElement,
+    target: &UiElement,
+) -> Result<bool, ToolFailure> {
+    let point = target.center();
+    if !viewport(tree, target).contains(point) || covered(tree, target, point) {
+        return Ok(false);
+    }
+    Ok(matches!(
+        unless_cancelled(session.hit_test(point)).await?,
+        Ok(Some(hit)) if hit.frame.contains(point)
+            && !ui::contains_web_content(&hit)
+            && related(tree, target, &hit, false)
+    ))
+}
+
 pub(super) async fn assert_ui(
     session: &dyn DeviceSession,
     query: &ElementQuery,

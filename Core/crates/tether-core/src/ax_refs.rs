@@ -310,6 +310,17 @@ impl RefState {
         target.unwrap_or(Err(RefError::Stale))
     }
 
+    /// The element a ref names in a tree that may lack other processes' elements. Nothing is
+    /// retired: such a tree says nothing about what it lacks.
+    pub fn locate<'a>(&self, id: u64, tree: &'a UiElement) -> Option<&'a UiElement> {
+        let mut now = Self {
+            live: self.live.clone(),
+            ids: self.ids.clone(),
+            ..Self::default()
+        };
+        now.resolve(id, tree).ok()
+    }
+
     fn observe(&mut self, tree: &UiElement, after: &Nodes<'_>) {
         let before = self.live.as_ref();
         if before == Some(tree) {

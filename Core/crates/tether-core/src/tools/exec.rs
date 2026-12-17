@@ -10,7 +10,7 @@ use super::call::{
     ActionObservation, FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget,
     ToolCall, last_component,
 };
-use super::look::Look;
+use super::look::{self, Look};
 use super::navigation::{self, NavigationCall};
 use super::session::unless_cancelled;
 use super::{Content, ToolFailure, ToolHost, ToolOutput, settle};
@@ -847,7 +847,7 @@ impl Executor<'_> {
         probe: Option<super::tap::Probe>,
         after: Option<UiElement>,
     ) -> Result<ToolOutput, ToolFailure> {
-        let (message, tree) = if let Some(condition) = &request.wait {
+        let (mut message, mut tree) = if let Some(condition) = &request.wait {
             let start = tokio::time::Instant::now();
             if let Some(probe) = probe
                 && probe.confirm(session, condition, start).await?
@@ -880,6 +880,14 @@ impl Executor<'_> {
             };
             (String::new(), tree)
         };
+        if request.snapshot || request.diff {
+            tree = look::at_rest(session, tree).await?;
+            if let Some(condition) = &request.wait
+                && ui::matches(&condition.query, &tree).is_empty() != condition.gone
+            {
+                message.push_str(" That changed again before the screen came to rest.");
+            }
+        }
         let mut result = serde_json::json!({"action":action});
         let mut lines = vec![action.to_owned()];
         if request.wait.is_some() {
@@ -959,19 +967,26 @@ impl Executor<'_> {
                     .ok_or_else(|| failure(RefError::NoSnapshot))?
                     .check(reference)
                     .map_err(failure)?;
-                let tree = unless_cancelled(session.ui_tree_for_target()).await??;
-                let keyboard = navigation::keyboard_top(&tree);
-                let target = ax_refs::lock(&self.host.ax_refs)
-                    .get_mut(device_id)
-                    .ok_or_else(|| failure(RefError::NoSnapshot))?
-                    .resolve(id, &tree)
-                    .map_err(failure)?;
-                if keyboard.is_some_and(|top| target.frame.y < top && target.center().y >= top) {
-                    return Err(ToolFailure::Failed(format!(
-                        "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
-                    )));
-                }
-                super::targeting::check_point(session, &tree, target, target.center()).await?;
+                let target = match super::tap::known_ref(self.host, session, id).await? {
+                    Some(target) => target,
+                    None => {
+                        let tree = unless_cancelled(session.ui_tree_for_target()).await??;
+                        let keyboard = navigation::keyboard_top(&tree);
+                        let target = ax_refs::lock(&self.host.ax_refs)
+                            .get_mut(device_id)
+                            .ok_or_else(|| failure(RefError::NoSnapshot))?
+                            .resolve(id, &tree)
+                            .map_err(failure)?;
+                        let center = target.center();
+                        if keyboard.is_some_and(|top| target.frame.y < top && center.y >= top) {
+                            return Err(ToolFailure::Failed(format!(
+                                "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
+                            )));
+                        }
+                        super::targeting::check_point(session, &tree, target, center).await?;
+                        target.clone()
+                    }
+                };
                 let note = if target.is_enabled {
                     String::new()
                 } else {
@@ -979,7 +994,7 @@ impl Executor<'_> {
                 };
                 let at = format!(
                     "{reference} {} at {}",
-                    ui::display_name(target),
+                    ui::display_name(&target),
                     format::point(target.center())
                 );
                 if current_cancellation().is_some_and(|token| token.is_cancelled()) {
@@ -1375,7 +1390,8 @@ async fn tree_with_match(
 /// A screen that has just appeared can still shift its content: a list that gains a row a moment
 /// after it opens moves every row below it, and a touch at the place read before that lands on a
 /// neighbour. A display that has not drawn for a moment before and since the read answers that by
-/// itself. Otherwise the tree is read until two reads in a row put the element in the same place.
+/// itself, and on a simulator so do hit tests that keep finding the element where it was read.
+/// Otherwise the tree is read until two reads in a row put the element in the same place.
 /// An element that never rests (it is animated) is used where the last read found it.
 async fn tree_with_element_at_rest(
     session: &dyn DeviceSession,
@@ -1396,7 +1412,10 @@ pub(super) async fn check_at_rest(
         .frame;
     for _ in 1..REST_READS {
         let read = tokio::time::Instant::now();
-        if look.rests(session).await? {
+        if (look.can_rest_by(super::tap::MOVED, session) && look.rests(session).await?)
+            || super::tap::stays_put(session, query, &tree, look.began).await?
+            || look.rests(session).await?
+        {
             return Ok((tree, true));
         }
         let left = REST_PAUSE.saturating_sub(read.elapsed());

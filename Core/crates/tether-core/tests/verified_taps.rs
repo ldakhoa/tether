@@ -248,20 +248,32 @@ async fn a_submit_must_not_return_the_field_check_from_before_return() {
 }
 
 #[tokio::test]
-async fn exact_labels_still_read_the_whole_screen_and_require_a_stable_display() {
-    for (label, tokens, rechecks) in [
-        ("Send", [11, 11, 11], 0),
-        ("Send", [11, 12, 12], 1),
-        ("Sen", [11, 11, 11], 2),
+async fn labels_read_the_whole_screen_and_stay_put_while_something_else_draws() {
+    for (label, tokens, hit, rechecks) in [
+        ("Send", [11, 11, 11], Some(button(180.)), 0),
+        // Something drew, but the button is still where it was read.
+        ("Send", [11, 12, 12], Some(button(180.)), 0),
+        ("Sen", [11, 11, 11], Some(button(180.)), 1),
+        // Nothing answers for the button, so a second read has to.
+        ("Send", [11, 12, 12], None, 1),
+        ("Sen", [11, 11, 11], None, 2),
     ] {
         let h = fixture(screen("Ready")).await;
         let phone = h.phone();
         phone.set_display_change_tokens(&tokens);
-        phone.set_hit_test(Some(button(180.)));
+        phone.set_hit_test(hit);
         h.text("tap", json!({"label":label})).await;
         assert_eq!(phone.touches().len(), 2);
         assert_eq!(phone.target_reads(), rechecks, "{label} {tokens:?}");
     }
+
+    // The button slid away after the read. A read that shows where it went decides.
+    let h = fixture(screen("Ready")).await;
+    let phone = h.phone();
+    phone.set_hit_sequence(vec![Some(button(180.)), Some(button(190.))]);
+    phone.set_hit_test(Some(button(180.)));
+    h.text("tap", json!({"label":"Sen"})).await;
+    assert_eq!(phone.target_reads(), 2);
 
     let h = fixture(screen("Ready")).await;
     let phone = h.phone();
@@ -384,12 +396,16 @@ async fn picker_stops_on_missing_or_moved_wheels_and_stuck_values() {
 
 /// Reads of the screen and time one tap by label takes on a display that last drew `ago`.
 async fn tap_on_a_display_still_for(ago: Option<Duration>) -> (usize, Duration) {
+    tap_while_the_button_answers(ago, true).await
+}
+
+async fn tap_while_the_button_answers(ago: Option<Duration>, answers: bool) -> (usize, Duration) {
     let h = fixture(screen("Ready")).await;
     let phone = h.phone();
     if let Some(ago) = ago {
         phone.set_display_still(ago);
     }
-    phone.set_hit_test(Some(button(180.)));
+    phone.set_hit_test(answers.then(|| button(180.)));
     let start = tokio::time::Instant::now();
     h.text("tap", json!({"label":"Send"})).await;
     assert_eq!(phone.touches().len(), 2);
@@ -408,8 +424,12 @@ async fn an_element_on_a_display_that_stayed_still_is_at_rest_after_one_read() {
         (45..=70).contains(&remaining.as_millis()),
         "waited {remaining:?}"
     );
-    // One that cannot tell still needs two reads that agree.
+    // One that cannot tell needs the button to answer twice from the same place...
     let (reads, unknown) = tap_on_a_display_still_for(None).await;
+    assert_eq!(reads, 1);
+    assert_eq!(unknown - at_once, Duration::from_millis(100));
+    // ...or two reads that agree.
+    let (reads, unknown) = tap_while_the_button_answers(None, false).await;
     assert_eq!(reads, 2);
     assert_eq!(unknown - at_once, Duration::from_millis(200));
 }
@@ -441,4 +461,120 @@ async fn a_wait_reads_again_when_the_display_has_drawn_and_rests() {
     // Nothing drawn proves nothing: the tree can change behind the same picture.
     within(wait_with_frames(&[1]).await, 250..=260);
     within(wait_with_frames(&[]).await, 250..=260);
+}
+
+/// Taps the button's ref while the app lists `native` and a hit test answers `hit`.
+async fn tap_ref(native: UiElement, hit: Option<UiElement>, still: u64) -> (Harness, bool) {
+    let h = fixture(screen("Pending")).await;
+    let phone = h.phone();
+    phone.set_native_tap_tree(native);
+    phone.set_hit_test(hit);
+    phone.set_display_still(Duration::from_millis(still));
+    let tapped = h.call("tap", json!({"ref":"@e1"})).await.is_ok();
+    (h, tapped)
+}
+
+#[tokio::test]
+async fn a_ref_found_by_the_app_and_a_live_hit_test_needs_no_full_read() {
+    let (h, tapped) = tap_ref(screen("Pending"), Some(button(180.)), 500).await;
+    assert!(tapped);
+    assert_eq!(h.phone().target_reads(), 0);
+    assert_eq!(h.phone().touches().len(), 2);
+
+    // It moved and is tapped where it is now.
+    let mut moved = screen("Pending");
+    moved.children[0] = button(300.);
+    let (h, tapped) = tap_ref(moved, Some(button(300.)), 500).await;
+    assert!(tapped);
+    assert_eq!(h.phone().target_reads(), 0);
+}
+
+#[tokio::test]
+async fn a_ref_without_that_proof_is_looked_up_on_the_whole_screen() {
+    let mut twice = screen("Pending");
+    twice.children.push(button(300.));
+    let mut gone = screen("Pending");
+    gone.children.remove(0);
+    let web = button(180.).traits(&["webContent"]);
+    let cover = button(180.).identifier("cover");
+    for (case, native, hit, still) in [
+        ("silent", screen("Pending"), None, 500),
+        ("web page over it", screen("Pending"), Some(web), 500),
+        ("covered", screen("Pending"), Some(cover), 500),
+        ("ambiguous", twice, Some(button(180.)), 500),
+        ("gone", gone, Some(button(180.)), 500),
+        (
+            "still answering a touch",
+            screen("Pending"),
+            Some(button(180.)),
+            20,
+        ),
+    ] {
+        let (h, _) = tap_ref(native, hit, still).await;
+        assert_eq!(h.phone().target_reads(), 1, "{case}");
+    }
+}
+
+/// The frame of the receipt in the UI that a tap returns once the receipt says "Done", and how
+/// long the tap took. The display draws for `moving` after it; `sliding` is read before the rest.
+async fn receipt_after(moving: u64, sliding: Vec<UiElement>) -> (Value, Duration) {
+    let h = fixture(screen("Pending")).await;
+    let phone = h.phone();
+    phone.show_ui_trees_first(sliding);
+    phone.set_ui_tree(screen("Done"));
+    phone.set_display_moving_for(Duration::from_millis(moving));
+    let start = tokio::time::Instant::now();
+    let text = h
+        .text(
+            "tap",
+            json!({"x":110,"y":202,"wait_for":{"label":"Done"},"return_ui":true}),
+        )
+        .await;
+    let mut answer: Value = serde_json::from_str(&text).unwrap();
+    let wait = answer["wait_for"].as_str().unwrap();
+    assert!(wait.contains("appeared"));
+    assert!(!wait.contains("changed again"));
+    let receipt = answer["ui"]["elements"][1]["frame"].take();
+    (receipt, start.elapsed())
+}
+
+fn slid(x: f64) -> UiElement {
+    let mut tree = screen("Done");
+    tree.children[1].frame.x += x;
+    tree
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ui_after_a_wait_is_the_one_at_rest() {
+    let resting = receipt_after(0, vec![]).await.0;
+    // The condition already holds while the page slides.
+    let (frame, time) = receipt_after(500, vec![slid(90.), slid(40.), slid(12.)]).await;
+    assert_eq!(frame, resting);
+    assert!((500..=800).contains(&time.as_millis()), "took {time:?}");
+    // A spinner draws for ever, and two reads that agree are enough.
+    let (frame, time) = receipt_after(60_000, vec![]).await;
+    assert_eq!(frame, resting);
+    assert!(time.as_millis() <= 300, "took {time:?}");
+    // Something that moves for ever does not hold the answer up for ever.
+    let moving = (1..100).map(|step| slid(f64::from(step))).collect();
+    let (_, time) = receipt_after(60_000, moving).await;
+    assert!((900..=1300).contains(&time.as_millis()), "took {time:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_condition_that_no_longer_holds_at_rest_is_reported() {
+    let h = fixture(screen("Pending")).await;
+    let phone = h.phone();
+    phone.show_ui_trees_first(vec![screen("Done")]);
+    phone.set_ui_tree(screen("Later"));
+    phone.set_display_moving_for(Duration::from_millis(200));
+    let text = h
+        .text(
+            "tap",
+            json!({"x":110,"y":202,"wait_for":{"label":"Done"},"return_ui":true}),
+        )
+        .await;
+    assert!(text.contains("changed again before the screen came to rest"));
+    assert!(text.contains("Later"));
+    assert_eq!(phone.touches().len(), 2);
 }

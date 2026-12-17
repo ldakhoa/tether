@@ -173,8 +173,13 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// rechecking an unchanged screen. Observations and waits use `uiTree()`.
     func uiTreeForTarget() async throws -> UIElement
 
-    /// A fresh native walk matching a previous complete scan, solely for rechecking
-    /// a known button. Return nil when a full target lookup is needed.
+    /// How long ago the last `uiTree()` asked the app for its elements, after any wait for a touch
+    /// to take effect. A display that has been still for longer shows what that read found.
+    /// Nil when the session does not keep track.
+    var uiTreeAge: Duration? { get }
+
+    /// What the app in front lists itself, without web pages and other processes' windows, to find
+    /// an element that a live hit test then has to confirm. Nil when a full read is needed.
     func nativeTapTree() async throws -> UIElement?
 
     /// The frontmost accessible element at a point in native display space, if available.
@@ -454,6 +459,8 @@ extension DeviceSession {
     }
 
     public func nativeTapTree() async throws -> UIElement? { nil }
+
+    public var uiTreeAge: Duration? { nil }
 
     public func uiTreeForTarget() async throws -> UIElement {
         try await uiTree()

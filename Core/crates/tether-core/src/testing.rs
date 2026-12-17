@@ -383,6 +383,7 @@ struct SessionState {
     decisions: Vec<Vec<String>>,
     display_change_tokens: VecDeque<u64>,
     display_still_since: Option<tokio::time::Instant>,
+    tree_read_at: Option<tokio::time::Instant>,
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
@@ -529,6 +530,7 @@ impl FakeSession {
                 decisions: Vec::new(),
                 display_change_tokens: VecDeque::new(),
                 display_still_since: None,
+                tree_read_at: None,
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
@@ -607,6 +609,11 @@ impl FakeSession {
     /// The display drew its last frame `ago`, and draws none until this is called again.
     pub fn set_display_still(&self, ago: Duration) {
         self.state().display_still_since = tokio::time::Instant::now().checked_sub(ago);
+    }
+
+    /// The display keeps drawing for `time`, and then no more.
+    pub fn set_display_moving_for(&self, time: Duration) {
+        self.state().display_still_since = Some(tokio::time::Instant::now() + time);
     }
 
     /// Puts text on the pasteboard as if something on the device had copied it.
@@ -917,6 +924,10 @@ impl DeviceSession for FakeSession {
             .map(|since| since.elapsed())
     }
 
+    fn ui_tree_age(&self) -> Option<Duration> {
+        self.state().tree_read_at.map(|read| read.elapsed())
+    }
+
     fn orientation(&self) -> DeviceOrientation {
         self.state().orientation
     }
@@ -1109,6 +1120,7 @@ impl DeviceSession for FakeSession {
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         let mut state = self.state();
+        state.tree_read_at = Some(tokio::time::Instant::now());
         if let Some(earlier) = state.earlier_trees.pop_front() {
             return Ok(earlier);
         }

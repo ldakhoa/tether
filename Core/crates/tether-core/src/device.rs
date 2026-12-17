@@ -155,6 +155,12 @@ pub trait DeviceSession: Send + Sync {
         None
     }
 
+    /// How long ago the last `ui_tree` asked the app for its elements, after any wait for a touch
+    /// to take effect. A display that has been still for longer shows what that read found.
+    fn ui_tree_age(&self) -> Option<Duration> {
+        None
+    }
+
     /// How the device is held. Coordinates stay in the native orientation regardless.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait
@@ -430,7 +436,8 @@ pub trait DeviceSession: Send + Sync {
         self.ui_tree().await
     }
 
-    /// A fresh, limited walk for a known native button. Never publish this as a
+    /// What the app in front lists itself, without web pages and other processes' windows. Enough
+    /// to find a known element, which then needs a live hit test. Never publish this as a
     /// snapshot, use it for arbitrary selectors, or wait for new content with it.
     async fn native_tap_tree(&self) -> DeviceResult<Option<UiElement>> {
         Ok(None)

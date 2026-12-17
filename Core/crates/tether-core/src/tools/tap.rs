@@ -3,7 +3,7 @@
 
 use super::call::{ActionObservation, TapTarget, WaitCondition};
 use super::exec::{resolve_clear_of_keyboard, same_place};
-use super::look::Look;
+use super::look::{Look, SETTLED};
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolHost, settings};
 use crate::ax_refs;
@@ -12,6 +12,9 @@ use crate::model::{Point, UiElement};
 use crate::ui::{self, ElementQuery};
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
+
+/// An element that is moving is somewhere else after this long.
+pub(super) const MOVED: Duration = Duration::from_millis(100);
 
 fn enabled(session: &dyn DeviceSession) -> bool {
     settings::is_ios_simulator(&session.device())
@@ -92,6 +95,64 @@ pub(super) async fn known_button(
             .map(Some);
     }
     Ok(None)
+}
+
+/// Where a ref's element is now, from the app's own elements and a live hit test on it. `None`
+/// when that does not prove it, for example for a web page or something covered: the caller
+/// then reads the whole screen.
+pub(super) async fn known_ref(
+    host: &ToolHost,
+    session: &dyn DeviceSession,
+    id: u64,
+) -> Result<Option<UiElement>, ToolFailure> {
+    if !enabled(session) || session.display_still_for().is_none_or(|s| s < SETTLED) {
+        return Ok(None);
+    }
+    let Ok(Some(tree)) = unless_cancelled(session.native_tap_tree()).await? else {
+        return Ok(None);
+    };
+    let target = ax_refs::lock(&host.ax_refs)
+        .get(&session.device().id)
+        .and_then(|refs| refs.locate(id, &tree));
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    if super::navigation::keyboard_top(&tree).is_some()
+        || ui::contains_web_content(target)
+        || !super::targeting::is_under_finger(session, &tree, target).await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(target.clone()))
+}
+
+/// Whether live hit tests find the element where `tree` has it, at once and a moment after that
+/// was read. A display that is drawing somewhere else then need not hold up a touch on it.
+pub(super) async fn stays_put(
+    session: &dyn DeviceSession,
+    query: &ElementQuery,
+    tree: &UiElement,
+    read: Instant,
+) -> Result<bool, ToolFailure> {
+    let Ok(element) = resolve_clear_of_keyboard(query, tree) else {
+        return Ok(false);
+    };
+    if !enabled(session) || !element.children.is_empty() || ui::contains_web_content(element) {
+        return Ok(false);
+    }
+    for wait in [Duration::ZERO, MOVED] {
+        pause(wait.saturating_sub(read.elapsed())).await?;
+        match unless_cancelled(session.hit_test(element.center())).await? {
+            Ok(Some(hit))
+                if hit.identifier == element.identifier
+                    && hit.role == element.role
+                    && hit.label == element.label
+                    && !ui::contains_web_content(&hit)
+                    && same_place(hit.frame, element.frame) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 pub(super) struct Probe {
