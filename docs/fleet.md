@@ -127,7 +127,9 @@ tether hub serve --join
 - It joins this Mac as `tether serve --hub` does, and says so in one sentence: **every member of
   the fleet can then pair a browser with this Mac without anyone at the Mac approving.**
 - It prints the hub's address. If there are no accounts or shared invitations yet, it also makes
-  one shared invitation and prints the join link once.
+  one shared invitation and prints the join link once. Like every
+  [shared invitation](#shared-invitations-without-accounts), it keeps its 100 newest browser
+  sessions.
 - Other Macs join it with `tether serve --hub`, once the hub is reachable from them (behind an
   HTTPS proxy, with `--listen` and `--public-origin`): the output says how.
 - Control-C stops this Mac's link first and the hub last, so members see the Mac leave before the
@@ -364,10 +366,18 @@ then remove them. They don't change an existing administrator's password.
 **Creating the first administrator disables shared join links and signs out their members.**
 Open `/account` to sign in. The browser opens **Builds** after sign-in; choose **Devices** to go
 straight to a device. A page of the hub that sent you to sign in, such as a device's page, opens
-again instead. An account session lasts seven days. Repeated failed sign-ins for an address from
-the same network peer cause a progressively longer wait. The hub answers with HTTP
-429 and a `Retry-After` value in seconds. Behind a proxy, the peer is the proxy unless you
-[configure trusted proxies](fleet-proxy.md).
+again instead. An account session lasts seven days, and an account keeps its 20 newest
+sessions: signing in on one more browser signs out the oldest. After five failed sign-ins for an
+account from the same network peer, each further try waits progressively longer, up to 15
+minutes. An IPv6 peer counts by its /64 network, and by its /48 as well, which allows 20 failed
+sign-ins for an account before the waits start. The hub answers with HTTP 429 and a
+`Retry-After` value in seconds. Trying other accounts never shortens a wait: a peer that tries
+many keeps the full record of its 64 most recent, and a summary of the rest with their failures
+and waits. A new account is never refused because others wait. When many sign-ins arrive at once,
+each waits up to five seconds for its turn, and one peer, or one IPv6 /48, gets at most two of
+the four turns that check passwords; changes by signed-in members have turns of their own. A
+wrong sign-in takes as long whether or not the account exists. Behind a proxy, the peer is the
+proxy unless you [configure trusted proxies](fleet-proxy.md).
 
 - **Administrators** manage the workspace and members under **Settings → Team**. Invite a person
   with their email and role, then send them the one-time link privately. It expires in seven days.
@@ -400,7 +410,8 @@ tether-hub invite add "Design team"
 ```
 
 It prints a join link once, `https://fleet.example.com/join#<secret>`. Whoever opens it joins the
-fleet in that browser for 30 days. The secret stays in the part of the address after `#`, which
+fleet in that browser for 30 days. One link keeps its 100 newest browser sessions; joining once
+more signs out the oldest. The secret stays in the part of the address after `#`, which
 browsers do not send; the page posts it to the hub and removes it from the address bar.
 `tether-hub invite remove "Design team"` signs out everyone who joined with that link.
 

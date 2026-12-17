@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use http::header::{self, HeaderMap, HeaderName};
 
 use super::header_text;
+use crate::accounts::Client;
 use crate::origin::{OriginPolicy, authority, is_loopback_name};
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
@@ -28,8 +29,23 @@ impl<'a> Peer<'a> {
         self.proxies.is_none() && self.address.is_loopback()
     }
 
+    pub(super) fn address(&self) -> IpAddr {
+        self.address
+    }
+
     pub(super) fn client_ip(&self, headers: &HeaderMap) -> IpAddr {
         self.forwarded_client(headers).unwrap_or(self.address)
+    }
+
+    /// Who sent a request, for the limits the hub keeps per address. A trusted proxy that sends
+    /// no `X-Forwarded-For` at all leaves the client unknown, rather than putting everyone behind
+    /// it under one address's limits. A chain that is there but cannot be read still counts as
+    /// the proxy's own address, so a client cannot escape its limits by sending a bad one.
+    pub(super) fn client(&self, headers: &HeaderMap) -> Client {
+        if self.proxies.is_some() && !headers.contains_key(&FORWARDED_FOR) {
+            return Client::Unknown;
+        }
+        Client::from(self.client_ip(headers))
     }
 
     pub(super) fn video_link(&self, headers: &HeaderMap, https: bool) -> &'static str {
@@ -216,6 +232,30 @@ mod tests {
         headers.insert(FORWARDED_FOR, "192.0.2.10".parse().unwrap());
         headers.append(FORWARDED_FOR, "192.0.2.11".parse().unwrap());
         assert_eq!(peer.client_ip(&headers), address);
+    }
+
+    #[test]
+    fn a_trusted_proxy_without_a_chain_leaves_the_client_unknown() {
+        let proxy = ip("192.0.2.4");
+        let proxies = HashSet::from([proxy]);
+        let mut headers = HeaderMap::new();
+        assert_eq!(Peer::new(proxy, &proxies).client(&headers), Client::Unknown);
+        let direct = ip("2001:db8::7");
+        assert_eq!(
+            Peer::new(direct, &proxies).client(&headers),
+            Client::from(ip("2001:db8::1"))
+        );
+        // A chain that is there but cannot be read is the proxy's, as for every other use.
+        headers.insert(FORWARDED_FOR, "unknown".parse().unwrap());
+        assert_eq!(
+            Peer::new(proxy, &proxies).client(&headers),
+            Client::from(proxy)
+        );
+        headers.insert(FORWARDED_FOR, "2001:db8::2".parse().unwrap());
+        assert_eq!(
+            Peer::new(proxy, &proxies).client(&headers),
+            Client::from(ip("2001:db8::ffff"))
+        );
     }
 
     #[test]

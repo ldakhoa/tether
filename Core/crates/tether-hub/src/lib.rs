@@ -44,7 +44,7 @@ pub mod store;
 mod webhooks;
 pub mod webpage;
 
-pub use fleet::SESSION_LIFETIME;
+pub use fleet::{ACCOUNT_SESSIONS, INVITE_SESSIONS, SESSION_LIFETIME};
 pub use http::{MAX_CONFIG_BYTES, attachment, download_name, page_policy};
 use origin::{Origin, OriginPolicy};
 use store::StateDir;

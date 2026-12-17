@@ -67,7 +67,10 @@ async fn sign_in_delays_follow_the_first_untrusted_address_from_the_right() {
     let blocked = failed_sign_in(&fleet, "2001:db8::2").await;
     assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(blocked.header("retry-after").is_some());
-    let other = failed_sign_in(&fleet, "2001:db8::3, 192.0.2.4").await;
+    // An IPv6 client counts by its /64, so another address in it waits as well.
+    let neighbor = failed_sign_in(&fleet, "2001:db8::3, 192.0.2.4").await;
+    assert_eq!(neighbor.status, StatusCode::TOO_MANY_REQUESTS);
+    let other = failed_sign_in(&fleet, "2001:db8:0:1::3, 192.0.2.4").await;
     assert_eq!(other.status, StatusCode::UNAUTHORIZED);
 }
 

@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasher, RandomState};
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine;
@@ -10,7 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::pbkdf2::{self, PBKDF2_HMAC_SHA512};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::fleet::{Shared, now};
 use crate::secrets;
@@ -20,6 +22,32 @@ pub const LIFETIME: Duration = Duration::from_secs(7 * 86400);
 const RESET: i64 = 2 * 3600;
 const WORK: NonZeroU32 = NonZeroU32::new(220_000).unwrap();
 const BLOCK: i64 = 15 * 60;
+/// Failed sign-ins for one account from one address before each further try has to wait.
+const FREE_ATTEMPTS: u32 = 5;
+/// Failed sign-ins for one account from one IPv6 /48 before each further try has to wait. Whoever
+/// holds a /48 can use any of its 65,536 /64 networks, so the /48 is counted as well: enough for
+/// a few people there who mistype, and no more guesses however many /64s one of them goes through.
+const SITE_FREE_ATTEMPTS: u32 = 20;
+/// Accounts and addresses whose recent attempts the hub remembers in full. Each record takes
+/// under 200 bytes, so the table stays under a megabyte.
+const REMEMBERED: usize = 4096;
+/// How many of those one address may have. An address that tries more accounts pushes out its
+/// own records, never another address's, so it cannot fill the table for everyone.
+const REMEMBERED_PER_ADDRESS: usize = 64;
+/// Cells in the summary of records pushed out of the table, 16 bytes each per generation: two
+/// megabytes in all.
+const FORGOTTEN_CELLS: usize = 1 << 16;
+/// Password hashes that run at once for people who are not signed in yet. Each takes a blocking
+/// thread and a core for a fraction of a second, and little memory.
+const STRANGER_WORK: usize = 4;
+/// How many of those one address, or one IPv6 /48, may take, so that it never takes them all.
+const ADDRESS_WORK: usize = 2;
+/// Account changes by signed-in members that run at once. Kept apart from sign-ins, so that
+/// strangers sending wrong passwords cannot hold up password changes, invitations or roles.
+const MEMBER_WORK: usize = 4;
+/// How long a request waits for its turn before the hub answers 429. A hash takes a fraction of a
+/// second, so this lets a queue of a few dozen requests through.
+const WORK_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -202,6 +230,20 @@ impl Password {
         })
     }
 
+    /// Does the work of checking `text` against a password for an account that does not exist,
+    /// whatever `text` is, so that a wrong sign-in takes as long whether or not the account
+    /// exists.
+    fn check_nothing(text: &str) {
+        let mut bytes = [0; 64];
+        pbkdf2::derive(
+            PBKDF2_HMAC_SHA512,
+            WORK,
+            b"tether-hub: no such account",
+            text.as_bytes(),
+            &mut bytes,
+        );
+    }
+
     fn matches(&self, text: &str) -> bool {
         URL_SAFE_NO_PAD.decode(&self.digest).is_ok_and(|digest| {
             pbkdf2::verify(
@@ -236,56 +278,369 @@ pub enum Error {
     Store(#[from] io::Error),
 }
 
-pub struct SignIns {
-    pub slots: Arc<Semaphore>,
-    attempts: Mutex<HashMap<(IpAddr, String), Attempts>>,
+/// Where a request comes from, for the limits the hub keeps per address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Client {
+    /// An IPv4 address, or the /64 network of an IPv6 address: a site is usually given a whole
+    /// /64, so any address in it is the same client.
+    Network(IpAddr),
+    /// The /48 network that an IPv6 client's /64 is in, counted as well: a site is often given a
+    /// whole /48, and moving to another of its /64 networks must not start every count again.
+    Site(Ipv6Addr),
+    /// A trusted proxy passed the request on without saying whose it is. Such requests cannot be
+    /// told apart, so no limit per address applies to them, only the limits per account.
+    Unknown,
 }
+
+impl Client {
+    /// The /48 network of an IPv6 client.
+    fn site(self) -> Option<Self> {
+        match self {
+            Self::Network(IpAddr::V6(network)) => Some(Self::Site(Ipv6Addr::from_bits(
+                network.to_bits() & (u128::MAX << 80),
+            ))),
+            _ => None,
+        }
+    }
+
+    /// Every client whose counts an attempt from `self` adds to: itself, and its /48.
+    fn counted(self) -> impl Iterator<Item = Self> {
+        std::iter::once(self).chain(self.site())
+    }
+
+    /// Failed sign-ins for one account from this client before each further try has to wait.
+    fn free_attempts(self) -> u32 {
+        match self {
+            Self::Site(_) => SITE_FREE_ATTEMPTS,
+            _ => FREE_ATTEMPTS,
+        }
+    }
+}
+
+impl From<IpAddr> for Client {
+    fn from(address: IpAddr) -> Self {
+        Self::Network(match address.to_canonical() {
+            IpAddr::V6(address) => {
+                IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() & (u128::MAX << 64)))
+            }
+            address => address,
+        })
+    }
+}
+
+/// Limits on sign-ins and other account requests: how much password work runs at once, and how
+/// often one address may try one account.
+pub struct SignIns {
+    strangers: Arc<Semaphore>,
+    members: Arc<Semaphore>,
+    addresses: Mutex<HashMap<Client, Arc<Semaphore>>>,
+    attempts: Mutex<Table>,
+    warned: AtomicBool,
+}
+
+/// A request's turn at the hub's account work; dropping it ends the turn.
+pub struct Turn {
+    _address: Option<OwnedSemaphorePermit>,
+    _work: OwnedSemaphorePermit,
+}
+
+/// A client and the SHA-256 of an email address it tried.
+type Key = (Client, String);
 
 #[derive(Default)]
 struct Attempts {
     expires: i64,
     retry: i64,
     count: u32,
+    /// When the last attempt was, in the order of all attempts.
+    serial: u64,
+}
+
+impl Attempts {
+    /// Whether each further failure of this record makes the next try wait.
+    fn waits(&self, client: Client) -> bool {
+        self.count >= client.free_attempts()
+    }
+}
+
+struct Table {
+    records: HashMap<Key, Attempts>,
+    forgotten: Forgotten,
+    serial: u64,
+}
+
+/// What the hub still knows of records it pushed out of its table: their failures and their
+/// waits, in a fixed number of cells. A record that comes back starts from its cell, so pushing
+/// one's own records out by trying other accounts buys no more tries, and no earlier one.
+///
+/// A cell keeps a tag of the record it holds, and gives back only to that record: one that falls
+/// into a cell held by another starts afresh, so a cell never makes anyone else wait. When two
+/// records fall into one cell, the one with the later wait keeps it, so a stranger cannot easily
+/// replace a wait with nothing: it needs a record that waits longer, in a cell it cannot choose
+/// among 65,536. Two generations, each started at least [`BLOCK`] after the one before, keep a
+/// cell at least as long as the record and its wait would have lasted.
+struct Forgotten {
+    hasher: RandomState,
+    generations: [Vec<Cell>; 2],
+    started: i64,
+}
+
+/// One record pushed out of the table; empty when its count is zero.
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    tag: u32,
+    count: u32,
+    retry: i64,
 }
 
 impl Default for SignIns {
     fn default() -> Self {
         Self {
-            slots: Arc::new(Semaphore::new(4)),
-            attempts: Mutex::default(),
+            strangers: Arc::new(Semaphore::new(STRANGER_WORK)),
+            members: Arc::new(Semaphore::new(MEMBER_WORK)),
+            addresses: Mutex::default(),
+            attempts: Mutex::new(Table {
+                records: HashMap::new(),
+                forgotten: Forgotten {
+                    hasher: RandomState::new(),
+                    generations: [
+                        vec![Cell::default(); FORGOTTEN_CELLS],
+                        vec![Cell::default(); FORGOTTEN_CELLS],
+                    ],
+                    started: now(),
+                },
+                serial: 0,
+            }),
+            warned: AtomicBool::new(false),
         }
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 impl SignIns {
-    fn attempt(&self, peer: IpAddr, email: &str) -> Result<(), Error> {
+    /// Waits, for a few seconds at most, for a turn at password work for someone who is not signed
+    /// in: first one of the few turns its address, or its IPv6 /48, may have, then one of the
+    /// hub's. Turns are given in the order asked, so a member with the right password waits behind
+    /// a bounded queue rather than being refused while strangers keep the hub busy.
+    pub async fn stranger_turn(&self, client: Client) -> Option<Turn> {
+        let deadline = tokio::time::Instant::now() + WORK_WAIT;
+        let address = match client.site().unwrap_or(client) {
+            Client::Unknown => None,
+            queue => {
+                let queue = lock(&self.addresses)
+                    .entry(queue)
+                    .or_insert_with(|| Arc::new(Semaphore::new(ADDRESS_WORK)))
+                    .clone();
+                Some(turn(queue, deadline).await?)
+            }
+        };
+        Some(Turn {
+            _address: address,
+            _work: turn(self.strangers.clone(), deadline).await?,
+        })
+    }
+
+    /// Waits, for a few seconds at most, for a turn at an account change by a signed-in member.
+    pub async fn member_turn(&self) -> Option<Turn> {
+        let deadline = tokio::time::Instant::now() + WORK_WAIT;
+        Some(Turn {
+            _address: None,
+            _work: turn(self.members.clone(), deadline).await?,
+        })
+    }
+
+    /// Forgets the queues of addresses with nothing waiting or running.
+    pub fn sweep(&self) {
+        lock(&self.addresses).retain(|_, queue| Arc::strong_count(queue) > 1);
+    }
+
+    /// Says once, in the log, that a trusted proxy does not report its clients' addresses.
+    pub fn warn_unknown_client(&self, proxy: IpAddr) {
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            crate::log(&format!(
+                "warning: the trusted proxy {proxy} passed on an account request without an X-Forwarded-For header, so the hub cannot tell its clients apart; until the proxy sets that header, failed sign-ins are limited per account only, for everyone behind it together"
+            ));
+        }
+    }
+
+    /// Counts an attempt to sign in to `email` from `client`, and from its IPv6 /48, or refuses
+    /// it while either of them has to wait.
+    fn attempt(&self, client: impl Into<Client>, email: &str) -> Result<(), Error> {
         let time = now();
-        let mut attempts = self
-            .attempts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        attempts.retain(|_, record| record.expires > time);
-        let key = (peer, secrets::hash(email));
-        if attempts.len() >= 4096 && !attempts.contains_key(&key) {
-            return Err(Error::Busy(60));
+        let email = secrets::hash(email);
+        let keys: Vec<Key> = client
+            .into()
+            .counted()
+            .map(|client| (client, email.clone()))
+            .collect();
+        let mut table = lock(&self.attempts);
+        table.records.retain(|_, record| record.expires > time);
+        table.forgotten.turn(time);
+        for key in &keys {
+            if !table.records.contains_key(key) {
+                table.make_room(key.0, &keys);
+                let (count, retry) = table.forgotten.recall(key);
+                let record = Attempts {
+                    count,
+                    retry,
+                    expires: time + BLOCK,
+                    serial: 0,
+                };
+                table.records.insert(key.clone(), record);
+            }
         }
-        let record = attempts.entry(key).or_default();
-        if time < record.retry {
-            return Err(Error::Busy((record.retry - time) as u32));
+        let retry = keys.iter().map(|key| table.records[key].retry).max();
+        if let Some(retry) = retry.filter(|retry| time < *retry) {
+            return Err(Error::Busy((retry - time) as u32));
         }
-        record.count += 1;
-        if record.count >= 5 {
-            record.retry = time + (30_i64 << (record.count - 5).min(5)).min(BLOCK);
+        table.serial += 1;
+        let serial = table.serial;
+        for key in &keys {
+            let record = table
+                .records
+                .get_mut(key)
+                .expect("the record was just added");
+            record.count = record.count.saturating_add(1);
+            if record.waits(key.0) {
+                let over = record.count - key.0.free_attempts();
+                record.retry = time + (30_i64 << over.min(5)).min(BLOCK);
+            }
+            record.expires = time + BLOCK;
+            record.serial = serial;
         }
-        record.expires = time + BLOCK;
         Ok(())
     }
 
-    fn clear(&self, peer: IpAddr, email: &str) {
-        self.attempts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&(peer, secrets::hash(email)));
+    /// Forgets the failed attempts to sign in to `email` from `client` after a sign-in that worked.
+    fn clear(&self, client: impl Into<Client>, email: &str) {
+        let email = secrets::hash(email);
+        let mut table = lock(&self.attempts);
+        for client in client.into().counted() {
+            let key = (client, email.clone());
+            table.records.remove(&key);
+            table.forgotten.clear(&key);
+        }
+    }
+}
+
+async fn turn(
+    queue: Arc<Semaphore>,
+    deadline: tokio::time::Instant,
+) -> Option<OwnedSemaphorePermit> {
+    tokio::time::timeout_at(deadline, queue.acquire_owned())
+        .await
+        .ok()?
+        .ok()
+}
+
+impl Table {
+    /// Makes room for a new record of `client`, keeping the records in `keep`. At its own limit,
+    /// an address loses its record with the fewest failures, the oldest first, and when all of
+    /// them wait, the one whose wait ends soonest, so that a stranger at an address that others
+    /// share cannot keep them out. At the limit of the table, the record with the fewest failures
+    /// goes, the oldest first, whatever its address, and records that wait go last. What goes is
+    /// kept in [`Forgotten`] with its failures and its wait.
+    fn make_room(&mut self, client: Client, keep: &[Key]) {
+        let kept = |key: &Key| !keep.contains(key);
+        if client != Client::Unknown {
+            let own = self
+                .records
+                .iter()
+                .filter(|((owner, _), _)| *owner == client);
+            if own.clone().count() >= REMEMBERED_PER_ADDRESS
+                && let Some(key) = own
+                    .filter(|(key, _)| kept(key))
+                    .min_by_key(|(_, record)| {
+                        let waits = record.waits(client);
+                        let ends = if waits { record.retry } else { 0 };
+                        (waits, ends, record.count, record.serial)
+                    })
+                    .map(|(key, _)| key.clone())
+            {
+                self.forget(&key);
+            }
+        }
+        if self.records.len() >= REMEMBERED
+            && let Some(key) = self
+                .records
+                .iter()
+                .filter(|(key, _)| kept(key))
+                .min_by_key(|((owner, _), record)| {
+                    (record.waits(*owner), record.count, record.serial)
+                })
+                .map(|(key, _)| key.clone())
+        {
+            self.forget(&key);
+        }
+    }
+
+    fn forget(&mut self, key: &Key) {
+        if let Some(record) = self.records.remove(key) {
+            self.forgotten.remember(key, &record);
+        }
+    }
+}
+
+impl Forgotten {
+    fn turn(&mut self, time: i64) {
+        if time - self.started < BLOCK {
+            return;
+        }
+        if time - self.started >= 2 * BLOCK {
+            self.generations[1].fill(Cell::default());
+        } else {
+            self.generations.swap(0, 1);
+        }
+        self.generations[0].fill(Cell::default());
+        self.started = time;
+    }
+
+    /// The cell `key` falls into, and its tag there.
+    fn place(&self, key: &Key) -> (usize, u32) {
+        let hash = self.hasher.hash_one(key);
+        (
+            (hash % FORGOTTEN_CELLS as u64) as usize,
+            (hash >> 32) as u32,
+        )
+    }
+
+    fn remember(&mut self, key: &Key, record: &Attempts) {
+        let (index, tag) = self.place(key);
+        let cell = &mut self.generations[0][index];
+        if cell.count > 0 && cell.tag == tag {
+            cell.count = cell.count.max(record.count);
+            cell.retry = cell.retry.max(record.retry);
+        } else if (record.retry, record.count) > (cell.retry, cell.count) {
+            *cell = Cell {
+                tag,
+                count: record.count,
+                retry: record.retry,
+            };
+        }
+    }
+
+    /// The failures and the end of the wait kept for `key`, or nothing.
+    fn recall(&self, key: &Key) -> (u32, i64) {
+        let (index, tag) = self.place(key);
+        self.generations
+            .iter()
+            .map(|cells| cells[index])
+            .filter(|cell| cell.count > 0 && cell.tag == tag)
+            .fold((0, 0), |(count, retry), cell| {
+                (count.max(cell.count), retry.max(cell.retry))
+            })
+    }
+
+    fn clear(&mut self, key: &Key) {
+        let (index, tag) = self.place(key);
+        for cells in &mut self.generations {
+            if cells[index].tag == tag {
+                cells[index] = Cell::default();
+            }
+        }
     }
 }
 
@@ -671,6 +1026,16 @@ pub enum Action {
     },
 }
 
+impl Action {
+    /// Whether only a signed-in member may ask for this.
+    pub fn needs_member(&self) -> bool {
+        !matches!(
+            self,
+            Self::Setup { .. } | Self::SignIn { .. } | Self::Accept { .. }
+        )
+    }
+}
+
 pub enum Reply {
     SignedIn(String),
     Changed(Value),
@@ -681,7 +1046,7 @@ pub fn apply(
     action: Action,
     cookie: Option<&str>,
     local: bool,
-    peer: IpAddr,
+    peer: Client,
 ) -> Result<Reply, Error> {
     let state = &shared.state;
     let member = cookie.and_then(|value| shared.member(value));
@@ -712,7 +1077,7 @@ pub fn apply(
             let email = address(&email)?;
             shared.sign_ins.attempt(peer, &email)?;
             let Some(person) = team.people.iter().find(|person| person.email == email) else {
-                let _ = Password::new(&password);
+                Password::check_nothing(&password);
                 return Err(Error::Credentials);
             };
             if !person.password.matches(&password) {
@@ -1130,4 +1495,313 @@ fn change(
         _ => unreachable!(),
     }
     Ok((result, disconnect))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The list of recent attempts is shared by the whole fleet: one address filling it must not
+    /// turn away people who sign in from another.
+    #[test]
+    fn one_address_cannot_block_everyone_elses_sign_in() {
+        let sign_ins = SignIns::default();
+        let stranger = IpAddr::from([192, 0, 2, 4]);
+        for number in 0..4096 {
+            let _ = sign_ins.attempt(stranger, &format!("nobody-{number}@example.com"));
+        }
+        let member = sign_ins.attempt(IpAddr::from([198, 51, 100, 7]), "member@example.com");
+        assert!(member.is_ok(), "a member's first sign-in: {member:?}");
+    }
+
+    fn fail(sign_ins: &SignIns, client: impl Into<Client> + Copy, email: &str, times: u32) {
+        for time in 0..times {
+            let attempt = sign_ins.attempt(client, email);
+            assert!(attempt.is_ok(), "attempt {time} for {email}: {attempt:?}");
+        }
+    }
+
+    /// Trying other accounts as often pushes an address's oldest attempts out of the table, but
+    /// coming back to an account picks up its failures where they were.
+    #[test]
+    fn trying_other_accounts_does_not_reset_an_accounts_failures() {
+        let sign_ins = SignIns::default();
+        let stranger = IpAddr::from([192, 0, 2, 4]);
+        fail(&sign_ins, stranger, "member@example.com", FREE_ATTEMPTS - 1);
+        for number in 0..REMEMBERED_PER_ADDRESS {
+            let email = format!("nobody-{number}@example.com");
+            fail(&sign_ins, stranger, &email, FREE_ATTEMPTS - 1);
+        }
+        assert!(
+            !lock(&sign_ins.attempts)
+                .records
+                .contains_key(&(Client::from(stranger), secrets::hash("member@example.com")))
+        );
+        fail(&sign_ins, stranger, "member@example.com", 1);
+        assert!(matches!(
+            sign_ins.attempt(stranger, "member@example.com"),
+            Err(Error::Busy(_))
+        ));
+        let elsewhere = IpAddr::from([198, 51, 100, 7]);
+        fail(&sign_ins, elsewhere, "member@example.com", 1);
+    }
+
+    /// An address whose accounts all wait can still try another one, which pushes out the account
+    /// whose wait ends soonest. That account keeps its wait and its failures: coming back to it
+    /// gives no earlier try, and its next failure waits longer.
+    #[test]
+    fn pushing_out_an_account_that_waits_buys_no_tries() {
+        let sign_ins = SignIns::default();
+        let stranger = IpAddr::from([192, 0, 2, 4]);
+        for number in 0..REMEMBERED_PER_ADDRESS {
+            fail(
+                &sign_ins,
+                stranger,
+                &format!("nobody-{number}@example.com"),
+                FREE_ATTEMPTS,
+            );
+        }
+        fail(&sign_ins, stranger, "another@example.com", 1);
+        let pushed_out = (
+            Client::from(stranger),
+            secrets::hash("nobody-0@example.com"),
+        );
+        assert!(!lock(&sign_ins.attempts).records.contains_key(&pushed_out));
+
+        assert!(matches!(
+            sign_ins.attempt(stranger, "nobody-0@example.com"),
+            Err(Error::Busy(seconds)) if seconds > 20
+        ));
+        let table = lock(&sign_ins.attempts);
+        let record = &table.records[&pushed_out];
+        assert_eq!(record.count, FREE_ATTEMPTS);
+        assert!(record.retry > now() + 20);
+    }
+
+    /// A forgotten record gives its failures and its wait back to itself only, never to another
+    /// account or address that falls into the same cell, and a shorter wait cannot take the cell.
+    #[test]
+    fn a_forgotten_wait_stays_with_its_own_record() {
+        let sign_ins = SignIns::default();
+        let mut table = lock(&sign_ins.attempts);
+        let stranger = Client::from(IpAddr::from([192, 0, 2, 4]));
+        let mut cells = HashMap::new();
+        let (first, second) = (0..)
+            .find_map(|number| {
+                let key = (
+                    stranger,
+                    secrets::hash(&format!("nobody-{number}@example.com")),
+                );
+                let (index, _) = table.forgotten.place(&key);
+                cells.insert(index, key.clone()).map(|other| (other, key))
+            })
+            .unwrap();
+        let waiting = Attempts {
+            count: FREE_ATTEMPTS + 2,
+            retry: now() + 600,
+            ..Attempts::default()
+        };
+        table.forgotten.remember(&first, &waiting);
+        assert_eq!(
+            table.forgotten.recall(&first),
+            (waiting.count, waiting.retry)
+        );
+        assert_eq!(table.forgotten.recall(&second), (0, 0));
+
+        let failing = Attempts {
+            count: FREE_ATTEMPTS - 1,
+            ..Attempts::default()
+        };
+        table.forgotten.remember(&second, &failing);
+        assert_eq!(
+            table.forgotten.recall(&first),
+            (waiting.count, waiting.retry)
+        );
+        table.forgotten.clear(&first);
+        assert_eq!(table.forgotten.recall(&first), (0, 0));
+    }
+
+    /// The /64 networks of one IPv6 /48 share its turns at password work, and other addresses
+    /// keep theirs.
+    #[tokio::test]
+    async fn the_networks_of_one_ipv6_48_share_its_turns() {
+        let sign_ins = SignIns::default();
+        let network =
+            |number: u16| Client::from(IpAddr::from([0x2001, 0xdb8, 0, number, 0, 0, 0, 1]));
+        let mut held = Vec::new();
+        for number in 0..ADDRESS_WORK as u16 {
+            held.push(sign_ins.stranger_turn(network(number)).await.unwrap());
+        }
+        let next = network(ADDRESS_WORK as u16);
+        let waiting = tokio::time::timeout(Duration::from_millis(50), sign_ins.stranger_turn(next));
+        assert!(
+            waiting.await.is_err(),
+            "another /64 of the same /48 got a turn"
+        );
+        let elsewhere = Client::from(IpAddr::from([0x2001, 0xdb8, 1, 0, 0, 0, 0, 1]));
+        assert!(sign_ins.stranger_turn(elsewhere).await.is_some());
+    }
+
+    /// When many addresses fill the table, the attempt with the fewest failures, the oldest first,
+    /// makes room, and accounts that wait are the last to go.
+    #[test]
+    fn a_full_table_makes_room_for_a_new_address() {
+        let sign_ins = SignIns::default();
+        let waiting = IpAddr::from([203, 0, 113, 9]);
+        fail(&sign_ins, waiting, "member@example.com", FREE_ATTEMPTS);
+        for address in 0..=REMEMBERED / REMEMBERED_PER_ADDRESS {
+            let address = IpAddr::from([10, 0, (address >> 8) as u8, address as u8]);
+            for number in 0..REMEMBERED_PER_ADDRESS {
+                fail(
+                    &sign_ins,
+                    address,
+                    &format!("nobody-{number}@example.com"),
+                    1,
+                );
+            }
+        }
+        assert_eq!(lock(&sign_ins.attempts).records.len(), REMEMBERED);
+        fail(
+            &sign_ins,
+            IpAddr::from([198, 51, 100, 7]),
+            "member@example.com",
+            1,
+        );
+        assert!(matches!(
+            sign_ins.attempt(waiting, "member@example.com"),
+            Err(Error::Busy(_))
+        ));
+    }
+
+    /// A site's IPv6 addresses share one /64, and an IPv4 address counts the same however it is
+    /// written.
+    #[test]
+    fn ipv6_addresses_count_by_their_64_bit_network() {
+        let client = |text: &str| Client::from(text.parse::<IpAddr>().unwrap());
+        assert_eq!(
+            client("2001:db8::1"),
+            client("2001:db8::ffff:ffff:ffff:ffff")
+        );
+        assert_ne!(client("2001:db8::1"), client("2001:db8:0:1::1"));
+        assert_eq!(client("::ffff:192.0.2.4"), client("192.0.2.4"));
+        assert_ne!(client("192.0.2.4"), client("192.0.2.5"));
+
+        let sign_ins = SignIns::default();
+        fail(
+            &sign_ins,
+            client("2001:db8::1"),
+            "member@example.com",
+            FREE_ATTEMPTS,
+        );
+        assert!(
+            sign_ins
+                .attempt(client("2001:db8::2"), "member@example.com")
+                .is_err()
+        );
+        assert!(
+            sign_ins
+                .attempt(client("2001:db8:0:1::2"), "member@example.com")
+                .is_ok()
+        );
+    }
+
+    /// Requests a trusted proxy passed on without an address are limited per account only: many
+    /// accounts that wait must not keep a member behind the same proxy out.
+    #[test]
+    fn requests_without_an_address_are_limited_per_account_only() {
+        let sign_ins = SignIns::default();
+        for number in 0..REMEMBERED_PER_ADDRESS * 2 {
+            fail(
+                &sign_ins,
+                Client::Unknown,
+                &format!("nobody-{number}@example.com"),
+                FREE_ATTEMPTS,
+            );
+        }
+        fail(&sign_ins, Client::Unknown, "member@example.com", 1);
+        assert!(matches!(
+            sign_ins.attempt(Client::Unknown, "nobody-0@example.com"),
+            Err(Error::Busy(_))
+        ));
+    }
+
+    /// One address gets only some of the turns at password work, and the rest of the hub's turns
+    /// stay free for other addresses; a member's turn never waits for strangers.
+    #[tokio::test]
+    async fn one_address_cannot_take_every_turn() {
+        let sign_ins = SignIns::default();
+        let stranger = Client::from(IpAddr::from([192, 0, 2, 4]));
+        let mut held = Vec::new();
+        for _ in 0..ADDRESS_WORK {
+            held.push(sign_ins.stranger_turn(stranger).await.unwrap());
+        }
+        let waiting =
+            tokio::time::timeout(Duration::from_millis(50), sign_ins.stranger_turn(stranger)).await;
+        assert!(waiting.is_err(), "a third turn for the same address");
+        for _ in ADDRESS_WORK..STRANGER_WORK {
+            let other = Client::from(IpAddr::from([198, 51, 100, held.len() as u8]));
+            held.push(sign_ins.stranger_turn(other).await.unwrap());
+        }
+        let _members: Vec<_> =
+            futures_util::future::join_all((0..MEMBER_WORK).map(|_| sign_ins.member_turn()))
+                .await
+                .into_iter()
+                .map(Option::unwrap)
+                .collect();
+        held.truncate(1);
+        sign_ins.stranger_turn(stranger).await.unwrap();
+        drop(held);
+        sign_ins.sweep();
+        assert!(lock(&sign_ins.addresses).is_empty());
+    }
+
+    /// A full queue answers within the bounded wait rather than holding the request.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_is_refused_after_the_bounded_wait() {
+        let sign_ins = SignIns::default();
+        let stranger = Client::from(IpAddr::from([192, 0, 2, 4]));
+        let _held = futures_util::future::join_all(
+            (0..ADDRESS_WORK).map(|_| sign_ins.stranger_turn(stranger)),
+        )
+        .await;
+        let started = tokio::time::Instant::now();
+        assert!(sign_ins.stranger_turn(stranger).await.is_none());
+        assert_eq!(started.elapsed(), WORK_WAIT);
+    }
+
+    /// Members behind one NAT, or behind a proxy the hub does not trust, share an address with
+    /// whoever else is there: one of them sending wrong passwords to many made-up accounts must
+    /// not keep the others from signing in.
+    #[test]
+    fn a_stranger_sharing_an_address_cannot_lock_its_members_out() {
+        let sign_ins = SignIns::default();
+        let shared = IpAddr::from([192, 0, 2, 4]);
+        for number in 0..REMEMBERED_PER_ADDRESS {
+            let email = format!("nobody-{number}@example.com");
+            fail(&sign_ins, shared, &email, FREE_ATTEMPTS);
+        }
+        let member = sign_ins.attempt(shared, "member@example.com");
+        assert!(
+            member.is_ok(),
+            "a member's first sign-in from the shared address: {member:?}"
+        );
+    }
+
+    /// Anyone given an IPv6 /48 has 65,536 /64 networks. Moving to the next one must not give one
+    /// account five more guesses each time.
+    #[test]
+    fn rotating_ipv6_networks_does_not_multiply_guesses_at_one_account() {
+        let sign_ins = SignIns::default();
+        let mut guesses = 0;
+        for network in 0..256u16 {
+            let client = IpAddr::from([0x2001, 0xdb8, 0, network, 0, 0, 0, 1]);
+            while sign_ins.attempt(client, "member@example.com").is_ok() {
+                guesses += 1;
+            }
+        }
+        assert!(
+            guesses <= 10 * FREE_ATTEMPTS,
+            "{guesses} guesses at one account from one /48 without waiting"
+        );
+    }
 }

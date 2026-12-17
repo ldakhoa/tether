@@ -44,6 +44,12 @@ pub struct Circuit {
 
 /// How long a member's session lasts.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Browser sessions one account keeps, the oldest ending first. A person signs in on a few
+/// browsers; every session is kept in memory and in a file written again for each new one.
+pub const ACCOUNT_SESSIONS: usize = 20;
+/// Browser sessions one shared invitation keeps, the oldest ending first: one link may serve a
+/// whole team, each person on a browser or two.
+pub const INVITE_SESSIONS: usize = 100;
 /// Circuits one Mac may have waiting to be claimed at once.
 const MAX_PENDING_CIRCUITS: usize = 32;
 /// How long a Mac has to answer a pairing request.
@@ -506,6 +512,9 @@ struct Session {
     /// The invite's secret hash; the invite's id can be reused after a removal, its hash not.
     invite: String,
     expires_at: i64,
+    /// When the session was opened, in the order of all sessions this hub opened; zero for
+    /// sessions read from the state folder at start.
+    opened: u64,
     cancel: CancellationToken,
 }
 
@@ -658,6 +667,7 @@ impl Shared {
                     Session {
                         invite: session.invite,
                         expires_at: session.expires_at,
+                        opened: 0,
                         cancel: CancellationToken::new(),
                     },
                 )
@@ -1779,6 +1789,7 @@ impl Shared {
             }
         }
         lock(&self.circuits).retain(|_, pending| tokio::time::Instant::now() < pending.claim_by);
+        self.sign_ins.sweep();
         let expired = {
             let mut sessions = lock(&self.sessions);
             let before = sessions.len();
@@ -1820,21 +1831,39 @@ impl Shared {
             found?
         };
         Some((
-            self.open_session(invite.secret_hash, SESSION_LIFETIME),
+            self.open_session(invite.secret_hash, SESSION_LIFETIME, INVITE_SESSIONS),
             invite.name,
         ))
     }
 
-    pub fn open_session(&self, key: String, lifetime: Duration) -> String {
+    /// Opens a session for invite or account `key`, ending its oldest sessions beyond `limit`.
+    pub fn open_session(&self, key: String, lifetime: Duration, limit: usize) -> String {
         let cookie = secrets::random_secret();
-        lock(&self.sessions).insert(
-            secrets::hash(&cookie),
-            Session {
-                invite: key,
-                expires_at: now() + lifetime.as_secs() as i64,
-                cancel: CancellationToken::new(),
-            },
-        );
+        {
+            let mut sessions = lock(&self.sessions);
+            let mut own: Vec<(i64, u64, String)> = sessions
+                .iter()
+                .filter(|(_, session)| session.invite == key)
+                .map(|(hash, session)| (session.expires_at, session.opened, hash.clone()))
+                .collect();
+            // Every session of one identity lasts as long, so the first to expire is the oldest.
+            own.sort_unstable();
+            let ended = (own.len() + 1).saturating_sub(limit);
+            for (_, _, hash) in own.into_iter().take(ended) {
+                if let Some(session) = sessions.remove(&hash) {
+                    session.cancel.cancel();
+                }
+            }
+            sessions.insert(
+                secrets::hash(&cookie),
+                Session {
+                    invite: key,
+                    expires_at: now() + lifetime.as_secs() as i64,
+                    opened: self.next_number(),
+                    cancel: CancellationToken::new(),
+                },
+            );
+        }
         self.save_sessions();
         cookie
     }

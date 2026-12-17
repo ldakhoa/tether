@@ -725,8 +725,13 @@ impl Fleet {
     }
 
     pub async fn restart(&mut self) {
+        self.restart_with(|_| {}).await;
+    }
+
+    /// Starts the hub again on the same address and state, with `configure` applied.
+    pub async fn restart_with(&mut self, configure: impl FnOnce(&mut HubConfig)) {
         self.stop().await;
-        let hub = Hub::start(HubConfig {
+        let mut config = HubConfig {
             listen: self.address,
             state_dir: self.state_dir.clone(),
             public_origin: None,
@@ -735,10 +740,9 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
-        })
-        .await
-        .unwrap();
-        self.hub = Some(hub);
+        };
+        configure(&mut config);
+        self.hub = Some(Hub::start(config).await.unwrap());
     }
 }
 

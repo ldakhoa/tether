@@ -1,7 +1,8 @@
 # Trusted reverse proxies for a fleet hub
 
 By default the [fleet hub](fleet.md#over-https) uses the IP address of the machine that connected
-to it. Behind a reverse proxy, everyone can therefore share the same sign-in delay for an account.
+to it. Behind a reverse proxy, everyone can therefore share the same sign-in delay for an account,
+and the same limits on sign-ins from one address.
 Keep the default if you don't control the proxy. No address, not even loopback, is trusted to set
 forwarding headers unless you list it.
 
@@ -117,9 +118,13 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
 
 - Only a listed **direct TCP peer** can supply either value. For sign-in and password-change
   delays, the hub uses the first unlisted IP from the right. Addresses farther left cannot
-  override it. A missing, repeated or malformed field, more than 16 addresses or 1,024 bytes, or
-  an all-trusted chain falls back to the direct peer. `Forwarded` and `X-Real-IP` are not
+  override it. A repeated or malformed field, more than 16 addresses or 1,024 bytes, or an
+  all-trusted chain falls back to the direct peer. `Forwarded` and `X-Real-IP` are not
   alternatives. A reported address never grants local access.
+- A listed peer that sends no `X-Forwarded-For` at all leaves the client unknown. The hub logs a
+  warning the first time, and limits those sign-ins only per account, for all of them together,
+  so that one client behind the proxy cannot lock the others out. Fix the proxy rather than rely
+  on this.
 - For [browser video](fleet.md#live-picture-quality), the hub uses the same first unlisted IP
   and the configured public origin, not a forwarded scheme. A trusted peer with a missing or
   invalid chain gets the external limit. The page receives the connection category, not the IP.
