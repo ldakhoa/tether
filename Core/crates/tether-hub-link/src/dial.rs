@@ -4,10 +4,8 @@
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -252,7 +250,7 @@ pub const AUTOMATIC_QUEUE_HEADER: &str = "tether-automatic-queue";
 impl Dialer {
     pub fn new(address: HubAddress) -> Result<Self, DialError> {
         let tls = if address.secure {
-            Some(tls_connector().map_err(|error| {
+            Some(crate::tls::connector().map_err(|error| {
                 DialError::Failed(format!("Could not set up TLS for the hub: {error}"))
             })?)
         } else {
@@ -369,9 +367,15 @@ impl Dialer {
             Some(connector) => {
                 let name = ServerName::try_from(self.address.host.clone())
                     .map_err(|_| DialError::Failed(AddressError::Host.to_string()))?;
-                HubStream::Tls(Box::new(
-                    connector.connect(name, tcp).await.map_err(failed)?,
-                ))
+                HubStream::Tls(Box::new(connector.connect(name, tcp).await.map_err(
+                    |error| {
+                        DialError::Failed(format!(
+                            "Could not connect securely to the hub at {}: {}",
+                            self.address.origin(),
+                            crate::tls::describe_handshake_failure(&error, &self.address.host)
+                        ))
+                    },
+                )?))
             }
         };
         Ok(stream)
@@ -457,17 +461,6 @@ impl Dialer {
             ))),
         }
     }
-}
-
-fn tls_connector() -> Result<TlsConnector, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())?;
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
 }
 
 #[cfg(test)]

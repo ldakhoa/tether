@@ -29,6 +29,8 @@ tokio-util.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["signal", "test-util"] }
 
 [lints]

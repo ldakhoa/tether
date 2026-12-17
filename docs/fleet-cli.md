@@ -122,6 +122,10 @@ This explicit option replaces the port check. It ignores saved origins and
 trust, accepts plain HTTP only on loopback and sends no credentials.
 It expects HTTP 200, a single `X-Tether-Hub: ok` header and the Fleet health
 body at `/healthz` within eight seconds. Redirects and missing markers fail.
+A failed TLS handshake says whether the certificate comes from an authority
+this machine does not trust, has expired or is not valid yet, or is not issued
+for the host name, and what to do about it; see
+[a private certificate authority](fleet-operations.md#a-private-certificate-authority).
 If an access gateway requires sign-in even for health checks, verify its
 routing with the operator. A passing health check still leaves login,
 WebSocket upgrades and device interaction to verify.

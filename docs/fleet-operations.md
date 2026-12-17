@@ -159,11 +159,23 @@ and certificate replacement.
 
 ### A private certificate authority
 
-Tether's commands trust what macOS trusts, and ignore `SSL_CERT_FILE`. If your proxy's certificate
-comes from your own authority, install the authority's root certificate on every Mac and CI runner
-that connects, with your device management or in Keychain Access, and mark it trusted for SSL.
-Teammates' browsers need it too. Check from each machine with the
-[Fleet command](fleet-cli.md):
+Tether's commands, the Mac app and `tether-fleet` trust the certificates the system trusts. If
+your proxy's certificate comes from your own authority, install the authority's root certificate on
+every Mac and CI runner that connects. Teammates' browsers need it too.
+
+- **macOS** ignores `SSL_CERT_FILE`. Add the root to the System keychain as trusted, with your
+  device management or with
+  `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain root.crt`.
+- **Linux** uses the system's trusted certificates. On Debian and Ubuntu, copy the root to
+  `/usr/local/share/ca-certificates/` with a `.crt` name and run `sudo update-ca-certificates`.
+  `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` also work, but they replace the system list for
+  that command rather than add to it.
+- **Windows** uses the Trusted Root Certification Authorities store.
+
+When a connection fails on the certificate, the message says which problem it is: an authority
+this machine does not trust (with the command above for its system), a certificate that has
+expired or is not valid yet, or one that is not issued for the host name in the address. No
+option turns verification off. Check from each machine with the [Fleet command](fleet-cli.md):
 
 ```sh
 tether-fleet doctor hub --hub https://fleet.example.com

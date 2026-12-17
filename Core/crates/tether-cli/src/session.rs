@@ -123,6 +123,7 @@ fn failure_of(error: RpcError, what: &str, timeout: Duration) -> Failure {
             exit::UNREACHABLE,
             format!("Connection to Tether failed: {message}."),
         ),
+        RpcError::Unreachable(sentence) => Failure::new(exit::UNREACHABLE, sentence),
         RpcError::Protocol(message) => Failure::new(
             exit::FAILED,
             format!("Tether sent something unexpected: {message}."),

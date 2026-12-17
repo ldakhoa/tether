@@ -2,7 +2,6 @@
 //! across HTTP requests, including when a proxy uses a different upstream connection each time.
 
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,13 +11,14 @@ use http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::Frame;
 use hyper_util::rt::TokioIo;
-use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::runtime::{Builder, Runtime};
 use tokio_rustls::TlsConnector;
 use tokio_util::io::ReaderStream;
+
+use tether_hub_link::tls;
 
 use crate::remote_connect::{RemoteUrl, authorization};
 
@@ -33,7 +33,30 @@ pub enum RpcError {
     /// The server hung up.
     Closed,
     Io(String),
+    /// The server could not be reached, or its certificate was not accepted: one sentence that
+    /// says why and what to do.
+    Unreachable(String),
     Protocol(String),
+}
+
+/// A request to the hub's API that did not get the expected answer: the HTTP status when the hub
+/// answered, and one sentence about it that names no token and repeats nothing the hub sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubError {
+    pub status: Option<u16>,
+    message: String,
+}
+
+impl std::fmt::Display for HubError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl From<HubError> for String {
+    fn from(error: HubError) -> Self {
+        error.message
+    }
 }
 
 pub const SESSION_HEADER: &str = "mcp-session-id";
@@ -73,7 +96,7 @@ struct Reply {
 
 /// Check only the explicitly selected origin. No profile, bearer, session,
 /// redirect handling or server-provided text enters the diagnostic.
-pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), &'static str> {
+pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), String> {
     let url = RemoteUrl::origin(&address.origin(), "--hub").map_err(|_| "Invalid hub origin.")?;
     let runtime = Builder::new_current_thread()
         .enable_all()
@@ -89,26 +112,32 @@ pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), &'s
             .await
             .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?;
         let reply = if address.is_secure() {
-            let name = ServerName::try_from(url.host().to_owned()).map_err(|_| "Invalid TLS name.")?;
-            let connector = tls_connector().map_err(|_| "Cannot initialize system TLS trust.")?;
-            let stream = connector.connect(name, stream).await
-                .map_err(|_| "TLS failed. Check the hostname, certificate chain, expiry and trust on this machine.")?;
+            let name =
+                ServerName::try_from(url.host().to_owned()).map_err(|_| "Invalid TLS name.")?;
+            let connector = tls::connector().map_err(|_| "Cannot initialize system TLS trust.")?;
+            let stream = connector
+                .connect(name, stream)
+                .await
+                .map_err(|error| tls::describe_handshake_failure(&error, url.host()))?;
             exchange(stream, request, 4096).await
         } else {
             if !stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback()) {
-                return Err("Plain HTTP requires a loopback peer.");
+                return Err("Plain HTTP requires a loopback peer.".into());
             }
             exchange(stream, request, 4096).await
-        }.map_err(|_| "Invalid or oversized /healthz response.")?;
+        }
+        .map_err(|_| "Invalid or oversized /healthz response.")?;
         if reply.status.is_redirection() {
             return Err(
-                "The hub redirected /healthz. Use the final origin and check proxy routing.",
+                "The hub redirected /healthz. Use the final origin and check proxy routing.".into(),
             );
         }
         if reply.status != StatusCode::OK || !reply.hub_marker || reply.body.as_ref() != b"ok\n" {
-            return Err("Expected Fleet's /healthz response. Check the hub and proxy routing.");
+            return Err(
+                "Expected Fleet's /healthz response. Check the hub and proxy routing.".into(),
+            );
         }
-        Ok(())
+        Ok::<_, String>(())
     };
     let result =
         runtime.block_on(async { tokio::time::timeout(Duration::from_secs(8), probe).await });
@@ -188,10 +217,36 @@ impl HttpClient {
         body: Vec<u8>,
         expected: StatusCode,
     ) -> Result<Bytes, String> {
+        self.post_hub_checked(path, body, expected)
+            .map_err(String::from)
+    }
+
+    /// As [`Self::post_hub`], keeping the hub's HTTP status for callers that act on it.
+    pub(crate) fn post_hub_checked(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        expected: StatusCode,
+    ) -> Result<Bytes, HubError> {
         if body.len() > 1_048_576 {
-            return Err("request exceeds 1 MiB".into());
+            return Err(HubError {
+                status: None,
+                message: "request exceeds 1 MiB".into(),
+            });
         }
-        self.post_hub_bytes(path, body, "application/json", expected)
+        self.request_hub(
+            Method::POST,
+            full(Bytes::from(body)),
+            expected,
+            HubRequest {
+                path,
+                mime: "application/json",
+                accept: "application/json",
+                limit: 16 * 1024,
+                upload_length: None,
+                video_chunk: None,
+            },
+        )
     }
 
     pub(crate) fn post_hub_bytes(
@@ -217,6 +272,7 @@ impl HttpClient {
                 video_chunk: None,
             },
         )
+        .map_err(String::from)
     }
 
     pub(crate) fn post_video_chunk(
@@ -279,6 +335,7 @@ impl HttpClient {
             },
         )
         .await
+        .map_err(String::from)
     }
 
     pub(crate) fn upload_build(
@@ -307,6 +364,7 @@ impl HttpClient {
                 video_chunk: None,
             },
         )
+        .map_err(String::from)
     }
 
     fn request_hub(
@@ -315,7 +373,7 @@ impl HttpClient {
         body: Payload,
         expected: StatusCode,
         request: HubRequest<'_>,
-    ) -> Result<Bytes, String> {
+    ) -> Result<Bytes, HubError> {
         self.runtime
             .block_on(self.request_hub_async(method, body, expected, request))
     }
@@ -326,7 +384,7 @@ impl HttpClient {
         body: Payload,
         expected: StatusCode,
         request: HubRequest<'_>,
-    ) -> Result<Bytes, String> {
+    ) -> Result<Bytes, HubError> {
         let timeout = if request.upload_length.is_some() {
             600
         } else {
@@ -335,12 +393,21 @@ impl HttpClient {
         let reply = self
             .send_async(method, body, Duration::from_secs(timeout), Some(request))
             .await
-            .map_err(|error| match error {
-                RpcError::TimedOut => "request timed out",
-                _ => "connection, TLS verification or response failed",
+            .map_err(|error| HubError {
+                status: None,
+                message: match error {
+                    RpcError::TimedOut => {
+                        format!("the hub did not answer within {timeout} seconds")
+                    }
+                    RpcError::Unreachable(sentence) => sentence,
+                    _ => "the connection to the hub broke, or its answer was not valid".into(),
+                },
             })?;
         if reply.status != expected {
-            return Err(format!("unexpected HTTP status {}", reply.status.as_u16()));
+            return Err(HubError {
+                status: Some(reply.status.as_u16()),
+                message: status_problem(reply.status),
+            });
         }
         Ok(reply.body)
     }
@@ -407,10 +474,17 @@ impl HttpClient {
             let request = request.body(body).map_err(io)?;
             let stream = TcpStream::connect((self.url.host(), self.url.port()))
                 .await
-                .map_err(io)?;
+                .map_err(|error| {
+                    RpcError::Unreachable(format!(
+                        "Cannot reach {}: {error}. Check the address, the port and the network.",
+                        self.url.authority()
+                    ))
+                })?;
             if let Some(tls) = &self.tls {
                 let name = ServerName::try_from(self.url.host().to_owned()).map_err(io)?;
-                let stream = tls.connect(name, stream).await.map_err(io)?;
+                let stream = tls.connect(name, stream).await.map_err(|error| {
+                    RpcError::Unreachable(tls::describe_handshake_failure(&error, self.url.host()))
+                })?;
                 exchange(stream, request, limit).await
             } else {
                 if hub.is_some() && !stream.peer_addr().map_err(io)?.ip().is_loopback() {
@@ -482,13 +556,129 @@ fn io(error: impl std::fmt::Display) -> RpcError {
 }
 
 fn tls_connector() -> Result<TlsConnector, RpcError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).map_err(io)?;
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(io)?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
+    tls::connector().map_err(io)
+}
+
+/// What an unexpected answer from the hub means for the token or request that got it. Names no
+/// token and repeats nothing the hub sent.
+pub(crate) fn status_problem(status: StatusCode) -> String {
+    let code = status.as_u16();
+    match status {
+        StatusCode::UNAUTHORIZED => format!(
+            "the hub did not accept the token (HTTP {code}): it is wrong, expired or revoked, or it is a Mac's token. Create a new one in the hub's Settings ▸ Tokens"
+        ),
+        StatusCode::FORBIDDEN => format!(
+            "the token is not allowed to do this (HTTP {code}). Controlling devices and running flows need a Device control token; uploading builds and recording runs need a Build write token (the hub's Settings ▸ Tokens)"
+        ),
+        StatusCode::NOT_FOUND => format!("the hub has no such item (HTTP {code})"),
+        StatusCode::MISDIRECTED_REQUEST => format!(
+            "the hub does not answer to this host name (HTTP {code}). Use the origin the hub was started with (--public-origin)"
+        ),
+        StatusCode::TOO_MANY_REQUESTS => {
+            format!("the hub refused too many attempts (HTTP {code}); try again in a minute")
+        }
+        StatusCode::INSUFFICIENT_STORAGE => {
+            format!("the hub is out of disk space (HTTP {code})")
+        }
+        _ if status.is_server_error() => {
+            format!("the hub or a proxy in front of it failed (HTTP {code}). Check the hub's log")
+        }
+        _ => format!("unexpected HTTP status {code}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use rcgen::{CertificateParams, KeyPair};
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::io::AsyncWriteExt;
+
+    const TOKEN: &str = "test-only-private-token";
+
+    /// A loopback HTTPS server whose certificate no system trusts, as a hub behind a private
+    /// certificate authority looks to a machine that has not trusted it.
+    fn untrusted_hub() -> (u16, std::thread::JoinHandle<()>) {
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                listener.set_nonblocking(true).unwrap();
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+                for _ in 0..2 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    if let Ok(mut stream) = acceptor.accept(stream).await {
+                        let _ = stream.shutdown().await;
+                    }
+                }
+            });
+        });
+        (port, server)
+    }
+
+    #[test]
+    fn an_untrusted_certificate_authority_is_named_with_how_to_trust_it() {
+        let (port, server) = untrusted_hub();
+        let origin = format!("https://localhost:{port}");
+        let address = tether_hub_link::HubAddress::parse(&origin).unwrap();
+        let doctor = probe_hub_health(&address).unwrap_err();
+        let client = HttpClient::hub(&origin, "--hub", Some(TOKEN)).unwrap();
+        let request = client
+            .get_hub("/api/v1/devices", "application/json", 1024)
+            .unwrap_err();
+        server.join().unwrap();
+        for message in [&doctor, &request] {
+            assert!(message.contains("certificate authority"), "{message}");
+            assert!(message.contains("root certificate"), "{message}");
+            assert!(!message.contains(TOKEN), "{message}");
+            #[cfg(target_os = "macos")]
+            assert!(message.contains("security add-trusted-cert"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_hub_that_cannot_be_reached_is_not_called_a_certificate_problem() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client =
+            HttpClient::hub(&format!("http://127.0.0.1:{port}"), "--hub", Some(TOKEN)).unwrap();
+        let message = client
+            .get_hub("/api/v1/devices", "application/json", 1024)
+            .unwrap_err();
+        assert!(message.starts_with("Cannot reach 127.0.0.1:"), "{message}");
+        assert!(!message.contains("certificate") && !message.contains(TOKEN));
+    }
+
+    #[test]
+    fn refused_tokens_say_which_kind_of_token_to_use() {
+        let refused = status_problem(StatusCode::UNAUTHORIZED);
+        assert!(refused.contains("HTTP 401") && refused.contains("Settings ▸ Tokens"));
+        let forbidden = status_problem(StatusCode::FORBIDDEN);
+        assert!(forbidden.contains("Device control token") && forbidden.contains("Build write"));
+        assert!(status_problem(StatusCode::BAD_GATEWAY).contains("hub's log"));
+        assert_eq!(
+            status_problem(StatusCode::IM_A_TEAPOT),
+            "unexpected HTTP status 418"
+        );
+    }
 }
