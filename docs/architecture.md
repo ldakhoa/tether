@@ -148,6 +148,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   around the control has changed, or when nothing has for 300 ms (500 ms if the control did not
   draw either), because a switch or a new page can take that long to appear. A screen that never
   rests is read after 800 ms.
+  The trailing edge does not count either: a scroll indicator fades there over a page at rest.
   A web page can draw a change before its elements say so. When a read after a touch finds the
   same elements as before although the picture around the control changed, it is repeated once
   the page has had time to catch up.

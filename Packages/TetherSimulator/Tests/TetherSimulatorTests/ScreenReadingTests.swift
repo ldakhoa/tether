@@ -201,6 +201,40 @@ struct TouchResponseTests {
         #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: button, touch: tap + .milliseconds(1)) != first)
         #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: .zero, touch: tap) == 0)
     }
+
+    @Test func theScrollIndicatorMayFadeOverAPageAtRest() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let tap = ContinuousClock.now
+        func version(_ control: CGRect) -> UInt64 {
+            SimulatorDisplay.outsideVersion(surface: surface, excluding: control, strip: 8, touch: tap)
+        }
+        func flip(_ x: Int, _ y: Int) {
+            surface.lock(options: [], seed: nil)
+            let pixel = surface.baseAddress + y * surface.bytesPerRow + x * 4
+            pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+            surface.unlock(options: [], seed: nil)
+        }
+        // A button, and a row that reaches into the strip.
+        for control in [CGRect(x: 30, y: 40, width: 40, height: 40), CGRect(x: 0, y: 40, width: 120, height: 40)] {
+            let first = version(control)
+            #expect(first != 0)
+            for y in [0, 39, 60, 80, 199] {
+                for x in [112, 119] {
+                    flip(x, y)
+                    #expect(version(control) == first, "\(x), \(y)")
+                    flip(x, y)
+                }
+            }
+            // Anything that moves further in than the indicator is still seen.
+            for (x, y) in [(111, 0), (111, 39), (111, 80), (0, 199)] {
+                flip(x, y)
+                #expect(version(control) != first, "\(x), \(y)")
+                flip(x, y)
+            }
+        }
+    }
 }
 
 /// Placing elements found by hit-testing whose frames are in another window's space.
