@@ -15,6 +15,10 @@ export const MAY_BE_SAVED = 'The change may not have been saved. Check before tr
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /** How often a page that has lost the hub asks whether it is back. */
 export const RECOVERY_CHECK_MS = 5000;
+/** How long a request may wait for its answer before the page asks whether the hub is there at all. */
+export const SILENCE_MS = 10000;
+/** How long the hub has to answer that question. It does no work for it. */
+export const CHECK_TIMEOUT_MS = 5000;
 
 /** The sentence for a request of this method that got no answer from the hub. */
 export function noAnswerMessage(method: string): string {
@@ -72,6 +76,11 @@ function sameOrigin(input: RequestInfo | URL, scope: HubScope): boolean {
  * Replaces `scope.fetch` with one that tells the pages when the hub does not answer. A request to
  * the hub that fails without any answer rejects with a `HubUnreachable`; a request that is
  * cancelled, and anything the hub did answer, passes through as it was. Returns what undoes it.
+ *
+ * A hub behind a lost VPN, or on a Mac that went to sleep, refuses nothing: requests to it only
+ * wait. One that waits for `SILENCE_MS` makes the page ask `/healthz`, which a working hub answers
+ * at once however long the request itself takes. With no answer to that either, the hub is down and
+ * the reads that waited are given up. A change is never cut short: it may have arrived.
  */
 export function installHubLink(scope: HubScope = globalThis as unknown as HubScope): () => void {
   const original = scope.fetch.bind(scope);
@@ -83,31 +92,62 @@ export function installHubLink(scope: HubScope = globalThis as unknown as HubSco
     hubReachable.set(true);
     for (const listener of [...recovered]) listener();
   };
+  const answers = async () => {
+    const asked = new AbortController();
+    const timer = scope.setTimeout(() => asked.abort(), CHECK_TIMEOUT_MS);
+    try {
+      await original('/healthz', { cache: 'no-store', signal: asked.signal });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      scope.clearTimeout(timer as never);
+    }
+  };
   const check = () => {
     checking = scope.setTimeout(async () => {
+      const turn = checking;
+      const answered = await answers();
+      if (checking !== turn) return;
       checking = undefined;
-      try {
-        await original('/healthz', { cache: 'no-store' });
-        up();
-      } catch {
-        check();
-      }
+      if (answered) up();
+      else check();
     }, RECOVERY_CHECK_MS);
   };
   const down = () => {
     hubReachable.set(false);
     if (checking === undefined) check();
   };
+  let asking: Promise<boolean> | undefined;
+  const silent = async () => {
+    if (!hubReachable.getSnapshot()) return true;
+    asking ??= answers().finally(() => { asking = undefined; });
+    if (await asking) return false;
+    down();
+    return true;
+  };
   const wrapped: typeof fetch = async (input, init) => {
     if (!sameOrigin(input, scope)) return original(input, init);
+    const method = requestMethod(input, init);
+    const signal = init?.signal ?? (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined);
+    const givenUp = new AbortController();
+    const read = READS.has(method.toUpperCase());
+    let waiting = true;
+    const timer = scope.setTimeout(async () => {
+      if (await silent() && waiting && read) givenUp.abort();
+    }, SILENCE_MS);
     try {
-      const response = await original(input, init);
+      const response = await original(input, read
+        ? { ...init, signal: signal ? AbortSignal.any([signal, givenUp.signal]) : givenUp.signal } : init);
       up();
       return response;
     } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
+      if (!givenUp.signal.aborted && !(error instanceof TypeError)) throw error;
       down();
-      throw new HubUnreachable(requestMethod(input, init));
+      throw new HubUnreachable(method);
+    } finally {
+      waiting = false;
+      scope.clearTimeout(timer as never);
     }
   };
   scope.fetch = wrapped;

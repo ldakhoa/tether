@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  HubUnreachable, RECOVERY_CHECK_MS, hubReachable, installHubLink, isNoAnswerMessage, noAnswerMessage, onHubRecovered,
+  CHECK_TIMEOUT_MS, HubUnreachable, RECOVERY_CHECK_MS, SILENCE_MS, hubReachable, installHubLink, isNoAnswerMessage, noAnswerMessage, onHubRecovered,
   type HubScope,
 } from '../Web/src/hubLink.ts';
 
@@ -94,6 +94,66 @@ test('the pages share one state: down at the first silence, back at the first an
   assert.equal(hubReachable.getSnapshot(), true);
   assert.equal(recovered, 2);
   assert.equal(timers.size, 0);
+});
+
+/** A `fetch` whose requests wait without an answer, apart from those `answered` picks, until they are cancelled. */
+function waiting(requests: string[], answered: (path: string) => boolean): typeof fetch {
+  return ((input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(`${init?.method ?? 'GET'} ${String(input)}`);
+    if (answered(String(input))) return Promise.resolve(new Response('ok'));
+    return new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+    });
+  }) as typeof fetch;
+}
+
+test('a hub that stays silent, as behind a lost VPN, is down too: reads are given up and a change is left alone', async t => {
+  const { scope, requests, timers, advance } = page();
+  let silent = true;
+  scope.fetch = waiting(requests, () => !silent);
+  t.after(installHubLink(scope));
+  let recovered = 0;
+  t.after(onHubRecovered(() => { recovered += 1; }));
+  let read: unknown, change: unknown;
+  scope.fetch('/api/fleet').catch(error => { read = error; });
+  scope.fetch('/api/account', { method: 'POST' }).catch(error => { change = error; });
+
+  await advance(SILENCE_MS - 1);
+  assert.deepEqual(requests, ['GET /api/fleet', 'POST /api/account'], 'a request may take its time');
+  await advance(1);
+  assert.deepEqual(requests.slice(2), ['GET /healthz'], 'the page asks once for all that wait');
+  assert.equal(hubReachable.getSnapshot(), true);
+  await advance(CHECK_TIMEOUT_MS);
+  assert.equal(hubReachable.getSnapshot(), false);
+  assert.ok(read instanceof HubUnreachable);
+  assert.equal(change, undefined, 'a change that may have arrived is not cut short');
+
+  await advance(RECOVERY_CHECK_MS);
+  await advance(CHECK_TIMEOUT_MS);
+  assert.equal(hubReachable.getSnapshot(), false);
+  assert.equal(timers.size, 1, 'a silent check is given up and the next one is due');
+  silent = false;
+  await advance(RECOVERY_CHECK_MS);
+  assert.equal(hubReachable.getSnapshot(), true);
+  assert.equal(recovered, 1);
+  assert.equal(timers.size, 0);
+});
+
+test('a slow answer from a hub that is there is waited for, and the page’s own cancelling still works', async t => {
+  const { scope, requests, advance } = page();
+  scope.fetch = waiting(requests, path => path === '/healthz');
+  t.after(installHubLink(scope));
+  const stop = new AbortController();
+  let ended: unknown;
+  scope.fetch('/api/resources', { signal: stop.signal }).catch(error => { ended = error; });
+  await advance(SILENCE_MS);
+  assert.deepEqual(requests, ['GET /api/resources', 'GET /healthz']);
+  assert.equal(hubReachable.getSnapshot(), true);
+  assert.equal(ended, undefined);
+  stop.abort();
+  await advance(0);
+  assert.equal((ended as DOMException).name, 'AbortError');
+  assert.equal(hubReachable.getSnapshot(), true);
 });
 
 test('a cancelled request, an answer with an error and a request to another site are left as they are', async t => {
