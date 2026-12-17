@@ -309,6 +309,13 @@ struct Simctl: Sendable {
         try LineProcess(executable: Self.executable, arguments: xcrunArguments(arguments), environment: developerEnvironment, line: line, exit: exit)
     }
 
+    /// Prepares a child that stays running and talks over pipes the caller sets.
+    func configure(_ process: Process, arguments: [String]) {
+        process.executableURL = Self.executable
+        process.arguments = xcrunArguments(arguments)
+        process.environment = ProcessInfo.processInfo.environment.merging(developerEnvironment) { _, new in new }
+    }
+
     func xcrunArguments(_ arguments: [String]) -> [String] {
         ["simctl"] + (deviceSetPath.map { ["--set", $0.path] } ?? []) + arguments
     }

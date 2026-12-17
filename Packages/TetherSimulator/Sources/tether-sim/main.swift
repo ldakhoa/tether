@@ -30,6 +30,8 @@ let usage = """
       action <device> <name>                   controlCenter, notificationCenter, spotlight, shake, toggleMute
       ui <device> [--json]                     accessibility tree of the screen
       ui-watch <device> [seconds]              one summary line per tree read, back to back
+      ui-compare <device> [rounds]             read with and without the reader in the simulator
+      ui-coverage <device> [step]              hit-test every few points for elements a read misses
       apps <device>
       foreground <device>
       launch <device> <bundle-id> [args…]
@@ -377,6 +379,7 @@ func run(_ arguments: [String]) async throws {
         // it follows the screen after a transition started from another terminal.
         let seconds = arguments.count > 2 ? try number(2, arguments) : 10
         try await withSession(try argument(1, arguments)) { session in
+            _ = await session.startAccessibilityReader()
             let start = ContinuousClock.now
             while ContinuousClock.now - start < .seconds(seconds) {
                 let readStart = ContinuousClock.now
@@ -385,6 +388,90 @@ func run(_ arguments: [String]) async throws {
                 let at = (readStart - start).components
                 print(String(format: "%6.2f s  %3d elements  %@", Double(at.seconds) + Double(at.attoseconds) / 1e18, tree.flattened().count, labels))
             }
+        }
+
+    case "ui-compare":
+        // Reads the same screen in turn through the reader in the simulator and through
+        // CoreSimulator, and reports how long each took and every element that differs. Leave the
+        // screen alone while it runs.
+        let rounds = arguments.count > 2 ? Int(try number(2, arguments)) : 10
+        try await withSession(try argument(1, arguments)) { simulator in
+            guard await simulator.startAccessibilityReader() else {
+                print("The reader could not start in this simulator.")
+                return
+            }
+            func lines(_ tree: UIElement, _ depth: Int = 0) -> [String] {
+                var alone = tree
+                alone.children = []
+                return ["\(String(repeating: "  ", count: depth))\(alone)"] + tree.children.flatMap { lines($0, depth + 1) }
+            }
+            var times: [Bool: [Double]] = [true: [], false: []]
+            var differing = 0
+            _ = try await simulator.uiTree()
+            for round in 0..<rounds {
+                var trees: [Bool: [String]] = [:]
+                for reader in round.isMultiple(of: 2) ? [true, false] : [false, true] {
+                    simulator.useAccessibilityReader(reader)
+                    let start = ContinuousClock.now
+                    let tree = try await simulator.uiTree()
+                    let spent = (ContinuousClock.now - start).components
+                    times[reader]?.append(Double(spent.seconds) * 1000 + Double(spent.attoseconds) / 1e15)
+                    trees[reader] = lines(tree)
+                }
+                let difference = (trees[true] ?? []).difference(from: trees[false] ?? [])
+                if !difference.isEmpty { differing += 1 }
+                for change in difference {
+                    switch change {
+                    case .insert(_, let line, _): print("round \(round + 1), only with the reader: \(line)")
+                    case .remove(_, let line, _): print("round \(round + 1), only without it: \(line)")
+                    }
+                }
+                if round == 0 { print("\(trees[true]?.count ?? 0) elements") }
+            }
+            for reader in [true, false] {
+                let sorted = (times[reader] ?? []).sorted()
+                guard let last = sorted.last else { continue }
+                print(String(format: "%@ median %.0f ms, p95 %.0f ms, longest %.0f ms", reader ? "with the reader:   " : "without the reader:", sorted[sorted.count / 2], sorted[min(sorted.count - 1, Int((Double(sorted.count) * 0.95).rounded(.up)) - 1)], last))
+            }
+            print("\(differing) of \(rounds) rounds differed")
+        }
+
+    case "ui-coverage":
+        // Every element that answers a hit test has to be in the tree. Leave the screen alone while
+        // it runs: 10 points apart an iPhone takes a few thousand hit tests.
+        let step = arguments.count > 2 ? try number(2, arguments) : 10
+        try await withSession(try argument(1, arguments)) { simulator in
+            _ = await simulator.startAccessibilityReader()
+            struct Seen: Hashable { let role: String, label: String?, frame: [Double] }
+            func seen(_ element: UIElement) -> Seen {
+                let frame = element.frame
+                let sides = [frame.minX, frame.minY, frame.width, frame.height].map { side in (Double(side) * 2).rounded() / 2 }
+                return Seen(role: element.role, label: element.label, frame: sides)
+            }
+            func all(_ element: UIElement) -> [UIElement] { [element] + element.children.flatMap(all) }
+            let size = simulator.display?.info.pointSize ?? .zero
+            let listed = Set(all(try await simulator.uiTree()).map(seen))
+            var missed: [Seen: CGPoint] = [:]
+            var answered: Set<Seen> = []
+            for y in stride(from: step / 2, to: size.height, by: step) {
+                for x in stride(from: step / 2, to: size.width, by: step) {
+                    let point = CGPoint(x: x, y: y)
+                    guard let hit = try await simulator.accessibilityHitTest(at: point) else { continue }
+                    if listed.contains(seen(hit)) { answered.insert(seen(hit)) } else if missed[seen(hit)] == nil { missed[seen(hit)] = point }
+                }
+            }
+            // A page that was still loading has changed since the first read: only what still
+            // answers and is missing from a second read counts.
+            let after = Set(all(try await simulator.uiTree()).map(seen))
+            for (element, point) in missed {
+                let hit = try await simulator.accessibilityHitTest(at: point)
+                if after.contains(element) || hit.map(seen) != element { missed[element] = nil }
+            }
+            for (element, point) in missed.sorted(by: { ($0.value.y, $0.value.x) < ($1.value.y, $1.value.x) }) {
+                print("missing: \(element.role) \"\(element.label ?? "")\" \(element.frame), which answered at \(point)")
+            }
+            if listed != after { print("the screen changed meanwhile: \(listed.symmetricDifference(after).count) elements differ") }
+            print("\(listed.count) elements read, \(answered.count) of them answered hit tests, \(missed.count) missing")
         }
 
     case "apps":

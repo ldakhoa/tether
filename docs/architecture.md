@@ -139,9 +139,25 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   layout and the recipient under the finger have to agree. A label still needs a full read
   to rule out duplicates. For a known identifier with an expected new value or label, Tether
   can confirm a change with two matching live hit tests. It reads the full tree for a snapshot
-  or diff, missing or ambiguous targets, and web content. If the display changes during a
-  post-tap scan, the host discards that scan. It starts a fresh read immediately if only
-  the tapped button is animating. Otherwise it waits briefly for a quiet frame.
+  or diff, missing or ambiguous targets, and web content. After a
+  touch, `TouchFollower` compares the picture with the touched control left out, since a
+  highlight can fade there long after the rest is final. A read starts once the picture has
+  rested briefly and is repeated if the picture changed under it. It counts when something
+  around the control has changed, or when nothing has for 300 ms (500 ms if the control did not
+  draw either), because a switch or a new page can take that long to appear. A screen that never
+  rests is read after 800 ms.
+  A web page can draw a change before its elements say so. When a read after a touch finds the
+  same elements as before although the picture around the control changed, it is repeated once
+  the page has had time to catch up.
+- **Returning the screen after an action**: A condition in `wait_for` can hold while its page is
+  still sliding in. `return_ui` and `return_diff` then read again until the display has been still
+  since before the read, or two reads agree, for at most a second. If the condition no longer
+  holds by then, the result says so.
+- **Finding a reference again**: A reference names an element of an earlier read and is never
+  tapped where that read had it. When the display has rested, Tether lists the app's own elements,
+  finds the one the reference belongs to and hit-tests its center. If that does not prove where
+  the element is, for example on a web page or under a keyboard, it reads the whole screen.
+- **Navigation and pages that are starting**:
   Overlapping pages or a leaf sampled at two nearby positions during
   navigation also trigger a bounded retry. The tree keeps genuinely repeated controls.
   When grid points are silent while WebContent starts in that simulator, the host retries
@@ -150,6 +166,19 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   When the system clock changes, its own reference expires. Other controls keep their references only if the usual identity
   checks pass. This exception requires a clock supplied by SpringBoard in the status bar.
   Set `TETHER_SIM_FAST_TAPS=0` in the host process to disable short taps and targeted checks.
+- **Reading the screen ([`TSBAccessibility.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBAccessibility.m))**:
+  One read walks the frontmost app's elements and then hit-tests a grid of points for what that
+  walk does not list: the status bar, web pages and whatever another process draws. That is
+  several hundred questions, each a round trip through CoreSimulator. So a small program,
+  [`TetherAccessibilityReader`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorAccessibilityHelper.swift),
+  runs inside the simulator through `simctl spawn`, asks the same questions there and returns the
+  answers together ([`TSBAXReader.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBAXReader.m)).
+  It also says where the elements of the status bar and of a web page are, so a few hit tests find
+  them instead of a fine grid. What is on screen is still what a hit test answers: an element that
+  does not answer is not listed, and where a page answers with something its own elements do not
+  include, the grid is searched as before. The program keeps nothing between reads, is built on
+  first use and ends after five minutes without a question. While it starts, and whenever it fails,
+  reads go through CoreSimulator. `TETHER_SIM_AX_READER=0` in the host process turns it off.
 - **Simulator helpers**:
   - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
   - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.

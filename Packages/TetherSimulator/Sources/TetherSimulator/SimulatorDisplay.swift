@@ -8,52 +8,122 @@ import TetherSimulatorBridge
 /// A touch completion acknowledges delivery to the simulator. The app can still be
 /// drawing the pressed state or starting a transition when the next read arrives.
 struct TouchResponse {
-    enum Read { case tree, screenshot, rescan }
-    static let timeout = Duration.milliseconds(400)
-    static let treeQuiet = Duration.milliseconds(60)
+    /// Longest a screenshot waits for the screen to rest.
+    static let screenshotLimit = Duration.milliseconds(400)
+    /// Longest a read of the elements does. A page can slide for most of a second.
+    static let readLimit = Duration.milliseconds(800)
+    /// Frames arrive every 16 ms while something moves, so a read can start after a short rest.
+    static let restBeforeRead = Duration.milliseconds(25)
+    /// A web page answers with its new elements some time after it has drawn them.
+    static let restBeforeWebRead = Duration.milliseconds(60)
+    /// What a read found counts once the screen has rested this long, the read included.
+    static let rest = Duration.milliseconds(80)
+    /// How long a touch can leave the screen as it was and still have an effect. A switch changes,
+    /// and a page begins to open, up to half a second later.
+    static let silence = Duration.milliseconds(500)
+    /// The same once the touched control has drawn, which highlights before a page opens.
+    static let silenceAfterHighlight = Duration.milliseconds(300)
+    /// A read started this long before a silence is over ends about when the silence does.
+    static let lead = Duration.milliseconds(150)
 
-    /// A native highlight may keep drawing frames after the rest of the display is
-    /// quiet. This changes only when a fresh walk starts, never which regions it scans.
-    struct OutsideButton {
-        private var version: UInt64 = 0
-        private var since: ContinuousClock.Instant?
-
-        mutating func isQuiet(_ sample: UInt64, at now: ContinuousClock.Instant) -> Bool {
-            guard sample >> 63 != 0 else {
-                since = nil
-                return false
-            }
-            guard let since, version == sample else {
-                version = sample
-                self.since = now
-                return false
-            }
-            return now - since >= TouchResponse.treeQuiet
-        }
-    }
-
-    // A navigation transition can still be sliding at the screenshot deadline.
-    // Reserve the longer bound for a walk interrupted by a display change.
-    static let rescanTimeout = Duration.milliseconds(800)
     let ended: ContinuousClock.Instant
     var point: CGPoint?
+    /// Where the control under the finger was in the last read. A highlight can go on fading there
+    /// long after everything else on the screen is final.
+    var control: CGRect?
     var lastFrame: ContinuousClock.Instant?
+    /// The screen has changed around the control since.
+    var answered = false
+    /// The picture around the control, and since when it has been the same.
+    var surroundings: (version: UInt64, since: ContinuousClock.Instant)?
 
-    func delay(at now: ContinuousClock.Instant, for read: Read = .tree) -> Duration {
-        // Wait briefly for a first frame, then for a quiet interval. A tap in empty
-        // space and a continuously animated screen must both let the read proceed.
-        // A screenshot has no subsequent AX walk to catch a late first frame.
-        // Give a pressed control a chance to return to its resting frame. Reading
-        // its temporary bounds would often require two different sampling grids.
-        let limit: Duration = switch read {
-        case .tree: lastFrame == nil ? .milliseconds(180) : .milliseconds(250)
-        case .screenshot: Self.timeout
-        case .rescan: Self.rescanTimeout
-        }
-        let quiet: Duration = read == .tree ? Self.treeQuiet : .milliseconds(120)
-        let deadline = ended + limit
-        let ready = lastFrame.map { $0 + quiet } ?? deadline
+    /// How long a screenshot still waits: for a first frame, then for a rest. A tap in empty
+    /// space and a continuously animated screen must both let it proceed.
+    func delayOfScreenshot(at now: ContinuousClock.Instant) -> Duration {
+        let deadline = ended + Self.screenshotLimit
+        let ready = lastFrame.map { $0 + .milliseconds(120) } ?? deadline
         return max(.zero, min(ready, deadline) - now)
+    }
+}
+
+/// Follows the picture after a touch, to tell when a read of the elements can be trusted.
+///
+/// `sample` takes a number that changes with the picture. When it covers everything but the
+/// touched control, the control may go on animating: its effect is what changed around it.
+struct TouchFollower {
+    let ended: ContinuousClock.Instant
+    /// Whether samples leave the touched control out.
+    let leavesControlOut: Bool
+    private(set) var version: UInt64?
+    private(set) var since: ContinuousClock.Instant
+    /// Something other than the touched control has changed since the touch.
+    private(set) var answered = false
+    private var highlighted = false
+    /// The frame `version` was taken from.
+    fileprivate var frame: UInt64 = 0
+
+    /// `since` is when the picture last changed. `version` is the last sample taken after the
+    /// same touch, if there was one.
+    init(ended: ContinuousClock.Instant, leavesControlOut: Bool, answered: Bool = false, version: UInt64? = nil, since: ContinuousClock.Instant) {
+        self.ended = ended
+        self.leavesControlOut = leavesControlOut
+        self.answered = answered
+        self.version = version
+        self.since = since
+    }
+
+    var deadline: ContinuousClock.Instant { ended + TouchResponse.readLimit }
+
+    /// `version` is nil while a frame is being drawn. `lastFrame` is the last one of the touch.
+    mutating func sample(_ version: UInt64?, lastFrame: ContinuousClock.Instant?, at now: ContinuousClock.Instant) {
+        highlighted = highlighted || lastFrame != nil
+        if let version, version == self.version { return }
+        if self.version != nil, version != nil { answered = answered || leavesControlOut }
+        // Frames drawn before the first sample are in `since` already.
+        if self.version != nil || version == nil { since = now }
+        self.version = version ?? self.version.map { ~$0 }
+    }
+
+    func rested(at now: ContinuousClock.Instant, for rest: Duration) -> Bool {
+        version != nil && now - since >= rest
+    }
+
+    private var silence: Duration { highlighted ? TouchResponse.silenceAfterHighlight : TouchResponse.silence }
+
+    /// Whether a read started now can be the one that counts. Before the touch has had an effect
+    /// the screen rests too, and all a read would do is ask the app questions while it responds.
+    func readable(at now: ContinuousClock.Instant, for rest: Duration) -> Bool {
+        rested(at: now, for: rest) && (answered || now - ended >= silence - TouchResponse.lead)
+    }
+
+    /// Whether what a read found, with no change since it began, is how the touch left the screen.
+    func settled(at now: ContinuousClock.Instant) -> Bool {
+        rested(at: now, for: TouchResponse.rest) && (answered || now - ended >= silence)
+    }
+}
+
+/// A number that changes with a picture. `Hasher` takes 6 ms for a whole phone screen, too long for
+/// something asked every 10 ms; this reads 64 bytes at a time and takes one.
+struct PictureHash {
+    private(set) var value = SIMD8<UInt64>(0, 1, 2, 3, 4, 5, 6, 7)
+
+    mutating func combine(_ bytes: UnsafeRawPointer, count: Int) {
+        var hash = value, offset = 0
+        // Every step can be undone, so a difference in one place always leaves one.
+        func mix(_ next: SIMD8<UInt64>) {
+            hash = (hash ^ next) &* 0x9E37_79B9_7F4A_7C15
+            hash ^= hash &>> 29
+        }
+        while offset + 64 <= count {
+            mix(bytes.loadUnaligned(fromByteOffset: offset, as: SIMD8<UInt64>.self))
+            offset += 64
+        }
+        if offset < count {
+            var rest = SIMD8<UInt64>(repeating: 0)
+            withUnsafeMutableBytes(of: &rest) { $0.copyMemory(from: UnsafeRawBufferPointer(start: bytes + offset, count: count - offset)) }
+            mix(rest)
+        }
+        value = hash
     }
 }
 
@@ -75,9 +145,16 @@ public final class SimulatorDisplay: DeviceDisplay {
         var samplingPlan: TSBAXSamplingPlan?
         var touch: TouchResponse?
 
+        /// Where the last read found controls small enough to highlight on their own.
+        var controls: [CGRect] = []
+
         mutating func touchEnded(at now: ContinuousClock.Instant, point: CGPoint? = nil) {
             version &+= 1
-            touch = TouchResponse(ended: now, point: point)
+            // The largest is the control, the others are the label or icon inside it.
+            let control = point.flatMap { point in
+                controls.filter { $0.contains(point) }.max { $0.width * $0.height < $1.width * $1.height }
+            }
+            touch = TouchResponse(ended: now, point: point, control: control)
         }
 
         mutating func frameIfReady(surfaceChanged: Bool) -> DisplayFrame? {
@@ -161,8 +238,14 @@ public final class SimulatorDisplay: DeviceDisplay {
         state.withLock { $0.sequence != nil && $0.seed == $0.surface.seed ? $0.version : 0 }
     }
 
+    /// A control that fades after a touch moves nothing. Until the touch has had its effect the
+    /// picture is about to change, however long it has been the same.
     public var stillness: Duration? {
-        state.withLock { state in
+        if let follower = touchToFollow(), follower.leavesControlOut {
+            let now = ContinuousClock.now
+            return follower.settled(at: now) ? now - follower.since : .zero
+        }
+        return state.withLock { state in
             guard state.sequence != nil else { return nil }
             // A write the callback has not reported yet is a change too.
             return state.seed == state.surface.seed ? ContinuousClock.now - state.changed : .zero
@@ -232,36 +315,98 @@ public final class SimulatorDisplay: DeviceDisplay {
         hash.combine(touch)
         hash.combine(ObjectIdentifier(surface))
         hash.combine(pixels)
-        hash.combine(bytes: UnsafeRawBufferPointer(start: bytes, count: start * stride))
+        var picture = PictureHash()
+        picture.combine(bytes, count: start * stride)
         for row in start..<end {
             let line = bytes + row * stride
-            hash.combine(bytes: UnsafeRawBufferPointer(start: line, count: left))
-            hash.combine(bytes: UnsafeRawBufferPointer(start: line + right, count: stride - right))
+            picture.combine(line, count: left)
+            picture.combine(line + right, count: stride - right)
         }
-        hash.combine(bytes: UnsafeRawBufferPointer(start: bytes + end * stride, count: (surface.height - end) * stride))
+        picture.combine(bytes + end * stride, count: (surface.height - end) * stride)
+        hash.combine(picture.value)
         // Tell the bridge that this covers everything except the tapped button.
         return UInt64(truncatingIfNeeded: hash.finalize()) | (1 << 63)
     }
 
     /// Wait only on demand, leaving input delivery and frame streaming unblocked.
-    /// Return the version so a slow AX walk can tell if it straddled the transition.
-    @discardableResult
-    func waitForTouchResponse(_ read: TouchResponse.Read = .tree) async throws -> UInt64? {
+    func waitBeforeScreenshot() async throws {
         guard let ended = state.withLock({ $0.touch?.ended }),
-              ContinuousClock.now - ended < TouchResponse.rescanTimeout else { return nil }
+              ContinuousClock.now - ended < TouchResponse.screenshotLimit else { return }
         let traced = TSBTraceBegin()
         defer { TSBTraceEnd("waiting", traced) }
-        let plan = read == .tree ? state.withLock { $0.samplingPlan } : nil
-        var outside = TouchResponse.OutsideButton()
         while let touch = state.withLock({ $0.touch }), touch.ended == ended {
-            let delay = touch.delay(at: .now, for: read)
+            let delay = touch.delayOfScreenshot(at: .now)
             guard delay > .zero else { break }
-            if let plan, touch.lastFrame != nil, outside.isQuiet(plan.currentVersion, at: .now) { break }
             try await Task.sleep(for: min(delay, .milliseconds(20)))
         }
-        // If the delay hit its limit the display may still be in motion. A read
-        // that started right after input still needs the version check.
-        return frameVersion
+    }
+
+    /// Remembers where controls are, so that the next touch can tell its control from the rest of
+    /// the screen. Nothing else of the read is kept.
+    func rememberControls(in tree: UIElement) {
+        let size = info.pointSize
+        guard size.height > size.width else { return state.withLock { $0.controls = [] } }
+        let most = size.width * size.height / 10
+        let controls = tree.flattened().map(\.frame).filter { (frame: CGRect) -> Bool in
+            guard frame.width >= 2, frame.height >= 2, frame.height <= 64 else { return false }
+            return frame.width * frame.height < most
+        }
+        state.withLock { $0.controls = controls }
+    }
+
+    /// What to follow after a recent touch. Nil when there was none, or its time is over.
+    func touchToFollow() -> TouchFollower? {
+        guard let (touch, changed) = state.withLock({ state in state.touch.map { ($0, state.changed) } }),
+              ContinuousClock.now - touch.ended < TouchResponse.readLimit else { return nil }
+        var follower = TouchFollower(ended: touch.ended, leavesControlOut: false, since: changed)
+        if touch.control != nil {
+            let before = touch.surroundings
+            follower = TouchFollower(ended: touch.ended, leavesControlOut: true, answered: touch.answered,
+                                     version: before?.version, since: before?.since ?? changed)
+            sample(&follower)
+            if follower.version != nil { return follower }
+            // This picture has no pixels that can be told apart by place.
+            follower = TouchFollower(ended: touch.ended, leavesControlOut: false, since: changed)
+        }
+        sample(&follower)
+        return follower
+    }
+
+    func sample(_ follower: inout TouchFollower) {
+        let (surface, scale, touch, frame) = state.withLock { state in
+            (state.surface, state.info.scale, state.touch, state.sequence != nil && state.seed == state.surface.seed ? state.version : 0)
+        }
+        // After another touch, what this one did can no longer be told apart.
+        let current = touch?.ended == follower.ended ? touch : nil
+        var version: UInt64? = frame == 0 ? nil : frame
+        if follower.leavesControlOut, let control = current?.control {
+            if frame != 0, frame == follower.frame {
+                version = follower.version
+            } else {
+                let pixels = control.applying(CGAffineTransform(scaleX: scale, y: scale))
+                let outside = Self.outsideVersion(surface: surface, excluding: pixels, touch: follower.ended)
+                version = outside == 0 ? nil : outside
+            }
+        }
+        follower.frame = frame
+        follower.sample(version, lastFrame: current?.lastFrame, at: .now)
+        guard follower.leavesControlOut, current != nil, let seen = follower.version, version != nil else { return }
+        state.withLock { state in
+            guard state.touch?.ended == follower.ended else { return }
+            state.touch?.answered = follower.answered
+            state.touch?.surroundings = (seen, follower.since)
+        }
+    }
+
+    /// Waits until `ready` says so, for as long as the touch may take.
+    func follow(_ follower: inout TouchFollower, until ready: (TouchFollower) -> Bool) async throws {
+        guard !ready(follower), ContinuousClock.now < follower.deadline else { return }
+        let traced = TSBTraceBegin()
+        defer { TSBTraceEnd("waiting", traced) }
+        while !ready(follower), ContinuousClock.now < follower.deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            sample(&follower)
+        }
     }
 
     public var standInFrame: DisplayFrame? {

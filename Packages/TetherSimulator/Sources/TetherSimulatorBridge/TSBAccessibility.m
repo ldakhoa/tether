@@ -17,9 +17,9 @@
 // MARK: - Nodes
 
 @interface TSBAXNode ()
-@property (nonatomic, readwrite) BOOL matchesNativeLayout;
-@property (nonatomic, readwrite) BOOL onlyButtonAnimating;
 @property (nonatomic, readwrite) BOOL webContentStarting;
+@property (nonatomic, readwrite) BOOL webContentPending;
+@property (nonatomic, readwrite) BOOL partial;
 @property (nonatomic, readwrite, copy, nullable) NSString *placeholder;
 - (instancetype)initWithRole:(nullable NSString *)role subrole:(nullable NSString *)subrole label:(nullable NSString *)label value:(nullable NSString *)value identifier:(nullable NSString *)identifier help:(nullable NSString *)help frame:(CGRect)frame enabled:(BOOL)enabled selected:(BOOL)selected focused:(BOOL)focused pid:(int)pid children:(NSArray<TSBAXNode *> *)children;
 @end
@@ -77,11 +77,23 @@ static BOOL TSBAXWebContentProcess(int pid) {
 @property (nonatomic) unsigned int displayID;
 @property (nonatomic) uint64_t deadline;  // dispatch_time_t
 @property (atomic) BOOL timedOut;
+/// Answers every request of this read, or nil to ask CoreSimulator.
+@property (nonatomic, strong, nullable) TSBAXReader *reader;
+/// The reader stopped answering: what this read has is worthless, and it must start over.
+@property (nonatomic) BOOL readerFailed;
 @property (nonatomic) BOOL samplingIncomplete;
 @property (nonatomic, copy, nullable) BOOL (^needsRescan)(void);
+/// Limits of the walk this read does, which the reader needs up front.
+@property (nonatomic) NSUInteger maxElements;
+@property (nonatomic) NSUInteger maxDepth;
+/// Nothing more can be learned in this read.
+@property (nonatomic, readonly) BOOL ended;
 @end
 
 @implementation TSBAXReadContext
+- (BOOL)ended {
+    return _timedOut || _readerFailed;
+}
 @end
 
 /// The translator's single bridge token delegate. Routes each token to the device being read.
@@ -134,7 +146,12 @@ static BOOL TSBAXWebContentProcess(int pid) {
     id emptyResponse = _emptyResponse;
     dispatch_queue_t responseQueue = _responseQueue;
     return [^id(id request) {
-        if (!context || !request || context.timedOut) return emptyResponse;
+        if (!context || !request || context.ended) return emptyResponse;
+        if (context.reader) {
+            id answer = [context.reader answerRequest:request display:context.displayID deadline:context.deadline];
+            context.readerFailed = !answer;
+            return answer && answer != NSNull.null ? answer : emptyResponse;
+        }
         __block id response = nil;
         dispatch_semaphore_t answered = dispatch_semaphore_create(0);
         @try {
@@ -251,7 +268,7 @@ static TSBAXNode *TSBAXReadElement(NSAccessibilityElement *element, NSString *to
         walk->truncated = YES;
     } else {
         for (id child in element.accessibilityChildren ?: @[]) {
-            if (context.timedOut || walk->count >= walk->maxElements) {
+            if (context.ended || walk->count >= walk->maxElements) {
                 walk->truncated = YES;
                 break;
             }
@@ -361,14 +378,14 @@ typedef struct {
     __unsafe_unretained NSMutableArray<TSBAXNode *> *found;
     __unsafe_unretained NSMutableDictionary<NSString *, id> *offsets;
     __unsafe_unretained NSMutableDictionary<NSNumber *, NSString *> *unplaced;
-    CGFloat screenArea;
+    CGFloat screenArea, screenWidth;
     int rootPID;
     CFAbsoluteTime stop;
     NSUInteger probes;
 } TSBAXSampler;
 
 static BOOL TSBAXSamplerAtLimit(TSBAXSampler *sampler) {
-    return sampler->context.samplingIncomplete || sampler->context.timedOut ||
+    return sampler->context.samplingIncomplete || sampler->context.ended ||
         CFAbsoluteTimeGetCurrent() > sampler->stop || sampler->found.count >= TSBAXMaxSampled;
 }
 
@@ -463,6 +480,30 @@ static void TSBAXPlaceLate(NSMutableArray<TSBAXNode *> *found, NSDictionary<NSNu
     }];
 }
 
+/// Asks the reader about every point no known leaf covers, in one message. The loops that follow
+/// still decide for themselves which points they look at, in their own order.
+static void TSBAXFetchHits(TSBAXReadContext *context, NSArray<NSValue *> *covered, NSArray<NSValue *> *points) {
+    if (!context.reader || context.ended) return;
+    NSMutableArray<NSValue *> *wanted = [NSMutableArray arrayWithCapacity:points.count];
+    for (NSValue *point in points) {
+        BOOL known = NO;
+        for (NSValue *rect in covered) {
+            if ((known = NSPointInRect(point.pointValue, rect.rectValue))) break;
+        }
+        if (!known) [wanted addObject:point];
+    }
+    if (![context.reader fetchHitsAt:wanted display:context.displayID deadline:context.deadline]) context.readerFailed = YES;
+}
+
+/// The centre of every cell of `step` in `rect`, as the sampling loops visit them.
+static NSArray<NSValue *> *TSBAXGridPoints(NSRect rect, CGFloat step) {
+    NSMutableArray<NSValue *> *points = [NSMutableArray array];
+    for (CGFloat y = NSMinY(rect) + step / 2; y < NSMaxY(rect); y += step) {
+        for (CGFloat x = NSMinX(rect) + step / 2; x < NSMaxX(rect); x += step) [points addObject:[NSValue valueWithPoint:NSMakePoint(x, y)]];
+    }
+    return points;
+}
+
 typedef NS_ENUM(NSInteger, TSBAXSample) {
     TSBAXSampleNothingNew,
     /// An element missing from the tree, or another process's.
@@ -471,14 +512,12 @@ typedef NS_ENUM(NSInteger, TSBAXSample) {
     TSBAXSampleSilent,
 };
 
-/// Hit-tests one point unless a known leaf covers it, and says what it showed.
-static TSBAXSample TSBAXSamplePoint(TSBAXSampler *sampler, NSPoint point) {
-    for (NSValue *rect in sampler->covered) {
-        if (NSPointInRect(point, rect.rectValue)) return TSBAXSampleNothingNew;
-    }
+/// Hit-tests one point and says what it showed.
+static TSBAXSample TSBAXProbePoint(TSBAXSampler *sampler, NSPoint point, TSBAXNode *_Nullable *_Nullable nodeOut) {
     sampler->probes += 1;
     NSString *unplacedSpace = nil;
     TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context.displayID, point, sampler->offsets, &unplacedSpace);
+    if (nodeOut) *nodeOut = node;
     if (!node) return TSBAXSampleSilent;
     CGFloat area = node.frame.size.width * node.frame.size.height;
     if (area <= 0) return TSBAXSampleNothingNew;
@@ -498,6 +537,14 @@ static TSBAXSample TSBAXSamplePoint(TSBAXSampler *sampler, NSPoint point) {
     CGFloat margin = node.webContent ? TSBAXCoarseStep / 2 : 2;
     return NSPointInRect(point, NSInsetRect(node.frame, -margin, -margin))
         ? TSBAXSampleWorthACloserLook : TSBAXSampleNothingNew;
+}
+
+/// Hit-tests one point unless a known leaf covers it, and says what it showed.
+static TSBAXSample TSBAXSamplePoint(TSBAXSampler *sampler, NSPoint point) {
+    for (NSValue *rect in sampler->covered) {
+        if (NSPointInRect(point, rect.rectValue)) return TSBAXSampleNothingNew;
+    }
+    return TSBAXProbePoint(sampler, point, NULL);
 }
 
 /// Whether some element on screen came from a window drawn somewhere other than its own space
@@ -530,10 +577,13 @@ static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsig
 
 /// Leaves of the tree hidden behind another process's elements. Five probes decide whether
 /// anything foreign is on top at all, so the per-leaf check runs only when it is.
-static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, TSBAXNode *root, CGSize size, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets, TSBAXReadContext *context, CFAbsoluteTime stop, BOOL *hasForeignWindow) {
+static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, TSBAXNode *root, CGSize size, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets, TSBAXReadContext *context, CFAbsoluteTime stop, BOOL *hasForeignWindow, BOOL *cutShort) {
     CGFloat w = size.width, h = size.height;
     NSPoint probes[] = { {w / 2, h / 2}, {w / 4, h / 4}, {3 * w / 4, h / 4}, {w / 4, 3 * h / 4}, {3 * w / 4, 3 * h / 4} };
     BOOL foreign = NO;
+    NSMutableArray<NSValue *> *points = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) [points addObject:[NSValue valueWithPoint:probes[i]]];
+    TSBAXFetchHits(context, @[], points);
     for (size_t i = 0; i < sizeof probes / sizeof probes[0] && !foreign; i++) {
         foreign = TSBAXForeignAt(translator, token, context.displayID, probes[i], root.pid, keys, offsets) != nil;
     }
@@ -542,8 +592,14 @@ static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, T
     NSMutableArray<TSBAXNode *> *leaves = [NSMutableArray array];
     TSBAXLeaves(root, leaves);
     NSMutableSet<TSBAXNode *> *occluded = [NSMutableSet set];
+    [points removeAllObjects];
+    for (TSBAXNode *leaf in leaves) [points addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame))]];
+    TSBAXFetchHits(context, @[], points);
     for (TSBAXNode *leaf in leaves) {
-        if (context.timedOut || CFAbsoluteTimeGetCurrent() > stop) break;
+        if (context.ended || CFAbsoluteTimeGetCurrent() > stop) {
+            *cutShort = YES;
+            break;
+        }
         NSPoint centre = NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame));
         TSBAXNode *cover = TSBAXForeignAt(translator, token, context.displayID, centre, root.pid, keys, offsets);
         // Keep containers hosting remote children (e.g. widgets). Native leaves
@@ -570,6 +626,40 @@ static TSBAXNode *TSBAXWithout(TSBAXNode *node, NSSet<TSBAXNode *> *removed) {
                                      frame:node.frame enabled:node.enabled selected:node.selected focused:node.focused pid:node.pid children:children];
     copy.placeholder = node.placeholder;
     return copy;
+}
+
+/// Elements of the app that answer no hit test at their centre, among at most `limit` of them
+/// spread over the screen. Those where a web page answers instead go to `covered`. None when the
+/// simulator stopped answering meanwhile.
+static NSSet<TSBAXNode *> *TSBAXUnansweredLeaves(id translator, NSString *token, TSBAXNode *root, CGSize size, NSMutableDictionary<NSString *, id> *offsets,
+                                                 TSBAXReadContext *context, NSUInteger limit, NSMutableSet<TSBAXNode *> *covered) {
+    NSMutableArray<TSBAXNode *> *all = [NSMutableArray array];
+    TSBAXLeaves(root, all);
+    NSRect screen = NSMakeRect(0, 0, size.width, size.height);
+    NSArray<TSBAXNode *> *visible = [all objectsAtIndexes:[all indexesOfObjectsPassingTest:^BOOL(TSBAXNode *leaf, NSUInteger index, BOOL *stop) {
+        return leaf != root && leaf.pid == root.pid && NSPointInRect(NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame)), screen);
+    }]];
+    NSUInteger count = MIN(limit, visible.count);
+    NSMutableArray<TSBAXNode *> *leaves = [NSMutableArray array];
+    NSMutableArray<NSValue *> *points = [NSMutableArray array];
+    for (NSUInteger index = 0; index < count; index++) {
+        TSBAXNode *leaf = visible[index * visible.count / count];
+        [leaves addObject:leaf];
+        [points addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame))]];
+    }
+    TSBAXFetchHits(context, @[], points);
+    NSMutableSet<TSBAXNode *> *unanswered = [NSMutableSet set], *under = [NSMutableSet set];
+    for (NSUInteger index = 0; index < count; index++) {
+        TSBAXNode *leaf = leaves[index], *hit = TSBAXHitPlaced(translator, token, context.displayID, points[index].pointValue, offsets, NULL);
+        if (context.ended) return [NSSet set];
+        if (!hit) {
+            [unanswered addObject:leaf];
+        } else if (hit.webContent && hit.pid != root.pid && !TSBAXIsContainerRole(leaf.role)) {
+            [under addObject:leaf];
+        }
+    }
+    [covered unionSet:under];
+    return unanswered;
 }
 
 @interface TSBAXSamplingPlan ()
@@ -629,6 +719,9 @@ static NSArray<TSBAXNode *> *_Nullable TSBAXReadStatus(TSBAXSamplingPlan *plan, 
     NSMutableArray *items = [NSMutableArray array];
     NSMutableSet *keys = [sampler->keys mutableCopy];
     NSMutableDictionary *offsets = [sampler->offsets mutableCopy];
+    NSMutableArray<NSValue *> *centers = [NSMutableArray array];
+    for (NSValue *value in plan.statusFrames) [centers addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(value.rectValue), NSMidY(value.rectValue))]];
+    TSBAXFetchHits(sampler->context, @[], centers);
     for (NSValue *value in plan.statusFrames) {
         NSRect frame = value.rectValue;
         NSPoint center = NSMakePoint(NSMidX(frame), NSMidY(frame));
@@ -703,6 +796,7 @@ static TSBAXWebPresence TSBAXWebState(int appPID) {
 
 static void TSBAXCoarseRows(TSBAXSampler *sampler, CGFloat width, CGFloat fromY, CGFloat toY,
                             NSMutableArray<NSValue *> *interesting, NSMutableArray<NSValue *> *silent) {
+    TSBAXFetchHits(sampler->context, sampler->covered, TSBAXGridPoints(NSMakeRect(0, fromY, width, toY - fromY), TSBAXCoarseStep));
     for (CGFloat y = fromY + TSBAXCoarseStep / 2; y < toY && !TSBAXSamplerExhausted(sampler); y += TSBAXCoarseStep) {
         for (CGFloat x = TSBAXCoarseStep / 2; x < width && !TSBAXSamplerExhausted(sampler); x += TSBAXCoarseStep) {
             NSValue *cell = [NSValue valueWithRect:NSMakeRect(x - TSBAXCoarseStep / 2, y - TSBAXCoarseStep / 2, TSBAXCoarseStep, TSBAXCoarseStep)];
@@ -713,6 +807,132 @@ static void TSBAXCoarseRows(TSBAXSampler *sampler, CGFloat width, CGFloat fromY,
             }
         }
     }
+}
+
+/// Tallest bar at the top of a screen: the status bar beside a Dynamic Island.
+static const CGFloat TSBAXBarHeight = 64;
+
+/// Where to look for the rest of the status bar, instead of at every fine point of `cells`.
+///
+/// The status bar belongs to SpringBoard and answers every hit test in its row with its nearest
+/// item, so a fine grid asks it the same few questions again and again, and each is slow. Its
+/// element tree says where its items are. That tree only suggests points: what is on screen is
+/// still what a hit test there answers. A cell that shows anything else, such as the Dynamic
+/// Island, a banner or the app itself, is added to `left` and needs the whole grid.
+static NSArray<NSValue *> *TSBAXBarPoints(TSBAXSampler *sampler, NSArray<NSValue *> *cells, NSMutableArray<NSValue *> *left) {
+    if (!sampler->context.reader || cells.count == 0 || TSBAXSamplerAtLimit(sampler)) {
+        [left addObjectsFromArray:cells];
+        return @[];
+    }
+    NSMutableArray<NSValue *> *centers = [NSMutableArray array];
+    for (NSValue *cell in cells) [centers addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(cell.rectValue), NSMidY(cell.rectValue))]];
+    NSArray<NSArray<NSValue *> *> *bars = [sampler->context.reader barsAt:centers height:TSBAXBarHeight deadline:sampler->context.deadline];
+    NSMutableArray<NSValue *> *points = [NSMutableArray array];
+    for (NSUInteger index = 0; index < cells.count; index++) {
+        NSRect cell = cells[index].rectValue;
+        NSArray<NSValue *> *frames = index < bars.count ? bars[index] : @[];
+        NSRect bar = frames.count > 1 ? frames[0].rectValue : NSZeroRect;
+        if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] cell at %.0f: %lu elements of a bar %@", NSMidX(cell), (unsigned long)frames.count, NSStringFromRect(bar));
+        // The last row of fine points in the cell must be the bar's as well.
+        if (NSIsEmptyRect(bar) || NSMinY(bar) > 0 || NSMinX(bar) > NSMinX(cell) || NSMaxX(bar) < MIN(NSMaxX(cell), sampler->screenWidth) ||
+            NSMaxY(bar) < NSMaxY(cell) - TSBAXFineStep / 2) {
+            [left addObject:cells[index]];
+            continue;
+        }
+        for (NSValue *frame in frames) {
+            NSRect rect = frame.rectValue;
+            NSValue *center = [NSValue valueWithPoint:NSMakePoint(NSMidX(rect), NSMidY(rect))];
+            if (!NSIsEmptyRect(rect) && ![points containsObject:center]) [points addObject:center];
+        }
+    }
+    [points sortUsingComparator:^NSComparisonResult(NSValue *a, NSValue *b) {
+        return a.pointValue.x < b.pointValue.x ? NSOrderedAscending : a.pointValue.x > b.pointValue.x ? NSOrderedDescending : NSOrderedSame;
+    }];
+    return points;
+}
+
+/// Longest walk through the elements of web pages before the grid takes over.
+static const NSTimeInterval TSBAXPageBudget = 0.5;
+
+/// Where an element can show when something else answers at its centre. Text that wraps reports one
+/// frame around all of its lines, and a link in the middle of it is often at that centre. Its
+/// first line reaches the right end of the frame and its last line starts at the left end.
+static NSArray<NSValue *> *TSBAXOtherPoints(NSRect frame) {
+    CGFloat line = MIN(NSHeight(frame), 22) / 2, side = MIN(NSWidth(frame) / 2, 8);
+    CGFloat top = NSMinY(frame) + line, bottom = NSMaxY(frame) - line;
+    CGFloat left = NSMinX(frame) + side, right = NSMaxX(frame) - side, quarter = NSWidth(frame) / 4;
+    NSPoint points[] = { {right, top}, {left, bottom}, {left, top}, {right, bottom}, {NSMidX(frame) + quarter, top}, {NSMidX(frame) - quarter, bottom},
+                         {left, NSMidY(frame)}, {right, NSMidY(frame)} };
+    NSMutableArray<NSValue *> *list = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof points / sizeof points[0]; i++) {
+        NSValue *point = [NSValue valueWithPoint:points[i]];
+        if (![list containsObject:point]) [list addObject:point];
+    }
+    return list;
+}
+
+/// Finds what web pages show in `cells` from their own element trees.
+///
+/// A grid over a page full of text needs hundreds of hit tests. It ran into its limit, and which
+/// elements were missing then changed from read to read. The tree of the page says where its
+/// elements are, and each is hit-tested there: one that does not answer, because something
+/// covers it or a style hides it, is not listed. Returns the cells left for the grid: all of
+/// them when the tree could not be read in time, and those where the page answered with an
+/// element its tree does not have.
+static NSArray<NSValue *> *TSBAXSamplePages(TSBAXSampler *sampler, NSArray<NSValue *> *cells, CGSize size) {
+    if (!sampler->context.reader || TSBAXSamplerAtLimit(sampler) || TSBAXPlacedRemoteWindow(sampler->offsets)) return cells;
+    NSMutableArray<NSValue *> *pages = [NSMutableArray array], *centers = [NSMutableArray array];
+    for (NSValue *cell in cells) {
+        NSPoint center = NSMakePoint(NSMidX(cell.rectValue), NSMidY(cell.rectValue));
+        TSBAXNode *node = TSBAXHit(sampler->translator, sampler->token, sampler->context.displayID, center, NULL);
+        if (!node.webContent) continue;
+        [pages addObject:cell];
+        [centers addObject:[NSValue valueWithPoint:center]];
+    }
+    if (pages.count == 0) return cells;
+    NSRect screen = NSMakeRect(0, 0, size.width, size.height);
+    NSArray<NSNumber *> *known = nil;
+    NSTimeInterval seconds = MIN(TSBAXPageBudget, sampler->stop - CFAbsoluteTimeGetCurrent());
+    NSArray<NSValue *> *leaves = [sampler->context.reader pageLeavesAt:centers area:screen seconds:seconds known:&known deadline:sampler->context.deadline];
+    if (!leaves) return cells;
+
+    // A leaf is settled once a hit test inside it answered with an element that reaches as far.
+    NSMutableArray<NSValue *> *open = [NSMutableArray array], *first = [NSMutableArray array];
+    for (NSValue *leaf in leaves) {
+        NSRect shown = NSIntersectionRect(leaf.rectValue, screen);
+        if (NSWidth(shown) < 1 || NSHeight(shown) < 1 || [open containsObject:leaf]) continue;
+        [open addObject:leaf];
+        [first addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(shown), NSMidY(shown))]];
+    }
+    TSBAXFetchHits(sampler->context, @[], first);
+    NSMutableArray<NSValue *> *unsettled = [NSMutableArray array], *others = [NSMutableArray array];
+    for (NSUInteger index = 0; index < open.count && !TSBAXSamplerExhausted(sampler); index++) {
+        TSBAXNode *node = nil;
+        TSBAXProbePoint(sampler, first[index].pointValue, &node);
+        // A toolbar over the middle of a line still leaves its ends on screen.
+        if (node.webContent && NSContainsRect(NSInsetRect(node.frame, -1, -1), open[index].rectValue)) continue;
+        if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] %@ answered by %@ %@ %@", NSStringFromRect(open[index].rectValue), node.role, node.label, NSStringFromRect(node.frame));
+        [unsettled addObject:open[index]];
+        [others addObjectsFromArray:TSBAXOtherPoints(NSIntersectionRect(open[index].rectValue, screen))];
+    }
+    TSBAXFetchHits(sampler->context, @[], others);
+    for (NSValue *leaf in unsettled) {
+        for (NSValue *point in TSBAXOtherPoints(NSIntersectionRect(leaf.rectValue, screen))) {
+            if (TSBAXSamplerExhausted(sampler)) break;
+            TSBAXNode *node = nil;
+            TSBAXProbePoint(sampler, point.pointValue, &node);
+            if (node.webContent && NSContainsRect(NSInsetRect(node.frame, -1, -1), leaf.rectValue)) break;
+        }
+    }
+    NSMutableArray<NSValue *> *left = [cells mutableCopy];
+    [pages enumerateObjectsUsingBlock:^(NSValue *cell, NSUInteger index, BOOL *stop) {
+        if (known[index].boolValue) [left removeObject:cell];
+    }];
+    if (getenv("TETHER_SIM_DEBUG")) {
+        NSLog(@"[tether-sim] %lu elements of web pages, %lu of them not at their centre, %lu of %lu cells left for the grid", (unsigned long)open.count,
+              (unsigned long)unsettled.count, (unsigned long)(left.count + pages.count - cells.count), (unsigned long)pages.count);
+    }
+    return left;
 }
 
 static BOOL TSBAXCanLearnStrip(TSBAXNode *root, NSArray<TSBAXNode *> *items) {
@@ -730,7 +950,7 @@ static BOOL TSBAXCanLearnStrip(TSBAXNode *root, NSArray<TSBAXNode *> *items) {
 /// content, remote view services, SpringBoard's status bar over an app) and children the app
 /// does not list. The translator's children never cross a process boundary, but its hit test
 /// does, so this hit-tests the parts of the screen that no known leaf covers.
-static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token, TSBAXNode *_Nonnull *_Nonnull rootInOut, CGSize size, TSBAXReadContext *context, TSBAXSamplingPlan *_Nullable plan, uint64_t version, BOOL recheck, BOOL nativeOnly) {
+static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token, TSBAXNode *_Nonnull *_Nonnull rootInOut, CGSize size, TSBAXReadContext *context, TSBAXSamplingPlan *_Nullable plan, uint64_t version, BOOL recheck) {
     if (![translator respondsToSelector:@selector(objectAtPoint:displayId:bridgeDelegateToken:)]) return @[];
     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     NSMutableSet<NSString *> *keys = [NSMutableSet set];
@@ -740,8 +960,21 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     NSMutableDictionary<NSNumber *, NSString *> *unplaced = [NSMutableDictionary dictionary];
     CGFloat screenArea = size.width * size.height;
     TSBAXCollect(*rootInOut, screenArea, keys, [NSMutableArray array]);
-    BOOL foreign = NO;
-    NSSet<TSBAXNode *> *occluded = TSBAXOccludedLeaves(translator, token, *rootInOut, size, keys, offsets, context, start + TSBAXSampleBudget / 2, &foreign);
+    BOOL foreign = NO, partial = NO;
+    NSSet<TSBAXNode *> *occluded = TSBAXOccludedLeaves(translator, token, *rootInOut, size, keys, offsets, context, start + TSBAXSampleBudget / 2, &foreign, &partial);
+    // A page that has just been attached covers the app before it answers, and a small one can sit
+    // between the probes above.
+    TSBAXWebPresence web = plan && !foreign ? TSBAXWebState((*rootInOut).pid) : TSBAXWebUnknown;
+    BOOL webStarting = web == TSBAXWebStarting, pending = NO;
+    if (webStarting || web == TSBAXWebRunning) {
+        NSMutableSet<TSBAXNode *> *hidden = [NSMutableSet set];
+        // A page can also open in a process that has run for a while. That is worth a few hit tests.
+        NSSet<TSBAXNode *> *unanswered = TSBAXUnansweredLeaves(translator, token, *rootInOut, size, offsets, context, webStarting ? NSUIntegerMax : 6, hidden);
+        pending = unanswered.count >= (webStarting ? 1 : 2);
+        // No touch can reach them now, so they are no part of the screen even if the page stays silent.
+        if (webStarting) [hidden unionSet:unanswered];
+        occluded = hidden;
+    }
     if (occluded.count > 0) {
         // Hidden elements are not on screen; sampling finds what covers them instead.
         *rootInOut = TSBAXWithout(*rootInOut, occluded);
@@ -751,17 +984,13 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     TSBAXCollect(root, screenArea, keys, covered);
     TSBAXSampler sampler = {
         .translator = translator, .token = token, .context = context, .keys = keys, .covered = covered, .found = found, .offsets = offsets, .unplaced = unplaced,
-        .screenArea = screenArea, .rootPID = root.pid, .stop = start + TSBAXSampleBudget, .probes = 0,
+        .screenArea = screenArea, .screenWidth = size.width, .rootPID = root.pid, .stop = start + TSBAXSampleBudget, .probes = 0,
     };
-    // A label can redraw the screen between taps without moving a single control.
-    // Only the dedicated native button lookup may cross that change. It requires
-    // another live hit test by the caller. Full observations retain the frame guard.
     BOOL stable = version && plan.currentVersion == version;
-    BOOL known = nativeOnly && plan.version && plan.statusFrames.count && !occluded.count;
-    NSArray *layout = (stable || known) && !foreign && !TSBAXPlacedRemoteWindow(offsets)
+    NSArray *layout = stable && !foreign && !TSBAXPlacedRemoteWindow(offsets)
         ? TSBAXTargetLayout(root, size) : nil;
     BOOL sameLayout = layout && plan.version && NSProcessInfo.processInfo.systemUptime < plan.expires && [layout isEqual:plan.layout];
-    if (sameLayout && (known || (recheck && stable && plan.version == version))) {
+    if (sameLayout && recheck && plan.version == version) {
         NSArray *items = nil;
         @try {
             items = TSBAXReadStatus(plan, &sampler);
@@ -771,16 +1000,11 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
         // Compare the sampled area after probing the status bar. Applying the
         // full-grid frame guard inside those probes would discard live results
         // even for an animation confined to the freshly read native button.
-        if (items && (known || plan.currentVersion == version)) {
-            root.matchesNativeLayout = known;
-            root.onlyButtonAnimating = !known && (version >> 63);
+        if (items && plan.currentVersion == version) {
             if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] target rechecked %lu status items", (unsigned long)items.count);
             return items;
         }
     }
-    // A failed probe returns no tree to the caller. Never learn or extend a
-    // sampling plan from it. The regular lookup owns any necessary full scan.
-    if (nativeOnly) return @[];
     if (recheck && plan && getenv("TETHER_SIM_DEBUG")) {
         NSLog(@"[tether-sim] full target scan (eligible %d)", layout != nil);
     }
@@ -817,6 +1041,23 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     // coarse points. Silent cells are searched once such a window is known to be on screen; an
     // app answers everywhere it draws, apart from moments like a launch, which this skips.
     if (TSBAXPlacedRemoteWindow(offsets)) [interesting addObjectsFromArray:silent];
+    NSMutableArray<NSValue *> *top = [NSMutableArray array];
+    for (NSValue *cell in interesting) {
+        if (NSMinY(cell.rectValue) == 0 && ![silent containsObject:cell]) [top addObject:cell];
+    }
+    NSMutableArray<NSValue *> *besideBar = [NSMutableArray array];
+    NSArray<NSValue *> *barPoints = TSBAXBarPoints(&sampler, top, besideBar);
+    [interesting removeObjectsInArray:top];
+    [interesting addObjectsFromArray:besideBar];
+    TSBAXFetchHits(context, covered, barPoints);
+    for (NSValue *point in barPoints) {
+        if (TSBAXSamplerExhausted(&sampler)) break;
+        TSBAXSamplePoint(&sampler, point.pointValue);
+    }
+    if (interesting.count > 0) [interesting setArray:TSBAXSamplePages(&sampler, interesting, size)];
+    NSMutableArray<NSValue *> *fine = [NSMutableArray array];
+    for (NSValue *cell in interesting) [fine addObjectsFromArray:TSBAXGridPoints(cell.rectValue, TSBAXFineStep)];
+    TSBAXFetchHits(context, covered, fine);
     for (NSValue *value in interesting) {
         NSRect cell = value.rectValue;
         for (CGFloat y = NSMinY(cell) + TSBAXFineStep / 2; y < NSMaxY(cell) && !TSBAXSamplerExhausted(&sampler); y += TSBAXFineStep) {
@@ -827,12 +1068,17 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     }
     TSBAXPlaceLate(found, unplaced, offsets);
     context.samplingIncomplete = TSBAXSamplerExhausted(&sampler);
-    // An interrupted scan still needs a full replacement. If the layout is the
-    // same and only the button changed, that replacement can start immediately.
-    root.onlyButtonAnimating = context.samplingIncomplete && context.needsRescan && sameLayout && stable &&
-        !occluded.count && (version >> 63) && plan.currentVersion == version;
     // A pending web page must not teach a subsequent lookup to skip the grid.
-    root.webContentStarting = plan && !context.samplingIncomplete && silent.count >= 4 && !foreign && TSBAXWebState(root.pid) == TSBAXWebStarting;
+    root.webContentPending = pending;
+    root.webContentStarting = !context.samplingIncomplete && !foreign && (pending || (webStarting && silent.count >= 4));
+    // A page that began to answer during this read was not seen whole, nor what it covers. The same
+    // goes for a page read while the simulator hardly answers: time ran out after a few hit tests.
+    BOOL slow = context.samplingIncomplete && CFAbsoluteTimeGetCurrent() > sampler.stop && sampler.probes < TSBAXMaxSampled / 2;
+    partial = partial || (slow && occluded.count > 0);
+    if ((webStarting && !foreign) || slow) {
+        for (TSBAXNode *node in found) partial = partial || (node.webContent && node.pid != root.pid);
+    }
+    root.partial = partial;
     if (layout && !context.samplingIncomplete && !root.webContentStarting &&
         !unplaced.count && !TSBAXPlacedRemoteWindow(offsets) && plan.currentVersion == version) {
         TSBAXRememberStatus(plan, version, layout, root, &sampler);
@@ -852,21 +1098,43 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
 
 @implementation TSBAccessibility
 
+/// Asks once for the frontmost application. A reader fetches its whole tree along with it.
+static id _Nullable TSBAXAskFrontmost(id translator, NSString *token, TSBAXReadContext *context) {
+    if (context.reader && ![context.reader fetchTreeOfDisplay:context.displayID maxElements:MAX(context.maxElements, 1) maxDepth:context.maxDepth deadline:context.deadline]) {
+        context.readerFailed = YES;
+        return nil;
+    }
+    return [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:context.displayID bridgeDelegateToken:token];
+}
+
+/// Runs a read with the reader when it is free, and from the start without it when there is none or
+/// it stopped answering. `body` returns NO when the reader failed and must not have reported a
+/// result then. Called on the read queue.
+static void TSBAXRunRead(TSBAXReader *_Nullable reader, BOOL (NS_NOESCAPE ^body)(TSBAXReader *_Nullable reader)) {
+    if ([reader beginRead]) {
+        BOOL done = body(reader);
+        [reader endRead];
+        if (done) return;
+        if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] the reader failed, reading through CoreSimulator");
+    }
+    (void)body(nil);
+}
+
 /// Resolves the frontmost application's translation object on the read queue.
 static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, TSBDevice *device, NSString *token, TSBAXReadContext *context, NSError **error) {
     context.simDevice = device.simDevice;
     [dispatcher setContext:context forToken:token];
-    id application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:context.displayID bridgeDelegateToken:token];
+    id application = TSBAXAskFrontmost(translator, token, context);
     // For checking what a read falls back to when the simulator names no frontmost application.
     BOOL withheld = getenv("TETHER_SIM_AX_NO_FRONTMOST") != NULL;
     if (withheld) application = nil;
     // The first question to a simulator's accessibility service after it boots often comes back
     // empty even though an app is in front; asking again a moment later answers. Retry a few
     // times, within the read's deadline, before reporting that nothing is frontmost.
-    for (int attempt = 0; !application && !withheld && !context.timedOut && attempt < 4; attempt++) {
+    for (int attempt = 0; !application && !withheld && !context.ended && attempt < 4; attempt++) {
         if (dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)) >= context.deadline) break;
         [NSThread sleepForTimeInterval:0.25];
-        application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:context.displayID bridgeDelegateToken:token];
+        application = TSBAXAskFrontmost(translator, token, context);
     }
     if (!application) {
         if (error) {
@@ -885,7 +1153,7 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
                                     frame:CGRectMake(0, 0, size.width, size.height) enabled:YES selected:NO focused:NO pid:0 children:@[]];
 }
 
-+ (void)hitTestDevice:(TSBDevice *)device displayID:(unsigned int)displayID point:(CGPoint)point timeout:(NSTimeInterval)timeout completion:(void (^)(TSBAXNode *, NSError *))completion {
++ (void)hitTestDevice:(TSBDevice *)device reader:(TSBAXReader *)reader displayID:(unsigned int)displayID point:(CGPoint)point timeout:(NSTimeInterval)timeout completion:(void (^)(TSBAXNode *, NSError *))completion {
     uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
     dispatch_async(TSBAXReadQueue(), ^{
         TSBAXDispatcher *dispatcher = nil;
@@ -895,26 +1163,32 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
             completion(nil, error);
             return;
         }
-        NSString *token = [NSUUID UUID].UUIDString;
-        TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
-        context.simDevice = device.simDevice;
-        context.displayID = displayID;
-        context.deadline = deadline;
-        [dispatcher setContext:context forToken:token];
-        TSBAXNode *hit = nil;
-        @try {
-            hit = TSBAXHitPlaced(translator, token, displayID, point, [NSMutableDictionary dictionary], NULL);
-        } @catch (NSException *exception) {
-            error = TSBErrorFromException(exception, @"Hit testing the accessibility element");
-        } @finally {
-            [dispatcher setContext:nil forToken:token];
-        }
-        if (context.timedOut) error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
-        completion(hit, error);
+        TSBAXRunRead(reader, ^BOOL(TSBAXReader *usable) {
+            NSString *token = [NSUUID UUID].UUIDString;
+            NSError *error = nil;
+            TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
+            context.simDevice = device.simDevice;
+            context.displayID = displayID;
+            context.deadline = deadline;
+            context.reader = usable;
+            [dispatcher setContext:context forToken:token];
+            TSBAXNode *hit = nil;
+            @try {
+                hit = TSBAXHitPlaced(translator, token, displayID, point, [NSMutableDictionary dictionary], NULL);
+            } @catch (NSException *exception) {
+                error = TSBErrorFromException(exception, @"Hit testing the accessibility element");
+            } @finally {
+                [dispatcher setContext:nil forToken:token];
+            }
+            if (context.readerFailed) return NO;
+            if (context.timedOut) error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
+            completion(hit, error);
+            return YES;
+        });
     });
 }
 
-+ (void)readTreeOfDevice:(TSBDevice *)device displayID:(unsigned int)displayID timeout:(NSTimeInterval)timeout maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth sampleSize:(CGSize)sampleSize samplingPlan:(TSBAXSamplingPlan *)plan recheck:(BOOL)recheck nativeOnly:(BOOL)nativeOnly observedVersion:(uint64_t)observedVersion completion:(void (^)(TSBAXNode *, NSArray<TSBAXNode *> *, BOOL, NSError *))completion {
++ (void)readTreeOfDevice:(TSBDevice *)device reader:(TSBAXReader *)reader displayID:(unsigned int)displayID timeout:(NSTimeInterval)timeout maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth sampleSize:(CGSize)sampleSize samplingPlan:(TSBAXSamplingPlan *)plan recheck:(BOOL)recheck observedVersion:(uint64_t)observedVersion completion:(void (^)(TSBAXNode *, NSArray<TSBAXNode *> *, BOOL, NSError *))completion {
     // The deadline starts now, so time spent queued behind another read counts against it.
     uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
     dispatch_async(TSBAXReadQueue(), ^{
@@ -925,76 +1199,85 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
             completion(nil, @[], NO, error);
             return;
         }
-        NSString *token = [NSUUID UUID].UUIDString;
-        TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
-        context.displayID = displayID;
-        context.deadline = deadline;
-        TSBAXNode *root = nil;
-        // Only a caller committed to a fresh second read supplies a version.
-        // Compare the entire display, without excluding an animating button.
-        if (plan && observedVersion) {
-            context.needsRescan = ^BOOL{ return plan.frameVersion(@[]) != observedVersion; };
-        }
-        BOOL sampledOnly = NO;
-        TSBAXWalk walk = {.count = 0, .maxElements = MAX(maxElements, 1), .maxDepth = maxDepth, .truncated = NO};
-        CFAbsoluteTime readStart = CFAbsoluteTimeGetCurrent();
-        // A native-only lookup always checks the current layout and recipient.
-        // It does not use a frame comparison to qualify for the no-grid path.
-        uint64_t version = nativeOnly ? 0 : plan.currentVersion;
-        uint64_t traced = TSBTraceBegin();
-        @try {
-            id application = TSBAXFrontmost(translator, dispatcher, device, token, context, &error);
-            if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] frontmost application after %.2f s%@", CFAbsoluteTimeGetCurrent() - readStart, application ? @"" : @": none");
-            if (application) {
-                int pid = [(id<TSBAXPTranslationObject>)application pid];
-                id element = [(id<TSBAXPTranslator>)translator macPlatformElementFromTranslation:application];
-                if ([element isKindOfClass:NSAccessibilityElement.class] && [element respondsToSelector:@selector(translation)]) {
-                    root = TSBAXReadElement(element, token, 0, pid, &walk, context);
-                } else {
-                    error = TSBMakeError(TSBErrorAPIMismatch, @"AXPTranslator returned an unexpected element type.", nil);
-                }
+        TSBAXRunRead(reader, ^BOOL(TSBAXReader *usable) {
+            NSString *token = [NSUUID UUID].UUIDString;
+            NSError *error = nil;
+            TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
+            context.displayID = displayID;
+            context.deadline = deadline;
+            context.reader = usable;
+            context.maxElements = maxElements;
+            context.maxDepth = maxDepth;
+            TSBAXNode *root = nil;
+            // Only a caller committed to a fresh second read supplies a version.
+            // Compare the entire display, without excluding an animating button.
+            if (plan && observedVersion) {
+                context.needsRescan = ^BOOL{ return plan.frameVersion(@[]) != observedVersion; };
             }
-            if (!application && !context.timedOut && sampleSize.width > 0 && sampleSize.height > 0) {
-                // Some simulators name no frontmost application although one is on screen and
-                // answers hit tests. An empty root the size of the screen lets the sampling below
-                // find what is there, so the screen can still be read and tapped by label.
-                sampledOnly = YES;
-                root = TSBAXSampleRoot(sampleSize);
-            }
-        } @catch (NSException *exception) {
-            root = nil;
-            error = TSBErrorFromException(exception, @"Reading the accessibility tree");
-        }
-        TSBTraceEnd("accessibility_traversal", traced);
-        NSArray<TSBAXNode *> *extras = @[];
-        if (root && !context.timedOut && sampleSize.width > 0 && sampleSize.height > 0) {
-            // The application element spans the screen in its interface's orientation, which is
-            // the space hit tests use; a landscape app is wide although the display is not.
-            CGSize size = root.frame.size.width > 0 && root.frame.size.height > 0 ? root.frame.size : sampleSize;
-            traced = TSBTraceBegin();
+            BOOL sampledOnly = NO;
+            TSBAXWalk walk = {.count = 0, .maxElements = MAX(maxElements, 1), .maxDepth = maxDepth, .truncated = NO};
+            CFAbsoluteTime readStart = CFAbsoluteTimeGetCurrent();
+            uint64_t version = plan.currentVersion;
+            uint64_t traced = TSBTraceBegin();
             @try {
-                TSBAXNode *visible = root;
-                extras = TSBAXSampleUncovered(translator, token, &visible, size, context, plan, walk.truncated ? 0 : version, recheck, nativeOnly);
-                root = visible;
+                id application = TSBAXFrontmost(translator, dispatcher, device, token, context, &error);
+                if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] frontmost application after %.2f s%@", CFAbsoluteTimeGetCurrent() - readStart, application ? @"" : @": none");
+                if (application) {
+                    int pid = [(id<TSBAXPTranslationObject>)application pid];
+                    id element = [(id<TSBAXPTranslator>)translator macPlatformElementFromTranslation:application];
+                    if ([element isKindOfClass:NSAccessibilityElement.class] && [element respondsToSelector:@selector(translation)]) {
+                        root = TSBAXReadElement(element, token, 0, pid, &walk, context);
+                    } else {
+                        error = TSBMakeError(TSBErrorAPIMismatch, @"AXPTranslator returned an unexpected element type.", nil);
+                    }
+                }
+                if (!application && !context.ended && sampleSize.width > 0 && sampleSize.height > 0) {
+                    // Some simulators name no frontmost application although one is on screen and
+                    // answers hit tests. An empty root the size of the screen lets the sampling below
+                    // find what is there, so the screen can still be read and tapped by label.
+                    sampledOnly = YES;
+                    root = TSBAXSampleRoot(sampleSize);
+                }
             } @catch (NSException *exception) {
-                plan.version = 0;
-                context.samplingIncomplete = YES;
-                extras = @[];  // sampling only adds to a tree that was already read
+                root = nil;
+                error = TSBErrorFromException(exception, @"Reading the accessibility tree");
             }
-            TSBTraceEnd("hit_testing", traced);
-        } else {
-            plan.version = 0;
-        }
-        [dispatcher setContext:nil forToken:token];
-        if (sampledOnly && extras.count == 0) {
-            // Hit tests found nothing either: keep the error that says no application answered.
-            root = nil;
-        } else if (root && context.timedOut && walk.count <= 1) {
-            // Nothing beyond the root arrived in time: report the timeout rather than an empty screen.
-            root = nil;
-            error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
-        }
-        completion(root, extras, walk.truncated || context.timedOut || context.samplingIncomplete, root ? nil : error);
+            TSBTraceEnd("accessibility_traversal", traced);
+            NSArray<TSBAXNode *> *extras = @[];
+            if (root && !context.ended && sampleSize.width > 0 && sampleSize.height > 0) {
+                // The application element spans the screen in its interface's orientation, which is
+                // the space hit tests use; a landscape app is wide although the display is not.
+                CGSize size = root.frame.size.width > 0 && root.frame.size.height > 0 ? root.frame.size : sampleSize;
+                traced = TSBTraceBegin();
+                @try {
+                    TSBAXNode *visible = root;
+                    extras = TSBAXSampleUncovered(translator, token, &visible, size, context, plan, walk.truncated ? 0 : version, recheck);
+                    root = visible;
+                } @catch (NSException *exception) {
+                    plan.version = 0;
+                    context.samplingIncomplete = YES;
+                    extras = @[];  // sampling only adds to a tree that was already read
+                }
+                TSBTraceEnd("hit_testing", traced);
+            } else {
+                plan.version = 0;
+            }
+            [dispatcher setContext:nil forToken:token];
+            if (context.readerFailed) {
+                plan.version = 0;
+                return NO;
+            }
+            if (sampledOnly && extras.count == 0) {
+                // Hit tests found nothing either: keep the error that says no application answered.
+                root = nil;
+            } else if (root && context.timedOut && walk.count <= 1) {
+                // Nothing beyond the root arrived in time: report the timeout rather than an empty screen.
+                root = nil;
+                error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
+            }
+            completion(root, extras, walk.truncated || context.timedOut || context.samplingIncomplete, root ? nil : error);
+            return YES;
+        });
     });
 }
 
@@ -1093,7 +1376,7 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
             pid = application ? [(id<TSBAXPTranslationObject>)application pid] : 0;
             if (!application && !context.timedOut && sampleSize.width > 0 && sampleSize.height > 0) {
                 TSBAXNode *root = TSBAXSampleRoot(sampleSize);
-                NSArray<TSBAXNode *> *samples = TSBAXSampleUncovered(translator, token, &root, sampleSize, context, nil, 0, NO, NO);
+                NSArray<TSBAXNode *> *samples = TSBAXSampleUncovered(translator, token, &root, sampleSize, context, nil, 0, NO);
                 if (context.timedOut) {
                     error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
                 } else {

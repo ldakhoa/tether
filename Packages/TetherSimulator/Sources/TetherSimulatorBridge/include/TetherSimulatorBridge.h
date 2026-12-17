@@ -262,13 +262,14 @@ NS_SWIFT_SENDABLE
 @end
 
 @interface TSBAXNode : NSObject
-/// Set only on the root of a successfully revalidated native-only walk.
-@property (nonatomic, readonly) BOOL matchesNativeLayout;
-/// The layout and pixels outside the tapped button were stable. Only target
-/// lookups can use a successful recheck. Always rescan interrupted observations.
-@property (nonatomic, readonly) BOOL onlyButtonAnimating;
 /// Unanswered hit tests while a WebContent process is starting in this simulator.
 @property (nonatomic, readonly) BOOL webContentStarting;
+/// Elements of the app answer no hit test where they are, while a web page is getting ready: the
+/// page covers them already and has nothing to say yet.
+@property (nonatomic, readonly) BOOL webContentPending;
+/// What another process draws over the app was not seen whole, or not which elements it hides.
+/// Another read is likely to do better.
+@property (nonatomic, readonly) BOOL partial;
 /// A hit from WebKit can be a plain button or text leaf with no web container.
 @property (nonatomic, readonly) BOOL webContent;
 @property (nonatomic, readonly, copy, nullable) NSString *role;
@@ -306,6 +307,18 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) uint64_t currentVersion;
 @end
 
+/// The connection to a program inside the simulator that answers accessibility requests many at a
+/// time. A read that gets one uses it for every request; when it fails, the read starts over
+/// through CoreSimulator, so a reader only ever makes a read faster.
+NS_SWIFT_SENDABLE
+@interface TSBAXReader : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+/// Takes over both descriptors: the program's standard input and its standard output.
+- (instancetype)initWithInput:(int)input output:(int)output;
+/// Blocks until the program says it can answer. Call once, before the first read.
+- (BOOL)waitUntilReady:(NSTimeInterval)timeout NS_SWIFT_NAME(waitUntilReady(_:));
+@end
+
 /// Reads the iOS accessibility tree through AccessibilityPlatformTranslation and CoreSimulator.
 NS_SWIFT_SENDABLE
 @interface TSBAccessibility : NSObject
@@ -323,6 +336,7 @@ NS_SWIFT_SENDABLE
 /// A recheck before input or after a full observation can use the plan if the
 /// layout and the previously sampled parts of the picture are unchanged.
 + (void)readTreeOfDevice:(TSBDevice *)device
+                  reader:(nullable TSBAXReader *)reader
                displayID:(unsigned int)displayID
                  timeout:(NSTimeInterval)timeout
              maxElements:(NSUInteger)maxElements
@@ -330,16 +344,16 @@ NS_SWIFT_SENDABLE
               sampleSize:(CGSize)sampleSize
             samplingPlan:(nullable TSBAXSamplingPlan *)samplingPlan
                  recheck:(BOOL)recheck
-              nativeOnly:(BOOL)nativeOnly
          observedVersion:(uint64_t)observedVersion
               completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<TSBAXNode *> *extras, BOOL truncated, NSError *_Nullable error))completion;
 
 + (void)hitTestDevice:(TSBDevice *)device
+               reader:(nullable TSBAXReader *)reader
             displayID:(unsigned int)displayID
                 point:(CGPoint)point
               timeout:(NSTimeInterval)timeout
            completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable node, NSError *_Nullable error))completion
-    NS_SWIFT_NAME(hitTest(_:displayID:point:timeout:completion:));
+    NS_SWIFT_NAME(hitTest(_:reader:displayID:point:timeout:completion:));
 
 /// SpringBoard owns the window controls. An app's tree does not include the other visible app.
 /// Return SpringBoard's tree and the process at each sample point (0 for no hit).

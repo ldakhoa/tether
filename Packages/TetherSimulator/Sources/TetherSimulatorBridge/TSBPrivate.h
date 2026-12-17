@@ -143,6 +143,21 @@ NS_ASSUME_NONNULL_BEGIN
 + (id)emptyResponse;
 @end
 
+@protocol TSBAXPTranslatorResponse <NSObject>
+- (nullable id)resultData;
+@end
+
+@protocol TSBAXPTranslatorRequest <NSObject>
+- (NSUInteger)requestType;
+- (NSUInteger)attributeType;
+- (nullable NSDictionary *)parameters;
+- (nullable id)translation;
+@end
+
+@protocol TSBAXPDecodable <NSObject>
+- (nullable NSArray<Class> *)allowedDecodableClasses;
+@end
+
 // MARK: Helpers
 
 /// CoreSimulator's audio port (SimAudioHostRoutable): which Mac audio device the guest plays
@@ -158,6 +173,29 @@ FOUNDATION_EXPORT NSError *TSBErrorFromException(NSException *exception, NSStrin
 /// Sets `*error` and returns NO unless `cls` exists and its instances respond to every selector.
 FOUNDATION_EXPORT BOOL TSBRequireInstanceMethods(NSString *className, NSArray<NSString *> *selectors, NSError **error);
 FOUNDATION_EXPORT BOOL TSBRequireObjectResponds(id object, NSArray<NSString *> *selectors, NSString *context, NSError **error);
+
+/// What one read asks of the reader. All of it runs on the accessibility queue.
+@interface TSBAXReader ()
+/// Starts a read with nothing known. NO when the reader ended or still owes an earlier answer.
+- (BOOL)beginRead;
+- (void)endRead;
+/// Fetches the frontmost application and its elements with everything a node needs.
+- (BOOL)fetchTreeOfDisplay:(unsigned int)displayID maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth deadline:(dispatch_time_t)deadline;
+/// Hit-tests several points and fetches the elements found.
+- (BOOL)fetchHitsAt:(NSArray<NSValue *> *)points display:(unsigned int)displayID deadline:(dispatch_time_t)deadline;
+/// For each of these points, whose hit tests were fetched before, the frames of the bar its element
+/// is part of, the bar's own first: the outermost element of the same process that still ends
+/// above `height`. Empty for an element in no such bar; nil when the reader failed.
+- (nullable NSArray<NSArray<NSValue *> *> *)barsAt:(NSArray<NSValue *> *)points height:(CGFloat)height deadline:(dispatch_time_t)deadline;
+/// The frames of everything without children that the processes behind these points, whose hit tests
+/// were fetched before, show in `area`, in document order. `known` says for each point whether
+/// its element is part of what was walked through. Nil when that takes longer than `seconds`,
+/// or when the reader failed.
+- (nullable NSArray<NSValue *> *)pageLeavesAt:(NSArray<NSValue *> *)points area:(CGRect)area seconds:(NSTimeInterval)seconds known:(NSArray<NSNumber *> *_Nonnull *_Nonnull)known deadline:(dispatch_time_t)deadline;
+/// The answer to one AXPTranslatorRequest: an AXPTranslatorResponse, NSNull when the translator in
+/// the simulator had none, or nil when the reader failed.
+- (nullable id)answerRequest:(id)request display:(unsigned int)displayID deadline:(dispatch_time_t)deadline;
+@end
 
 /// The SimDevice behind a TSBDevice.
 @interface TSBDevice ()

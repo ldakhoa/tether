@@ -36,6 +36,12 @@ public final class SimulatorSession: DeviceSession {
     /// Whether a tree read has succeeded in this session (see `firstReadRetried`).
     private let hasReadTree = Mutex(false)
     private let lastAXInterface = Mutex<(UInt32, DeviceOrientation)?>(nil)
+    /// Whether the last read found content of another process, such as a web page.
+    private let readRemoteContent = Mutex(false)
+    /// What the last read returned. Only ever a reason to read again (see `tree(after:on:forTarget:)`).
+    private let lastTree = Mutex<UIElement?>(nil)
+    /// When the last read of the whole screen began.
+    private let lastReadBegan = Mutex<ContinuousClock.Instant?>(nil)
     /// The settings support from the last read of the settings (see `SimulatorSettingsSupportCache`).
     private let settingsSupportCache = Mutex(SimulatorSettingsSupportCache())
     private let logChildren = LogChildren()
@@ -45,6 +51,10 @@ public final class SimulatorSession: DeviceSession {
     let crashReportsDirectory: URL
     /// Where the simulator proxy helper and fallback library are built.
     let networkRouteDirectory: URL
+    /// Answers accessibility requests from inside the simulator, once it is running there.
+    private let sharedAccessibilityReader: SimulatorAccessibilityReader?
+    private let readsThroughReader = Mutex(true)
+    private var accessibilityReader: SimulatorAccessibilityReader? { readsThroughReader.withLock { $0 } ? sharedAccessibilityReader : nil }
     private var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
 
     init(
@@ -61,6 +71,9 @@ public final class SimulatorSession: DeviceSession {
         self.simctl = simctl
         self.crashReportsDirectory = crashReportsDirectory
         self.networkRouteDirectory = networkRouteDirectory
+        // The reader speaks to the iOS translator; watchOS and tvOS have others.
+        self.sharedAccessibilityReader = device.platform == .iOS || device.platform == .iPadOS
+            ? SimulatorAccessibilityReader.shared(simctl: simctl, udid: device.id.rawValue) : nil
         let info = bridgeDevice.info()
         self.bootTime = SimulatorBootState.bootTime(dataPath: info.dataPath)
         self.biometricSensors = SimulatorBiometric.allCases.filter {
@@ -827,7 +840,7 @@ public final class SimulatorSession: DeviceSession {
         guard device != .portrait else { return .portrait }
         let bridgeDevice = self.bridgeDevice
         let frame: CGRect? = try? await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, samplingPlan: nil, recheck: false, nativeOnly: false, observedVersion: 0) { root, _, _, error in
+            TSBAccessibility.readTree(of: bridgeDevice, reader: accessibilityReader?.connection(), displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, samplingPlan: nil, recheck: false, observedVersion: 0) { root, _, _, error in
                 if let root { resume(.success(root.frame)) } else { resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No application."), operation: "reading the frontmost application"))) }
             }
         }
@@ -838,7 +851,7 @@ public final class SimulatorSession: DeviceSession {
     // MARK: Inspection
 
     public func screenshot() async throws -> Screenshot {
-        try await simulatorDisplay?.waitForTouchResponse(.screenshot)
+        try await simulatorDisplay?.waitBeforeScreenshot()
         guard let display = simulatorDisplay, let frame = display.latestFrame else {
             throw DeviceError.unsupported("screenshots")
         }
@@ -849,10 +862,31 @@ public final class SimulatorSession: DeviceSession {
         try await uiTree(forTarget: false)
     }
 
+    /// Chooses how the next reads reach the simulator, for comparing the two ways.
+    package func useAccessibilityReader(_ use: Bool) {
+        readsThroughReader.withLock { $0 = use }
+    }
+
+    /// Starts the reader inside the simulator and waits for it. False when it cannot run.
+    package func startAccessibilityReader() async -> Bool {
+        guard let reader = sharedAccessibilityReader else { return false }
+        await prepareAccessibility()
+        let deadline = ContinuousClock.now + .seconds(40)
+        while ContinuousClock.now < deadline {
+            if reader.connection() != nil { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
+    public var uiTreeAge: Duration? { lastReadBegan.withLock { $0 }.map { ContinuousClock.now - $0 } }
+
     public func uiTreeForTarget() async throws -> UIElement {
         try await uiTree(forTarget: true)
     }
 
+    /// Only what the app itself lists. A web page or another app's window over it is missing here,
+    /// so the caller has to hit-test what it finds.
     public func nativeTapTree() async throws -> UIElement? {
         try checkOpen()
         guard tracksTouchResponse, let display = simulatorDisplay,
@@ -860,7 +894,7 @@ public final class SimulatorSession: DeviceSession {
               lastAXInterface.withLock({ $0?.1 }) == .portrait else { return nil }
         let tree = try await readTree(nativeOnly: true)
         try Task.checkCancellation()
-        guard tree.matchesNativeLayout, !tree.hasRemoteContent, !tree.truncated, !tree.applicationWasEmpty,
+        guard !tree.truncated, !tree.applicationWasEmpty,
               simulatorDisplay === display, lastAXInterface.withLock({ $0?.1 }) == .portrait else { return nil }
         return tree.root
     }
@@ -869,19 +903,17 @@ public final class SimulatorSession: DeviceSession {
         try checkOpen()
         let enabledNow = await prepareAccessibility()
         let display = tracksTouchResponse ? simulatorDisplay : nil
-        let afterTouch = try await display?.waitForTouchResponse()
-        let version = afterTouch ?? display?.frameVersion
-        var tree = try await firstReadRetried(forTarget: forTarget, observedVersion: afterTouch ?? 0)
-        if let version, afterTouch != nil || tree.hasRemoteContent,
-           tree.needsRescan(forTarget: forTarget, from: version, to: display?.frameVersion) {
-            // The first grid may have stopped as soon as a new frame made a
-            // rescan mandatory. Let a navigation animation finish before the
-            // complete read, otherwise one button can appear at several locations.
-            try Task.checkCancellation()
-            if afterTouch != nil && (!tree.onlyButtonAnimating || tree.hasRemoteContent) {
-                try await display?.waitForTouchResponse(.rescan)
+        let follower = display?.touchToFollow()
+        var tree: AccessibilitySnapshot
+        if let display, let follower {
+            tree = try await self.tree(after: follower, on: display, forTarget: forTarget)
+        } else {
+            let version = display?.frameVersion
+            tree = try await firstReadRetried(forTarget: forTarget, observedVersion: 0)
+            if let version, tree.hasRemoteContent, tree.truncated || version == 0 || version != display?.frameVersion {
+                try Task.checkCancellation()
+                tree = try await readTree()
             }
-            tree = try await readTree(recheck: !tree.truncated && !tree.hasRemoteContent)
         }
         // Apps answer once they have reloaded their accessibility settings, about a second after
         // the notification. Nothing tells the host when that happened, so retry briefly.
@@ -891,16 +923,28 @@ public final class SimulatorSession: DeviceSession {
             waited += .milliseconds(250)
             tree = try await readTree()
         }
+        // An app that has just launched is in front before it says what it shows. Hit tests can
+        // answer first, with only what is on screen and without groups.
+        if tree.applicationWasEmpty {
+            let deadline = ContinuousClock.now + .seconds(2)
+            var answered = 0
+            while tree.applicationWasEmpty, ContinuousClock.now < deadline,
+                  tree.applicationIsStarting || (tree.applicationAnsweredHitTests && answered < 3) {
+                try await Task.sleep(for: .milliseconds(100))
+                tree = try await readTree()
+                answered += 1
+            }
+        }
         // An AX walk can finish before a newly started WebContent process answers
         // even a single hit test. Never publish the native header as a complete
         // page in that interval. A first remote hit can arrive halfway through a
         // grid, so start a complete pass from the top once the process responds.
         if tree.awaitingWebContent {
-            let deadline = ContinuousClock.now + .seconds(2)
+            let start = ContinuousClock.now
             repeat {
                 try await Task.sleep(for: .milliseconds(80))
                 tree = try await readTree()
-            } while tree.awaitingWebContent && ContinuousClock.now < deadline
+            } while tree.awaitingWebContent && ContinuousClock.now - start < tree.webContentPatience
             if tree.hasRemoteContent {
                 try Task.checkCancellation()
                 tree = try await readTree()
@@ -912,12 +956,55 @@ public final class SimulatorSession: DeviceSession {
         if let display, tracksTouchResponse {
             for _ in 0..<2 {
                 guard tree.conflictingClocks || AccessibilityConversion.hasOverlappingPages(tree.root, size: display.info.pointSize)
-                    || (afterTouch != nil && AccessibilityConversion.hasMovingCopies(tree.root)) else { break }
+                    || (follower != nil && AccessibilityConversion.hasMovingCopies(tree.root)) else { break }
                 try await Task.sleep(for: .milliseconds(35))
                 tree = try await readTree()
             }
         }
+        for _ in 0..<2 where tree.partial {
+            try Task.checkCancellation()
+            tree = try await readTree()
+        }
+        readRemoteContent.withLock { $0 = tree.hasRemoteContent }
+        lastTree.withLock { $0 = tree.root }
+        if let display, lastAXInterface.withLock({ $0?.1 }) == .portrait { display.rememberControls(in: tree.root) }
         return tree.root
+    }
+
+    /// Reads the tree after a touch, again each time the picture changed under a read, until one
+    /// shows how the touch left the screen. A screen that never rests is read once its time is over.
+    ///
+    /// The elements can change later than the picture: a web page tells its accessibility tree
+    /// about a change after it has drawn it. So a read that finds the same elements as before the
+    /// touch, although the picture around the control has changed, is repeated for a while.
+    private func tree(after touch: TouchFollower, on display: SimulatorDisplay, forTarget: Bool) async throws -> AccessibilitySnapshot {
+        var follower = touch
+        var last: AccessibilitySnapshot?
+        let before = lastTree.withLock { $0 }
+        while true {
+            let remote = last?.hasRemoteContent ?? readRemoteContent.withLock { $0 }
+            let rest = remote ? TouchResponse.restBeforeWebRead : TouchResponse.restBeforeRead
+            try await display.follow(&follower) { $0.readable(at: .now, for: rest) }
+            try Task.checkCancellation()
+            let start = ContinuousClock.now, version = follower.version, final = start >= follower.deadline
+            let rested = follower.rested(at: start, for: TouchResponse.restBeforeWebRead)
+            // A read that a new frame makes useless may stop there. A fading control draws frames too.
+            let observed = final || follower.leavesControlOut ? 0 : display.frameVersion
+            let tree = if let last {
+                try await readTree(recheck: !last.truncated && !last.hasRemoteContent, observedVersion: observed)
+            } else {
+                try await firstReadRetried(forTarget: forTarget, observedVersion: observed)
+            }
+            if final { return tree }
+            last = tree
+            display.sample(&follower)
+            guard follower.version == version, !tree.hasRemoteContent || rested else { continue }
+            try await display.follow(&follower) { $0.version != version || $0.settled(at: .now) }
+            guard follower.version == version else { continue }
+            guard follower.answered, tree.root == before, ContinuousClock.now - follower.ended < TouchResponse.silence else { return tree }
+            try await Task.sleep(for: TouchResponse.restBeforeWebRead)
+            display.sample(&follower)
+        }
     }
 
     /// Reads the tree, once more when the session's first read times out. The first question to a
@@ -946,6 +1033,7 @@ public final class SimulatorSession: DeviceSession {
     /// started. Simulator.app and XCTest turn it on; without them a fresh simulator has it off and
     /// every app reports an empty tree. Turned on once per device and left on, like they do,
     /// since another client may rely on it. Returns true when this call turned it on.
+    @discardableResult
     private func prepareAccessibility() async -> Bool {
         // Shared by every session in the process: the preference lives in the device's data and
         // survives reboots, so it is checked once per device and process.
@@ -959,8 +1047,9 @@ public final class SimulatorSession: DeviceSession {
         let size = display.info.pointSize
         let location = orientation.uprightPoint(for: point, in: size)
         let device = bridgeDevice
+        let reader = accessibilityReader?.connection()
         return try await awaitBridge(timeout: .seconds(3), operation: "accessibility hit test") { resume in
-            TSBAccessibility.hitTest(device, displayID: displayID, point: location, timeout: 2) { node, error in
+            TSBAccessibility.hitTest(device, reader: reader, displayID: displayID, point: location, timeout: 2) { node, error in
                 if let error {
                     resume(.failure(DeviceError.from(error, operation: "hit testing the UI")))
                 } else if let node {
@@ -973,18 +1062,28 @@ public final class SimulatorSession: DeviceSession {
         }
     }
 
+    /// Whether a process of this Mac, such as a simulator's app, began in the last `seconds`.
+    static func started(_ pid: Int32, within seconds: TimeInterval) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        return Date.now.timeIntervalSince1970 - (Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6) < seconds
+    }
+
     private func readTree(recheck: Bool = false, nativeOnly: Bool = false, observedVersion: UInt64 = 0) async throws -> AccessibilitySnapshot {
+        if !nativeOnly { lastReadBegan.withLock { $0 = .now } }
         let bridgeDevice = self.bridgeDevice
+        let reader = accessibilityReader?.connection()
         let timeout = Self.uiTreeTimeout
         let seconds = Double(timeout.components.seconds)
         let display = simulatorDisplay
         let displayID = display?.accessibilityDisplayID ?? 0
         // TETHER_SIM_AX_SAMPLING=0 turns hit-test sampling off, to compare against the plain walk.
-        let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0"
+        let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0" && !nativeOnly
         let sampleSize = sampling ? (display?.info.pointSize ?? .zero) : .zero
         let plan = sampling && tracksTouchResponse ? display?.samplingPlan : nil
         let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, samplingPlan: plan, recheck: recheck, nativeOnly: nativeOnly, observedVersion: observedVersion) { root, extras, truncated, error in
+            TSBAccessibility.readTree(of: bridgeDevice, reader: reader, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, samplingPlan: plan, recheck: recheck, observedVersion: observedVersion) { root, extras, truncated, error in
                 if let root {
                     let additional = extras.map { node in
                         var element = AccessibilityConversion.hitElement(from: node)
@@ -998,9 +1097,11 @@ public final class SimulatorSession: DeviceSession {
                     let remote = extras.contains { $0.pid != root.pid && !$0.inStatusBarRegion }
                     resume(.success(AccessibilitySnapshot(
                         root: merged, truncated: truncated, applicationWasEmpty: empty,
+                        applicationAnsweredHitTests: extras.contains { $0.pid == root.pid },
+                        applicationIsStarting: empty && Self.started(root.pid, within: 5),
                         applicationFrame: root.frame, hasRemoteContent: remote,
-                        matchesNativeLayout: root.matchesNativeLayout, onlyButtonAnimating: root.onlyButtonAnimating,
-                        webContentStarting: root.webContentStarting,
+                        webContentStarting: root.webContentStarting, webContentPending: root.webContentPending,
+                        partial: root.partial,
                         conflictingClocks: additional.lazy.filter { $0.traits.contains("systemClock") }.prefix(2).count > 1)))
                 } else {
                     resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("The accessibility tree was empty."), operation: "reading the UI tree")))
@@ -1512,22 +1613,26 @@ struct AccessibilitySnapshot: Sendable {
     /// The frontmost app answered with neither a name nor children: it is not serving
     /// accessibility (yet).
     var applicationWasEmpty: Bool
+    /// Hit tests found elements of the frontmost app that its tree does not have.
+    var applicationAnsweredHitTests = false
+    /// The frontmost app was empty and its process began only seconds ago.
+    var applicationIsStarting = false
     /// The application element's own frame, in its interface's upright space.
     var applicationFrame: CGRect
     /// Content outside the status bar that only hit testing reached, such as WebKit.
     var hasRemoteContent: Bool
-    var matchesNativeLayout = false
-    var onlyButtonAnimating = false
     var webContentStarting = false
+    /// A web page covers elements of the app already and does not answer yet.
+    var webContentPending = false
+    /// A web page was not read whole, or elements of the app may be here although something covers
+    /// them. Another read is likely to do better.
+    var partial = false
     var conflictingClocks = false
 
     var awaitingWebContent: Bool { webContentStarting && !hasRemoteContent }
-
-    func needsRescan(forTarget: Bool, from start: UInt64, to end: UInt64?) -> Bool {
-        guard !truncated, start != 0, let end, end != 0 else { return true }
-        if forTarget && onlyButtonAnimating && !hasRemoteContent { return false }
-        return start != end
-    }
+    /// How long to wait for a page. On a busy Mac it can take seconds to answer, which is worth it
+    /// only while the page is known to cover something.
+    var webContentPatience: Duration { webContentPending ? .seconds(6) : .seconds(2) }
 }
 
 enum AccessibilityConversion {
