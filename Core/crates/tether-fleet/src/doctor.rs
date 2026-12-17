@@ -181,7 +181,7 @@ fn node_check() -> Check {
         "node",
         matches!(version, Some((true, ref text)) if supports_web_build(text)),
         "Node.js supports building the web client.",
-        "Could not confirm Node.js 22.18+ in a standard location. Only web source builds need it.",
+        "Node.js 22.18+ was not found in a standard location. Only building the web client from source needs it; prebuilt binaries do not.",
     )
 }
 
@@ -219,58 +219,157 @@ fn report(groups: [(&str, Option<Vec<Check>>); 3], as_json: bool) -> i32 {
     if ok { exit::OK } else { exit::FAILED }
 }
 
+const LOCAL_USAGE: &str = "tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]";
+const HUB_USAGE: &str = "tether-fleet doctor hub --hub <origin> [--json]";
+const NET_FILTER_USAGE: &str = "tether-fleet doctor net-filter [--json]";
+const WORKER_USAGE: &str =
+    "tether-fleet doctor worker --state-dir <absolute-path> [--pool-slot <absolute-path>] [--json]";
+
+/// A wrong doctor argument: what was wrong and the form to type instead. Repeats no value from
+/// the command line, which may hold a token typed in the wrong place.
+fn wrong(problem: &str, usage: &str) -> String {
+    format!("{problem}\nUsage: {usage}\nRun tether-fleet doctor --help for every check.")
+}
+
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut as_json = false;
     let mut words = Vec::new();
     let mut listen = None;
     let mut origin = None;
     let mut arguments = args.iter();
+    let twice = |option: &str| {
+        wrong(
+            &format!("{option} was given twice; give it once."),
+            LOCAL_USAGE,
+        )
+    };
     while let Some(word) = arguments.next() {
         match word.as_str() {
-            "--json" if !as_json => as_json = true,
-            "--hub" if origin.is_none() => origin = Some(arguments.next().ok_or(HELP)?.as_str()),
-            flag if flag.starts_with("--hub=") && origin.is_none() => {
+            "--json" if as_json => return Err(twice("--json")),
+            "--json" => as_json = true,
+            "--hub" | "--listen" if (word == "--hub" && origin.is_some()) || (word == "--listen" && listen.is_some()) => {
+                return Err(twice(word));
+            }
+            "--hub" => {
+                origin = Some(arguments.next().map(String::as_str).ok_or_else(|| {
+                    wrong(
+                        "--hub needs the hub's origin, for example --hub https://fleet.example.com.",
+                        HUB_USAGE,
+                    )
+                })?)
+            }
+            "--listen" => {
+                listen = Some(arguments.next().map(String::as_str).ok_or_else(|| {
+                    wrong(
+                        "--listen needs a port or an address with a port, for example --listen 127.0.0.1:48640.",
+                        LOCAL_USAGE,
+                    )
+                })?)
+            }
+            flag if flag.starts_with("--hub=") => {
+                if origin.is_some() {
+                    return Err(twice("--hub"));
+                }
                 origin = flag.strip_prefix("--hub=")
             }
-            "--listen" if listen.is_none() => listen = Some(arguments.next().ok_or(HELP)?.as_str()),
-            flag if flag.starts_with("--listen=") && listen.is_none() => {
+            flag if flag.starts_with("--listen=") => {
+                if listen.is_some() {
+                    return Err(twice("--listen"));
+                }
                 listen = flag.strip_prefix("--listen=")
             }
             other => words.push(other),
         }
     }
     if let ["doctor", "worker", rest @ ..] = words.as_slice() {
+        if rest
+            .first()
+            .is_some_and(|word| matches!(*word, "--help" | "-h"))
+        {
+            println!("{HELP}");
+            return Ok(exit::OK);
+        }
         if listen.is_some() || origin.is_some() {
-            return Err(HELP.into());
+            return Err(wrong(
+                "doctor worker checks this machine's worker state only; leave out --hub and --listen.",
+                WORKER_USAGE,
+            ));
         }
         let mut state = None;
         let mut slot = None;
         for pair in rest.chunks(2) {
-            let &[flag, directory] = pair else {
-                return Err(HELP.into());
+            let (flag, directory) = match *pair {
+                [flag, directory] => (flag, directory),
+                [flag] if matches!(flag, "--state-dir" | "--pool-slot") => {
+                    return Err(wrong(
+                        &format!("{flag} needs an absolute path."),
+                        WORKER_USAGE,
+                    ));
+                }
+                _ => {
+                    return Err(wrong(
+                        "doctor worker takes only --state-dir, --pool-slot and --json.",
+                        WORKER_USAGE,
+                    ));
+                }
+            };
+            let target = match flag {
+                "--state-dir" if state.is_none() => &mut state,
+                "--pool-slot" if slot.is_none() => &mut slot,
+                "--state-dir" | "--pool-slot" => {
+                    return Err(wrong(
+                        &format!("{flag} was given twice; give it once."),
+                        WORKER_USAGE,
+                    ));
+                }
+                _ => {
+                    return Err(wrong(
+                        "doctor worker takes only --state-dir, --pool-slot and --json.",
+                        WORKER_USAGE,
+                    ));
+                }
             };
             let path = Path::new(directory.trim_end_matches('/'));
             if !path.is_absolute() || directory.split('/').any(|c| matches!(c, "." | "..")) {
-                return Err(HELP.into());
+                return Err(wrong(
+                    &format!("{flag} needs an absolute path without . or .. in it."),
+                    WORKER_USAGE,
+                ));
             }
-            match flag {
-                "--state-dir" if state.is_none() => state = Some(path),
-                "--pool-slot" if slot.is_none() => slot = Some(path),
-                _ => return Err(HELP.into()),
-            }
+            *target = Some(path);
         }
-        let checks = worker::checks(state.ok_or(HELP)?, slot).ok_or(HELP)?;
+        let state = state.ok_or_else(|| {
+            wrong(
+                "doctor worker needs --state-dir with the worker's state folder.",
+                WORKER_USAGE,
+            )
+        })?;
+        let checks = worker::checks(state, slot).ok_or_else(|| {
+            wrong(
+                "--pool-slot must name a numbered slot folder, 1 to 16, inside the pool, such as <pool>/1.",
+                WORKER_USAGE,
+            )
+        })?;
         return Ok(report(
             [("common", Some(checks)), ("ios", None), ("android", None)],
             as_json,
         ));
     }
     if let Some(raw) = origin {
-        if words != ["doctor", "hub"] || listen.is_some() {
-            return Err(HELP.into());
+        if listen.is_some() {
+            return Err(wrong(
+                "--hub and --listen check different things: --hub a hub at an address, --listen the hub port on this machine. Give one of them.",
+                HUB_USAGE,
+            ));
         }
-        let address = tether_hub_link::HubAddress::parse(raw).map_err(|_| {
-            format!("{HELP}\nSpecify only the hub origin without a path or credentials.")
+        if words != ["doctor", "hub"] {
+            return Err(wrong("--hub goes with doctor hub.", HUB_USAGE));
+        }
+        let address = tether_hub_link::HubAddress::parse(raw).map_err(|error| {
+            wrong(
+                &format!("{error} For example: --hub https://fleet.example.com"),
+                HUB_USAGE,
+            )
         })?;
         let check = match tether_fleet_client::http_client::probe_hub_health(&address) {
             Ok(()) => Check::new(
@@ -293,7 +392,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         ["doctor", "--help" | "-h"]
         | [
             "doctor",
-            "android" | "ios" | "hub" | "net-filter" | "worker",
+            "android" | "ios" | "hub" | "net-filter",
             "--help" | "-h",
         ] => {
             println!("{HELP}");
@@ -309,17 +408,37 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 as_json,
             ));
         }
+        ["doctor", "net-filter"] => {
+            return Err(wrong(
+                "doctor net-filter takes no --listen.",
+                NET_FILTER_USAGE,
+            ));
+        }
         ["doctor", "ios"] => (true, false),
         ["doctor", "android"] => (false, true),
         ["doctor", "hub"] => (false, false),
         ["doctor"] => (cfg!(target_os = "macos"), true),
-        _ => return Err(HELP.into()),
+        ["doctor", rest @ ..] if rest.iter().any(|word| word.starts_with('-')) => {
+            return Err(wrong(
+                "doctor takes only --hub, --listen and --json (and, with worker, --state-dir and --pool-slot).",
+                LOCAL_USAGE,
+            ));
+        }
+        _ => {
+            return Err(wrong(
+                "doctor takes one check: ios, android, hub, net-filter or worker.",
+                LOCAL_USAGE,
+            ));
+        }
     };
     let configured = std::env::var(LISTEN_VARIABLE)
         .ok()
         .filter(|value| !value.is_empty());
     let address = health::listen_address(listen.or(configured.as_deref())).map_err(|_| {
-        format!("{HELP}\nUse a port or IP address with a port for --listen or TETHER_HUB_LISTEN.")
+        wrong(
+            "Use a port, or an IP address with a port, for --listen or TETHER_HUB_LISTEN.",
+            LOCAL_USAGE,
+        )
     })?;
     let mut common = Vec::new();
     if check_ios || check_android {

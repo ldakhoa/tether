@@ -45,6 +45,11 @@ tether-fleet doctor net-filter       # require a working filter, skip the hub po
 platform on a single-platform host: an iOS-only Mac without the Android SDK fails the combined
 check. This is not a prerequisite for remote clients.
 
+A wrong argument exits with code 2 and three lines: what was wrong (an unknown check or option,
+a missing value, an option given twice, or options that cannot go together), the form to type
+for that check, and a pointer to `tether-fleet doctor --help`. The message never repeats the
+values you passed. `tether-fleet doctor worker --help` shows the worker check's help.
+
 For a shared host or dedicated worker, run `doctor worker` as its macOS user. Set
 `STATE` to the absolute path passed to the daemon's `--state-dir`.
 Use the existing private directory. A missing, linked or non-private
