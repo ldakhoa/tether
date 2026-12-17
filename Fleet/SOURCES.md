@@ -471,6 +471,8 @@ E425 L4-BOOT CI-FRAME P0-03 SAFE-RENEW · Packages/TetherSimulator SimulatorBack
 
 E426 CI-FRAME L4-BOOT SAFE-RENEW · Scripts/{test-flow-live,heavy,with-simulator}.sh and Scripts/fixtures/fleet-priority.test.mjs. Compare TETHER_SIM_WAIT_LEVEL and TETHER_SIM_WAIT_SECONDS with the two settings handed to heavy.sh. Use node --test Scripts/fixtures/fleet-priority.test.mjs on macOS and repeat E425 on a disposable hosted Mac. Compare the initial VM pressure level with the memory wait message. Each is a separate sample.
 
+E427 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, Scripts/test-flow-fleet.mjs and Fleet/WATCH-MEASUREMENTS.md. See GuestPreparation.passwordAutoFill and SimulatorSession.typeText in Packages/TetherSimulator, SimulatorGuest.swift, RemoteToolLimits.timeout in Packages/TetherRemote and Request.operation_limit in Core/crates/tether-hub-link/src/agent.rs. Repeat E420 for iOS and E418 for android-frame on API 35. For the local delay case only, use a temporary copy of the Node test. Pause the MCP stdout reader immediately before the single type_text write and resume it 13 seconds later. Verify one submission and typeReplyMs of at least 13000. Keep Watch open and check readback on the same lease. Run CI without this delay.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

@@ -2,13 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkKeyboard, firstIOSRead } from './keyboard.mjs'
 
-function fixture(platform, initial, failure, focusReads, typedReads) {
+function fixture(platform, initial, failure, focusReads, typedReads, typeMs = 0) {
     let visible = false, value = '', time = 0, pending = false
     const actions = []
     const check = () => {
         if (failure === 'closed' && actions.length) throw new Error('closed')
+        if (failure === 'type-closed' && actions.at(-1) === 'type_text') throw new Error('closed')
     }
-    async function call(name, args) {
+    async function call(name, args, timeout) {
+        assert.equal(timeout, platform === 'ios' && name === 'type_text' ? 60000 : undefined)
         if (name === 'query_ui_tree') {
             const sample = actions.length === 1 ? focusReads?.shift()
                 : actions.at(-1) === 'type_text' ? typedReads?.shift() : undefined
@@ -45,6 +47,8 @@ function fixture(platform, initial, failure, focusReads, typedReads) {
             if (failure === 'cleared') value = ''
         } else if (name === 'type_text') {
             assert.ok(visible)
+            time += typeMs
+            if (failure === 'type-lost') throw new Error('lost')
             if (!['missing', 'suggestion'].includes(failure)) value = args.text
             if (failure === 'extra') value += '1'
         } else assert.fail('unexpected action')
@@ -63,6 +67,38 @@ test('reads text and both keyboard states through the original lease', async () 
         assert.ok(result.maxTreeBytes > 0)
         assert.equal(result.keyboard, 'verified')
         assert.deepEqual(actions, expected)
+    }
+})
+
+test('iOS waits for one cold typing reply and still requires a timely focused echo', async () => {
+    for (const ms of [12007, 59999]) {
+        const reads = [{ ms: 9999, visible: true }]
+        const { actions, run } = fixture('ios', true, null, undefined, reads, ms)
+        const result = await run()
+        assert.equal(result.typeReplyMs, ms)
+        assert.equal(result.keyboard, 'verified')
+        assert.equal(reads.length, 0)
+        assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text'])
+    }
+    const { run, actions } = fixture('ios', true, null, undefined, [{ ms: 10000, visible: true }], 12007)
+    await assert.rejects(run(), /typed text.*10000 ms deadline/)
+    assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text'])
+})
+
+test('late or missing iOS typing receipts and Watch loss stop before readback or replay', async () => {
+    for (const [ms, failure, expected] of [
+        [60000, null, /typing.*deadline/], [60001, null, /typing.*deadline/],
+        [100, 'type-lost', /^lost$/], [100, 'type-closed', /^closed$/],
+    ]) {
+        const reads = [{ ms: 1, visible: true }]
+        const { actions, run } = fixture('ios', false, failure, undefined, reads, ms)
+        await assert.rejects(run(), error => {
+            assert.match(error.message, expected)
+            assert.doesNotMatch(error.message, /827146|Pulse input/)
+            return true
+        })
+        assert.equal(reads.length, 1)
+        assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'type_text'])
     }
 })
 

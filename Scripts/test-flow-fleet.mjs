@@ -2024,7 +2024,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                             sample.firstTreeMs = await firstIOSRead(first, check)
                             context.diagnostic('First Pulse iOS accessibility read in ' + sample.firstTreeMs + ' ms')
                         }
-                        const send = (name, fields) => call(target.sessionId, name, fields)
+                        const send = (name, fields, timeout) => call(target.sessionId, name, fields, false, timeout)
                         Object.assign(sample, await checkKeyboard(platform, send, check))
                         check()
                         sample.screenshotBytes = await send('screenshot')
@@ -2067,7 +2067,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                 maxPngBytes: sample.maxPngBytes, screenshotBytes: sample.screenshotBytes,
                 keyboard: sample.keyboard, firstTreeMs: sample.firstTreeMs, maxTreeBytes: sample.maxTreeBytes,
                 focusMs: sample.focusMs, keyboardStableMs: sample.keyboardStableMs,
-                keyboardHiddenAfterTyping: sample.keyboardHiddenAfterTyping,
+                typeReplyMs: sample.typeReplyMs, keyboardHiddenAfterTyping: sample.keyboardHiddenAfterTyping,
                 platform, attempt, inputMs: sample.inputMs, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),

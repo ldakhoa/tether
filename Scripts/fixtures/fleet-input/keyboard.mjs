@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 
-// SimulatorSession enables guest accessibility on demand. Include this
-// first observation in the frame budget and give it the host's normal
-// RemoteToolLimits.timeout. All subsequent keyboard checks still start
-// with another read and get their own 10 s deadline.
+// The first tree enables guest accessibility. The first edit may read
+// and write guest AutoFill preferences and check for a password sheet.
+// Use RemoteToolLimits.timeout for each cold operation inside the frame
+// budget. Every subsequent observation still has its own 10 s deadline.
+const coldIOSReplyMs = 60000
+
 export async function firstIOSRead(read, check, now = () => performance.now()) {
-    const budget = 60000
     check()
     const start = now()
-    const tree = await read(budget)
+    const tree = await read(coldIOSReplyMs)
     check()
     const elapsed = now() - start
-    assert.ok(elapsed < budget, 'First iOS accessibility read reached the 60 s deadline')
+    assert.ok(elapsed < coldIOSReplyMs, 'First iOS accessibility read reached the 60 s deadline')
     const value = typeof tree === 'string' ? tree : JSON.stringify(tree)
     assert.ok(value?.includes('Pulse input') && value.includes('Pulse value []') &&
         value.includes('Pulse keyboard hidden') && !value.includes('Pulse keyboard visible'),
@@ -27,9 +28,9 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
     const text = '827146'
     let maxTreeBytes = 0
     const timing = {}
-    async function send(name, fields) {
+    async function send(name, fields, timeout) {
         check()
-        const result = await call(name, fields)
+        const result = await call(name, fields, timeout)
         check()
         return result
     }
@@ -103,7 +104,11 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
         }
         await send('toggle_keyboard')
         await observe('keyboard display', true, false)
-        await send('type_text', { text })
+        const started = now()
+        await send('type_text', { text }, coldIOSReplyMs)
+        const elapsed = now() - started
+        assert.ok(elapsed < coldIOSReplyMs, 'First iOS typing reply reached the 60 s deadline')
+        timing.typeReplyMs = Math.round(elapsed)
         // SimulatorSession sends hardware keystrokes. If Pulse confirms
         // the exact focused edit with the keyboard now hidden, show it
         // once and still require the full value with the keyboard visible.

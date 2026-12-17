@@ -602,6 +602,14 @@ verify the complete focused value with the software keyboard visible.
 If the keyboard was initially hidden after focus, the final dismissal must
 also preserve the value. No second text submission is allowed.
 
+Since E427, the iOS fixture records `typeReplyMs` from the single typing
+request until its reply. First use can include reading and writing the
+guest's AutoFill settings and checking for a password sheet. The reply
+must arrive in under 60 s on the original lease with Watch open. The 10 s
+window to observe the exact edit starts after the reply. Both intervals
+count toward the existing 180 s interactive budget. This timing includes
+guest setup and cannot measure the delay for an individual keystroke.
+
 ### Preliminary observations
 
 E374, debug binaries with the 7eaca1fd keyboard routing and 522f920c fixture
