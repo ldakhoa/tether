@@ -20,6 +20,8 @@ private final class DisplayView: DeviceDisplay {
 
     var latestFrame: DisplayFrame? { underlying.latestFrame }
 
+    var stillness: Duration? { underlying.stillness }
+
     func frames() -> AsyncStream<DisplayFrame> { underlying.frames() }
 }
 
@@ -84,6 +86,8 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         var touchResponse: AndroidTouchResponse?
         /// Active Android `KeyEvent.META_*` modifier bits tracked across `sendKey` down/up events.
         var modifierMetaState: Int = 0
+        /// When the last screen read by the on-device reader began; nil after a slow one.
+        var fastReadBegan: ContinuousClock.Instant?
         var touchMap: AndroidTouchMap?
         var touchRevision = 0
         var invalidated = false
@@ -1218,9 +1222,15 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     }
 
     private func touchEnded() {
+        inputSent()
         guard hierarchyReader.isEnabled else { return }
         let frame = display?.latestFrame?.sequence
         state.withLock { $0.touchResponse = AndroidTouchResponse(ended: .now, frame: frame) }
+    }
+
+    /// Tells the emulator display that the picture may be about to answer an input.
+    private func inputSent() {
+        state.withLock { $0.androidDisplay }?.inputSent()
     }
 
     public func tap(at point: CGPoint) async throws {
@@ -1466,6 +1476,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     }
 
     public func press(_ key: AndroidKey) async throws {
+        defer { inputSent() }
         if let controller, injectedKeys == nil, let name = AndroidParsing.grpcKeyName(for: key) {
             try await controller.sendKey(named: name)
             return
@@ -1501,9 +1512,23 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             current.discardTouchMap()
             return AndroidAccessibility.Geometry(nativePixelSize: current.pixelSize, scale: current.scale, orientation: current.orientation)
         }
+        let began = ContinuousClock.now
         let tree = try await hierarchyReader.tree(over: adb, geometry: geometry)
-        state.withLock { $0.discardTouchMap() }
+        var fast = false
+        if case .agent = hierarchyReader.status { fast = true }
+        state.withLock { current in
+            current.discardTouchMap()
+            current.fastReadBegan = fast ? began : nil
+        }
         return tree
+    }
+
+    /// How long ago the last screen read began, when the on-device reader made it. The tools
+    /// compare it with how long the display has been still, to read again a screen that moved
+    /// after it was read (a panel or a Compose page still sliding in). After a `uiautomator dump`
+    /// read, which takes about 2 s, this is nil: reading again would cost another 2 s.
+    public var uiTreeAge: Duration? {
+        state.withLock { $0.fastReadBegan }.map { ContinuousClock.now - $0 }
     }
 
     private static func mainGeometry(_ current: State) throws -> AndroidAccessibility.Geometry {

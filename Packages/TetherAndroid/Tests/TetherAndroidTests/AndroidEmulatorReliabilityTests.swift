@@ -80,6 +80,38 @@ struct AndroidEmulatorReliabilityTests {
         #expect(unavailable.request(displayID: 0) == Data([0x08, 0x01]))
     }
 
+    /// The display is still while the emulator sends the same picture again, and not once a
+    /// panel moves by one pixel.
+    @Test func fingerprintTellsAMovedPictureFromARepeatedOne() {
+        let width = 64, height = 48
+        func picture(panelAt left: Int) -> [UInt32] {
+            var pixels = [UInt32](repeating: 0xFFFF_FFFF, count: width * height)
+            for y in 8..<40 {
+                for x in left..<(left + 20) { pixels[y * width + x] = x == left ? 0xFF33_3333 : 0xFF88_8888 }
+            }
+            return pixels
+        }
+        func fingerprint(_ pixels: [UInt32]) -> UInt64 {
+            pixels.withUnsafeBytes { AndroidDisplay.fingerprint($0.baseAddress!, width: width, height: height) }
+        }
+        #expect(fingerprint(picture(panelAt: 10)) == fingerprint(picture(panelAt: 10)))
+        #expect(fingerprint(picture(panelAt: 10)) != fingerprint(picture(panelAt: 11)))
+        #expect(fingerprint(picture(panelAt: 10)) != fingerprint(picture(panelAt: 12)))
+    }
+
+    /// A picture that has not changed since a tap is about to answer it, for a moment.
+    @Test func aTapIsGivenTimeToStartAnAnimation() {
+        let start = ContinuousClock.now
+        let at = { (ms: Int) in start + .milliseconds(ms) }
+        // No input: still since the last change.
+        #expect(AndroidDisplay.stillness(changedAt: at(0), inputAt: nil, now: at(500)) == .milliseconds(500))
+        // Tapped at 400 ms, nothing drawn yet: not still for the first 120 ms.
+        #expect(AndroidDisplay.stillness(changedAt: at(0), inputAt: at(400), now: at(450)) == .zero)
+        #expect(AndroidDisplay.stillness(changedAt: at(0), inputAt: at(400), now: at(600)) == .milliseconds(200))
+        // The app drew at 430 ms: still since then.
+        #expect(AndroidDisplay.stillness(changedAt: at(430), inputAt: at(400), now: at(450)) == .milliseconds(20))
+    }
+
     @Test func adbModeOmitsBothGRPCFlags() {
         #expect(EmulatorTransport.selected(environment: ["TETHER_ANDROID_EMULATOR_TRANSPORT": "adb"]) == .adb)
         let arguments = AndroidBackend.emulatorArguments(
