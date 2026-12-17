@@ -863,6 +863,13 @@ during this wait and never resends the delete request. Moving either directory o
 satisfy this check. If confirmation fails, the worker keeps its cleanup
 marker and any pool reservation for operator review.
 
+After `simctl bootstatus`, a dedicated simulator has 150 seconds in total
+to show its first framebuffer and pass the SpringBoard check. Each check
+can use up to 120 seconds. For example, if the display takes 50 seconds,
+the interface has 100 seconds left. A shared simulator keeps separate
+limits of 30 and 120 seconds. The overall Fleet boot deadline still applies.
+A blocked provider call can return late. Fleet rejects a late result.
+
 Existing tool approvals still apply. A single device lease covers one connected
 agent or suite. Even a release before boot consumes the worker. A later command
 needs a new worker, with a new device ID. Wait for the daemon's retirement message

@@ -467,6 +467,8 @@ E423 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, S
 
 E424 CI-FRAME L4-PROOF SAFE-RENEW · Scripts/fixtures/fleet-input/{timing,session}{,.test}.mjs and Scripts/test-flow-live.sh. Repeat E420 and E422. Compare Pulse iOS readiness maxPairMs with maxReadMs. Only the GitHub-hosted iOS path using the E301 runner priority flag emits VM counters. Compare swap and page-out deltas using the VM page size and record missing counters separately. See agent/tests.rs in tether-hub-link and http/devices/live.rs in tether-hub for the seven Watch cases.
 
+E425 L4-BOOT CI-FRAME P0-03 SAFE-RENEW · Packages/TetherSimulator SimulatorBackend.swift and SupportTests.swift, Scripts/fixtures/check_fleet_slots.py and docs/fleet.md. Repeat E420 and the iOS workflow filters with fresh xUnit reports. On a dedicated Mac account with Simulator clipboard sync disabled, run ios-private-suite normally and with TETHER_TEST_PRIVATE_COMMAND_LOSS=1. See E239 for the single post-boot listing in Core/crates/tether-fleet/src/external.rs. For the local Rust subset, run cargo test --locked -p tether-fleet -p tether-fleet-client -- external:: probe:: from Core.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

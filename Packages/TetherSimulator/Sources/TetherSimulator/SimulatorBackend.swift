@@ -169,11 +169,12 @@ public final class SimulatorBackend: DeviceBackend {
         reportBootStage(.bootstatus)
         try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
         reportBootStage(.display)
-        try await waitForDisplay(of: device)
+        let screen = SimulatorScreenDeadlines(start: .now, dedicated: dedicatedSet != nil)
+        try await waitForDisplay(of: device, until: screen.display)
         // bootstatus also ends on terminal failures such as DataMigrationFailed while the boot
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
         reportBootStage(.interface)
-        try await waitForUserInterface(of: device)
+        try await waitForUserInterface(of: device, until: screen.interface(at: .now))
         reportBootStage(.ready)
         scheduleSnapshot(connection.deviceSet)
     }
@@ -460,21 +461,21 @@ public final class SimulatorBackend: DeviceBackend {
 
     private func waitForState(of device: TSBDevice, timeout: Duration, until accept: (DeviceState) -> Bool) async throws {
         var lastState = "unknown"
-        try await waitForSimulator(timeout: timeout, operation: "the simulator to change state (still \(lastState))") { _ in
+        try await waitForSimulator(until: .now + timeout, operation: "the simulator to change state (still \(lastState))") { _ in
             let state = SimulatorMapping.state(raw: try await runBlocking { device.info().state })
             lastState = state.rawValue
             return accept(state)
         }
     }
 
-    private func waitForDisplay(of device: TSBDevice) async throws {
-        try await waitForSimulator(timeout: .seconds(30), operation: "the simulator's display") { _ in
+    private func waitForDisplay(of device: TSBDevice, until deadline: ContinuousClock.Instant) async throws {
+        try await waitForSimulator(until: deadline, operation: "the simulator's display") { _ in
             try await runBlocking { (try? TSBDisplay.mainDisplay(of: device))?.framebufferSurface != nil }
         }
     }
 
-    private func waitForUserInterface(of device: TSBDevice) async throws {
-        try await waitForSimulator(timeout: .seconds(120), interval: .milliseconds(500), operation: "the simulator's home screen") { remaining in
+    private func waitForUserInterface(of device: TSBDevice, until deadline: ContinuousClock.Instant) async throws {
+        try await waitForSimulator(until: deadline, interval: .milliseconds(500), operation: "the simulator's home screen") { remaining in
             do {
                 let pid: Int32 = try await awaitBridge(timeout: min(remaining, .seconds(4)), operation: "the frontmost application") { resume in
                     TSBAccessibility.frontmostApplicationPID(of: device, displayID: 0, timeout: 2, sampleSize: .zero) { pid, _, error in
@@ -516,12 +517,27 @@ extension SimulatorBackend {
     }
 }
 
+/// A cold Fleet worker can spend much of its startup waiting for the
+/// first framebuffer. Share the original 30 + 120 seconds across both
+/// checks, reserving at least 30 seconds for SpringBoard. Shared devices
+/// keep their independent deadlines.
+struct SimulatorScreenDeadlines {
+    let start: ContinuousClock.Instant
+    let dedicated: Bool
+
+    var display: ContinuousClock.Instant { start + .seconds(dedicated ? 120 : 30) }
+
+    func interface(at now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let limit = now + .seconds(120)
+        return dedicated ? min(limit, start + .seconds(150)) : limit
+    }
+}
+
 /// Shared polling loop for simulator state, framebuffer and SpringBoard.
 func waitForSimulator(
-    timeout: Duration, interval: Duration = .milliseconds(250),
+    until deadline: ContinuousClock.Instant, interval: Duration = .milliseconds(250),
     operation: @autoclosure () -> String, probe: (Duration) async throws -> Bool
 ) async throws {
-    let deadline = ContinuousClock.now + timeout
     while true {
         try Task.checkCancellation()
         let remaining = deadline - ContinuousClock.now

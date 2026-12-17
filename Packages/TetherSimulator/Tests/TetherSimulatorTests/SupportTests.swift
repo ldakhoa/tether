@@ -200,9 +200,39 @@ struct XcodeLocatorTests {
 }
 
 struct SimulatorReadinessTests {
+    @Test func dedicatedDisplayCanUseSpareInterfaceTime() async throws {
+        let start = ContinuousClock.now - .seconds(50)
+        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        try await waitForSimulator(until: screen.display, operation: "display") { _ in true }
+        for (elapsed, remaining) in [(5, 120), (30, 120), (31, 119), (50, 100), (119, 31)] {
+            let now = start + .seconds(elapsed)
+            #expect(screen.interface(at: now) - now == .seconds(remaining))
+        }
+    }
+
+    @Test func dedicatedScreenCannotRestartTheBudget() async {
+        let start = ContinuousClock.now - .seconds(150)
+        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        #expect(screen.display == start + .seconds(120))
+        let deadline = screen.interface(at: .now)
+        await #expect(throws: DeviceError.timedOut("interface")) {
+            try await waitForSimulator(until: deadline, operation: "interface") { _ in
+                Issue.record("Probed after the screen deadline")
+                return true
+            }
+        }
+    }
+
+    @Test func sharedDisplayKeepsItsOwnDeadline() {
+        let start = ContinuousClock.now
+        let screen = SimulatorScreenDeadlines(start: start, dedicated: false)
+        #expect(screen.display == start + .seconds(30))
+        #expect(screen.interface(at: start + .seconds(25)) == start + .seconds(145))
+    }
+
     @Test func lateReadinessIsRejected() async {
         await #expect(throws: DeviceError.timedOut("display")) {
-            try await waitForSimulator(timeout: .milliseconds(30), operation: "display") { remaining in
+            try await waitForSimulator(until: .now + .milliseconds(30), operation: "display") { remaining in
                 try await Task.sleep(for: remaining + .milliseconds(5))
                 return true
             }
@@ -212,7 +242,7 @@ struct SimulatorReadinessTests {
     @Test func cancelledReadinessIsRejected() async {
         await #expect(throws: CancellationError.self) {
             try await Task {
-                try await waitForSimulator(timeout: .seconds(1), operation: "interface") { _ in
+                try await waitForSimulator(until: .now + .seconds(1), operation: "interface") { _ in
                     withUnsafeCurrentTask { $0?.cancel() }
                     return true
                 }
@@ -224,7 +254,7 @@ struct SimulatorReadinessTests {
         await #expect(throws: CancellationError.self) {
             try await Task {
                 withUnsafeCurrentTask { $0?.cancel() }
-                try await waitForSimulator(timeout: .seconds(1), operation: "state") { _ in
+                try await waitForSimulator(until: .now + .seconds(1), operation: "state") { _ in
                     Issue.record("Probed after cancellation")
                     return true
                 }
@@ -234,7 +264,7 @@ struct SimulatorReadinessTests {
 
     @Test func retriesWhileBudgetRemains() async throws {
         var attempts = 0
-        try await waitForSimulator(timeout: .seconds(1), interval: .milliseconds(1), operation: "state") { remaining in
+        try await waitForSimulator(until: .now + .seconds(1), interval: .milliseconds(1), operation: "state") { remaining in
             #expect(remaining > .zero && remaining <= .seconds(1))
             attempts += 1
             return attempts == 2

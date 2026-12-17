@@ -19,6 +19,9 @@ SIMULATOR = {
     "TetherSimulatorTests.SimulatorReadinessTests": (
         "cancelledCallerSkipsProbe()",
         "cancelledReadinessIsRejected()",
+        "dedicatedDisplayCanUseSpareInterfaceTime()",
+        "dedicatedScreenCannotRestartTheBudget()",
+        "sharedDisplayKeepsItsOwnDeadline()",
         "lateReadinessIsRejected()",
         "retriesWhileBudgetRemains()",
     ),
