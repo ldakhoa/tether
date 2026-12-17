@@ -1,0 +1,228 @@
+import Foundation
+import Network
+import Synchronization
+import TetherCore
+import TetherCoreTesting
+import Testing
+@testable import TetherRemoteClient
+@testable import TetherRemoteHost
+
+/// What one person started on a device must end with their session, before the next person gets
+/// the device: a picture of it, a recording, a network capture and a tool call under way.
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct SessionHandoverTests {
+    private static let phone = "FAKE-IPHONE"
+    private static let ana = FleetMember(id: "member-a", name: "Ana")
+    private static let ben = FleetMember(id: "member-b", name: "Ben")
+
+    /// Tools that keep working on a device after the call that started them, as the core's do.
+    private final class Runner: RemoteToolRunner {
+        private struct State {
+            var recording: Set<String> = []
+            var capturing: Set<String> = []
+            var started: [String] = []
+            var finished: [String] = []
+            var released = false
+        }
+
+        private let state = Mutex(State())
+        private let movie: URL
+
+        init(movie: URL) { self.movie = movie }
+
+        func recording(_ device: String) -> Bool { state.withLock { $0.recording.contains(device) } }
+        func capturing(_ device: String) -> Bool { state.withLock { $0.capturing.contains(device) } }
+        func started(_ tool: String) -> Bool { state.withLock { $0.started.contains(tool) } }
+        func finished(_ tool: String) -> Bool { state.withLock { $0.finished.contains(tool) } }
+        func release() { state.withLock { $0.released = true } }
+
+        func tools() async -> [RemoteTool] {
+            ["start_recording", "stop_recording", "network_status", "network_start", "network_stop", "network_requests", "clear_app_data"]
+                .map { RemoteTool(name: $0, title: $0) }
+        }
+
+        func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+            state.withLock { $0.started.append(call.tool) }
+            switch call.tool {
+            case "start_recording":
+                state.withLock { _ = $0.recording.insert(call.deviceID) }
+                return RemoteToolOutput(text: "Recording Test iPhone.")
+            case "stop_recording":
+                state.withLock { _ = $0.recording.remove(call.deviceID) }
+                try Data("movie".utf8).write(to: movie)
+                return RemoteToolOutput(text: #"{"file":"\#(movie.path)","message":"Saved the recording of Test iPhone."}"#)
+            case "network_status":
+                return RemoteToolOutput(text: #"{"capturing":\#(capturing(call.deviceID))}"#)
+            case "network_start":
+                state.withLock { _ = $0.capturing.insert(call.deviceID) }
+                return RemoteToolOutput(text: "Started.")
+            case "network_stop":
+                state.withLock { _ = $0.capturing.remove(call.deviceID) }
+                return RemoteToolOutput(text: "Stopped.")
+            case "clear_app_data":
+                // Waits for someone at the Mac to allow it, then acts on the device.
+                while !state.withLock({ $0.released }) { try await Task.sleep(for: .milliseconds(5)) }
+                try Task.checkCancellation()
+                state.withLock { $0.finished.append(call.tool) }
+                return RemoteToolOutput(text: "Cleared.")
+            default:
+                return RemoteToolOutput(text: "{}")
+            }
+        }
+    }
+
+    /// Two members' browsers on one Mac that keeps sessions.
+    private struct Pair {
+        let loop: BrowserLoopback
+        let runner: Runner
+        let sessions: DeviceSessions
+        let ana: RemoteSession
+        let ben: RemoteSession
+
+        init() async throws {
+            let movie = FileManager.default.temporaryDirectory.appending(path: "SessionHandoverTests-\(UUID().uuidString).mp4")
+            runner = Runner(movie: movie)
+            sessions = DeviceSessions { _ in }
+            loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions)
+            loop.server.setAllowsBrowserNetworkCapture(true)
+            ana = try await Self.browser(of: SessionHandoverTests.ana, on: loop)
+            ben = try await Self.browser(of: SessionHandoverTests.ben, on: loop)
+        }
+
+        func close() {
+            ana.close()
+            ben.close()
+            loop.cleanUp()
+        }
+
+        func hold(_ session: RemoteSession, as member: FleetMember) async throws {
+            // A page that ended its session asks again by leaving the device and coming back.
+            session.show([])
+            session.show([SessionHandoverTests.phone])
+            try await HostSessionsTests.eventuallyAsync("\(member.name) to hold the phone") {
+                await sessions.state(of: SessionHandoverTests.phone)?.holder.person?.memberID == member.id
+            }
+        }
+
+        private static func browser(of member: FleetMember, on loop: BrowserLoopback) async throws -> RemoteSession {
+            guard case .open(let code, _, _, _) = try loop.server.beginPairing(member: member) else {
+                throw TestFailure("pairing did not open")
+            }
+            let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "\(member.name)'s Browser")
+            return try await RemoteSession.open(
+                endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: loop.httpPort)!),
+                connection: try RemoteClientConnection.pair(config: credentials.config, code: code),
+                credentials: credentials, timeout: .seconds(10), channel: loop.webSocketChannel(origin: loop.origin)
+            )
+        }
+    }
+
+    /// Frames of `stream`, counted as they arrive.
+    private static func count(_ stream: RemoteStream) -> (frames: Shared<Int>, task: Task<Void, Never>) {
+        let frames = Shared(0)
+        let task = Task {
+            for await event in stream.events {
+                guard case .frame(let frame) = event else { continue }
+                stream.didDisplay(frame)
+                frames.withLock { $0 += 1 }
+            }
+        }
+        return (frames, task)
+    }
+
+    /// Draws on the phone for a second and returns how many more frames arrived.
+    private static func framesWhileDrawing(_ fleet: HostSessionsTests.Fleet, _ frames: Shared<Int>) async throws -> Int {
+        let display = try fleet.loop.session().fakeDisplay
+        let before = frames.withLock { $0 }
+        for step in 0..<20 {
+            display.render(touch: CGPoint(x: 20 + step * 5, y: 60))
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return frames.withLock { $0 } - before
+    }
+
+    @Test func watchingAnAgentEndsWhenTheNextPersonTakesTheDevice() async throws {
+        let fleet = try await HostSessionsTests.Fleet()
+        let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)
+        let (ben, _) = try await fleet.pair("Ben's Browser", member: Self.ben)
+        defer { ana.close(); ben.close() }
+        #expect(await fleet.sessions.agentCall(Self.phone) == nil)
+        let stream = try await ana.startStream(deviceID: Self.phone)
+        let (frames, reader) = Self.count(stream)
+        defer { reader.cancel() }
+        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0, "Ana watches the agent")
+
+        #expect(await fleet.sessions.agentDone(Self.phone))
+        ben.show([Self.phone])
+        try await HostSessionsTests.eventuallyAsync("Ben to hold the phone") {
+            await fleet.sessions.state(of: Self.phone)?.holder.person?.memberID == Self.ben.id
+        }
+        // Ana may not open a picture of Ben's phone now, so the one she has must be gone too.
+        #expect(await HostSessionsTests.failure { _ = try await ana.startStream(deviceID: Self.phone) }?.code == .busy)
+        let seen = try await Self.framesWhileDrawing(fleet, frames)
+        #expect(seen == 0, "Ana received \(seen) frames of Ben's session")
+        #expect(stream.isEnded)
+    }
+
+    @Test func aDeviceNoLongerShownStopsStreamingOnceSomeoneElseHoldsIt() async throws {
+        let fleet = try await HostSessionsTests.Fleet()
+        let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)
+        let (ben, _) = try await fleet.pair("Ben's Browser", member: Self.ben)
+        defer { ana.close(); ben.close() }
+        ana.show([Self.phone])
+        let stream = try await ana.startStream(deviceID: Self.phone)
+        let (frames, reader) = Self.count(stream)
+        defer { reader.cancel() }
+        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0)
+
+        // Ana's page says it shows nothing, but leaves the stream open.
+        ana.show([])
+        try await eventually("an offer") { ben.takeoverOffer(for: Self.phone) != nil }
+        try await ben.takeOver(try #require(ben.takeoverOffer(for: Self.phone)))
+        #expect(await fleet.sessions.state(of: Self.phone)?.holder.person?.memberID == Self.ben.id)
+        let seen = try await Self.framesWhileDrawing(fleet, frames)
+        #expect(seen == 0, "Ana received \(seen) frames of Ben's session")
+        #expect(stream.isEnded)
+    }
+
+    @Test func aRecordingEndsWithTheSessionThatStartedIt() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("start_recording", on: Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        try await pair.hold(pair.ben, as: Self.ben)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!pair.runner.recording(Self.phone), "Ana's recording goes on while Ben uses the phone")
+
+        try await pair.ben.endSession(on: Self.phone)
+        try await pair.hold(pair.ana, as: Self.ana)
+        let stopped = try await pair.ana.callTool("stop_recording", on: Self.phone)
+        #expect(!stopped.text.contains("download"), "Ana is handed a movie of Ben's session: \(stopped.text)")
+    }
+
+    @Test func aNetworkCaptureEndsWithTheSessionThatStartedIt() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        try await pair.hold(pair.ana, as: Self.ana)
+        _ = try await pair.ana.callTool("network_start", on: Self.phone)
+        try await pair.ana.endSession(on: Self.phone)
+        try await pair.hold(pair.ben, as: Self.ben)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!pair.runner.capturing(Self.phone), "Ana's capture goes on while Ben uses the phone")
+    }
+
+    @Test func aToolCallWaitingForApprovalEndsWithItsSession() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("clear_app_data", on: Self.phone, argumentsJSON: #"{"bundle_id":"com.example.notes"}"#) }
+        try await eventually("the call to wait") { pair.runner.started("clear_app_data") }
+        try await ana.endSession(on: Self.phone)
+        try await pair.hold(pair.ben, as: Self.ben)
+        pair.runner.release()
+        _ = await call.result
+        #expect(!pair.runner.finished("clear_app_data"), "Ana's call cleared an app's data on the phone Ben holds")
+    }
+}
