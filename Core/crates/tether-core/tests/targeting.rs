@@ -115,7 +115,7 @@ async fn hit_test_refuses_a_different_control_and_allows_a_child() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn targeted_scroll_checks_before_swiping_and_respects_container_clipping_and_limits() {
+async fn targeted_scroll_checks_before_dragging_and_respects_container_clipping_and_limits() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
     let list = |y| {
@@ -129,11 +129,13 @@ async fn targeted_scroll_checks_before_swiping_and_respects_container_clipping_a
     phone.show_ui_trees_first(vec![list(500.)]);
     phone.set_ui_tree(list(180.));
     let args = json!({"direction":"down","until":{"label":"End","role":"Button"},"inside":"#inbox","max_passes":1});
-    assert!(h.text("scroll", args.clone()).await.contains("1 swipe"));
+    assert!(h.text("scroll", args.clone()).await.contains("1 drag."));
+    // The button the tree places below the list is brought to its middle, as far as one drag
+    // inside the list (clear of the screen's left edge) can go.
     let path = phone.touches();
-    assert_eq!(path[0].1, Point::new(120., 325.));
-    assert_eq!(path.last().unwrap().1, Point::new(120., 175.));
-    assert!(h.text("scroll", args.clone()).await.contains("0 swipes"));
+    assert_eq!(path[0].1, Point::new(122., 376.));
+    assert_eq!(path.last().unwrap().1, Point::new(122., 124.));
+    assert!(h.text("scroll", args.clone()).await.contains("0 drags"));
     assert_eq!(phone.touches(), path);
     phone.set_ui_tree(list(500.));
     assert!(h.call("scroll", args).await.is_err());

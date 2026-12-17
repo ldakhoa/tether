@@ -26,6 +26,7 @@ mod picker;
 pub mod remote;
 pub mod review;
 mod routing;
+mod scroll;
 pub mod session;
 pub mod settings;
 mod settle;

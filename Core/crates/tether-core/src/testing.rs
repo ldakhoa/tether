@@ -426,6 +426,9 @@ struct SessionState {
     /// What the UI tree becomes after each of the next touches ends, one per touch, after
     /// `tree_after_tap`.
     trees_after_touches: VecDeque<UiElement>,
+    /// A scrolling container whose tree replaces `tree`, and the finger moving it.
+    scroll: Option<FakeScroll>,
+    finger: Option<Finger>,
     hit_test_result: Option<UiElement>,
     scripted_hits: VecDeque<Option<UiElement>>,
     native_tap_tree: Option<UiElement>,
@@ -501,6 +504,53 @@ fn unknown_fake_domain(name: &str, contents: &[DomainContents]) -> DeviceError {
     ))
 }
 
+/// A scrolling container for tests: what the tree shows at each content offset, and how a touch
+/// moves the offset. A finger moving toward the start (up, or left) moves the content the other
+/// way, revealing what lies after it, as on a phone.
+#[derive(Clone)]
+pub struct FakeScroll {
+    /// The tree at a content offset, in points from the start.
+    pub render: Arc<dyn Fn(f64) -> UiElement + Send + Sync>,
+    pub offset: f64,
+    /// The largest offset: the end of the content.
+    pub max: f64,
+    pub vertical: bool,
+    /// The content moves by the finger's travel times this. 1 for a container that tracks the
+    /// finger; more for one that overshoots.
+    pub gain: f64,
+    /// Added travel, as a share of the finger's, for a finger that was still moving fast over its
+    /// last two samples (a swipe), even if it then held still before lifting: momentum. A
+    /// finger that slowed down first adds none.
+    pub momentum: f64,
+    /// A touch that begins here does not move the content: it lands on something else.
+    pub dead_zone: Option<Rect>,
+}
+
+impl FakeScroll {
+    pub fn new(max: f64, render: impl Fn(f64) -> UiElement + Send + Sync + 'static) -> Self {
+        Self {
+            render: Arc::new(render),
+            offset: 0.0,
+            max,
+            vertical: true,
+            gain: 1.0,
+            momentum: 0.5,
+            dead_zone: None,
+        }
+    }
+}
+
+/// The finger of a touch in progress, for [`FakeScroll`]: where it began and its last two
+/// samples.
+struct Finger {
+    start: Point,
+    previous: (Point, tokio::time::Instant),
+    last: (Point, tokio::time::Instant),
+}
+
+/// The speed, in points per second, above which a [`FakeScroll`] flings.
+const FLING_SPEED: f64 = 250.0;
+
 pub struct FakeSession {
     device: DeviceDescriptor,
     display: DisplayInfo,
@@ -557,6 +607,8 @@ impl FakeSession {
                 rotation_supported: true,
                 tree_after_tap: None,
                 trees_after_touches: VecDeque::new(),
+                scroll: None,
+                finger: None,
                 hit_test_result: None,
                 scripted_hits: VecDeque::new(),
                 native_tap_tree: None,
@@ -576,6 +628,52 @@ impl FakeSession {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn move_scroll(&self, phase: TouchPhase, at: Point) {
+        let mut state = self.state();
+        let now = tokio::time::Instant::now();
+        match phase {
+            TouchPhase::Began => {
+                state.finger = Some(Finger {
+                    start: at,
+                    previous: (at, now),
+                    last: (at, now),
+                });
+            }
+            TouchPhase::Moved => {
+                if let Some(finger) = state.finger.as_mut() {
+                    finger.previous = finger.last;
+                    finger.last = (at, now);
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(finger) = state.finger.take() else {
+                    return;
+                };
+                let ((from, then), (to, last)) = (finger.previous, finger.last);
+                let seconds = last.duration_since(then).as_secs_f64();
+                let step = ((to.x - from.x).powi(2) + (to.y - from.y).powi(2)).sqrt();
+                let flung = seconds > 0.0 && step / seconds > FLING_SPEED;
+                let Some(scroll) = state.scroll.as_mut() else {
+                    return;
+                };
+                if scroll
+                    .dead_zone
+                    .is_some_and(|zone| zone.contains(finger.start))
+                {
+                    return;
+                }
+                let travel = if scroll.vertical {
+                    finger.start.y - at.y
+                } else {
+                    finger.start.x - at.x
+                };
+                let momentum = if flung { scroll.momentum } else { 0.0 };
+                scroll.offset =
+                    (scroll.offset + travel * (scroll.gain + momentum)).clamp(0.0, scroll.max);
+            }
+        }
     }
 
     pub fn events(&self) -> Vec<FakeEvent> {
@@ -665,6 +763,17 @@ impl FakeSession {
     /// The tree the next tap leaves behind, once: a screen that changes when touched.
     pub fn set_tree_after_tap(&self, tree: UiElement) {
         self.state().tree_after_tap = Some(tree);
+    }
+
+    /// Makes the screen a scrolling container: reads show `scroll`'s tree at its offset, and
+    /// touches move it.
+    pub fn set_scroll(&self, scroll: FakeScroll) {
+        self.state().scroll = Some(scroll);
+    }
+
+    /// The scrolling container's offset now.
+    pub fn scroll_offset(&self) -> Option<f64> {
+        self.state().scroll.as_ref().map(|scroll| scroll.offset)
     }
 
     /// Each touch that ends from now on turns the tree into the next of `trees`.
@@ -990,6 +1099,7 @@ impl DeviceSession for FakeSession {
             tokio::time::sleep(delay).await;
         }
         self.record(FakeEvent::Touch(phase, at));
+        self.move_scroll(phase, at);
         if phase == TouchPhase::Ended {
             let mut state = self.state();
             if let Some(tree) = state
@@ -1136,6 +1246,9 @@ impl DeviceSession for FakeSession {
         state.tree_read_at = Some(tokio::time::Instant::now());
         if let Some(earlier) = state.earlier_trees.pop_front() {
             return Ok(earlier);
+        }
+        if let Some(scroll) = &state.scroll {
+            return Ok((scroll.render)(scroll.offset));
         }
         Ok(state.tree.clone())
     }

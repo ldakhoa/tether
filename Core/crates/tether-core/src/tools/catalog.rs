@@ -931,7 +931,7 @@ impl Tool {
                 "Request a sequence of timed hinge angles on a foldable with an adjustable hinge. Each request waits for the previous fold to finish. Returns the final posture and active display when available."
             }
             Self::Scroll => {
-                "Scroll the screen or a container (inside), optionally repeating until a target is visible; direction is where the content moves into view, so \"down\" reveals content further down."
+                "Scroll the screen or a container (inside); direction is where the content moves into view, so \"down\" reveals content further down. With until, drag without momentum until the target is visible: straight to it when the tree already places it beyond the edge (in either direction), otherwise a page at a time with overlap, stopping with an error that names the end when the content stops moving."
             }
             Self::TypeText => {
                 "Type text into the field that currently has keyboard focus, and optionally press Return afterwards. With clear, the field is emptied first (select all, then delete, as fill does), so an empty text with clear just empties the field."
@@ -1597,7 +1597,7 @@ impl Tool {
                     ("inside", endpoint),
                     (
                         "max_passes",
-                        integer("Maximum swipes for until, 1–50. Default 10."),
+                        integer("Maximum drags for until, 1–50. Default 10."),
                     ),
                     (
                         "direction",
@@ -1608,7 +1608,9 @@ impl Tool {
                     ),
                     (
                         "distance",
-                        number("Fraction of the screen to scroll, 0 to 1. Default 0.5."),
+                        number(
+                            "Fraction of the screen to scroll, 0 to 1. Default 0.5. With until: the most each drag may move, as a fraction of the visible list.",
+                        ),
                     ),
                 ])),
                 &["direction"],

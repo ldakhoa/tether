@@ -168,7 +168,7 @@ Tether may offer more tools than this file lists.
 - `gesture`: `kind`* (`rotate`, `pan`, `transform`, `tap`, `swipe` or `path`). Combine `degrees`, `scale`, `dx` and `dy` with a transform. A path takes `samples` of `{at_ms,points:[{x,y},…]}` with one or two fingers.
 - `fold_timeline`: 2–32 `keyframes`* of `{at_ms,angle}` starting at 0 ms on a device with a controllable hinge.
 - `pinch`: `scale`*, `x`, `y`, `duration_ms`.
-- `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1), `until` (target), `inside` (container), `max_passes` (1–50, default 10). Use the same selectors as `drag`.
+- `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1), `until` (target), `inside` (container), `max_passes` (1–50, default 10). Use the same selectors as `drag`. With `until` it drags without momentum: straight to a target the tree already places beyond the edge, even against `direction`, otherwise a page at a time with overlap. It fails as soon as the content stops moving and names the end it reached; `distance` then caps each drag.
 - `type_text`: `text`*, `clear` (empty the focused field first), `submit` and optional hardware `layout` (`us`, `fr`, `de` or `gb`). Match the current keyboard layout.
 - `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
 - `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,

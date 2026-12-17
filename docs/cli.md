@@ -62,6 +62,11 @@ tether picker @e2 --value 9 --return-ui
 tether drag @e1 @e2 --hold 600
 ```
 
+`scroll --until` drags without momentum, so each read sees the content at rest. A target the
+tree already places beyond the edge is brought to the middle in one drag, whichever way it lies;
+otherwise the list is paged through with overlap, so no row is skipped. When the content stops
+moving, the command fails and says which end it reached instead of using up `--max-passes`.
+
 `visible` checks the element's position in the visible area, including scroll containers and
 known overlays. `exists` also accepts offscreen nodes. `hidden` accepts a missing or obscured
 node and `absent` requires no match in the tree. State predicates include `enabled`, `disabled`,

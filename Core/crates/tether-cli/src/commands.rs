@@ -4394,7 +4394,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         options: &[
             Opt::value("inside", "container", "Scroll inside a label, @eN, quoted #identifier or JSON selector."),
             Opt::value("until", "target", "Stop when this element is visible. Accepts the same selectors as --inside."),
-            Opt::value("max-passes", "n", "Bound the number of swipes from 1 to 50. Default 10."),
+            Opt::value("max-passes", "n", "Bound the number of drags from 1 to 50. Default 10."),
             Opt::value(
                 "distance",
                 "fraction",
