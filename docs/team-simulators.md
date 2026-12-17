@@ -52,14 +52,22 @@ Use only data you can share with the team and the [hub operator](fleet.md#what-t
    ```
 
    If the list is empty, create a simulator in Xcode before you continue.
-2. Install the [build prerequisites](../README.md#building-from-source). From the root of the
-   Fleet checkout, build the host and browser page together:
+2. Install the `tether` command. Releases after 0.6.1 include the fleet hub:
+
+   ```sh
+   brew install ldakhoa/tether/tether
+   ```
+
+   If Homebrew still offers 0.6.1 or older, install the
+   [build prerequisites](../README.md#building-from-source) and build it from a checkout instead:
 
    ```sh
    make standalone
    export PATH="$PWD/build/standalone/bin:$PATH"
    ```
 
+   If the Tether app is running on this Mac, quit it. The app and a hub that joins this Mac can't
+   run at the same time.
 3. Create the first administrator account. Enter your email and password when prompted.
 
    ```sh
@@ -126,5 +134,6 @@ Administrators, developers, and QA members can upload builds. Use a build from a
 | All matching devices are busy. | Choose another OS version or wait for a teammate to end their session. If the Mac is at capacity, check its [load limits](fleet.md#when-a-mac-is-full). |
 | You can't install a build. | Check that the device has started and matches the build's platform. If the review is **Done**, ask a developer or QA member to reopen it. |
 
+To keep the hub running after you close the terminal, [start it at login](fleet-operations.md#start-at-login).
 To expand the fleet, [connect another Mac](fleet.md#adding-macs) or
 [upload builds from CI](fleet.md#uploading-from-ci).

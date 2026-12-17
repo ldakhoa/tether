@@ -423,6 +423,8 @@ machine.
 - [Remote control](docs/remote.md): the browser page and the companion app.
 - [Share simulators with your team](docs/team-simulators.md): set up a fleet, invite teammates,
   and test a build in a browser.
+- [Operating a fleet](docs/fleet-operations.md): run the hub as a service, set up HTTPS, back up,
+  upgrade and remove.
 - [Tether without the Mac app](docs/standalone.md): the standalone host, CLI and MCP server.
 - [URLSession metrics](Packages/TetherNetworkMetrics/README.md): an app's requests in the Network
   tab without a proxy.

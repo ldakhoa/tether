@@ -86,49 +86,8 @@ also contain account details, password hashes, hashed access credentials and [lo
 
 ## Running the hub
 
-**Upgrades and rollback.** Run heartbeats add a nullable deadline and an
-index to `hub.sqlite3`. Before upgrading, drain active jobs, stop the hub
-and copy the entire private state directory, including the library and
-any SQLite sidecar files. Keep the matching previous binaries and web
-assets. Verify a restore on an isolated host with outbound delivery disabled.
-Older hubs refuse a newer database schema. For rollback stop the upgraded
-hub, preserve its state separately and restore the previous snapshot and
-binaries together. Changes since the snapshot will be missing, including
-credential revocations. Reconcile access and pending deliveries before
-reopening the service. Never point two hubs at the same state directory.
-
-Rehearse this on a disposable loopback hub from a macOS checkout after
-building the standalone CLI and Fleet CLI. Use Node 24 or newer with
-`sqlite3` and `zip` installed.
-
-```sh
-Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
-```
-
-The test copies stopped hub state, revokes a synthetic token, checks
-refusal of an incompatible SQLite schema on a separate copy and restores
-the original snapshot. It compares downloaded build bytes and scans this
-small test backup for literal test credentials. The restored token works
-again until revoked. Outstanding invitations and password resets can also
-reappear, even after someone used or revoked them on the original hub.
-
-Before reconnecting a restored hub, keep inbound and outbound access
-isolated and complete these checks.
-
-1. Compare the restored members, roles, signed-in browsers, Mac registrations
-   and pool grants with the saved post-backup records. Resolve changes made
-   since the snapshot, including account removals and password resets.
-2. As an administrator, review pending links. Revoke old invitations and
-   password reset links. Issue fresh links only after confirming recipients.
-   Revoke affected tokens and end stale sessions. If the later records are
-   missing, treat all credentials from the snapshot as potentially stale.
-3. Check pending webhook deliveries before re-enabling outbound traffic.
-   Restart the isolated hub. Verify the old links and revoked test token
-   are refused, current accounts still work and build downloads match.
-
-The rehearsal checks link and token revocation before and after a restart.
-It uses one binary and a synthetic schema version. Rehearse your actual
-version pair and backup medium separately.
+[Operating a fleet](fleet-operations.md) has the LaunchAgent that keeps a hub running, proxy
+configurations, backups, upgrades and removal.
 
 The hub serves Tether's browser page, so it needs the built page as well as itself. From a
 checkout of Tether:
