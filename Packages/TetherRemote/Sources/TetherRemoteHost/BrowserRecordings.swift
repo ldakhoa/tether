@@ -14,9 +14,32 @@ import Synchronization
 /// as a download (`BrowserDownloads`), and the answer carries the download's reference, the file's
 /// name and its size. Any other browser, or one stopping a recording the Mac or an agent started,
 /// is only told that the recording was saved on the Mac.
+///
+/// On a Mac that keeps device sessions, a recording belongs to the session that started it: only
+/// a stop in that same session is offered the movie. A recording the session leaves running is
+/// stopped when the session ends, before anyone else gets the device, and its movie stays on the
+/// Mac, offered to nobody (`stopLeftRunning`). A recording is told apart by the movie it writes,
+/// when the runner can say which recording runs (`RemoteRecordingLookup`): one that stopped some
+/// other way (at the Mac, by an agent, with the device) is never confused with one started since.
 final class BrowserRecordings: Sendable {
-    /// Device id to the paired browser that started its recording.
-    private let owners = Mutex<[String: String]>([:])
+    private struct Owner: Equatable {
+        let clientID: String
+        /// The device session the recording was started in, on a Mac that keeps sessions.
+        let session: UUID?
+        /// The movie the recording writes, when the runner can tell.
+        var file: URL?
+
+        func started(_ caller: Owner) -> Bool { clientID == caller.clientID && session == caller.session }
+
+        /// Whether `other` is this recording's movie. Without a movie to compare, any is.
+        func writes(_ other: URL?) -> Bool {
+            guard let file, let other else { return true }
+            return BrowserRecordings.same(file, other)
+        }
+    }
+
+    /// Device id to who started its recording.
+    private let owners = Mutex<[String: Owner]>([:])
     let downloads: BrowserDownloads
 
     init(downloads: BrowserDownloads) {
@@ -24,21 +47,88 @@ final class BrowserRecordings: Sendable {
     }
 
     /// Runs one browser call through `runner`, noting who starts a recording and answering a
-    /// stop in the browser's terms. `session` is the connection the call came on.
-    func run(_ call: RemoteToolCall, session: UUID, next: () async throws -> RemoteToolOutput) async throws -> RemoteToolOutput {
+    /// stop in the browser's terms. `session` is the connection the call came on, `deviceSession`
+    /// the device session it belongs to on a Mac that keeps them, and `lookup` the runner's way
+    /// of saying which recording runs, if it has one.
+    func run(
+        _ call: RemoteToolCall, session: UUID, deviceSession: UUID? = nil, lookup: (any RemoteRecordingLookup)? = nil,
+        next: () async throws -> RemoteToolOutput
+    ) async throws -> RemoteToolOutput {
+        let caller = Owner(clientID: call.clientID, session: deviceSession)
         switch call.tool {
         case "start_recording":
-            let output = try await next()
-            if !output.isError { owners.withLock { $0[call.deviceID] = call.clientID } }
+            let before = await Self.running(on: call.deviceID, lookup)
+            let output: RemoteToolOutput
+            do {
+                output = try await next()
+            } catch {
+                // A start withdrawn with its session, or given up on, can still have started the
+                // recording as it went: one that runs now and did not before is the session's.
+                if deviceSession != nil, let before, let now = await Self.running(on: call.deviceID, lookup),
+                   let file = now, before.map({ Self.same($0, file) }) != true {
+                    owners.withLock { $0[call.deviceID] = Owner(clientID: caller.clientID, session: deviceSession, file: file) }
+                }
+                throw error
+            }
+            guard !output.isError else { return output }
+            var owner = caller
+            owner.file = await Self.running(on: call.deviceID, lookup) ?? nil
+            owners.withLock { [owner] in $0[call.deviceID] = owner }
             return output
         case "stop_recording":
             let output = try await next()
             guard !output.isError else { return output }
             let owner = owners.withLock { $0.removeValue(forKey: call.deviceID) }
-            return answer(output.text, owned: owner == call.clientID, session: session)
+            let stopped = Self.file(in: output.text)
+            let owned = owner.map { $0.started(caller) && $0.writes(stopped) } ?? false
+            return answer(output.text, owned: owned, session: session)
         default:
             return try await next()
         }
+    }
+
+    /// Stops the recording the device session `session` started on `deviceID`, once that session
+    /// has ended, with `stop`, if it still runs. The movie stays on the Mac and is offered to
+    /// nobody. Does nothing when the recording already stopped another way, or the one running
+    /// now is someone else's. Throws when the session's recording still runs after the stop.
+    func stopLeftRunning(
+        on deviceID: String, by session: UUID, lookup: (any RemoteRecordingLookup)? = nil,
+        _ stop: () async throws -> RemoteToolOutput
+    ) async throws {
+        guard let owner = owners.withLock({ $0[deviceID] }), owner.session == session else { return }
+        func forget() { owners.withLock { if $0[deviceID] == owner { $0[deviceID] = nil } } }
+        guard let lookup, let file = owner.file else {
+            // Nothing tells this recording from another: stop what runs. An error says nothing
+            // does any more.
+            forget()
+            _ = try? await stop()
+            return
+        }
+        func stillRuns() async throws -> Bool {
+            try await lookup.runningRecording(on: deviceID).map { Self.same(file, $0) } ?? false
+        }
+        guard try await stillRuns() else { return forget() }
+        _ = try? await stop()
+        if try await stillRuns() { throw RemoteToolRefusal("The recording still runs.") }
+        forget()
+    }
+
+    /// What runs on `deviceID` by `lookup`: nil when there is no lookup or it cannot tell, and
+    /// `.some(nil)` when nothing runs.
+    private static func running(on deviceID: String, _ lookup: (any RemoteRecordingLookup)?) async -> URL?? {
+        guard let lookup else { return nil }
+        do { return .some(try await lookup.runningRecording(on: deviceID)) } catch { return nil }
+    }
+
+    private static func same(_ one: URL, _ other: URL) -> Bool {
+        one.standardizedFileURL.path == other.standardizedFileURL.path
+    }
+
+    /// The movie a stop's answer names.
+    private static func file(in text: String) -> URL? {
+        let reply = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        guard let path = reply?["file"] as? String, path.hasPrefix("/") else { return nil }
+        return URL(filePath: path)
     }
 
     /// The browser's answer to a stop the core answered with `text`.

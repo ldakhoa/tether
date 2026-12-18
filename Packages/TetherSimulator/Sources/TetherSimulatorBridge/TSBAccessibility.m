@@ -1161,7 +1161,7 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
     if (!application) {
         if (error) {
             *error = context.timedOut ? TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil)
-                                      : TSBMakeError(TSBErrorOperationFailed, @"The simulator did not report a frontmost application. Is it still starting up?", nil);
+                                      : TSBMakeError(TSBErrorOperationFailed, TSBNoFrontmostApplication, nil);
         }
         return nil;
     }

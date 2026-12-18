@@ -203,7 +203,8 @@ struct SilentClientTests {
     }
 }
 
-private final class SlowStartBackend: DeviceBackend {
+/// Fake devices, one of which ("SLOW") opens only once `gate` finishes.
+final class SlowStartBackend: DeviceBackend {
     let id = "fake"
     let displayName = "Test Devices"
     let gate = AsyncStream<Void>.makeStream()
@@ -222,4 +223,5 @@ private final class SlowStartBackend: DeviceBackend {
         }
         return try await backend.openSession(for: id)
     }
+    func shutdown(_ id: DeviceID) async throws { try await backend.shutdown(id) }
 }

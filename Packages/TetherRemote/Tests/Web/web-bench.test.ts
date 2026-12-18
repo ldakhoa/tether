@@ -602,10 +602,11 @@ check('only a booted TetherTest- simulator, with the simulator slot held, may be
 });
 
 check('the host\'s statistics line gives the display gaps, encode time, picture size and target bitrate, and shorter lines still parse', () => {
-  const line = 'stream 3: source 59/s encoded 58/s (paced 2, replaced 1, congested 0) encoder dropped 0 sent 58/s 4.20 Mb/s '
+  const line = 'stream 3: source 59/s encoded 58/s (paced 2, replaced 1, congested 0) encoder dropped 0 failed 1 sent 58/s 4.20 Mb/s '
     + '(largest 41 KB, 1 key) arrival→encoded 4.0/9.5 ms gaps 14.2/16.7/48.0 ms queued ≤12 KB; 1206×2622 at 12.0 Mb/s; client received 58 dropped 0 backlog 0 KB latency 20 ms';
   const second = parseStatisticsLine(line, 5000)!;
   assert.equal(second.source, 59);
+  assert.equal(second.sent, 58);
   assert.deepEqual(second.gapMs, { min: 14.2, median: 16.7, max: 48 });
   assert.deepEqual(second.encodeMs, { median: 4, worst: 9.5 });
   assert.equal(second.targetMbps, 12);

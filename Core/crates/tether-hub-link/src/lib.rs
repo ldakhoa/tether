@@ -21,6 +21,7 @@ pub mod health;
 pub mod load;
 pub mod protocol;
 pub mod sessions;
+pub mod tls;
 pub mod watch;
 
 pub use byte_stream::WsByteStream;

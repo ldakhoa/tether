@@ -40,6 +40,9 @@ inputs:
   link-workflow:
     description: Share the GitHub workflow run URL, including the repository name, with Fleet
     default: 'false'
+  require-report:
+    description: "true to fail the step when the hub does not record the run, even if every flow passed; with false (the default) that is a warning and the step result follows the flows"
+    default: 'false'
   install:
     description: Build the locked client from this action revision, or false to use PATH
     default: 'true'
@@ -48,16 +51,16 @@ outputs:
     description: Selected or uploaded build ID
     value: ${{ steps.test.outputs.build-id }}
   run-id:
-    description: Hub run ID if a run was created
+    description: Hub run ID if a run was created (with a warning when its record is incomplete)
     value: ${{ steps.test.outputs.run-id }}
   run-url:
-    description: Fleet run link, only with dashboard-origin and a recorded run
+    description: Fleet run link, only with dashboard-origin and a run the hub created
     value: ${{ steps.test.outputs.run-url }}
   first-failure-url:
     description: First failed flow or step in report order, only with run-url and a failed flow
     value: ${{ steps.test.outputs.first-failure-url }}
   exit-code:
-    description: Flow command exit code
+    description: Flow command exit code (0 passed, 1 a flow failed, 2 environment or setup), never changed by reporting
     value: ${{ steps.test.outputs.exit-code }}
   results:
     description: Private JSON report path on the runner
@@ -108,4 +111,5 @@ runs:
         RETRIES: ${{ inputs.retries }}
         DASHBOARD_ORIGIN: ${{ inputs.dashboard-origin }}
         LINK_WORKFLOW: ${{ inputs.link-workflow }}
+        REQUIRE_REPORT: ${{ inputs.require-report }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"

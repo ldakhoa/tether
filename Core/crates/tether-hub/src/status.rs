@@ -179,9 +179,10 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
 pub fn offline(state: &StateDir) -> Result<Value, String> {
     let fleet = state.load().map_err(|error| error.to_string())?;
     let history = History::open_to_read(state.path()).map_err(|error| {
-        format!(
-            "Could not read the hub's database in {}: {error}",
-            state.path().display()
+        crate::history::unopenable(
+            &state.path().join(crate::history::DATABASE_FILE),
+            &error,
+            false,
         )
     })?;
     let last_seen = history.as_ref().map(History::last_seen).unwrap_or_default();
@@ -218,6 +219,7 @@ pub fn offline(state: &StateDir) -> Result<Value, String> {
             "database": history.as_ref().map(|history| json!({
                 "path": history.path().display().to_string(),
                 "bytes": history.size_bytes(),
+                "unread_changes": history.unread_changes(),
             })),
         },
         "hosts": hosts,
@@ -318,6 +320,13 @@ pub fn write_table(
     ) {
         (Some(path), Some(bytes)) => format!("Load history: {} in {path}.", size(bytes)),
         _ => "No load history yet.".to_owned(),
+    };
+    let database = if hub["database"]["unread_changes"] == true {
+        format!(
+            "{database} Its latest changes are not shown: they wait in the file beside it whose name ends in -wal, which can be read only in a folder that may be written to."
+        )
+    } else {
+        database
     };
     if hub["running"] == true {
         writeln!(
@@ -724,6 +733,24 @@ Lab Mac (lab-mac):
         );
         assert!(
             text.contains("each Mac's last minute in the load history"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn says_when_the_load_history_was_read_without_its_latest_changes() {
+        let status = json!({
+            "hub": { "running": false,
+                     "database": { "path": "/Users/someone/copy/hub.sqlite3", "bytes": 4096,
+                                   "unread_changes": true } },
+            "hosts": [],
+        });
+        let text = table(
+            &status,
+            Some("nothing answers on /Users/someone/copy/hub.sock"),
+        );
+        assert!(
+            text.contains("in /Users/someone/copy/hub.sqlite3. Its latest changes are not shown: they wait in the file beside it whose name ends in -wal"),
             "{text}"
         );
     }

@@ -197,6 +197,9 @@ pub struct History {
     connection: Mutex<Connection>,
     pending: Mutex<Pending>,
     last_prune: Mutex<i64>,
+    /// Whether changes wait in a write-ahead file this reader could not read (see
+    /// [`Self::open_to_read`]).
+    unread_changes: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -232,6 +235,7 @@ impl History {
             connection: Mutex::new(connection),
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MIN),
+            unread_changes: false,
         };
         history.prune(now)?;
         Ok(history)
@@ -244,26 +248,53 @@ impl History {
         if !path.exists() {
             return Ok(None);
         }
-        let connection = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > MIGRATIONS.len() as i64 {
-            return Err(newer(version));
-        }
-        let last_seen = if version == 0 {
-            HashMap::new()
-        } else {
-            read_last_seen(&connection)?
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let read = |connection: Connection| -> rusqlite::Result<_> {
+            connection.busy_timeout(Duration::from_secs(5))?;
+            let version: i64 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if version > MIGRATIONS.len() as i64 {
+                return Err(newer(version));
+            }
+            let last_seen = if version == 0 {
+                HashMap::new()
+            } else {
+                read_last_seen(&connection)?
+            };
+            Ok((connection, last_seen))
+        };
+        let mut unread_changes = false;
+        let (connection, last_seen) = match Connection::open_with_flags(&path, flags).and_then(read)
+        {
+            // A database in write-ahead mode needs its shared-memory file, which SQLite cannot
+            // create in a folder it may not write to, such as a read-only copy. Such a database
+            // is read as it is on disk: a hub that stopped has written everything to it. One
+            // that did not stop cleanly, or a copy taken while it ran, may have left changes in
+            // the write-ahead file, which this way of reading leaves out.
+            Err(error) if needs_writable_folder(&error) => {
+                unread_changes =
+                    std::fs::metadata(write_ahead_file(&path)).is_ok_and(|file| file.len() > 0);
+                Connection::open_with_flags(
+                    immutable_uri(&path),
+                    flags | OpenFlags::SQLITE_OPEN_URI,
+                )
+                .and_then(read)?
+            }
+            other => other?,
         };
         Ok(Some(Self {
             path,
             connection: Mutex::new(connection),
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MAX),
+            unread_changes,
         }))
+    }
+
+    /// Whether the database was read without its latest changes: they wait in the write-ahead
+    /// file beside it, which SQLite reads only in a folder it may write to.
+    pub fn unread_changes(&self) -> bool {
+        self.unread_changes
     }
 
     pub fn path(&self) -> &Path {
@@ -518,6 +549,63 @@ fn read_last_seen(connection: &Connection) -> rusqlite::Result<HashMap<String, i
         .collect()
 }
 
+/// Whether SQLite failed because it could not write beside the database.
+fn needs_writable_folder(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen)
+    )
+}
+
+/// The file beside the database at `path` that holds changes not yet written into it.
+fn write_ahead_file(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push("-wal");
+    PathBuf::from(name)
+}
+
+/// `path` as a URI that opens the database without its write-ahead files.
+fn immutable_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
+
+/// What `serve` and `status` say about a database at `path` they could not open; `writing` when
+/// the hub must write to it.
+pub fn unopenable(path: &Path, error: &rusqlite::Error, writing: bool) -> String {
+    let remedy = if is_newer(error) {
+        " Run that version of the hub or a later one with this folder, or give this one another folder with --state-dir."
+    } else if writing && needs_writable_folder(error) {
+        " The hub needs to write to it and to its folder: run it as the user that owns them, or choose another folder with --state-dir."
+    } else if writing && error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        " The disk it is on is full: free some space on it and try again."
+    } else {
+        ""
+    };
+    format!(
+        "Could not open the hub's database, {}: {error}.{remedy}",
+        path.display()
+    )
+}
+
+/// Whether `error` is the one [`newer`] makes.
+fn is_newer(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, Some(_))
+            if failure.extended_code == rusqlite::ffi::SQLITE_MISMATCH
+    )
+}
+
 /// What a hub says about a database that a later version has already changed.
 fn newer(version: i64) -> rusqlite::Error {
     let latest = MIGRATIONS.len();
@@ -549,6 +637,65 @@ pub(crate) fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_database_in_a_folder_it_may_not_write_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        // A name that needs escaping in a URI.
+        let inner = folder.path().join("state ?#%");
+        std::fs::create_dir(&inner).unwrap();
+        drop(History::open(&inner, 1_000_000).unwrap());
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let read = History::open_to_read(&inner);
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The hub stopped cleanly: everything is in the database itself.
+        assert!(!read.unwrap().unwrap().unread_changes());
+    }
+
+    #[test]
+    fn says_when_a_folder_it_may_not_write_to_holds_changes_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let inner = folder.path().join("copy");
+        std::fs::create_dir(&inner).unwrap();
+        let history = History::open(&inner, T0).unwrap();
+        history.record("studio", reading(10.0, 50.0, false), T0);
+        history.flush(T0 + 60).unwrap();
+        // A copy taken while the hub runs: the database and its write-ahead file, in which the
+        // minute just written still waits, but not the shared-memory file.
+        let copy = folder.path().join("backup");
+        std::fs::create_dir(&copy).unwrap();
+        for name in [DATABASE_FILE.to_owned(), format!("{DATABASE_FILE}-wal")] {
+            std::fs::copy(inner.join(&name), copy.join(&name)).unwrap();
+        }
+        assert!(
+            std::fs::metadata(copy.join(format!("{DATABASE_FILE}-wal")))
+                .unwrap()
+                .len()
+                > 0
+        );
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let read = History::open_to_read(&copy);
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read.unwrap().unwrap().unread_changes());
+        // In a folder it may write to, the same copy is read whole.
+        let read = History::open_to_read(&copy).unwrap().unwrap();
+        assert!(!read.unread_changes());
+        assert_eq!(read.latest("studio").unwrap().unwrap().at, T0);
+    }
+
+    #[test]
+    fn says_the_same_about_a_newer_database_when_serving_and_reading() {
+        let path = Path::new("/Users/someone/hub/hub.sqlite3");
+        let serving = unopenable(path, &newer(99), true);
+        assert_eq!(serving, unopenable(path, &newer(99), false));
+        assert!(
+            serving.starts_with("Could not open the hub's database, /Users/someone/hub/hub.sqlite3: the database is from a newer version of the hub (schema 99"),
+            "{serving}"
+        );
+        assert!(serving.contains("--state-dir"), "{serving}");
+    }
 
     #[test]
     fn process_migration_preserves_old_builds_without_guessing_an_executable() {

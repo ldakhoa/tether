@@ -249,9 +249,11 @@ struct SessionCleanupTests {
         try await HostSessionsTests.eventuallyAsync("renewed timer to expire") {
             await sessions.state(of: "one") == nil
         }
-        #expect(!spectator.isValid)
+        // Nobody else took the phone: whoever watched the agent watches on.
+        #expect(spectator.isValid)
         #expect(changes.withLock { $0 } == [[], [original], []])
         await sessions.endAll()
+        #expect(!spectator.isValid)
     }
 
     @Test func renewingAgentKeepsEarlierConfirmationDeadline() async throws {

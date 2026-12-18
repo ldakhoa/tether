@@ -11,14 +11,15 @@ use tether_core::host::AgentClient;
 use tether_core::model::{DeviceKind, DevicePlatform, DeviceState, Point, Size};
 use tether_core::tools::exec::observe_gesture;
 use tether_core::tools::reach;
-use tether_core::tools::remote::RemoteTools;
-use tether_core::tools::{Content, ToolFailure, ToolHost, ToolSession};
+use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
+use tether_core::tools::{Content, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use tether_hub_link::agent::build::Staged;
 use tether_hub_link::agent::local;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
-    Admission, CAPTURE_READY, ClaimError, DeviceAgent, NETWORK_READY, PREPARE_CAPTURE,
-    PREPARE_NETWORK, Reply, Request, VIDEO_BYTES, VIDEO_CHUNK, VIDEO_READ, VIDEO_START, VIDEO_STOP,
+    Admission, CAPTURE_READY, ClaimError, DeviceAgent, INSTALL_DECLINED, INSTALL_NEEDS_APPROVAL,
+    NETWORK_READY, PREPARE_CAPTURE, PREPARE_NETWORK, Reply, Request, VIDEO_BYTES, VIDEO_CHUNK,
+    VIDEO_READ, VIDEO_START, VIDEO_STOP,
 };
 use tether_hub_link::watch::{FRAME_LIMIT, FrameSize};
 use tokio_util::sync::CancellationToken;
@@ -170,6 +171,21 @@ pub(super) fn open(
         watch_size,
         recording: AtomicBool::new(false),
     }))
+}
+
+/// The fleet client's answer to an install: only fixed sentences leave the Mac.
+fn install_reply(result: Result<ToolOutput, ToolFailure>) -> Reply {
+    match result {
+        Ok(output) if !output.is_error => Reply::Done {
+            text: "Build installed.".into(),
+        },
+        Err(ToolFailure::Denied(_)) => failed(INSTALL_DECLINED),
+        Err(ToolFailure::Cancelled) => failed("Install cancelled. Check the device state."),
+        Err(ToolFailure::Failed(message)) if message == INSTALL_NOBODY_TO_ASK => {
+            failed(INSTALL_NEEDS_APPROVAL)
+        }
+        _ => failed("Install failed. Check the build, device and approval on the Mac."),
+    }
 }
 
 fn failed(reason: &str) -> Reply {
@@ -355,14 +371,7 @@ impl DeviceAgent for RemoteAgent {
                 cancel,
             )
             .await;
-        match result {
-            Ok(output) if !output.is_error => Reply::Done {
-                text: "Build installed.".into(),
-            },
-            Err(ToolFailure::Denied(_)) => failed("The Mac denied the install or the hold ended."),
-            Err(ToolFailure::Cancelled) => failed("Install cancelled. Check the device state."),
-            _ => failed("Install failed. Check the build, device and approval on the Mac."),
-        }
+        install_reply(result)
     }
 
     async fn call(&self, request: Request, cancel: CancellationToken) -> Reply {
@@ -622,6 +631,22 @@ mod video_tests {
         assert!(
             matches!(parse(VIDEO_READ, json!({"seq":VIDEO_BYTES / VIDEO_CHUNK - 1})),
             Some(FfiFlowVideoRequest::Read {offset,limit}) if offset == VIDEO_BYTES - VIDEO_CHUNK && limit == VIDEO_CHUNK)
+        );
+    }
+
+    #[test]
+    fn an_install_nobody_could_approve_says_so_and_nothing_else_leaves_the_mac() {
+        let reply = install_reply(Err(ToolFailure::Failed(INSTALL_NOBODY_TO_ASK.into())));
+        assert!(
+            matches!(reply, Reply::Failed { ref message } if message == INSTALL_NEEDS_APPROVAL)
+        );
+        let reply = install_reply(Err(ToolFailure::Denied("declined".into())));
+        assert!(matches!(reply, Reply::Failed { ref message } if message == INSTALL_DECLINED));
+        let reply = install_reply(Err(ToolFailure::Failed(
+            "Could not install /Users/someone/private.app".into(),
+        )));
+        assert!(
+            matches!(reply, Reply::Failed { ref message } if !message.contains("someone") && message.starts_with("Install failed."))
         );
     }
 

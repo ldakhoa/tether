@@ -89,6 +89,11 @@ public struct SessionNotice: Hashable, Sendable {
 public enum SessionRefusal: Error, Hashable, Sendable {
     case shuttingDown
     case shutdownFailed
+    /// What the previous session left running on the device is being stopped.
+    case cleaningUp
+    /// What the previous session left running could not be stopped in time, so the device waits
+    /// for the Mac's operator.
+    case cleanupFailed
     case workerUnavailable
     /// Someone else holds the device.
     case held(DeviceSessionState)

@@ -1,9 +1,10 @@
 import { Button as ButtonPrimitive } from '@base-ui/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@fleet/lib/utils';
+import { hubControlHints, useHubReachable } from '../../hubHooks.ts';
 
 export const buttonVariants = cva(
-  'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-medium whitespace-nowrap no-underline outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0',
+  'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-medium whitespace-nowrap no-underline outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 aria-disabled:cursor-not-allowed aria-disabled:opacity-45 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
@@ -23,7 +24,15 @@ export const buttonVariants = cva(
   },
 );
 
-export function Button({ className, variant, size, ...props }: Omit<ButtonPrimitive.Props, 'className'> &
-  VariantProps<typeof buttonVariants> & { className?: string }) {
-  return <ButtonPrimitive type="button" data-slot="button" className={cn(buttonVariants({ variant, size }), className)} {...props} />;
+/**
+ * `hub` marks a button whose action goes to the hub: it is off, with the reason, while the hub is
+ * not answering, instead of failing when pressed.
+ */
+export function Button({ className, variant, size, hub, disabled, title, ...props }: Omit<ButtonPrimitive.Props, 'className'> &
+  VariantProps<typeof buttonVariants> & { className?: string; hub?: boolean }) {
+  const reachable = useHubReachable();
+  const hints = hubControlHints(hub, reachable, title);
+  const off = hints.off;
+  return <ButtonPrimitive type="button" data-slot="button" className={cn(buttonVariants({ variant, size }), className)}
+    disabled={disabled || off} focusableWhenDisabled={off || props.focusableWhenDisabled} title={hints.title} {...props} />;
 }

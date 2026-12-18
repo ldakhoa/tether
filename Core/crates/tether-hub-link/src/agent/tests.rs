@@ -273,6 +273,9 @@ struct Mac {
     revoked: AtomicBool,
     delayed: AtomicBool,
     takeover: AtomicBool,
+    slow_tree: AtomicBool,
+    reading: Notify,
+    finish_read: Notify,
 }
 
 #[async_trait::async_trait]
@@ -328,6 +331,10 @@ impl DeviceAgent for Mac {
             };
         }
         assert_eq!(request.tool, "query_ui_tree");
+        self.reading.notify_one();
+        if self.slow_tree.load(Ordering::SeqCst) {
+            self.finish_read.notified().await;
+        }
         if self.takeover.load(Ordering::SeqCst) {
             self.revoked.store(true, Ordering::SeqCst);
         }
@@ -808,9 +815,9 @@ async fn provider_deadline_fences_buffered_input_on_late_renewal() {
     let mut serving = Box::pin(serve(host, mac.clone(), false));
     poll_once(serving.as_mut()).await;
     assert!(matches!(reply(&mut client).await, Reply::Ready));
-    advance(Duration::from_secs(3)).await;
+    advance(RENEW_INTERVAL).await;
     poll_once(serving.as_mut()).await;
-    advance(Duration::from_secs(4)).await;
+    advance(RENEWAL_LIMIT).await;
     mac.finish_renew.notify_one();
     request(&mut client, "boot_device").await;
     timeout(Duration::from_secs(1), serving).await.unwrap();
@@ -859,11 +866,170 @@ async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
         let start = Instant::now();
         let (end, ()) = tokio::join!(session, driver);
         assert_eq!(end, expected);
-        let seconds = match expected {
-            SessionEnd::RenewalTimeout => 7,
-            SessionEnd::RenewalDenied => 3,
-            _ => 0,
+        let after = match expected {
+            SessionEnd::RenewalTimeout => RENEW_INTERVAL + RENEWAL_LIMIT,
+            SessionEnd::RenewalDenied => RENEW_INTERVAL,
+            _ => Duration::ZERO,
         };
-        assert_eq!(start.elapsed(), Duration::from_secs(seconds));
+        assert_eq!(start.elapsed(), after);
     }
+}
+
+// On a hosted runner pinned near 100% CPU, the provider answered an ownership check after
+// 1.9 s but the circuit's task was not polled again until 5.5 s, and the Mac gave up a hold
+// nobody else wanted. Drive the server by hand to leave an answered check unpolled.
+#[tokio::test(start_paused = true)]
+async fn a_busy_mac_keeps_its_hold_when_an_answered_renewal_is_polled_late() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    advance(RENEW_INTERVAL).await;
+    poll_once(serving.as_mut()).await;
+    advance(Duration::from_millis(1900)).await;
+    mac.finish_renew.notify_one();
+    mac.slow_renew.store(false, Ordering::SeqCst);
+    advance(Duration::from_millis(3600)).await;
+    request(&mut client, "query_ui_tree").await;
+    let answer = tokio::select! {
+        biased;
+        _ = &mut serving => panic!("the Mac ended a hold it still had"),
+        answer = reply(&mut client) => answer,
+    };
+    assert!(matches!(answer, Reply::Done { text } if text == "tree"));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    request(&mut client, "disconnect_device").await;
+    let (_, answer) = tokio::join!(serving, reply(&mut client));
+    assert!(matches!(answer, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_stops_answering_still_ends_the_hold_in_bounded_time() {
+    let (mut client, mac) = connect().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    assert!(client.read_u8().await.is_err());
+    assert_eq!(start.elapsed(), RENEW_INTERVAL + RENEWAL_LIMIT);
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_ownership_check_after_a_read_delays_the_reply_but_keeps_the_hold() {
+    let (mut client, mac) = connect().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    request(&mut client, "query_ui_tree").await;
+    mac.reading.notified().await;
+    tokio::task::yield_now().await;
+    // Longer than the old four-second fence, shorter than a provider that is gone.
+    advance(Duration::from_millis(5500)).await;
+    tokio::task::yield_now().await;
+    mac.slow_renew.store(false, Ordering::SeqCst);
+    mac.finish_renew.notify_waiters();
+    assert!(matches!(reply(&mut client).await, Reply::Done { text } if text == "tree"));
+    assert_eq!(start.elapsed(), Duration::from_millis(5500));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    request(&mut client, "disconnect_device").await;
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+/// The hub ends a hold by closing the relay. A read waiting for a slow ownership check must see
+/// that at once, or the Mac keeps the device from its next holder for as long as the check takes.
+#[tokio::test(start_paused = true)]
+async fn the_hub_ending_the_hold_during_a_reads_check_releases_the_device_at_once() {
+    let (mut client, mac) = connect().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    request(&mut client, "query_ui_tree").await;
+    mac.reading.notified().await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    drop(client);
+    released(&mac).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_near_its_limit_still_settles_inside_the_hubs_reply_window() {
+    let tree = Request {
+        tool: "query_ui_tree".into(),
+        arguments: Map::new(),
+    };
+    assert!(tree.operation_limit() + READ_FENCE_AFTER_LIMIT < tree.host_reply_limit());
+    let (mut client, mac) = connect().await;
+    mac.slow_tree.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    request(&mut client, "query_ui_tree").await;
+    mac.reading.notified().await;
+    advance(tree.operation_limit() - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    mac.finish_read.notify_one();
+    assert!(client.read_u8().await.is_err(), "unconfirmed tree sent");
+    assert_eq!(
+        start.elapsed(),
+        tree.operation_limit() + READ_FENCE_AFTER_LIMIT
+    );
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_frame_check_withholds_the_picture_but_keeps_the_hold() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.static_image.store(true, Ordering::SeqCst);
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    request(&mut client, FRAME).await;
+    assert_eq!(
+        client.read_u32().await.unwrap(),
+        0,
+        "unconfirmed picture sent"
+    );
+    assert_eq!(start.elapsed(), FRAME_LIMIT);
+    // The hub waits five seconds for a frame and ends the hold when none comes.
+    assert!(FRAME_CAPTURE_LIMIT < FRAME_LIMIT);
+    assert!(FRAME_LIMIT + Duration::from_secs(2) <= Duration::from_secs(5));
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
+    // The provider catches up: the next frame is confirmed and sent.
+    mac.slow_renew.store(false, Ordering::SeqCst);
+    mac.finish_renew.notify_waiters();
+    request(&mut client, FRAME).await;
+    let size = client.read_u32().await.unwrap() as usize;
+    let mut bytes = vec![0; size];
+    client.read_exact(&mut bytes).await.unwrap();
+    assert!(crate::watch::valid_frame(&bytes));
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 1);
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { text } if text == "tree"));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    request(&mut client, "disconnect_device").await;
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watched_provider_that_stops_answering_still_ends_the_hold_in_bounded_time() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    let mut withheld = 0;
+    loop {
+        request(&mut client, FRAME).await;
+        match client.read_u32().await {
+            Ok(0) => withheld += 1,
+            Ok(size) => panic!("sent an unconfirmed {size}-byte frame"),
+            Err(_) => break,
+        }
+    }
+    assert!(withheld > 1);
+    assert_eq!(start.elapsed(), RENEW_INTERVAL + RENEWAL_LIMIT);
+    released(&mac).await;
 }

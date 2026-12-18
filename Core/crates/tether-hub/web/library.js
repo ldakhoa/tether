@@ -487,7 +487,7 @@ buildLibrary = (() => {
       return { title, status, detail, deletion, original, name: build.name, bundle: build.bundle_id, recordings, total,
         comments: comments.map(note => ({ ...note, posted: date(note.createdAt) })) };
     }
-    snapshot = { ...snapshot, items: items.map(buildRow), page: page + 1, pages: pagesCount, preview,
+    snapshot = { ...snapshot, loading: false, items: items.map(buildRow), page: page + 1, pages: pagesCount, preview,
       empty: search.value || filter.value ? 'No builds match these filters.' : 'No builds yet.',
       previous: page > 0 ? () => { page--; load(); } : null,
       next: page + 1 < pagesCount ? () => { page++; load(); } : null };
@@ -652,6 +652,11 @@ buildLibrary = (() => {
     get('library-title').textContent = detail ? 'Review' : 'Builds';
     get('add-app').hidden = get('upload-build').hidden = detail || !editable;
     feedback('Loading…');
+    // What is drawn is from before; the page says so instead of reading it as an empty library.
+    if (snapshot && !snapshot.review) {
+      snapshot = { ...snapshot, loading: true };
+      publishDashboard();
+    }
     try {
       if (detail) {
         const [build, notes, movies] = await Promise.all([api(`builds/${buildId}`),
@@ -693,6 +698,10 @@ buildLibrary = (() => {
       }
     } catch (error) {
       if (serial !== generation) return;
+      if (snapshot && !snapshot.review) {
+        snapshot = { ...snapshot, loading: false };
+        publishDashboard();
+      }
       feedback(error.message, true);
       if (detail) get('library-message').append(' ', button('All Builds', true, () => navigate(null)));
     }

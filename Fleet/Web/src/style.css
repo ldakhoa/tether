@@ -117,9 +117,10 @@ body[data-dashboard] > main {
   padding: 24px clamp(20px, 3vw, 44px) 48px;
 }
 
-body.account[data-dashboard] > main { max-width: 780px; }
+body.account[data-dashboard="workspace"] > main { max-width: 780px; }
 body[data-dashboard="entry"] { padding: min(15vh, 110px) 16px 32px; }
-body[data-dashboard="entry"] > main { max-width: 396px; padding: 20px 0; }
+body[data-dashboard="entry"] > main { max-width: 396px; margin-inline: auto; padding: 20px 0; }
+body[data-dashboard="entry"] > #fleet-shell > section { padding: 0; border: 0; background: none; box-shadow: none; }
 body[data-dashboard="entry"] #message, #account-link { text-align: center; }
 body.account[data-dashboard] #access { margin: 0; padding: 22px; box-shadow: 0 6px 24px #00000008; }
 
@@ -275,4 +276,17 @@ main #entry button { width: 100%; margin-top: 4px; }
   .fleet-app-list { display: none; }
   .fleet-app-picker { display: flex; min-width: 0; }
   #fleet-apps { flex: 1; min-width: 0; }
+}
+
+/* Touch screens: what a finger has to hit is at least 44 px, which is smaller on a pointer. */
+@media (pointer: coarse) {
+  button[data-slot="button"], :is(main, dialog) button:not([hidden]), .fleet-link, summary { min-height: 44px; }
+  button[data-slot="button"], :is(main, dialog) button:not([hidden]) { min-width: 44px; }
+  :is(main, dialog) :is(select, input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [readonly])) { min-height: 44px; }
+}
+
+/* Six navigation items do not fit in one row of a narrow phone: two rows keep every name whole. */
+@media (max-width: 400px) {
+  .fleet-nav:has(> :nth-child(6)) { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-columns: auto; }
+  .fleet-nav:has(> :nth-child(6)) .fleet-link { font-size: 11px; }
 }

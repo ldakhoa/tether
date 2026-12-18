@@ -17,9 +17,11 @@ extension DeviceSession {
 ///
 /// Pacing: `FramePacer` limits the sustained rate to `maxFPS` and allows for callback jitter.
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
-/// of changes is always sent. An idle screen
-/// produces no frames at all. The capture time usually records delivery. If the display rewrites
-/// a held surface before it is encoded, the capture time records when the new pixels are sampled.
+/// of changes is always sent. An idle screen produces no frames at all, so a picture the encoder
+/// gives no frame for is encoded again from the display's latest picture unless a newer one
+/// follows it (see `encoderLost`). The capture time usually records delivery. If the display
+/// rewrites a held surface before it is encoded, the capture time records when the new pixels
+/// are sampled.
 ///
 /// Congestion: while the socket has more than a few frames' worth of bytes queued, new pictures
 /// wait instead of being encoded, and the bitrate controller lowers the target.
@@ -73,6 +75,22 @@ actor StreamPipeline {
     /// Whether the display switched to has delivered a picture yet, for the fold timeline in the statistics log.
     private var awaitingFirstPicture = false
     private var trailing: Task<Void, Never>?
+    /// Encodes the latest picture again after the encoder gave no frame for the last one.
+    private var resend: Task<Void, Never>?
+    /// Numbers the pictures given to the encoder, so a loss can be matched to its picture.
+    private var pictureTag: UInt64 = 0
+    /// The first tag given to the current H.264 encoder: losses before it are an earlier encoder's.
+    private var encoderFirstTag: UInt64 = 1
+    /// Frames that came out of an encoder, whether or not they were sent: H.264 frames counted on
+    /// the encoder's callback thread, JPEG frames on the actor.
+    private let framesOut = Atomic<UInt64>(0)
+    /// `framesOut` when the last loss was counted, and the losses and failures since a frame came out.
+    private var framesOutAtLoss: UInt64 = 0
+    private var lossStreak = 0
+    private var failureStreak = 0
+    /// When the current H.264 encoder last began losing pictures with no frame coming out, and
+    /// how many it has lost since: see `encoderGivesNothing`.
+    private var silence: (since: ContinuousClock.Instant, losses: Int)?
     private var forceKeyframe = true
     private var clientBacklog: UInt64 = 0
     private var clientDropped: UInt32 = 0
@@ -93,6 +111,9 @@ actor StreamPipeline {
     private let statisticsLog: (@Sendable (String) -> Void)?
     /// What the host's statistics log counts this pipeline, its encoders and its animator in.
     private let liveCounts: HostLiveCounts
+    /// The session access the stream was let in with, on a Mac that keeps sessions: no picture
+    /// leaves once it is revoked, even before the stream has been stopped.
+    private let access: SessionAccessGrant?
 
     init(
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
@@ -100,10 +121,12 @@ actor StreamPipeline {
         reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
         videoSettings: BrowserVideoSettings? = nil,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
-        liveCounts: HostLiveCounts = .unowned
+        liveCounts: HostLiveCounts = .unowned,
+        access: SessionAccessGrant? = nil
     ) {
         self.statisticsLog = statisticsLog
         self.liveCounts = liveCounts
+        self.access = access
         self.streamID = streamID
         self.deviceID = deviceID
         self.session = session
@@ -289,6 +312,8 @@ actor StreamPipeline {
             displayRevision &+= 1
             trailing?.cancel()
             trailing = nil
+            resend?.cancel()
+            resend = nil
             pending = nil
             pacer.reset()
             try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
@@ -377,7 +402,7 @@ actor StreamPipeline {
                     liveCounts: liveCounts
                 ) { [weak self] message in
                     self?.modelRetired.withLock { retired in
-                        if !retired { link.send(message) }
+                        if !retired { self?.whileAccessed { link.send(message) } }
                     }
                 }
             }
@@ -478,6 +503,8 @@ actor StreamPipeline {
         frameTask = nil
         trailing?.cancel()
         trailing = nil
+        resend?.cancel()
+        resend = nil
         pending = nil
         encoder?.invalidate()
         encoder = nil
@@ -526,7 +553,8 @@ actor StreamPipeline {
         encoder = nil
         if codec == .h264 {
             do {
-                if let rested, rested.sourceSize == size {
+                if let rested, rested.sourceSize == size,
+                   !rested.encoder.lowLatency || VideoEncoder.lowLatencyWorks(width: rested.encoder.width, height: rested.encoder.height) {
                     rested.encoder.setBitrate(Int(bitrate.bitrateBps()))
                     encoder = rested.encoder
                 } else {
@@ -544,46 +572,222 @@ actor StreamPipeline {
         }
         sourceSize = size
         forceKeyframe = true
+        encoderFirstTag = pictureTag &+ 1
+        silence = nil
     }
 
-    private func makeH264Encoder(for size: CGSize) throws -> VideoEncoder {
+    /// An encoder for pictures of `size`, with low-latency rate control unless an encoder of its
+    /// encoded size gave nothing with it before, or `lowLatency` says otherwise.
+    private func makeH264Encoder(for size: CGSize, lowLatency: Bool? = nil) throws -> VideoEncoder {
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
         let streamID = self.streamID
         let statistics = self.statistics
         let videoLog = reportsFoldableModel ? statisticsLog : nil
         return try VideoEncoder(
             width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
+            lowLatency: lowLatency ?? VideoEncoder.lowLatencyWorks(width: encoded.width, height: encoded.height),
             liveCounts: liveCounts,
-            dropped: {
-                statistics.update { $0.encoderDropped += 1 }
-                videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")
+            lost: { [weak self] loss in
+                switch loss.kind {
+                case .dropped:
+                    statistics.update { $0.encoderDropped += 1 }
+                    videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")
+                case .failed(let status):
+                    statistics.update { $0.encoderFailed += 1 }
+                    videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderFailed \(status)")
+                }
+                Task { await self?.encoderLost(loss) }
             }
         ) { [weak self] frame in
             self?.send(frame)
         }
     }
 
+    /// The encoder gave no frame for a picture. Nothing else would send that picture while the
+    /// screen stays still, and after a new format or a keyframe request the viewer has nothing
+    /// to show until it comes: so the latest picture goes again, as a keyframe when the lost one
+    /// was one, unless a newer picture already carries the screen on. The first wait is two frame
+    /// intervals, so that on a moving screen the next picture usually comes first; repeated
+    /// losses wait longer each time, up to a second.
+    ///
+    /// A failed encoder may not encode again, so it is replaced; when its replacement fails too,
+    /// or cannot start, the stream moves to JPEG if the client takes it, or ends with the
+    /// encoder's status. A failure the encoder reports twice, from `encode` and from its
+    /// callback, replaces it once: the second report's picture was given to the encoder replaced.
+    ///
+    /// A new encoder that gives nothing at all (`encoderGivesNothing`) is replaced by one without
+    /// low-latency rate control, which some encoders need at small sizes; when that one gives
+    /// nothing too, the stream moves to JPEG or ends as after a failure.
+    private func encoderLost(_ loss: EncoderLoss) {
+        guard !stopped, encoder != nil, loss.tag >= encoderFirstTag else { return }
+        let out = framesOut.load(ordering: .relaxed)
+        if out != framesOutAtLoss {
+            framesOutAtLoss = out
+            lossStreak = 0
+            failureStreak = 0
+            silence = nil
+        }
+        lossStreak += 1
+        if loss.needsKeyframe { forceKeyframe = true }
+        if case .failed(let status) = loss.kind {
+            failureStreak += 1
+            encoder?.invalidate()
+            encoder = nil
+            var ending: any Error = VideoEncoder.EncodeFailure(status: status)
+            if failureStreak == 1 {
+                do {
+                    encoder = try makeH264Encoder(for: sourceSize)
+                    encoderFirstTag = pictureTag &+ 1
+                    silence = nil
+                    statisticsLog?("stream \(streamID): replaced the encoder: \(Self.describe(ending))")
+                } catch {
+                    ending = error
+                }
+            }
+            guard encoder != nil || leaveH264(because: ending) else { return }
+            forceKeyframe = true
+        } else if let encoder, !encoder.hasGivenFrame, encoderGivesNothing() {
+            replaceSilentEncoder()
+            return
+        } else if !loss.needsKeyframe, loss.tag != pictureTag {
+            return
+        }
+        guard pending == nil, resend == nil else { return }
+        let delay = min(pacer.interval * (2 << min(lossStreak - 1, 6)), .seconds(1))
+        resend = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.resendLatest()
+        }
+    }
+
+    /// How long a new encoder must give no frame, and how many pictures it must have lost in that
+    /// time, before it counts as giving nothing.
+    ///
+    /// Only an encoder that has never given a frame counts. One that has is working: when a
+    /// screen full of fine detail moves at a low bitrate, a hardware encoder drops every picture
+    /// for as long as two seconds, and then gives frames again.
+    ///
+    /// A new encoder that works gives its first picture, or drops a few when its bitrate cannot
+    /// hold them: on a moving screen it does not lose every one of its first 27 pictures (0.9 s
+    /// at 30 frames a second). On a still screen the lost picture is given again
+    /// after 67, 133, 267 and 533 ms (at 30 frames a second), so the fifth try, a second after the
+    /// first, is the one that decides; the 0.1 s to spare keeps that from depending on how late
+    /// timers fire. A viewer of an encoder that gives nothing then waits about a second for the
+    /// first picture. Three pictures at least, so that a stream of one picture a second waits no
+    /// more than two.
+    static let silentTime: Duration = .milliseconds(900)
+    static let silentPictures = 3
+
+    /// Counts a picture dropped by an H.264 encoder that has not given a frame yet. True once it
+    /// has gone on for `silentTime` and lost at least `silentPictures` pictures. A new encoder
+    /// starts the count again.
+    private func encoderGivesNothing() -> Bool {
+        let now = ContinuousClock.now
+        var current = silence ?? (since: now, losses: 0)
+        current.losses += 1
+        silence = current
+        return current.losses >= Self.silentPictures && now - current.since >= Self.silentTime
+    }
+
+    /// Replaces an encoder that gives nothing: by one without low-latency rate control when it
+    /// had it, and remembers its size as one low-latency mode gives nothing at, so that later
+    /// encoders of that size start without it. Otherwise, or when the new one cannot start, the
+    /// stream leaves H.264. The latest picture goes at once, as a keyframe.
+    private func replaceSilentEncoder() {
+        guard let silent = encoder, let silence else { return }
+        let elapsed = ContinuousClock.now - silence.since
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        silent.invalidate()
+        encoder = nil
+        self.silence = nil
+        lossStreak = 0
+        var ending: any Error = VideoEncoder.NoFrames()
+        if silent.lowLatency {
+            VideoEncoder.lowLatencyGaveNothing(width: silent.width, height: silent.height)
+            do {
+                encoder = try makeH264Encoder(for: sourceSize, lowLatency: false)
+                encoderFirstTag = pictureTag &+ 1
+                statisticsLog?(
+                    "stream \(streamID): replaced the encoder with one without low-latency rate control: "
+                        + "it gave no frame for \(silence.losses) pictures in \(String(format: "%.1f", seconds)) s"
+                )
+            } catch {
+                ending = error
+            }
+        }
+        guard encoder != nil || leaveH264(because: ending) else { return }
+        forceKeyframe = true
+        resend?.cancel()
+        resend = nil
+        // As for a keyframe request: the pictures the silent encoder lost do not hold this one back.
+        pacer.reset()
+        if let pending {
+            submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+        } else if let latest = display.latestFrame ?? display.standInFrame {
+            submit(latest, arrivedMicros: RemoteClock.nowMicros())
+        }
+    }
+
+    /// Moves the stream to JPEG after its H.264 encoder failed or gave nothing, if the client
+    /// takes JPEG; otherwise ends it with `reason`. False when the stream ended.
+    private func leaveH264(because reason: any Error) -> Bool {
+        guard allowsMjpeg else {
+            link.send(.streamEnded(streamId: streamID, reason: Self.describe(reason)))
+            stop()
+            return false
+        }
+        restingEncoder?.encoder.invalidate()
+        restingEncoder = nil
+        codec = .mjpeg
+        mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
+        link.send(.streamFormat(info()))
+        statisticsLog?("stream \(streamID): moved to JPEG: \(Self.describe(reason))")
+        return true
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? "\(error)"
+    }
+
+    private func resendLatest() {
+        // A retry cancelled while it waited for the actor must not forget the one replacing it.
+        guard !Task.isCancelled else { return }
+        resend = nil
+        guard !stopped, pending == nil, let latest = display.latestFrame ?? display.standInFrame else { return }
+        submit(latest, arrivedMicros: RemoteClock.nowMicros())
+    }
+
     private nonisolated func send(_ frame: EncodedFrame) {
+        framesOut.add(1, ordering: .relaxed)
         let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
         let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
         videoStopped.withLock { stopped in
             guard !stopped, !session.remoteAccessEnded else { return }
-            statistics.update { counts in
-                counts.sent += 1
-                counts.bytes += size
-                counts.largest = max(counts.largest, size)
-                if frame.keyframe { counts.keyframes += 1 }
-                counts.encodeLatencies.append(latency)
+            whileAccessed {
+                statistics.update { counts in
+                    counts.sent += 1
+                    counts.bytes += size
+                    counts.largest = max(counts.largest, size)
+                    if frame.keyframe { counts.keyframes += 1 }
+                    counts.encodeLatencies.append(latency)
+                }
+                link.send(.videoFrame(VideoFrame(
+                    streamId: streamID,
+                    sequence: sequence.next(),
+                    captureTimeUs: frame.captureMicros,
+                    keyframe: frame.keyframe,
+                    parameterSets: frame.parameterSets,
+                    data: frame.data
+                )))
             }
-            link.send(.videoFrame(VideoFrame(
-                streamId: streamID,
-                sequence: sequence.next(),
-                captureTimeUs: frame.captureMicros,
-                keyframe: frame.keyframe,
-                parameterSets: frame.parameterSets,
-                data: frame.data
-            )))
         }
+    }
+
+    /// Runs `send` unless the stream's session access has been revoked, holding off a revocation
+    /// until it returns: once the access is revoked, no picture of the device leaves.
+    private nonisolated func whileAccessed(_ send: () -> Void) {
+        if let access { access.whileValid(send) } else { send() }
     }
 
     private var congestionLimit: Int {
@@ -662,13 +866,16 @@ actor StreamPipeline {
     private func encode(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32?) {
         trailing?.cancel()
         trailing = nil
+        resend?.cancel()
+        resend = nil
         pending = nil
+        var force = false
         do {
             if frame.pixelSize != sourceSize || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
                 link.send(.streamFormat(info()))
             }
-            let force = forceKeyframe
+            force = forceKeyframe
             forceKeyframe = false
             pacer.encoded(at: .now)
             statistics.update { $0.encoded += 1 }
@@ -682,8 +889,15 @@ actor StreamPipeline {
                     keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros
                 ))
             } else {
-                try encoder?.encode(frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force)
+                pictureTag &+= 1
+                try encoder?.encode(
+                    frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force, tag: pictureTag
+                )
             }
+        } catch let failure as VideoEncoder.EncodeFailure {
+            // The encoder refused the picture: recover as from a failure its callback reports.
+            statistics.update { $0.encoderFailed += 1 }
+            encoderLost(EncoderLoss(kind: .failed(failure.status), tag: pictureTag, needsKeyframe: force))
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))
             stop()

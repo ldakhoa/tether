@@ -2,7 +2,7 @@
 //! list and its limits live in `tether_core::tools::remote`; this only carries calls across.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tether_core::host::AgentClient;
 use tether_core::tools::remote::{RemoteTools, asks_the_person};
@@ -11,8 +11,8 @@ use tether_core::tools::{Content, ToolFailure, ToolOutput};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::runtime;
 use crate::server::FfiAgentServer;
-use crate::{on_runtime, runtime};
 
 #[uniffi::export(with_foreign)]
 pub trait FfiReplayAccess: Send + Sync {
@@ -28,14 +28,14 @@ impl FfiAgentServer {
         device_id: String,
         arguments_json: String,
         access: Arc<dyn FfiReplayAccess>,
-    ) -> Arc<FfiAskedCall> {
+    ) -> Arc<FfiRemoteCall> {
         let host = self.tool_host();
         let client = AgentClient {
             id: client_id,
             name: client_name,
             version: None,
         };
-        FfiAskedCall::start(move |token| {
+        FfiRemoteCall::start(move |token| {
             tether_core::flow::browser::replay(
                 host,
                 client,
@@ -114,18 +114,19 @@ fn remote_tool_output(output: ToolOutput) -> FfiRemoteToolOutput {
     }
 }
 
-type AskedOutcome = Option<Result<FfiRemoteToolOutput, FfiRemoteToolError>>;
+type CallOutcome = Option<Result<FfiRemoteToolOutput, FfiRemoteToolError>>;
 
-/// A remote call that is put to the person at the host: installing an app a paired browser
-/// uploaded, or uninstalling one. Cancelling withdraws the question; what has started finishes,
-/// and `result` says how it went.
+/// A remote call under way: a tool call, a flow step or installing an app a paired browser
+/// uploaded. Cancelling withdraws it: a call still waiting, for the person at the host or for its
+/// turn, never runs, and one that has started stops where the tool checks for cancellation or
+/// finishes. `result` says how it went.
 #[derive(uniffi::Object)]
-pub struct FfiAskedCall {
-    receiver: watch::Receiver<AskedOutcome>,
+pub struct FfiRemoteCall {
+    receiver: watch::Receiver<CallOutcome>,
     token: CancellationToken,
 }
 
-impl FfiAskedCall {
+impl FfiRemoteCall {
     /// Runs `call` on the bindings' runtime, handing it the token that `cancel` fires.
     fn start<F>(call: impl FnOnce(CancellationToken) -> F) -> Arc<Self>
     where
@@ -143,7 +144,7 @@ impl FfiAskedCall {
 }
 
 #[uniffi::export]
-impl FfiAskedCall {
+impl FfiRemoteCall {
     /// Waits for the call to finish. Can be awaited more than once.
     pub async fn result(&self) -> Result<FfiRemoteToolOutput, FfiRemoteToolError> {
         let mut receiver = self.receiver.clone();
@@ -160,7 +161,7 @@ impl FfiAskedCall {
     }
 }
 
-impl Drop for FfiAskedCall {
+impl Drop for FfiRemoteCall {
     fn drop(&mut self) {
         self.token.cancel();
     }
@@ -173,13 +174,6 @@ pub fn ffi_tool_names() -> Vec<String> {
         .iter()
         .map(|tool| tool.name().to_owned())
         .collect()
-}
-
-/// Whether a remote call to the tool named `name` is put to the person at the host, so it is
-/// started with `FfiAgentServer::ask_remote_tool`, which can be withdrawn.
-#[uniffi::export]
-pub fn ffi_remote_tool_asks_the_person(name: String) -> bool {
-    asks_the_person(&name)
 }
 
 /// A tool that needs Tether.app, from `tether_core::tools::standalone::NOT_STANDALONE`.
@@ -221,14 +215,14 @@ impl FfiAgentServer {
             .collect()
     }
 
-    /// Runs one remote call on `device_id` (empty for a tool that takes no device), recorded in the
-    /// activity list as `client_name`'s. For the calls that ask the person nothing; the others go
-    /// to `ask_remote_tool`. `network_capture` as for `remote_tools`. Dropping the future cancels
-    /// the call, but
-    /// cancelling the Swift task does not drop it: the generated bindings pass no cancellation on,
-    /// so from Swift it runs until it finishes or `timeout` passes.
+    /// Starts one remote call on `device_id` (empty for a tool that takes no device), recorded in
+    /// the activity list as `client_name`'s. `network_capture` as for `remote_tools`; with
+    /// `network_since`, the network tools see only requests that started after it (the start of
+    /// the browser's device session, on a Mac that keeps them). Cancelling
+    /// what comes back withdraws the call, whether or not it asks the person at the host: the
+    /// host withdraws a browser's calls when the browser's session on the device ends.
     #[allow(clippy::too_many_arguments)]
-    pub async fn call_remote_tool(
+    pub fn call_remote_tool(
         &self,
         client_id: String,
         client_name: String,
@@ -237,43 +231,17 @@ impl FfiAgentServer {
         arguments_json: String,
         timeout: Duration,
         network_capture: bool,
-    ) -> Result<FfiRemoteToolOutput, FfiRemoteToolError> {
-        let tools = RemoteTools::new(self.tool_host()).with_network_capture(network_capture);
-        let cancel = CancellationToken::new();
-        let _cancel_when_dropped = cancel.clone().drop_guard();
+        network_since: Option<SystemTime>,
+    ) -> Arc<FfiRemoteCall> {
+        let tools = RemoteTools::new(self.tool_host())
+            .with_network_capture(network_capture)
+            .with_network_since(network_since);
         let client = AgentClient {
             id: client_id,
             name: client_name,
             version: None,
         };
-        let output = on_runtime(async move {
-            tools
-                .call(client, &device_id, &tool, &arguments_json, timeout, cancel)
-                .await
-        })
-        .await?;
-        Ok(remote_tool_output(output))
-    }
-
-    /// Starts a remote call that is put to the person at the host (`ffi_remote_tool_asks_the_person`),
-    /// with the arguments and the record of `call_remote_tool`. Cancelling what comes back
-    /// withdraws the question.
-    pub fn ask_remote_tool(
-        &self,
-        client_id: String,
-        client_name: String,
-        device_id: String,
-        tool: String,
-        arguments_json: String,
-        timeout: Duration,
-    ) -> Arc<FfiAskedCall> {
-        let tools = RemoteTools::new(self.tool_host());
-        let client = AgentClient {
-            id: client_id,
-            name: client_name,
-            version: None,
-        };
-        FfiAskedCall::start(|cancel| async move {
+        FfiRemoteCall::start(|cancel| async move {
             tools
                 .call(client, &device_id, &tool, &arguments_json, timeout, cancel)
                 .await
@@ -290,14 +258,14 @@ impl FfiAgentServer {
         device_id: String,
         staged_path: String,
         timeout: Duration,
-    ) -> Arc<FfiAskedCall> {
+    ) -> Arc<FfiRemoteCall> {
         let tools = RemoteTools::new(self.tool_host());
         let client = AgentClient {
             id: client_id,
             name: client_name,
             version: None,
         };
-        FfiAskedCall::start(|cancel| async move {
+        FfiRemoteCall::start(|cancel| async move {
             tools
                 .install_uploaded_app(client, &device_id, &staged_path, timeout, cancel)
                 .await

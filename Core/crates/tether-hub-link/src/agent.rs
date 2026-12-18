@@ -21,6 +21,11 @@ pub const IDLE: Duration = Duration::from_secs(300);
 /// Exact public refusal from DeviceSessions. Keep other host errors private.
 pub const START_STORAGE_FAILURE: &str =
     "The Mac could not record this start. Check Fleet storage before retrying.";
+/// The Mac's answer to `install_app` when nobody there could approve the install. The fleet client
+/// matches it to say which option or setting on the Mac allows installs.
+pub const INSTALL_NEEDS_APPROVAL: &str = "Nobody at the Mac could approve the install.";
+/// The Mac's answer to `install_app` when the person there declined it, or the hold ended.
+pub const INSTALL_DECLINED: &str = "The Mac denied the install or the hold ended.";
 pub const SHARE: &str = "share_live";
 pub const FRAME: &str = "watch_frame";
 pub const ACTIVITY: &str = "watch_activity";
@@ -369,6 +374,32 @@ impl Drop for Lease {
 const CONTROL_WRITE: Duration = Duration::from_secs(5);
 const REPLY_WRITE: Duration = Duration::from_secs(15);
 
+/// How often a claimed circuit asks its provider whether it still holds the device.
+const RENEW_INTERVAL: Duration = Duration::from_secs(3);
+
+/// How long one ownership check may take before the Mac gives the hold up. A denial ends the
+/// hold at once; this limit only applies to a provider that has not answered.
+///
+/// A Mac that compiles while it serves devices can leave a task that its provider has already
+/// answered unpolled for several seconds, so a single late answer is not evidence that the
+/// provider is gone. A provider that stops answering still ends the circuit within
+/// `RENEW_INTERVAL + RENEWAL_LIMIT` of its last answer. Nothing is granted while a check is
+/// pending: every device call checks the hold again, and a read's reply waits for its own check.
+const RENEWAL_LIMIT: Duration = Duration::from_secs(20);
+
+/// A read's reply waits for an ownership check, but never past this much after the read's own
+/// limit, so it still reaches the hub within [`Request::host_reply_limit`].
+const READ_FENCE_AFTER_LIMIT: Duration = Duration::from_secs(4);
+
+/// How long a live frame may take to capture, and how long the whole frame may take: the capture
+/// and then the check that confirms the hold before the picture leaves the Mac. The hub waits
+/// five seconds for a whole frame, and ends the hold when none comes, so the answer leaves with
+/// two seconds to spare for a Mac that is slow to run this task again. A frame whose check is
+/// only slow is sent empty and the hold stays: the periodic check above decides whether a silent
+/// provider has lost it.
+const FRAME_CAPTURE_LIMIT: Duration = Duration::from_secs(2);
+const FRAME_LIMIT: Duration = Duration::from_secs(3);
+
 /// Stop polling a stalled exchange at its deadline, even if input or output
 /// is already buffered. Reject a result from a poll that crossed the deadline.
 /// Dropping a dispatched call leaves its outcome unknown.
@@ -463,8 +494,8 @@ async fn run_claimed(
 ) -> SessionEnd {
     let refresh = async {
         loop {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            match trace.renew(agent.renew()).await {
+            tokio::time::sleep(RENEW_INTERVAL).await;
+            match trace.renew(RENEWAL_LIMIT, agent.renew()).await {
                 Ok(true) => {}
                 Ok(false) => return SessionEnd::RenewalDenied,
                 Err(_) => return SessionEnd::RenewalTimeout,
@@ -493,15 +524,19 @@ async fn run_claimed(
                 continue;
             }
             if request.tool == FRAME && request.arguments.is_empty() && sharing {
+                let frame_by = Instant::now() + FRAME_LIMIT;
                 let capture = async {
-                    let data = with_deadline(Duration::from_secs(2), agent.frame())
+                    let data = with_deadline(FRAME_CAPTURE_LIMIT, agent.frame())
                         .await
                         .ok()
                         .flatten();
-                    let valid = with_deadline(Duration::from_secs(2), agent.renew())
-                        .await
-                        .unwrap_or(false);
-                    valid.then_some(data)
+                    // Only a refusal ends the hold. A check that has not answered in
+                    // time withholds this picture; the next frame asks again.
+                    match provider_until(frame_by, agent.renew()).await {
+                        Ok(true) => Some(data),
+                        Ok(false) => None,
+                        Err(_) => Some(None),
+                    }
                 };
                 let Some(data) = (tokio::select! {
                     biased;
@@ -553,6 +588,7 @@ async fn run_claimed(
                 "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
             );
             let limit = request.operation_limit();
+            let fence_by = Instant::now() + limit + READ_FENCE_AFTER_LIMIT;
             let operation = async {
                 timer.mark("provider");
                 match staged {
@@ -566,8 +602,20 @@ async fn run_claimed(
                 result = with_deadline(limit, operation) => result?,
             };
             timer.mark("completed");
-            if reading && !with_deadline(Duration::from_secs(4), agent.renew()).await? {
-                return Ok(SessionEnd::ReadDenied);
+            // Send what was read only once the hold is confirmed. A slow answer
+            // delays the reply; only a denial or a provider that never answers
+            // ends the hold.
+            let fence = (Instant::now() + RENEWAL_LIMIT).min(fence_by);
+            if reading {
+                // The hub closing the relay ends the hold here too, without waiting for the check.
+                let held = tokio::select! {
+                    biased;
+                    _ = stream.read_u8() => return Ok(SessionEnd::PeerDuringCall),
+                    result = provider_until(fence, agent.renew()) => result?,
+                };
+                if !held {
+                    return Ok(SessionEnd::ReadDenied);
+                }
             }
             timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;
             timer.mark("replied");

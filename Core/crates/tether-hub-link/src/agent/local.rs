@@ -37,9 +37,9 @@ impl LeaseTrace {
     /// A wake is a request to poll again, not evidence that access was granted.
     pub(super) async fn renew(
         &mut self,
+        limit: Duration,
         work: impl Future<Output = bool>,
     ) -> std::io::Result<bool> {
-        let limit = Duration::from_secs(4);
         if !self.enabled {
             return super::with_deadline(limit, work).await;
         }
@@ -214,7 +214,7 @@ mod tests {
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
-            let attempt = trace.renew(async { rx.await.unwrap() });
+            let attempt = trace.renew(Duration::from_secs(4), async { rx.await.unwrap() });
             tokio::pin!(attempt);
             std::future::poll_fn(|cx| {
                 assert!(attempt.as_mut().poll(cx).is_pending());
@@ -229,7 +229,12 @@ mod tests {
                 std::io::ErrorKind::TimedOut
             );
         }
-        assert!(!trace.renew(async { false }).await.unwrap());
+        assert!(
+            !trace
+                .renew(Duration::from_secs(4), async { false })
+                .await
+                .unwrap()
+        );
         trace.enabled = false;
         let sample = trace.peak.as_ref().unwrap();
         assert_eq!(trace.renewals, 2);
@@ -246,7 +251,7 @@ mod tests {
             ..Default::default()
         };
         let result = trace
-            .renew(async {
+            .renew(Duration::from_secs(4), async {
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 true
             })

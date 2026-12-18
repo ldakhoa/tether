@@ -127,7 +127,9 @@ tether hub serve --join
 - It joins this Mac as `tether serve --hub` does, and says so in one sentence: **every member of
   the fleet can then pair a browser with this Mac without anyone at the Mac approving.**
 - It prints the hub's address. If there are no accounts or shared invitations yet, it also makes
-  one shared invitation and prints the join link once.
+  one shared invitation and prints the join link once. Like every
+  [shared invitation](#shared-invitations-without-accounts), it can be open in up to 100
+  browsers at once.
 - Other Macs join it with `tether serve --hub`, once the hub is reachable from them (behind an
   HTTPS proxy, with `--listen` and `--public-origin`): the output says how.
 - Control-C stops this Mac's link first and the hub last, so members see the Mac leave before the
@@ -186,6 +188,47 @@ computers can reach without an `https://` public origin.
 
 If the proxy rewrites `Host` or you want the hub to count failed sign-ins by client IP, follow
 [Trusted reverse proxies](fleet-proxy.md). Do not trust client-supplied forwarding headers.
+
+When it starts, the hub logs the names it answers to, so a mistyped origin shows at once:
+
+```text
+the hub answers to fleet.example.com and to localhost, 127.0.0.1 and [::1]; people open it at https://fleet.example.com (--public-origin)
+```
+
+### When the hub refuses a request
+
+A request the hub refuses for its host, its origin or a missing WebSocket upgrade gets an answer
+that says what the hub received and what it expected, and the hub logs one line about it, with
+the address it came from. Of each kind it logs at most one such line a minute, then says how many
+it left out. An answer of HTTP 500 or 507 is logged the same way, with the address and the cause.
+What a request carried (its path, its `Host`, its `Origin`) appears in a line and in an answer
+with `%XX` for every byte that is not a visible ASCII character, a space included, and cut after
+100 characters: a request cannot make a line read as something else.
+
+| What you see | What to check |
+| --- | --- |
+| "This hub answers to …, not to “…”" (HTTP 421) | The address people open is not the public origin (a wrong port, say): correct `--public-origin`. Or the proxy changes `Host`: make it pass the public host name on, or [send `X-Forwarded-Host`](fleet-proxy.md#what-to-send). |
+| "This hub answers requests that come through its proxy only to …, not to “…”" (HTTP 421) | A [trusted proxy](fleet-proxy.md) sent the hub's own address, or another name, as the host. Make it pass the public host name on in `Host`, or send it in `X-Forwarded-Host`. |
+| "… must come from the hub's own page, …" (HTTP 403) | The proxy drops or rewrites the browser's `Origin` header. Pass it on unchanged. |
+| "… was not a WebSocket upgrade" (HTTP 426) | The proxy does not pass WebSocket upgrades on. Pass the `Upgrade` and `Connection` headers. |
+
+### When the hub cannot write its state folder
+
+The hub and its `host` and `invite` commands write to the state folder; when they cannot, they
+name the file and the folder and say why. A person whose change to an account could not be saved
+is told only that, or that the hub's disk is full; the file and the cause go to the hub's log. A
+sign-in that works but cannot be saved is logged too: the hub tries again every few seconds, and
+until it can save, people who sign in must sign in again after a restart. `status` reads the
+folder without changing the hub's records, so it works on a read-only folder or on a copy of one.
+
+| What you see | What to check |
+| --- | --- |
+| "Cannot use the state folder …" or "Could not write … in the state folder …: Permission denied" | Run the hub as the user that owns the folder, or choose another with `--state-dir`. |
+| "… Read-only file system" | The folder is on a read-only disk. Choose a folder on another disk. |
+| "… No space left on device", "The hub's disk is full; free some space on it and try again." | Free space on the disk that holds the state folder. |
+| "could not save the members' sessions: …" in the log | The same. The hub tries again by itself and logs "saved the members' sessions again" once it can; wait for that line before you restart the hub. |
+| "Its latest changes are not shown: …" from `status` | The folder cannot be written to and holds a `hub.sqlite3-wal` file with changes not yet in the database, as a copy taken while the hub ran does. Run `status` on a copy it may write to. |
+| "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub has used this folder. Run that version or a later one, or give this one another folder. |
 
 ### In a container
 
@@ -299,7 +342,11 @@ The Mac's devices reach the fleet page as they change: a device that boots, shut
 goes away shows there without a reload.
 
 `tether-hub host list` lists the Macs; `tether-hub host remove "Studio Mac"` removes one,
-disconnects it at once and stops its token from working.
+disconnects it at once and stops its token from working. The Mac is told it was removed, that
+its link to the hub can be stopped, and that it needs a new token to join again. A connection
+opened with the old token
+before the removal is refused when it says hello, so it can neither join nor push out the Mac
+added again under the same name with a new token.
 
 ### Real devices
 
@@ -363,15 +410,37 @@ then remove them. They don't change an existing administrator's password.
 
 **Creating the first administrator disables shared join links and signs out their members.**
 Open `/account` to sign in. The browser opens **Builds** after sign-in; choose **Devices** to go
-straight to a device. An account session lasts seven days. Repeated failed sign-ins for an
-address from the same network peer cause a progressively longer wait. The hub answers with HTTP
-429 and a `Retry-After` value in seconds. Behind a proxy, the peer is the proxy unless you
-[configure trusted proxies](fleet-proxy.md).
+straight to a device. A page of the hub that sent you to sign in, such as a device's page, opens
+again instead. An account session lasts seven days, and an account keeps its 20 newest
+sessions: signing in on one more browser signs out the oldest. After five failed sign-ins for an
+account from the same network peer, each further try waits progressively longer, up to 15
+minutes. An IPv6 peer counts by its /64 network, and by its /48 as well, which allows 20 failed
+sign-ins for an account before the waits start. The hub answers with HTTP 429 and a
+`Retry-After` value in seconds. Trying other accounts never shortens a wait: the hub keeps the
+full record of up to 64 accounts for a peer and the failures and waits of the rest, up to
+200,000 records for all peers together, and it never drops a record that still waits. Should all
+of those wait at once, which would take some 800 password checks a second kept up for half an
+hour, anyone who tries an account the hub has no record for is refused until the first wait
+ends. Short of that, a new account is never refused because others wait. When many sign-ins
+arrive at once, each waits up to five seconds for its turn, and one peer, or one IPv6 /48, gets
+at most two of the four turns that check passwords. One of the four is kept for peers with no
+failed sign-in in the last 15 minutes, so peers that keep failing cannot keep out someone whose
+peer has not, however many addresses they use. Signing in takes a peer off that record only when
+all its failures were at the account signed in to, so an account of one's own does not buy the
+kept turn back between guesses at someone else's. Someone who brings a new IPv4 address or IPv6 /48 for about
+every two wrong passwords can still make everyone's sign-in wait, or be refused, for as long as
+they keep that up. Changes by signed-in members have turns of their own. A wrong sign-in takes
+as long whether or not the account exists. Behind a proxy, the peer is the proxy unless you
+[configure trusted proxies](fleet-proxy.md) and the proxy sends `X-Forwarded-For`; until then,
+everyone behind it counts as one peer, and five wrong passwords from any of them make an account
+wait for all of them.
 
 - **Administrators** manage the workspace and members under **Settings → Team**. Invite a person
   with their email and role, then send them the one-time link privately. It expires in seven days.
   A password reset link lasts two hours. Using it ends the person's sessions and revokes their tokens.
   Removing a member also revokes their tokens. Role changes close existing connections.
+  Downloads of builds, recordings and videos end when their member is removed or signs out, and
+  within a second when the token they use is revoked or expires.
   Removing or demoting an administrator invalidates links attributed to them.
   Older installations did not record who issued a link. Review pending invitations
   and resets after an upgrade. Revoke any unverified links and issue new ones as needed.
@@ -379,8 +448,11 @@ address from the same network peer cause a progressively longer wait. The hub an
   can open devices, test builds, leave comments, share recordings and read run results. These
   roles do not override device holds or the Mac's approvals.
 - **Settings → Profile** changes your name and password. **Settings → Tokens** creates an API
-  token with view, build write or virtual device control access. Only administrators can issue a token for a Mac. Save it when
-  it appears; it won't be shown a second time. Revoking a Mac's token disconnects that Mac.
+  token with view, build write or virtual device control access. Viewers can create only view
+  tokens; developers and QA also build write and device control tokens; only administrators can
+  issue a token for a Mac. A device control token has no other access. A refused token says
+  which kinds your role may create. Save a token when it appears; it won't be shown a second
+  time. Revoking a Mac's token disconnects that Mac.
 - In **Devices**, use the star to add a personal favorite. Choose **Select** to update
   multiple devices across Macs. Shift-click a second checkbox to select a range of visible
   rows. The checkbox in the action bar selects all matching devices, including collapsed groups.
@@ -399,9 +471,14 @@ tether-hub invite add "Design team"
 ```
 
 It prints a join link once, `https://fleet.example.com/join#<secret>`. Whoever opens it joins the
-fleet in that browser for 30 days. The secret stays in the part of the address after `#`, which
-browsers do not send; the page posts it to the hub and removes it from the address bar.
-`tether-hub invite remove "Design team"` signs out everyone who joined with that link.
+fleet in that browser for 30 days. One link can be open in up to 100 browsers at once; opening it
+again in a browser that has joined replaces that browser's session. With all 100 places taken,
+the hub refuses another browser (HTTP 409) rather than sign anyone out, until someone signs out
+or a session ends. Anyone who has the link can take its free places, so share it as you would a
+password. The secret stays in the part of the address after `#`, which browsers do not send;
+the page posts it to the hub and removes it from the address bar.
+`tether-hub invite remove "Design team"` signs out everyone who joined with that link; add a new
+invitation to start again with a new link.
 
 Changes made with `host` and `invite` apply to a running hub without a restart.
 
@@ -470,7 +547,23 @@ The hub reads `TETHER_MAX_BUILD_BYTES` (default 500 MiB), `TETHER_MAX_COMMENT_BY
 image), `TETHER_MAX_RECORDING_BYTES` (2 GiB) and `TETHER_BUILD_TTL_DAYS` (7). The page limits
 comment images to 5 MiB and the browser install protocol limits an app to 512 MiB. Set the
 reverse proxy's upload size and timeout accordingly. Leave room for the temporary upload and
-the processed build. Uploads are limited to four at once.
+the processed build. The hub receives up to eight uploads at once, at most four from one person,
+across their browser tabs and all of their tokens, so one CI token can run four jobs at once; run
+screenshots and video chunks count too. Another upload waits up to five seconds for a turn, then
+gets `503` with `Retry-After` and `X-Tether-Hub: busy`. The hub has stored nothing of it, so it can
+be sent again as it is, and the `tether` command sends screenshots and video chunks again by
+itself. A `503` without that header comes from the reverse proxy, which may have passed the
+request on: check what the hub has before sending it again. A build, image or
+recording upload may take up to 20 minutes. It ends with `408` if, over a minute, it sends less
+than 32 KiB a second, or for a file under 37.5 MiB, less than a twentieth of the file, the pace
+that finishes it within 20 minutes. Whatever the file's size, it must also send at least 4 KiB a
+second, 240 KiB a minute, or the rest of the file if that is less, so a file under 240 KiB
+arrives within a minute. An upload on a slow connection finishes as long as it keeps up that
+pace. Sending a library build to a device with `install_app` does not use an upload turn:
+the hub sends up to eight stored builds at once, at most four for one person, and one waits up
+to five seconds for its turn. The first download of a build takes one of those turns while the
+hub works out the build's checksum. If none comes within five seconds, the download gets the
+same `503` with `Retry-After` and `X-Tether-Hub: busy`, and can be asked for again.
 
 ### Uploading from CI
 
@@ -522,9 +615,10 @@ heartbeat does not extend a command timeout or grant control of a device.
 A live but stalled reporter can continue sending heartbeats.
 
 For a running report with [live sharing](flows.md#sharing-a-live-run), choose **Watch** beside
-the device. Each device accepts up to four signed-in browser tabs, including Viewers. A watch
-link alone is not a sign-in. The view is silent and cannot send input, claim a device or take
-over a session. Blue marks show delivered touches and swipes, not proof of their effect.
+the device. Each device accepts up to four signed-in browser tabs, at most two of one person,
+including Viewers. A watch link alone is not a sign-in. The view is silent and cannot send input,
+claim a device or take over a session. Blue marks show delivered touches and swipes, not proof
+of their effect.
 Expand a flow under **Agent Activity** to see its steps. Each tab keeps the latest 100 steps
 received since opening. It keeps the last screen during a browser reconnect and after sharing
 ends. Close the tab to clear it. The hub does not save this live feed; the usual run report
@@ -536,6 +630,8 @@ and `/api/watch/<id>` for the viewer. Watch links use the configured HTTPS
 public origin, falling back to the CLI's hub address. The publishing routes require a write
 token, which must also be authorized for the running report if one exists. Ending the run,
 revoking the token or closing the publisher ends the feed. Starting another creates a new link.
+The hub carries up to 32 live feeds at once, at most 12 from one person's tokens together, so one
+CI job cannot take them all.
 
 With `--share-screenshots`, a passed flow can show its final screen and a failed flow can show
 the screen at failure. Select the image to open it at full size. All signed-in teammates,
@@ -825,11 +921,11 @@ during this wait and never resends the delete request. Moving either directory o
 satisfy this check. If confirmation fails, the worker keeps its cleanup
 marker and any pool reservation for operator review.
 
-After `simctl bootstatus`, a dedicated simulator has 150 seconds in total
+After `simctl bootstatus`, a simulator has 150 seconds in total
 to show its first framebuffer and pass the SpringBoard check. Each check
 can use up to 120 seconds. For example, if the display takes 50 seconds,
-the interface has 100 seconds left. A shared simulator keeps separate
-limits of 30 and 120 seconds. The overall Fleet boot deadline still applies.
+the interface has 100 seconds left. Shared and dedicated simulators have
+the same limits. The overall Fleet boot deadline still applies.
 A blocked provider call can return late. Fleet rejects a late result.
 
 Existing tool approvals still apply. A single device lease covers one connected
@@ -1084,7 +1180,11 @@ with `connect_device` and `capture: true` before launching a library build. `cap
 `--allow-clear-state` and returns YAML only after an approved replay succeeds.
 
 Always call `disconnect_device` when done. The Mac also releases the hold on connection loss,
-token revocation or five minutes without a request. A browser user can take control from an
+token revocation or five minutes without a request. While it holds the device, the Mac checks
+every three seconds that the hold is still the agent's. A busy Mac, compiling while it serves
+devices, keeps the hold while those checks are slow: it ends the hold when a check refuses it,
+or when one goes unanswered for up to 20 seconds. A read waits for its check before the screen's
+contents leave the Mac. A browser user can take control from an
 agent, but agents cannot take over a person's or another agent's device. Normal load, start
 and cleanup rules apply: a device started during the session may shut down on release. After
 a dropped connection, reconnect explicitly and inspect the screen before retrying any input.
@@ -1179,7 +1279,8 @@ data already delivered to a viewer.
 The **screen is not redacted**, including notifications and typed text. Unlike
 `--allow-screenshots`, `--share-live` does not give the model an image tool. The hub requests
 reduced [Watch frames](flows.md#sharing-a-live-run) from the Mac only while someone is watching, up to five times per second
-between device operations. The picture can pause during a long operation or approval.
+between device operations. The picture can pause during a long operation or approval, and
+while a busy Mac is slow to confirm that it still holds the device.
 The **Agent Activity** pane shows direct actions and expandable `run_flow` steps. It shows
 character counts, not typed text, key values, selectors or app IDs. Blue marks indicate touches
 and swipes. The hub saves no video or run report.
@@ -1317,6 +1418,20 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
   stops, every session ends and what the sessions started is shut down; a daemon killed outright
   cannot, so what its sessions started keeps running.
+- **Before the next person gets a device**, what the last session started on it ends: its live
+  pictures stop, its tool calls, flow steps, app installs and media imports still waiting never
+  run, a recording it started on the Mac stops if it still runs (the movie stays on the Mac,
+  offered to no one), and a network capture it started stops if it still runs, with the device's
+  network settings put back. A recording or capture that already stopped another way needs
+  nothing, and one someone else started since goes on. A call that already reached the device is
+  waited for, up to its own time limit and ten seconds more. Until then the device is refused as
+  being cleaned up. A call that outlives that wait keeps the device refused until it returns. If
+  stopping a recording or capture fails, the Mac keeps refusing the device for the lifetime of its
+  session manager, as after a failed shutdown. When the daemon stops, calls still under way are
+  waited for at most ten seconds.
+- **Captured requests** are read per session: a member's Network tab shows only the requests
+  that started after their session began and the cleanup after the last one was done, also from
+  a capture started at the Mac. The person at the Mac and agents see every request.
 - **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
   device. Fleet reports it as unavailable. Other devices continue working. If shutdown
   fails, the Mac keeps refusing requests for that device for the lifetime of its session
@@ -1623,7 +1738,11 @@ It asks the hub running with the same state folder (`--state-dir`, or `TETHER_HU
 over `hub.sock` in that folder: a Unix socket only the hub's user can open, which the hub answers
 only for that user. A web page in a browser on the same machine cannot reach it, and the hub's own
 address has no status. With no hub running, it says so and prints what the state folder knows:
-the Macs, when each was last seen and its last sample.
+the Macs, when each was last seen and its last sample. It changes none of the hub's records, so it
+can read a read-only folder or a copy of one, such as a backup. In a folder it may write to,
+SQLite may leave its two working files beside the database (`hub.sqlite3-shm` and
+`hub.sqlite3-wal`); in one it may not, `status` reads the database without them and says so when
+`hub.sqlite3-wal` holds changes it therefore does not show.
 
 The same socket also stops a second hub from starting with a folder that a running hub uses.
 

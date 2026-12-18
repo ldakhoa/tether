@@ -35,7 +35,10 @@ class Hub(BaseHTTPRequestHandler):
             self.server.claims.append((url.path, parse_qs(url.query)))
         build = dict(id=42, app_id=7, platform='ios', version_label='release/main',
                      bundle_id='com.example.notes', bytes=500, status_label=None)
-        if url.path == '/api/v1/builds/42':
+        refused = self.server.refuse.get(('GET', url.path))
+        if refused:
+            self.reply(refused, dict(error='private server response'))
+        elif url.path == '/api/v1/builds/42':
             self.reply(200, build)
         elif url.path == '/api/v1/devices':
             self.reply(200, dict(items=self.server.devices))
@@ -55,7 +58,10 @@ class Hub(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.calls.append((self.path, self.headers['Authorization']))
         data = self.rfile.read(int(self.headers['Content-Length']))
-        if self.path == '/api/v1/builds':
+        refused = self.server.refuse.get(('POST', self.path))
+        if refused:
+            self.reply(refused, dict(error='private server response'))
+        elif self.path == '/api/v1/builds':
             if b'release/main' in data and b'fake archive' in data:
                 self.reply(201, dict(id=42, app_id=7))
             else:
@@ -79,6 +85,7 @@ class Action(unittest.TestCase):
         self.server.devices = []
         self.server.claims = []
         self.server.arrival = None
+        self.server.refuse = {}
         self.addCleanup(self.server.server_close)
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
@@ -100,6 +107,8 @@ class Action(unittest.TestCase):
         result = subprocess.run(['bash', SCRIPT], cwd=self.root, env=env, capture_output=True,
                                 text=True, timeout=15)
         public = result.stdout + result.stderr + summary.read_text() + output.read_text()
+        self.public = public
+        self.annotations = result.stdout
         for private in [origin, WRITER, CONTROL, '-suite.yml', 'private server response', 'private-repo']:
             self.assertNotIn(private, public)
         self.assertEqual(result.returncode, expected, public)
@@ -281,6 +290,83 @@ exit "$STATUS"
             self.assertEqual(result['exit-code'], str(status))
             self.assertNotIn('run-id', result)
             self.assertTrue(Path(result['results']).is_file())
+
+    def test_a_refused_writer_token_is_never_taken_for_a_recorded_run(self):
+        # The real client: the hub refuses to record the run, and the suite's own result stays.
+        self.server.refuse[('POST', '/api/v1/runs')] = 401
+        outputs = self.invoke(BUILD='42')
+        self.assertNotIn('run-id', outputs)
+        self.assertEqual(outputs['exit-code'], '2')
+        self.assertEqual(json.loads(Path(outputs['results']).read_text())['reporting'], 'token_refused')
+        self.assertIn('::warning title=Fleet run not recorded::', self.annotations)
+        self.assertIn('did not accept the writer-token input', self.annotations)
+        self.assertNotIn('no hub run was created', self.public)
+
+    def test_reporting_problems_warn_or_fail_as_asked_and_keep_the_flows_result_visible(self):
+        client = self.root / 'stand-in'
+        client.write_text('''#!/usr/bin/env bash
+printf '%s' "$REPORT"
+exit "$STATUS"
+''')
+        client.chmod(0o700)
+        for status, fields, require, expected, words in [
+            (0, dict(reporting='token_refused'), 'false', 0,
+             ['::warning', 'did not accept the writer-token input', 'The flows passed;']),
+            (0, dict(reporting='token_not_allowed'), 'true', 2,
+             ['::error', 'may not record runs', 'The flows passed, but require-report is true']),
+            (1, dict(reporting='token_refused'), 'true', 1,
+             ['::error', 'At least one flow failed, but require-report is true']),
+            (0, dict(), 'true', 2, ['::error', 'gave it no run ID', 'The flows passed']),
+            (0, dict(reporting='incomplete', run_id=RUN), 'false', 0, ['::warning', 'is incomplete']),
+            (0, dict(reporting='failed'), 'false', 0, ['::warning', 'tether-fleet doctor hub --hub <hub>']),
+            (0, dict(reporting='recorded', run_id=RUN), 'true', 0, []),
+        ]:
+            with self.subTest(fields=fields, require=require):
+                report = dict(exit_code=status, flows=[dict(status='passed')], **fields)
+                outputs = self.invoke(expected=expected, CLIENT=client, BUILD='42', STATUS=str(status),
+                                      REQUIRE_REPORT=require, REPORT=json.dumps(report))
+                # The flow command's own code stays in the output whatever the step does.
+                self.assertEqual(outputs['exit-code'], str(status))
+                self.assertEqual('run-id' in outputs, 'run_id' in fields)
+                for word in words:
+                    self.assertIn(word, self.annotations)
+                if not words:
+                    self.assertNotIn('::', self.annotations)
+                self.assertIn('Fleet: the flows passed.' if status == 0 else 'At least one flow failed', self.public)
+        self.assertEqual(self.invoke(BUILD='42', REQUIRE_REPORT='yes'), {})
+        self.assertIn('require-report must be true or false', self.public)
+
+    def test_require_report_fails_when_the_client_does_not_say_the_run_was_recorded(self):
+        # A client from before the reporting field (install: false with an older tether-fleet)
+        # gives a run ID even when a later report, such as finishing the run, did not reach the
+        # hub. With require-report, a run ID alone must not pass for a recorded run.
+        client = self.root / 'stand-in'
+        client.write_text('''#!/usr/bin/env bash
+printf '%s' "$REPORT"
+exit 0
+''')
+        client.chmod(0o700)
+        report = dict(exit_code=0, flows=[dict(status='passed')], run_id=RUN)
+        outputs = self.invoke(expected=2, CLIENT=client, BUILD='42', REQUIRE_REPORT='true',
+                              REPORT=json.dumps(report))
+        self.assertEqual(outputs['exit-code'], '0')
+        self.assertIn('::error title=Fleet run not recorded::', self.annotations)
+
+    def test_each_refused_request_names_the_input_and_what_to_do(self):
+        for refuse, inputs, words in [
+            ((('POST', '/api/v1/builds'), 401), dict(UPLOAD='App.app.zip', LABEL='release/main'),
+             ['Upload failed. The hub did not accept the writer-token input', 'Settings > Tokens']),
+            ((('GET', '/api/v1/builds'), 403), dict(BUILD='latest', APP_ID='7', PLATFORM='ios'),
+             ['Cannot list builds. The writer-token input is not allowed', 'Build write token']),
+            ((('GET', '/api/v1/builds/42'), 401), dict(BUILD='42'),
+             ['could not finish', 'did not accept the control-token input']),
+        ]:
+            with self.subTest(refuse=refuse):
+                self.server.refuse = dict([refuse])
+                self.invoke(**inputs)
+                for word in words:
+                    self.assertIn(word, self.public)
+                self.assertNotIn('no hub run was created', self.public)
 
 
 if __name__ == '__main__':

@@ -99,7 +99,7 @@ enum DaemonHub {
                 reportedRefusal = reason
                 reportedLoss = true
                 // The connector waits about five minutes, jittered, before it asks again.
-                return ("hub_refused", "The fleet hub at \(hub) refused this Mac: \(reason) Tether asks the hub again every few minutes; restart tether serve once that is fixed.", [
+                return ("hub_refused", "The fleet hub at \(hub) refused this Mac: \(reason) Tether asks the hub again every few minutes. Stop tether serve if this Mac should leave the fleet, or restart it once that is fixed.", [
                     "hub": hub, "reason": reason, "retry_in_seconds": seconds(retryIn),
                 ])
             case .failed(let reason):

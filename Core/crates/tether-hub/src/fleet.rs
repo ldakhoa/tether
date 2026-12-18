@@ -44,6 +44,13 @@ pub struct Circuit {
 
 /// How long a member's session lasts.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Browser sessions one account keeps, the oldest ending first. A person signs in on a few
+/// browsers; every session is kept in memory and in a file written again for each new one.
+pub const ACCOUNT_SESSIONS: usize = 20;
+/// Browser sessions one shared invitation may have open at once: one link may serve a whole
+/// team, each person on a browser or two. Joining once more is refused rather than ending the
+/// oldest, since anyone holding the link could otherwise sign everyone else out.
+pub const INVITE_SESSIONS: usize = 100;
 /// Circuits one Mac may have waiting to be claimed at once.
 const MAX_PENDING_CIRCUITS: usize = 32;
 /// How long a Mac has to answer a pairing request.
@@ -480,12 +487,25 @@ impl CircuitWait<'_> {
     }
 }
 
+/// What a Mac is told when the hub ends its connection for good: it was removed, its token
+/// expired, or the hub no longer knows its token. Each fits a WebSocket close frame (123 bytes).
+pub(crate) const MAC_REMOVED: &str = "This Mac was removed from the fleet. You can stop its link to the hub; to rejoin, it needs a new token from the hub.";
+pub(crate) const MAC_TOKEN_EXPIRED: &str = "This Mac's token expired. You can stop its link to the hub; to rejoin, it needs a new token from the hub.";
+pub(crate) const MAC_TOKEN_REFUSED: &str = "The hub no longer accepts this token. You can stop this Mac's link to the hub; to rejoin, it needs a new token.";
+
+/// How long the hub waits before it tries again to save sessions it could not save.
+const SESSIONS_RETRY_SECONDS: i64 = 15;
+
 #[cfg(test)]
 mod circuit_tests;
+#[cfg(test)]
+mod close_reason_tests;
 #[cfg(test)]
 mod control_wait_tests;
 mod pools;
 mod queue;
+#[cfg(test)]
+mod session_save_tests;
 
 impl Drop for CircuitWait<'_> {
     fn drop(&mut self) {
@@ -506,7 +526,19 @@ struct Session {
     /// The invite's secret hash; the invite's id can be reused after a removal, its hash not.
     invite: String,
     expires_at: i64,
+    /// When the session was opened, in the order of all sessions this hub opened; zero for
+    /// sessions read from the state folder at start.
+    opened: u64,
     cancel: CancellationToken,
+}
+
+/// Why a join link opened no session.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JoinRefused {
+    /// The secret is no invite's, or accounts have replaced shared invitations.
+    Invalid,
+    /// The invite has [`INVITE_SESSIONS`] sessions open already.
+    Full,
 }
 
 /// A member, as a request's session cookie shows them.
@@ -539,12 +571,29 @@ pub enum CircuitError {
     WrongHost,
 }
 
+/// Reads of stored builds the hub does at once ([`Shared::build_reads`]).
+pub const BUILD_READS: usize = 8;
+/// Reads of stored builds one person's tokens and sessions do at once: enough for one CI token to
+/// install a build on four devices together.
+pub const BUILD_READS_EACH: usize = 4;
+/// How long a read of a stored build waits for its turn.
+pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
+
 pub struct Shared {
     pub disconnect_grace: tokio::sync::watch::Sender<Option<u64>>,
     pub(crate) watches: crate::http::Watches,
-    pub uploads: Arc<tokio::sync::Semaphore>,
+    pub uploads: crate::uploads::Uploads,
+    /// Work that reads a stored build: sending one to a device for `install_app`, or hashing one
+    /// for its first download. Kept apart from upload turns, which slow uploads hold for minutes.
+    pub build_reads: crate::shares::Shares,
     pub inspections: tokio::sync::Semaphore,
     pub sign_ins: crate::accounts::SignIns,
+    /// Log lines about requests anyone can send, at most one of each kind a minute.
+    pub(crate) notices: crate::notices::Notices,
+    /// Whether the last save of the members' sessions failed.
+    sessions_unsaved: std::sync::atomic::AtomicBool,
+    /// When to try saving the sessions again after a failure, in seconds since 1970.
+    sessions_retry_at: std::sync::atomic::AtomicI64,
     pub state: StateDir,
     /// The database: load history and when each Mac was last seen.
     pub history: History,
@@ -625,6 +674,16 @@ pub fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
+/// Whether Mac `id`, connected with the token whose hash is `hash`, may stay connected: its record
+/// is still in the fleet with that token, and the token is still allowed.
+fn host_current(fleet: &Fleet, id: &str, hash: &str) -> bool {
+    fleet.team.host_allowed(hash)
+        && fleet
+            .hosts
+            .iter()
+            .any(|record| record.id == id && record.token_hash == hash)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -658,6 +717,7 @@ impl Shared {
                     Session {
                         invite: session.invite,
                         expires_at: session.expires_at,
+                        opened: 0,
                         cancel: CancellationToken::new(),
                     },
                 )
@@ -667,7 +727,11 @@ impl Shared {
             disconnect_grace: tokio::sync::watch::Sender::new(fleet.team.disconnect_grace()),
             watches: Default::default(),
             sign_ins: crate::accounts::SignIns::default(),
-            uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+            notices: crate::notices::Notices::default(),
+            sessions_unsaved: Default::default(),
+            sessions_retry_at: Default::default(),
+            uploads: crate::uploads::Uploads::default(),
+            build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: tokio::sync::Semaphore::new(4),
             pools: pools::Pools::load(
                 state.path(),
@@ -736,16 +800,11 @@ impl Shared {
         let fleet = self.fleet();
         self.watches.enforce(&fleet.team);
         for (id, host) in lock(&self.hosts).iter() {
-            let allowed = fleet.team.host_allowed(&host.token_hash)
-                && fleet
-                    .hosts
-                    .iter()
-                    .any(|record| record.id == *id && record.token_hash == host.token_hash);
-            if !allowed {
+            if !host_current(&fleet, id, &host.token_hash) {
                 log(&format!("Mac {id} was removed; disconnecting it"));
                 *lock(&host.close) = Some((
                     tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
-                    "This Mac was removed from the fleet.".into(),
+                    MAC_REMOVED.into(),
                 ));
                 host.cancel.cancel();
             }
@@ -808,8 +867,25 @@ impl Shared {
         lock(&self.registry).fleet.clone()
     }
 
+    /// Whether a library token, by its SHA-256, still works: its owner is in the fleet and the
+    /// token is neither deleted nor expired.
+    pub(crate) fn allows_api_key(&self, hash: &str) -> bool {
+        lock(&self.registry)
+            .fleet
+            .team
+            .api_key_hash(hash, false)
+            .is_some()
+    }
+
     pub fn allows_device_agent(&self, hash: &str) -> bool {
         lock(&self.registry).fleet.team.device_key(hash).is_some()
+    }
+
+    /// The id of the person who made device token `hash`, which the hub shares turns by.
+    pub(crate) fn device_owner(&self, hash: &str) -> Option<String> {
+        let registry = lock(&self.registry);
+        let team = &registry.fleet.team;
+        team.actor(team.device_key(hash)?).map(|actor| actor.id)
     }
 
     pub(crate) fn device_principal(&self, hash: &str) -> Option<String> {
@@ -842,8 +918,31 @@ impl Shared {
     }
 
     /// Records a newly connected Mac, replacing (and disconnecting) an earlier connection of the
-    /// same Mac. Returns the new connection's number.
+    /// same Mac, and returns the new connection's number. A Mac's token is checked when its socket
+    /// opens and the Mac says hello up to ten seconds later: if the Mac was removed or given a new
+    /// token in between, it is refused here and the connection it would replace stays.
     pub fn connect_host(
+        &self,
+        record: &HostRecord,
+        sender: mpsc::Sender<HubMessage>,
+        tether_version: String,
+        features: HostFeatures,
+        cancel: CancellationToken,
+        close: Arc<Mutex<Option<(u16, String)>>>,
+    ) -> Option<u64> {
+        self.refresh();
+        // Held while the Mac is added, so that a change to the fleet either comes first and is
+        // seen here, or comes after and finds the Mac connected when it is enforced.
+        let registry = lock(&self.registry);
+        if !host_current(&registry.fleet, &record.id, &record.token_hash) {
+            return None;
+        }
+        let connection = self.attach_host(record, sender, tether_version, features, cancel, close);
+        drop(registry);
+        Some(connection)
+    }
+
+    fn attach_host(
         &self,
         record: &HostRecord,
         sender: mpsc::Sender<HubMessage>,
@@ -1079,12 +1178,7 @@ impl Shared {
             || host.cancel.is_cancelled()
             || !host.sessions
             || host.browser_disabled
-            || !registry.fleet.team.host_allowed(&host.token_hash)
-            || !registry
-                .fleet
-                .hosts
-                .iter()
-                .any(|record| record.id == id && record.token_hash == host.token_hash)
+            || !host_current(&registry.fleet, id, &host.token_hash)
         {
             return None;
         }
@@ -1768,17 +1862,26 @@ impl Shared {
             // Token expiry does not change hub.json. An idle publisher or a
             // linked run writer may never send another authenticated request.
             self.watches.enforce(&registry.fleet.team);
-            for host in lock(&self.hosts).values() {
-                if !registry.fleet.team.host_allowed(&host.token_hash) {
+            for (id, host) in lock(&self.hosts).iter() {
+                if !host_current(&registry.fleet, id, &host.token_hash) {
+                    let reason = if registry.fleet.team.host_allowed(&host.token_hash) {
+                        MAC_REMOVED
+                    } else {
+                        MAC_TOKEN_EXPIRED
+                    };
                     *lock(&host.close) = Some((
                         tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
-                        "This Mac's token expired.".into(),
+                        reason.into(),
                     ));
                     host.cancel.cancel();
                 }
             }
         }
         lock(&self.circuits).retain(|_, pending| tokio::time::Instant::now() < pending.claim_by);
+        self.sign_ins.sweep();
+        self.uploads.sweep();
+        self.build_reads.sweep();
+        self.watches.sweep();
         let expired = {
             let mut sessions = lock(&self.sessions);
             let before = sessions.len();
@@ -1792,7 +1895,11 @@ impl Shared {
             });
             before != sessions.len()
         };
-        if expired {
+        // Sessions that could not be saved are saved as soon as the folder takes writes again,
+        // not only at the next sign-in: the hub may be restarted before one comes.
+        let retry = self.sessions_unsaved.load(Ordering::Relaxed)
+            && now() >= self.sessions_retry_at.load(Ordering::Relaxed);
+        if expired || retry {
             self.save_sessions();
         }
     }
@@ -1800,16 +1907,21 @@ impl Shared {
     // MARK: Members
 
     /// Opens a session for an invite secret: the new session's cookie value and the invite's
-    /// name.
-    pub fn join(&self, secret: &str) -> Option<(String, String)> {
+    /// name. The session the browser had, `previous`, ends and makes way for the new one; beyond
+    /// that, an invite with [`INVITE_SESSIONS`] open is refused.
+    pub fn join(
+        &self,
+        secret: &str,
+        previous: Option<&str>,
+    ) -> Result<(String, String), JoinRefused> {
         if !secrets::well_formed(secret) {
-            return None;
+            return Err(JoinRefused::Invalid);
         }
         self.refresh();
         let invite = {
             let registry = lock(&self.registry);
             if registry.fleet.has_accounts() {
-                return None;
+                return Err(JoinRefused::Invalid);
             }
             let mut found = None;
             for record in &registry.fleet.invites {
@@ -1817,24 +1929,72 @@ impl Shared {
                     found = Some(record.clone());
                 }
             }
-            found?
+            found.ok_or(JoinRefused::Invalid)?
         };
-        Some((
-            self.open_session(invite.secret_hash, SESSION_LIFETIME),
-            invite.name,
-        ))
+        let cookie = secrets::random_secret();
+        {
+            let mut sessions = lock(&self.sessions);
+            let time = now();
+            let previous = previous
+                .map(secrets::hash)
+                .filter(|hash| sessions.contains_key(hash));
+            let open = sessions
+                .iter()
+                .filter(|(hash, session)| {
+                    session.invite == invite.secret_hash
+                        && session.expires_at > time
+                        && previous.as_ref() != Some(*hash)
+                })
+                .count();
+            if open >= INVITE_SESSIONS {
+                return Err(JoinRefused::Full);
+            }
+            if let Some(session) = previous.and_then(|hash| sessions.remove(&hash)) {
+                session.cancel.cancel();
+            }
+            sessions.insert(
+                secrets::hash(&cookie),
+                Session {
+                    invite: invite.secret_hash,
+                    expires_at: time + SESSION_LIFETIME.as_secs() as i64,
+                    opened: self.next_number(),
+                    cancel: CancellationToken::new(),
+                },
+            );
+        }
+        self.save_sessions();
+        Ok((cookie, invite.name))
     }
 
-    pub fn open_session(&self, key: String, lifetime: Duration) -> String {
+    /// Opens a session for account `key`, ending its oldest sessions beyond `limit`. Only someone
+    /// who knows the account's password gets here, so only its own sessions can end.
+    pub fn open_session(&self, key: String, lifetime: Duration, limit: usize) -> String {
         let cookie = secrets::random_secret();
-        lock(&self.sessions).insert(
-            secrets::hash(&cookie),
-            Session {
-                invite: key,
-                expires_at: now() + lifetime.as_secs() as i64,
-                cancel: CancellationToken::new(),
-            },
-        );
+        {
+            let mut sessions = lock(&self.sessions);
+            let mut own: Vec<(i64, u64, String)> = sessions
+                .iter()
+                .filter(|(_, session)| session.invite == key)
+                .map(|(hash, session)| (session.expires_at, session.opened, hash.clone()))
+                .collect();
+            // Every session of one identity lasts as long, so the first to expire is the oldest.
+            own.sort_unstable();
+            let ended = (own.len() + 1).saturating_sub(limit);
+            for (_, _, hash) in own.into_iter().take(ended) {
+                if let Some(session) = sessions.remove(&hash) {
+                    session.cancel.cancel();
+                }
+            }
+            sessions.insert(
+                secrets::hash(&cookie),
+                Session {
+                    invite: key,
+                    expires_at: now() + lifetime.as_secs() as i64,
+                    opened: self.next_number(),
+                    cancel: CancellationToken::new(),
+                },
+            );
+        }
         self.save_sessions();
         cookie
     }
@@ -1941,8 +2101,24 @@ impl Shared {
 
     fn save_sessions(&self) {
         let sessions = lock(&self.sessions);
-        if let Err(error) = self.persist_sessions(sessions.iter()) {
-            log(&format!("could not save sessions: {error}"));
+        match self.persist_sessions(sessions.iter()) {
+            Ok(()) => {
+                if self.sessions_unsaved.swap(false, Ordering::Relaxed) {
+                    log(
+                        "saved the members' sessions again: sign-ins from now on survive a restart",
+                    );
+                }
+            }
+            Err(error) => {
+                self.sessions_retry_at
+                    .store(now() + SESSIONS_RETRY_SECONDS, Ordering::Relaxed);
+                self.sessions_unsaved.store(true, Ordering::Relaxed);
+                self.notices.log(crate::notices::Kind::Sessions, || {
+                    format!(
+                        "could not save the members' sessions: {error} Until they can be saved, people who sign in stay signed in only while the hub runs, and must sign in again after a restart."
+                    )
+                });
+            }
         }
     }
 

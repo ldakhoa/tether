@@ -20,7 +20,7 @@ async fn cancelled_waits_free_slots_and_never_decrement_a_replacement_host() {
     };
     let connect = || {
         let (sender, receiver) = mpsc::channel(1);
-        shared.connect_host(
+        shared.attach_host(
             &host,
             sender,
             "test".into(),
@@ -83,13 +83,16 @@ fn agent_hub() -> (tempfile::TempDir, Shared) {
 
 fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap<String, String>) {
     let (sender, receiver) = mpsc::channel(4);
-    let connection = shared.connect_host(
-        &HostRecord {
-            id: id.into(),
-            name: id.into(),
-            token_hash: id.into(),
-            created_at: now(),
-        },
+    let record = HostRecord {
+        id: id.into(),
+        name: id.into(),
+        token_hash: id.into(),
+        created_at: now(),
+    };
+    // The sweep disconnects a Mac whose record is not in the fleet.
+    lock(&shared.registry).fleet.hosts.push(record.clone());
+    let connection = shared.attach_host(
+        &record,
         sender,
         "test".into(),
         HostFeatures {
@@ -857,7 +860,7 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
     .unwrap();
     let connect = |features| {
         let (sender, receiver) = mpsc::channel(1);
-        shared.connect_host(
+        shared.attach_host(
             &HostRecord {
                 id: "lab".into(),
                 name: "Lab".into(),

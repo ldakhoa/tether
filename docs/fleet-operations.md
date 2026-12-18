@@ -118,12 +118,19 @@ fleet.example.com {
 
 With nginx, pass them on yourself. `client_max_body_size` has to allow your largest build (the hub
 takes up to 500 MiB unless `TETHER_MAX_BUILD_BYTES` says otherwise), and the timeout has to outlast
-a quiet session:
+a quiet session. The first server sends anyone who types the name without `https://` to the hub's
+address, which Caddy does by itself:
 
 ```nginx
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
+}
+
+server {
+    listen 80;
+    server_name fleet.example.com;
+    return 301 https://$host$request_uri;
 }
 
 server {
@@ -159,11 +166,24 @@ and certificate replacement.
 
 ### A private certificate authority
 
-Tether's commands trust what macOS trusts, and ignore `SSL_CERT_FILE`. If your proxy's certificate
-comes from your own authority, install the authority's root certificate on every Mac and CI runner
-that connects, with your device management or in Keychain Access, and mark it trusted for SSL.
-Teammates' browsers need it too. Check from each machine with the
-[Fleet command](fleet-cli.md):
+Tether's commands, the Mac app and `tether-fleet` trust the certificates the system trusts. If
+your proxy's certificate comes from your own authority, install the authority's root certificate on
+every Mac and CI runner that connects. Teammates' browsers need it too.
+
+- **macOS** ignores `SSL_CERT_FILE`. Add the root to the System keychain as trusted, with your
+  device management or with
+  `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain root.crt`.
+- **Linux** uses the system's trusted certificates. On Debian and Ubuntu, copy the root to
+  `/usr/local/share/ca-certificates/` with a `.crt` name and run `sudo update-ca-certificates`.
+  `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` also work, but they replace the system list for
+  that command rather than add to it.
+- **Windows** uses the Trusted Root Certification Authorities store.
+
+When a connection fails on the certificate, the message says which problem it is: an authority
+this machine does not trust (with the command above for its system), a certificate that has
+expired or is not valid yet, or one that is not issued for the host name in the address. A
+certificate from a public authority that is served without its intermediate certificates reads
+as an untrusted authority too: serve the full chain. No option turns verification off. Check from each machine with the [Fleet command](fleet-cli.md):
 
 ```sh
 tether-fleet doctor hub --hub https://fleet.example.com
@@ -208,8 +228,8 @@ isolated and complete these checks.
 ### Rehearse a restore
 
 Rehearse a restore on a disposable loopback hub from a macOS checkout after
-building the standalone CLI and Fleet CLI. Use Node 24 or newer with
-`sqlite3` and `zip` installed.
+`make standalone` and `make fleet-cli` (the test runs the Fleet CLI that the
+second one builds). Use Node 24 or newer with `sqlite3` and `zip` installed.
 
 ```sh
 Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
@@ -229,9 +249,10 @@ version pair and backup medium separately.
 ## Upgrade
 
 1. Let running jobs end, then stop the hub and back it up.
-2. Keep the previous version's package until the new one has proved itself. An older hub refuses
-   a state folder that a newer one has opened, so going back means the old version **and** the
-   backup.
+2. Keep the previous version's package until the new one has proved itself. When the new version
+   changed how the hub's database is laid out, an older hub refuses the state folder ("the
+   database is from a newer version of the hub"), so going back means the old version **and** the
+   backup. When it did not, the old version starts on the same folder.
 3. Upgrade the hub (`brew upgrade tether`, or the way you installed it) and start it.
    `tether hub status` shows each Mac as it reconnects.
 4. Upgrade the other Macs one at a time. [Different versions](fleet.md#macs-and-hubs-of-different-versions)

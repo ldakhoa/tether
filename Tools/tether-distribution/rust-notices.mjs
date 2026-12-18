@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 
 const [manifest, distribution = 'standalone', target] = process.argv.slice(2);
 const products = {
-  standalone: ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-ffi', 'tether-remote-ffi']],
+  standalone: ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-fleet', 'tether-ffi', 'tether-remote-ffi']],
   hub: ['x86_64-unknown-linux-gnu', ['tether-hub']],
   fleet: target && [target, ['tether-fleet']],
 }[distribution];

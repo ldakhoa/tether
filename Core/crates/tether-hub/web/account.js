@@ -140,6 +140,26 @@ async function saveProfile(fields) {
   } finally { busy = false; }
 }
 
+/** Where a person goes once they are signed in, when no page sent them here. */
+const FIRST_PAGE = '/#builds';
+
+/**
+ * Where a person goes once they are signed in: the page they were sent from (`?next=`) when it is
+ * a page of this hub, else Builds. Anything that leaves the hub is ignored: an address
+ * with another host, a protocol-relative `//host` or `/\host` (which browsers read as one), or a
+ * path that normalizes into one. The browser's own parser decides, not a pattern.
+ */
+function returnPath() {
+  const wanted = new URLSearchParams(location.search).get('next');
+  if (!wanted || !wanted.startsWith('/')) return FIRST_PAGE;
+  let target;
+  try { target = new URL(wanted, location.origin); } catch { return FIRST_PAGE; }
+  if (target.origin !== location.origin) return FIRST_PAGE;
+  if (['/account', '/accept', '/reset', '/setup', '/join'].includes(target.pathname)) return FIRST_PAGE;
+  const path = target.pathname + target.search + target.hash;
+  return path.startsWith('//') ? FIRST_PAGE : path;
+}
+
 async function submit(control, action, fields, redirect = false) {
   if (busy) return false;
   busy = true;
@@ -159,7 +179,7 @@ async function submit(control, action, fields, redirect = false) {
       throw error;
     }
     if (redirect) {
-      location.replace(action === 'leave' ? '/' : '/#builds');
+      location.replace(action === 'leave' ? '/' : returnPath());
       return true;
     }
     if (result.token || result.link) showSecret(result, action);
@@ -211,6 +231,36 @@ function entry(data) {
   form.querySelector('button').textContent = setup ? 'Create Administrator' : signIn ? 'Sign In' : reset ? 'Reset Password' : 'Join Fleet';
   bind(form, linkAction ? 'accept' : setup ? 'setup' : 'sign_in', values => linkAction ? { ...values, name: values.name || '', secret } : values, true);
   publishSettings();
+  if (linkAction && available) void checkLink(form);
+}
+
+/**
+ * Says before the form that a link has been used, revoked or has expired. The hub checks a link
+ * before it looks at the password, so a request that is bound to fail on the password tells a
+ * live link (400) from a dead one (403) and uses nothing up. It answers this to whoever holds the
+ * link, as it does when the form is sent; when it cannot be asked, the form stays as it was.
+ */
+async function checkLink(form) {
+  form.hidden = true;
+  const usual = byId('explanation').textContent;
+  byId('explanation').textContent = 'Checking this link…';
+  let dead = '';
+  try {
+    const response = await fetch('/api/account', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'accept', secret, name: '', password: '' }) });
+    if (response.status === 403) {
+      const problem = await response.json().catch(() => null);
+      dead = typeof problem?.error === 'string' && problem.error.trim() ? problem.error.trim() : 'This link is invalid or has expired. Ask your administrator for a new one.';
+    }
+  } catch {
+    // The hub did not answer: show the form, which says the same when it is sent.
+  }
+  if (dead) {
+    byId('explanation').textContent = dead;
+    return;
+  }
+  form.hidden = false;
+  byId('explanation').textContent = usual;
 }
 
 function roleOptions(select, role) {
@@ -485,10 +535,22 @@ videoForm.onsubmit = async event => {
   } finally { busy = false; }
 };
 
+/** Who each tab is for, to say so when a link opens one the person's role does not include. */
+const tabAudience = { '#team': 'Team is only for administrators.', '#defaults': 'Defaults are only for administrators.',
+  '#hooks': 'Webhooks are not available to Viewers.' };
+let roleNote = '';
+
 function showTab() {
   if (!profile || linkAction) return;
   const tabs = byId('tabs').querySelectorAll('a');
   const selected = Array.from(tabs).find(tab => !tab.hidden && tab.hash === location.hash) || tabs[0];
+  const refused = Array.from(tabs).find(tab => tab.hidden && tab.hash === location.hash && tabAudience[tab.hash]);
+  const note = refused ? `${tabAudience[refused.hash]} Your role is ${roles[profile.role]}. Showing ${selected.textContent} instead.` : '';
+  if (note) announce(roleNote = note);
+  else if (roleNote && byId('message').textContent === roleNote) {
+    announce('');
+    roleNote = '';
+  }
   if (selected.hash === '#defaults') loadVideoPolicy();
   else { videoGeneration++; videoPolicy = null; }
   if (selected.hash === '#hooks' && !enhancedHooks) drawHooks();
@@ -563,4 +625,4 @@ bind(tokenForm, 'token', ({ name, lifetime, days, access }) => ({
 }));
 byId('sign-out').onclick = () => submit(byId('sign-out'), 'leave', {}, true);
 addEventListener('hashchange', showTab);
-load().catch(error => announce(error.message, true));
+load().catch(error => announce(error.message, true)).finally(() => { byId('loading').hidden = true; });

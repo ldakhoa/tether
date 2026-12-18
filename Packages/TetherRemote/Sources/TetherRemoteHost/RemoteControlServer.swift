@@ -165,6 +165,9 @@ public final class RemoteControlServer: Sendable {
     private let soundTasks: [Task<Void, Never>]
     private let soundStop = Mutex<Task<Void, Never>?>(nil)
     private let browserCapture = BrowserNetworkCapture()
+    /// The calls still running after the connection that sent them closed, with the browser's
+    /// client id.
+    private let outlived = Mutex<[UUID: String]>([:])
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
     /// Where apps uploaded by browsers are kept until they are installed.
@@ -1264,11 +1267,26 @@ public final class RemoteControlServer: Sendable {
         !BrowserNetworkCapture.isNetworkTool(name) || allowsBrowserNetworkCapture
     }
 
-    /// Runs one browser call on `runner`, refusing network tools while they are not allowed and
-    /// noting the captures a browser starts and stops.
-    /// Runs a browser's call that came on the connection `session`.
+    /// The calls `ids` of the browser `clientID` run on after their connection, which just closed.
+    func callsOutlived(_ ids: Set<UUID>, of clientID: String) {
+        outlived.withLock { calls in for id in ids { calls[id] = clientID } }
+    }
+
+    /// The call `id` returned. Does nothing when its connection was still open.
+    func outlivedCallEnded(_ id: UUID) { _ = outlived.withLock { $0.removeValue(forKey: id) } }
+
+    /// How many calls of `clientID` still run after their connections closed.
+    func outlivedCalls(of clientID: String) -> Int { outlived.withLock { $0.values.count { $0 == clientID } } }
+
+    /// Runs one browser call, which came on the connection `session`, on `runner`, refusing
+    /// network tools while they are not allowed and noting the recordings and captures a browser
+    /// starts and stops. `work` is the call's place in the device session it belongs to, on a Mac
+    /// that keeps sessions: a recording or network capture it starts is then left to that session
+    /// to clean up when it ends, and the network tools show only what was recorded since the
+    /// session had the device to itself.
     func runBrowserTool(
-        _ call: RemoteToolCall, session: UUID, on runner: any RemoteToolRunner, deletingFree: Bool = false
+        _ call: RemoteToolCall, session: UUID, work: SessionWorkTicket? = nil, on runner: any RemoteToolRunner,
+        deletingFree: Bool = false
     ) async throws -> RemoteToolOutput {
         if deletingFree {
             guard let deviceSessions, allowsBrowserTools, call.tool == "delete_simulator" else {
@@ -1290,8 +1308,62 @@ public final class RemoteControlServer: Sendable {
                 throw RemoteToolRefusal("The device session changed.")
             }
         }
-        return try await browserRecordings.run(call, session: session) {
-            try await browserCapture.run(call, on: runner)
+        var call = call
+        if let work { call.networkSince = work.since }
+        let output: RemoteToolOutput
+        do {
+            output = try await browserRecordings.run(
+                call, session: session, deviceSession: work?.sessionID, lookup: runner as? any RemoteRecordingLookup
+            ) {
+                try await browserCapture.run(call, deviceSession: work?.sessionID, on: runner)
+            }
+        } catch {
+            // A start withdrawn with its session, or given up on, may still have started what it
+            // asked for; if it did, it is the session's to clean up like any other.
+            if let deviceSessions, let work, ["start_recording", "network_start"].contains(call.tool) {
+                await leaveCleanup(after: call, in: work, to: deviceSessions, runner: runner)
+            }
+            throw error
+        }
+        if let deviceSessions, let work, !output.isError {
+            await leaveCleanup(after: call, in: work, to: deviceSessions, runner: runner)
+        }
+        return output
+    }
+
+    /// Leaves the session of `work` to stop what `call` started on its device: a recording, which
+    /// stays on the Mac, and a network capture.
+    private func leaveCleanup(
+        after call: RemoteToolCall, in work: SessionWorkTicket, to sessions: DeviceSessions, runner: any RemoteToolRunner
+    ) async {
+        let log = self.log
+        switch call.tool {
+        case "start_recording":
+            let recordings = browserRecordings
+            let stop = RemoteToolCall(
+                clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID,
+                tool: "stop_recording", argumentsJSON: "{}"
+            )
+            await sessions.leaveCleanup("recording", for: work) {
+                try await recordings.stopLeftRunning(
+                    on: stop.deviceID, by: work.sessionID, lookup: runner as? any RemoteRecordingLookup
+                ) {
+                    try await runner.call(stop)
+                }
+                log("Cleaned up after the recording a session started on a device.")
+            }
+        case "stop_recording":
+            await sessions.removeCleanup("recording", for: work)
+        case "network_start" where browserCapture.isCapturing(call.deviceID, for: work.sessionID):
+            let capture = browserCapture
+            await sessions.leaveCleanup("network", for: work) {
+                try await capture.endCapture(
+                    on: call.deviceID, of: work.sessionID, clientID: call.clientID, name: call.clientName, runner: runner
+                )
+                log("Cleaned up after the network capture a session started on a device.")
+            }
+        default:
+            break
         }
     }
 

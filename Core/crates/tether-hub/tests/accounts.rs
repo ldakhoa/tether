@@ -1046,14 +1046,54 @@ async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_cre
     let admin = cookie(action(&fleet, "", setup()).await);
     let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
     let request = json!({"action":"token","name":"Read reports","days":365,"host":false,"write":false,"devices":false});
-    for scope in ["devices", "host", "write"] {
+    for (scope, kind) in [
+        (
+            "devices",
+            "Administrators, developers and QA can create tokens that control virtual devices.",
+        ),
+        (
+            "host",
+            "Only administrators can create tokens that connect a Mac.",
+        ),
+        (
+            "write",
+            "Administrators, developers and QA can create tokens that write builds.",
+        ),
+    ] {
         let mut denied = request.clone();
         denied[scope] = json!(true);
+        let answer = action(&fleet, &viewer, denied).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
         assert_eq!(
-            action(&fleet, &viewer, denied).await.status,
-            StatusCode::FORBIDDEN
+            answer.json()["error"],
+            format!("Viewers can create only tokens that view the fleet. {kind}")
         );
     }
+    let link = action(
+        &fleet,
+        &admin,
+        json!({"action":"invite", "role":"developer", "email":"developer@example.com"}),
+    )
+    .await
+    .json();
+    let developer = cookie(action(&fleet, "", accept(&link)).await);
+    let mut mac = request.clone();
+    mac["host"] = json!(true);
+    let answer = action(&fleet, &developer, mac).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(
+        answer.text().contains(
+            "Developers and QA can create tokens that view the fleet, write builds or control virtual devices. Only administrators can create tokens that connect a Mac."
+        ),
+        "{}",
+        answer.text()
+    );
+    let mut both = request.clone();
+    both["devices"] = json!(true);
+    both["write"] = json!(true);
+    let answer = action(&fleet, &admin, both).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(answer.text().contains("Create a separate token for each."));
     for days in [0, 366] {
         let mut invalid = request.clone();
         invalid["days"] = json!(days);
@@ -1806,5 +1846,39 @@ async fn demoting_an_admin_revokes_their_connected_mac() {
             .as_array()
             .unwrap()
             .is_empty()
+    );
+}
+
+// The join page asks, before showing its form, whether a link still works, by sending it with an
+// empty password (`checkLink` in web/account.js). That probe must change nothing: no account, no
+// link used up, no wait added to anyone's sign-in, however often the page is opened.
+#[tokio::test]
+async fn the_join_pages_link_check_uses_nothing_up() {
+    let fleet = Fleet::start("account-link-check").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let link = invite(&fleet, &admin, "developer").await;
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let probe = json!({"action":"accept", "secret":secret, "name":"", "password":""});
+    for _ in 0..12 {
+        let answer = action(&fleet, "", probe.clone()).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.text());
+        assert!(answer.header("set-cookie").is_none());
+    }
+    assert_eq!(
+        pending(&fleet, &admin).await.len(),
+        1,
+        "the invitation is still pending"
+    );
+    let members = fleet.get("/api/account", &admin).await.json()["members"].clone();
+    assert_eq!(members.as_array().unwrap().len(), 1, "no account was made");
+    // The real join still works, and its first sign-in is not held up by the probes.
+    let tester = cookie(action(&fleet, "", accept(&link)).await);
+    assert!(!tester.is_empty());
+    let login = json!({"action":"sign_in","email":"tester@example.com","password":"new password"});
+    assert_eq!(action(&fleet, "", login).await.status, StatusCode::OK);
+    // A dead link answers 403, which is what the page reads as "used, revoked or expired".
+    assert_eq!(
+        action(&fleet, "", probe).await.status,
+        StatusCode::FORBIDDEN
     );
 }

@@ -269,7 +269,13 @@ Only unassigned files count as errors from a timed-out worker.
 
 **Reporting is separate from control.** Set `TETHER_HUB_RUN_TOKEN` to a different token with
 build-write access to record on the same hub. Omit it or pass `--no-record` to keep results
-local. Automatic reporting failures are warnings, not changes to the local exit code. CI fields,
+local. Automatic reporting failures are warnings, not changes to the local exit code: the
+terminal and the summary say that the hub did not record the run, why, and that the flows'
+own result is unchanged. The JSON report's `reporting` field says what became of the record:
+`recorded`, `incomplete` (a later report did not reach the hub), `token_refused` (HTTP 401:
+the token is wrong, expired or revoked), `token_not_allowed` (HTTP 403: not a build-write
+token), `failed` (unreachable, an untrusted certificate or a hub error) or `skipped` (more
+than 500 flows). CI fields,
 `--share-screenshots`, `--share-video` and `--share-selectors` require reporting. The [privacy rules](#recording-a-run-on-a-fleet-hub)
 apply, including to skipped files. Public device names and session IDs can appear in a report.
 
@@ -368,12 +374,29 @@ The default is zero. Retries never repeat the build upload or selection.
 
 The action writes a numbered job summary. Only add `dashboard-origin` if the dashboard's
 HTTPS origin may be public. `steps.fleet.outputs.build-id` identifies the selected build;
-`run-id` is set only if the hub created a report. `exit-code` is the flow command's status.
+`run-id` is set only if the hub created a report. `exit-code` is the flow command's status,
+whatever happened to the report.
 `results` and `junit` are paths to private files when available, not their contents. Use
 `if: always()` on a subsequent step that needs the reports even after a failed run. Diagnostics
 stay beside the reports in the runner's temporary folder. Clean up private files on persistent
-runners. An upload failure stops the action; check the library before retrying. A failed
-optional report upload does not turn a passing local test into a failure.
+runners. An upload failure stops the action; check the library before retrying.
+
+The job log never shows the client's own diagnostics, which can name the hub or the flows.
+Each failure ends instead with a fixed sentence that names the input to fix: a refused
+`control-token` or `writer-token`, a token without the right access, a hub the runner cannot
+reach, or a certificate it does not trust. The last line always says whether the flows passed.
+
+When the hub does not record the run (the writer token is refused, may not record runs, or the
+hub cannot be reached), the action adds a **Fleet run not recorded** annotation that says why
+and what the flows' result was, and sets no `run-id`. When the hub created the run but a later
+report did not reach it, the record is incomplete: the annotation says so, and `run-id` names
+what the hub has. By default the annotation is a warning and the step passes or fails with the
+flows. Set `require-report: 'true'` when the record matters, for example for a release gate: the
+annotation becomes an error, and a run whose flows all passed fails the step with exit code 2.
+A run with a failed flow keeps exit code 1, and the `exit-code` output keeps the flow command's
+own status in both cases. With `install: 'false'`, `require-report` needs a `tether-fleet` that
+writes the `reporting` field; an older one fails the step, because it cannot say whether the
+whole run was recorded.
 
 #### Link the two reports
 

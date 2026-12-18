@@ -2,16 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::TryStreamExt;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, header};
-use http_body_util::{BodyExt, LengthLimitError, Limited, StreamBody};
-use hyper::body::{Frame, Incoming};
+use http_body_util::{BodyExt, LengthLimitError, Limited};
+use hyper::body::Incoming;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::time::timeout;
 use tokio_util::io::ReaderStream;
 
-use super::{authenticate, multipart, unavailable};
+use super::{Revoked, authenticate, busy, multipart, revoked, unavailable, until_revoked};
 use crate::http::{
     Body, DOWNLOAD_POLICY, Shared, attachment, full, header_text, json_response, secure,
 };
@@ -143,7 +142,8 @@ pub(super) async fn handle(
                 })
                 .await
                 .map_err(|_| unavailable())??;
-                stream(&shared, request.headers(), video).await
+                let revoked = revoked(&shared, request.headers())?;
+                stream(&shared, request.headers(), video, revoked).await
             }
             _ => Err(missing()),
         };
@@ -156,11 +156,9 @@ pub(super) async fn handle(
     let write = Write::parse(tail, &parts.headers)?;
     let chunk = matches!(write, Write::Chunk { .. });
     let limit = if chunk { video::MAX_CHUNK } else { META_LIMIT };
-    let permit = shared
-        .uploads
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| unavailable())?;
+    let Some(permit) = shared.uploads.turn(&actor).await else {
+        return Ok(busy(&shared));
+    };
     let body = timeout(Duration::from_secs(30), Limited::new(body, limit).collect())
         .await
         .map_err(|_| {
@@ -250,7 +248,12 @@ fn range(headers: &HeaderMap, size: u64) -> Option<(u64, u64)> {
     Some((start, end - start + 1))
 }
 
-async fn stream(shared: &Shared, headers: &HeaderMap, video: Download) -> Result<Response<Body>> {
+async fn stream(
+    shared: &Shared,
+    headers: &HeaderMap,
+    video: Download,
+    revoked: Revoked,
+) -> Result<Response<Body>> {
     let size = video.length;
     let partial = headers.contains_key(header::RANGE);
     let (start, length) = if partial {
@@ -272,8 +275,10 @@ async fn stream(shared: &Shared, headers: &HeaderMap, video: Download) -> Result
         if start > 0 {
             file.seek(std::io::SeekFrom::Start(start)).await?;
         }
-        let stream = ReaderStream::with_capacity(file.take(length), 64 * 1024).map_ok(Frame::data);
-        StreamBody::new(stream).boxed_unsync()
+        until_revoked(
+            ReaderStream::with_capacity(file.take(length), 64 * 1024),
+            revoked,
+        )
     } else {
         full(Bytes::new())
     };

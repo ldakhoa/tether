@@ -1,3 +1,4 @@
+import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { Badge } from './components/ui/badge.tsx';
@@ -72,6 +73,7 @@ function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: Ab
   const [review, setReview] = useState<BuildPreview | null>(null);
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
+  useNoAnswerCleared(error, setError, () => retry(value => value + 1));
   useEffect(() => {
     const request = new AbortController();
     load(id, request.signal).then(result => {
@@ -155,7 +157,7 @@ function Releases({ catalog }: { catalog: Catalog }) {
 export const Builds = memo(function Builds({ library }: { library: BuildLibrary | null }) {
   if (!library) return null;
   const waiting = document.getElementById('fleet-waiting');
-  if ('apps' in library && !library.apps.length && waiting) return createPortal(
+  if ('apps' in library && !library.apps.length && !library.loading && waiting) return createPortal(
     <div className="mx-auto flex max-w-sm flex-col items-center gap-3 px-4 py-16 text-center">
       <div className="grid size-11 place-items-center rounded-xl border border-border bg-muted text-muted-foreground"><Box size={22} strokeWidth={1.6} aria-hidden /></div>
       <div>

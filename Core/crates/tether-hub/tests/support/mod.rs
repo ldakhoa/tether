@@ -655,22 +655,29 @@ impl Fleet {
 
     /// Joins with the invite and returns the `Cookie` header to send.
     pub async fn join(&self) -> String {
-        let response = self
-            .send(
-                "POST",
-                "/api/join",
-                &[
-                    ("origin", &self.origin()),
-                    ("content-type", "application/json"),
-                ],
-                format!(r#"{{"secret":"{}"}}"#, self.invite),
-            )
-            .await;
+        let response = self.try_join(None).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.text());
         let cookie = response.header("set-cookie").unwrap();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
         assert!(!cookie.contains("Secure"));
         cookie.split(';').next().unwrap().to_owned()
+    }
+
+    /// Opens the invite link in a browser that has session `cookie`, or none.
+    pub async fn try_join(&self, cookie: Option<&str>) -> Answer {
+        let origin = self.origin();
+        let mut headers = vec![
+            ("origin", origin.as_str()),
+            ("content-type", "application/json"),
+        ];
+        headers.extend(cookie.map(|cookie| ("cookie", cookie)));
+        self.send(
+            "POST",
+            "/api/join",
+            &headers,
+            format!(r#"{{"secret":"{}"}}"#, self.invite),
+        )
+        .await
     }
 
     /// Sends one request with `Host` set to the hub's loopback address unless given.
@@ -725,8 +732,13 @@ impl Fleet {
     }
 
     pub async fn restart(&mut self) {
+        self.restart_with(|_| {}).await;
+    }
+
+    /// Starts the hub again on the same address and state, with `configure` applied.
+    pub async fn restart_with(&mut self, configure: impl FnOnce(&mut HubConfig)) {
         self.stop().await;
-        let hub = Hub::start(HubConfig {
+        let mut config = HubConfig {
             listen: self.address,
             state_dir: self.state_dir.clone(),
             public_origin: None,
@@ -735,10 +747,9 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
-        })
-        .await
-        .unwrap();
-        self.hub = Some(hub);
+        };
+        configure(&mut config);
+        self.hub = Some(Hub::start(config).await.unwrap());
     }
 }
 
@@ -801,6 +812,73 @@ impl View {
     pub async fn get(&self, path: &str, cookie: &str) -> Answer {
         self.send("GET", path, &[("cookie", cookie)], Bytes::new())
             .await
+    }
+
+    /// Opens one connection that stays open for many requests, one after another, for tests that
+    /// keep hundreds of requests going without using up the machine's local ports.
+    pub async fn connect(&self) -> KeptConnection {
+        let stream = TcpStream::connect(self.0).await.unwrap();
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        KeptConnection {
+            port: self.0.port(),
+            sender,
+        }
+    }
+}
+
+/// A connection to the hub kept open between requests (see [`View::connect`]).
+pub struct KeptConnection {
+    port: u16,
+    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+}
+
+impl KeptConnection {
+    /// Sends one request and reads the whole answer, or returns `None` once the hub has closed
+    /// the connection.
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Option<StatusCode> {
+        self.sender.ready().await.ok()?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", format!("127.0.0.1:{}", self.port));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(body.into())).unwrap())
+            .await
+            .ok()?;
+        let status = response.status();
+        response.into_body().collect().await.ok()?;
+        Some(status)
+    }
+}
+
+/// Raises this process's limit on open files to `wanted`, or as far as the system allows: a test
+/// that holds thousands of connections, at both ends, needs more than some shells allow.
+pub fn allow_open_files(wanted: u64) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls only read or write the `rlimit` passed to them.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        if limit.rlim_cur >= wanted as libc::rlim_t {
+            return;
+        }
+        limit.rlim_cur = limit.rlim_max.min(wanted as libc::rlim_t);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
     }
 }
 

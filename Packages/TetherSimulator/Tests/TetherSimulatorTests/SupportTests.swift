@@ -28,6 +28,44 @@ struct ErrorMappingTests {
     }
 }
 
+/// A session's first accessibility read can reach the simulator before it has an app to report.
+struct FirstTreeReadTests {
+    private static let noApp = DeviceError.operationFailed(TSBNoFrontmostApplication)
+
+    private func read(
+        _ failures: [DeviceError], first: Bool = true, limit: Duration = .seconds(30)
+    ) async -> (result: Result<String, DeviceError>, attempts: Int) {
+        var attempts = 0
+        do {
+            let tree = try await SimulatorSession.reading(first: first, retryingFor: limit, pause: .milliseconds(1)) { attempt in
+                #expect(attempt == attempts)
+                attempts += 1
+                if attempt < failures.count { throw failures[attempt] }
+                return "tree"
+            }
+            return (.success(tree), attempts)
+        } catch {
+            return (.failure(error as? DeviceError ?? .operationFailed("\(error)")), attempts)
+        }
+    }
+
+    @Test func theFirstReadWaitsForAnAppInFront() async {
+        #expect(await read([Self.noApp, Self.noApp, Self.noApp]) == (.success("tree"), 4))
+        #expect(await read([.timedOut("tree"), Self.noApp]) == (.success("tree"), 3))
+    }
+
+    @Test func theWaitEnds() async {
+        #expect(await read([Self.noApp], limit: .zero) == (.failure(Self.noApp), 1))
+        #expect(await read([.timedOut("tree"), .timedOut("tree")]) == (.failure(.timedOut("tree")), 2))
+    }
+
+    @Test func otherFailuresAndLaterReadsAreReportedAtOnce() async {
+        #expect(await read([.operationFailed("The simulator session was closed.")]) == (.failure(.operationFailed("The simulator session was closed.")), 1))
+        #expect(await read([Self.noApp], first: false) == (.failure(Self.noApp), 1))
+        #expect(await read([.timedOut("tree")], first: false) == (.failure(.timedOut("tree")), 1))
+    }
+}
+
 struct ProcessOutputTests {
     @Test func failureMessagePrefersStandardError() {
         #expect(ProcessOutput(status: 1, standardOutput: "out", standardError: " err \n").failureMessage == "err")
@@ -200,9 +238,9 @@ struct XcodeLocatorTests {
 }
 
 struct SimulatorReadinessTests {
-    @Test func dedicatedDisplayCanUseSpareInterfaceTime() async throws {
+    @Test func displayCanUseSpareInterfaceTime() async throws {
         let start = ContinuousClock.now - .seconds(50)
-        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        let screen = SimulatorScreenDeadlines(start: start)
         try await waitForSimulator(until: screen.display, operation: "display") { _ in true }
         for (elapsed, remaining) in [(5, 120), (30, 120), (31, 119), (50, 100), (119, 31)] {
             let now = start + .seconds(elapsed)
@@ -210,9 +248,9 @@ struct SimulatorReadinessTests {
         }
     }
 
-    @Test func dedicatedScreenCannotRestartTheBudget() async {
+    @Test func screenCannotRestartTheBudget() async {
         let start = ContinuousClock.now - .seconds(150)
-        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        let screen = SimulatorScreenDeadlines(start: start)
         #expect(screen.display == start + .seconds(120))
         let deadline = screen.interface(at: .now)
         await #expect(throws: DeviceError.timedOut("interface")) {
@@ -223,10 +261,9 @@ struct SimulatorReadinessTests {
         }
     }
 
-    @Test func sharedDisplayKeepsItsOwnDeadline() {
+    @Test func aQuickDisplayLeavesTheInterfaceItsFullTime() {
         let start = ContinuousClock.now
-        let screen = SimulatorScreenDeadlines(start: start, dedicated: false)
-        #expect(screen.display == start + .seconds(30))
+        let screen = SimulatorScreenDeadlines(start: start)
         #expect(screen.interface(at: start + .seconds(25)) == start + .seconds(145))
     }
 

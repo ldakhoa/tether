@@ -15,6 +15,7 @@ import {
   fleetConnectionCover,
   resumeFailedCover,
   sessionEndedCover,
+  signInLinkFrom,
   toolsOpenByDefault,
 } from '../../Web/src/lib/fleetPage.ts';
 import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
@@ -152,4 +153,19 @@ test('only a session that is over reads as ended; a link or version that cannot 
 test('a short window counts as a phone only on a touch screen', () => {
   assert.match(SHORT_WINDOW, /max-height: 500px\) and \(pointer: coarse\)/);
   assert.ok(SMALL_WINDOW.endsWith(SHORT_WINDOW));
+});
+
+test('a signed-out device page offers Sign In once, in the message over the device, not again beside the status', async () => {
+  const { readFileSync } = await import('node:fs');
+  const sidebar = readFileSync(new URL('../../Web/src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(sidebar, /fleetConnectionCover|status-link/, 'the sidebar status carries no link of its own');
+  const app = readFileSync(new URL('../../Web/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /\{ title, text, link \} = fleetCover/, 'the message over the device carries it');
+});
+
+test('Sign In from a device page asks the hub to return to that page, and the plain link stays as it was', () => {
+  const out = fleetConnectionCover({ name: 'signedOut', message: 'Signed out.' }, '/h/studio-mac/?device=A');
+  assert.deepEqual(out?.link, { label: 'Sign In', href: '/account?next=%2Fh%2Fstudio-mac%2F%3Fdevice%3DA' });
+  assert.deepEqual(signInLinkFrom('/h/a b/'), { label: 'Sign In', href: '/account?next=%2Fh%2Fa%20b%2F' });
+  assert.deepEqual(fleetConnectionCover({ name: 'signedOut', message: '' })?.link, SIGN_IN_LINK);
 });

@@ -22,7 +22,7 @@ fn hub() -> (tempfile::TempDir, Shared, Member) {
 
 fn connect(shared: &Shared) -> (u64, mpsc::Receiver<HubMessage>) {
     let (sender, receiver) = mpsc::channel(1);
-    let connection = shared.connect_host(
+    let connection = shared.attach_host(
         &HostRecord {
             id: "mac".into(),
             name: "Mac".into(),

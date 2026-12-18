@@ -7,7 +7,14 @@ The Macs in the fleet still host the devices. Use `tether` for local work and `t
 
 ## Install
 
-With a Rust toolchain and a C compiler, run one of these from the repository root:
+On an Apple silicon Mac, the standalone package of releases after 0.6.1 includes `tether-fleet`
+next to `tether`, so `brew install tether` from the `ldakhoa/tether` tap puts it on `PATH`, and
+`npx @tether-cli/tether tether-fleet <command>` runs it without installing anything. See
+[standalone setup](../Tools/tether-distribution/README.md). If `tether-fleet --version` is not
+found after installing, the package is 0.6.1 or older: build the client as below.
+
+For a Linux runner, an Intel Mac, or a machine that has nothing else of Tether, build the client
+alone. With a Rust toolchain and a C compiler, run one of these from the repository root:
 
 ```sh
 make install-fleet-cli                    # ~/.local/bin/tether-fleet (override PREFIX if needed)
@@ -44,6 +51,11 @@ tether-fleet doctor net-filter       # require a working filter, skip the hub po
 `tether-fleet doctor` checks Android on all supported systems and iOS on macOS. Specify a
 platform on a single-platform host: an iOS-only Mac without the Android SDK fails the combined
 check. This is not a prerequisite for remote clients.
+
+A wrong argument exits with code 2 and three lines: what was wrong (an unknown check or option,
+a missing value, an option given twice, or options that cannot go together), the form to type
+for that check, and a pointer to `tether-fleet doctor --help`. The message never repeats the
+values you passed. `tether-fleet doctor worker --help` shows the worker check's help.
 
 For a shared host or dedicated worker, run `doctor worker` as its macOS user. Set
 `STATE` to the absolute path passed to the daemon's `--state-dir`.
@@ -117,6 +129,10 @@ This explicit option replaces the port check. It ignores saved origins and
 trust, accepts plain HTTP only on loopback and sends no credentials.
 It expects HTTP 200, a single `X-Tether-Hub: ok` header and the Fleet health
 body at `/healthz` within eight seconds. Redirects and missing markers fail.
+A failed TLS handshake says whether the certificate comes from an authority
+this machine does not trust, has expired or is not valid yet, or is not issued
+for the host name, and what to do about it; see
+[a private certificate authority](fleet-operations.md#a-private-certificate-authority).
 If an access gateway requires sign-in even for health checks, verify its
 routing with the operator. A passing health check still leaves login,
 WebSocket upgrades and device interaction to verify.
@@ -280,7 +296,9 @@ ID, not version numbers. A completed review still needs reopening before a test 
 
 In the test job, supply a **device control** token. To publish reports, set a separate write
 token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. The run
-still produces local results if the hub cannot store the report. For local validation use
+still produces local results if the hub cannot store the report: it says why on standard error
+and in the summary, keeps its exit code, and sets the JSON report's `reporting` field (see
+[reporting](flows.md#run-on-a-fleet)). For local validation use
 `flow check` without `--hub`.
 
 ```sh
@@ -541,7 +559,7 @@ above the flows, even when filtering to failures. A report with only skipped tes
 #### Test the external runner on a Mac
 
 From a source checkout, build both CLIs and the daemon with
-`make standalone-cli fleet-cli DEBUG=1`. With Node 26 and the relevant device tools installed,
+`make standalone-cli fleet-cli DEBUG=1`. With Node 24 or newer and the relevant device tools installed,
 run either check from the repository root.
 
 ```sh

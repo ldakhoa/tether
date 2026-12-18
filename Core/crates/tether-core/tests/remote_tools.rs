@@ -1625,6 +1625,102 @@ mod network {
         ));
     }
 
+    async fn call_since(
+        h: &Harness,
+        since: u64,
+        tool: &str,
+        arguments: &str,
+    ) -> Result<ToolOutput, ToolFailure> {
+        RemoteTools::new(h.host.clone())
+            .with_network_capture(true)
+            .with_network_since(Some(at(since)))
+            .call(
+                browser(),
+                "FAKE-IPHONE",
+                tool,
+                arguments,
+                Duration::from_secs(10),
+                CancellationToken::new(),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_caller_with_a_session_reads_only_what_was_recorded_since_it_began() {
+        let (h, network) = setup();
+        network.add_request(request(1, "https://api.example.com/before", 200, 0, 50));
+        network.add_request(request(
+            2,
+            "https://api.example.com/after",
+            200,
+            2_000,
+            2_050,
+        ));
+
+        let text = |output: Result<ToolOutput, ToolFailure>| output.unwrap().joined_text();
+        let list: Value = serde_json::from_str(&text(
+            call_since(&h, 1_500, "network_requests", r#"{"format":"json"}"#).await,
+        ))
+        .unwrap();
+        assert_eq!(list["recorded"], 1);
+        assert_eq!(list["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(list["requests"][0]["id"], 2);
+        let plain = text(call_since(&h, 1_500, "network_requests", "{}").await);
+        assert!(plain.contains("/after"), "{plain}");
+        assert!(!plain.contains("/before"), "{plain}");
+
+        let status: Value = serde_json::from_str(&text(
+            call_since(&h, 1_500, "network_status", r#"{"format":"json"}"#).await,
+        ))
+        .unwrap();
+        assert_eq!(status["recorded"], 1, "{status}");
+
+        match call_since(
+            &h,
+            1_500,
+            "network_request",
+            r#"{"id":1,"body":"response"}"#,
+        )
+        .await
+        {
+            Err(ToolFailure::Failed(message)) => {
+                assert!(message.contains("no request #1"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        let detail = text(call_since(&h, 1_500, "network_request", r#"{"id":2}"#).await);
+        assert!(detail.contains("/after"), "{detail}");
+
+        // Without a session, as for an agent or the person at the Mac, everything shows.
+        let all: Value = serde_json::from_str(&text(
+            call_on(
+                &h,
+                true,
+                "FAKE-IPHONE",
+                "network_requests",
+                r#"{"format":"json"}"#,
+            )
+            .await,
+        ))
+        .unwrap();
+        assert_eq!(all["recorded"], 2);
+    }
+
+    #[tokio::test]
+    async fn clearing_does_not_say_how_much_a_caller_with_a_session_could_not_see() {
+        let (h, network) = setup();
+        network.add_request(request(1, "https://api.example.com/before", 200, 0, 50));
+        let cleared = call_since(&h, 1_500, "network_clear", "{}")
+            .await
+            .unwrap()
+            .joined_text();
+        assert!(
+            cleared.starts_with("Cleared everything recorded on"),
+            "{cleared}"
+        );
+        assert!(network.calls().contains(&"clear FAKE-IPHONE".to_owned()));
+    }
+
     #[tokio::test]
     async fn a_request_comes_with_headers_bodies_curl_and_an_image() {
         let (h, network) = setup();

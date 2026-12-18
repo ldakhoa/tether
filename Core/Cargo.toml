@@ -54,6 +54,11 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 dbg_macro = "deny"
 
+# Password checks run PBKDF2 in ring for hundreds of thousands of rounds. Unoptimized, one takes
+# about half a second, which slows the hub's tests and stretches the waits they measure.
+[profile.dev.package.ring]
+opt-level = 3
+
 [profile.release]
 # The static library ends up inside the app; keep it lean and debuggable.
 lto = "thin"

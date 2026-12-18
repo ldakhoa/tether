@@ -35,16 +35,19 @@ mod fleet;
 pub mod history;
 mod http;
 mod library;
+mod notices;
 pub mod origin;
 mod page;
 mod runs;
 pub mod secrets;
+mod shares;
 pub mod status;
 pub mod store;
+mod uploads;
 mod webhooks;
 pub mod webpage;
 
-pub use fleet::SESSION_LIFETIME;
+pub use fleet::{ACCOUNT_SESSIONS, INVITE_SESSIONS, SESSION_LIFETIME};
 pub use http::{MAX_CONFIG_BYTES, attachment, download_name, page_policy};
 use origin::{Origin, OriginPolicy};
 use store::StateDir;
@@ -65,12 +68,36 @@ static QUIET: AtomicBool = AtomicBool::new(false);
 /// Writes a line to the hub's log (standard error). Never give it a token, cookie, invite
 /// secret or pairing code.
 pub fn log(message: &str) {
+    #[cfg(test)]
+    if CAPTURED.with(|captured| {
+        captured
+            .borrow_mut()
+            .as_mut()
+            .map(|lines| lines.push(message.to_owned()))
+            .is_some()
+    }) {
+        return;
+    }
     if !QUIET.load(Ordering::Relaxed) {
         eprintln!(
             "{} {message}",
             chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
         );
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `run`, and returns what it gave and the lines it logged on this thread instead.
+#[cfg(test)]
+pub(crate) fn capture_log<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+    CAPTURED.with(|captured| *captured.borrow_mut() = Some(Vec::new()));
+    let value = run();
+    let lines = CAPTURED.with(|captured| captured.borrow_mut().take().unwrap_or_default());
+    (value, lines)
 }
 
 /// Silences [`log`] for the whole process, for tests.
@@ -246,9 +273,10 @@ impl Hub {
             ),
         }
         let history = history::History::open(state.path(), fleet::now()).map_err(|error| {
-            StartError::Config(format!(
-                "Could not open the hub's database, {}: {error}",
-                state.path().join(history::DATABASE_FILE).display()
+            StartError::Config(history::unopenable(
+                &state.path().join(history::DATABASE_FILE),
+                &error,
+                true,
             ))
         })?;
         let connector = webhooks::configure(&history)?;
@@ -287,6 +315,9 @@ impl Hub {
                     tokio::select! {
                         () = shared.shutdown.cancelled() => return,
                         _ = tick.tick() => {
+                            for line in shared.notices.flush(std::time::Instant::now()) {
+                                log(&line);
+                            }
                             shared.refresh();
                             shared.sweep();
                             ticks += 1;
@@ -322,6 +353,30 @@ impl Hub {
             }
         });
         log(&format!("the hub listens on {local}"));
+        log(&format!(
+            "the hub answers to {}{}",
+            shared.policy.answers_to(),
+            match shared.policy.public() {
+                Some(public) => format!(
+                    "; people open it at {} (--public-origin)",
+                    public.serialized()
+                ),
+                None => "; to open it under another name, give that address with --public-origin"
+                    .to_owned(),
+            }
+        ));
+        if !shared.trusted_proxies.is_empty() {
+            let mut proxies: Vec<String> = shared
+                .trusted_proxies
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            proxies.sort();
+            log(&format!(
+                "the hub takes X-Forwarded-For and X-Forwarded-Host from {} only (--trusted-proxies)",
+                proxies.join(", ")
+            ));
+        }
         Ok(Self {
             shared,
             local,

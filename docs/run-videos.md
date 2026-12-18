@@ -171,6 +171,7 @@ not remove the steps, screenshot or outcome.
 | `413` · `chunk-too-large` | Split the chunk and resume at `nextSeq`. |
 | `413` · `size-limit` | The video reached 100 MiB. Stop uploading it. |
 | `507` · `storage-full` | The hub could not make room. The clip has ended. Check the disk reserve and team limit. |
+| `503` | The hub, or this token's person, is at its [upload limit](fleet.md#finding-and-testing-builds). With `Retry-After` and `X-Tether-Hub: busy`, the hub stored nothing: send the same chunk again after that many seconds. The `tether` command does so itself, up to five times. |
 
 With a signed-in session, `GET /api/v1/settings` returns the team name, retention settings,
 `video_usage_bytes` and `video_effective_cap_bytes`. An Admin can `PATCH` the same path

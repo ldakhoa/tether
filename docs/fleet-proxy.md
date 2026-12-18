@@ -1,7 +1,8 @@
 # Trusted reverse proxies for a fleet hub
 
 By default the [fleet hub](fleet.md#over-https) uses the IP address of the machine that connected
-to it. Behind a reverse proxy, everyone can therefore share the same sign-in delay for an account.
+to it. Behind a reverse proxy, everyone can therefore share the same sign-in delay for an account,
+and the same limits on sign-ins from one address.
 Keep the default if you don't control the proxy. No address, not even loopback, is trusted to set
 forwarding headers unless you list it.
 
@@ -16,7 +17,8 @@ tether-hub serve --listen 127.0.0.1:48640 \
 `tether hub serve` takes the same option. Use one comma-separated list of exact IPv4 or IPv6
 addresses, or set `TETHER_HUB_TRUSTED_PROXIES=192.0.2.4,2001:db8::1`. The option replaces the
 environment value. Use addresses as the hub sees them, without ports, brackets, names or network
-prefixes. `127.0.0.1` and `::1` are separate addresses.
+prefixes. `127.0.0.1` and `::1` are separate addresses, and so is the `::ffff:192.0.2.4` that a
+hub listening on `[::]` sees for an IPv4 proxy: list that form then.
 
 **Only list addresses that the proxies control.** Anyone connecting from a listed address can
 report a client IP. This includes other programs on the same machine for loopback and potentially
@@ -116,15 +118,34 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
 ## What the hub checks
 
 - Only a listed **direct TCP peer** can supply either value. For sign-in and password-change
-  delays, the hub uses the first unlisted IP from the right. Addresses farther left cannot
-  override it. A missing, repeated or malformed field, more than 16 addresses or 1,024 bytes, or
-  an all-trusted chain falls back to the direct peer. `Forwarded` and `X-Real-IP` are not
-  alternatives. A reported address never grants local access.
+  delays, the hub uses the first unlisted IP from the right, and never reads what is farther
+  left: if a proxy adds to an `X-Forwarded-For` the client sent, whatever the client put there,
+  malformed or long, changes nothing. Repeated fields are read as one list, in order. If,
+  reading from the right, an entry before the first unlisted IP is not a bare IP, more than 15
+  listed proxies come first, or every address is listed, the hub uses the direct peer.
+  `Forwarded` and `X-Real-IP` are not alternatives. A reported address never grants local access.
+- A listed peer that sends no `X-Forwarded-For` at all leaves the client unknown, and the hub
+  logs a warning the first time. It cannot tell those clients apart, so they share every sign-in
+  limit: five wrong passwords for an account from any one of them make that account's sign-ins
+  wait for all of them, its owner included, for up to 15 minutes at a time and for as long as
+  someone keeps it up, and one of them can keep the turns that check passwords busy for all the
+  others. Other accounts are not held up by such a wait. Configure the proxy to send
+  `X-Forwarded-For` as described above: until it does, the hub cannot keep the people behind it
+  from locking each other out.
+- A listed peer that passes on the `X-Forwarded-For` it received, without adding the address it
+  was connected from, is worse: the hub then counts each client by whatever address that client
+  wrote. A client can give a new address with every guess, so no sign-in limit applies to it,
+  and it can put someone else's address into a wait. The hub cannot detect this and logs
+  nothing. nginx does it by default: `proxy_pass` forwards the client's header unchanged unless
+  you set `proxy_set_header X-Forwarded-For $remote_addr;`, as the second point of
+  [What to send](#what-to-send) asks.
 - For [browser video](fleet.md#live-picture-quality), the hub uses the same first unlisted IP
   and the configured public origin, not a forwarded scheme. A trusted peer with a missing or
   invalid chain gets the external limit. The page receives the connection category, not the IP.
 - For a trusted peer with a non-loopback HTTPS public origin, the hub requires one valid `Host`.
   `X-Forwarded-Host`, if present, must be a single authority matching the configured public host
-  and port; otherwise `Host` itself must match. A mismatch returns HTTP 421. Other peers still
+  and port; otherwise `Host` itself must match. A mismatch returns HTTP 421, whose answer names
+  the header and the host it held, and the hub logs it (see
+  [When the hub refuses a request](fleet.md#when-the-hub-refuses-a-request)). Other peers still
   face the normal `Host` check and cannot override it. Forwarding cannot set the public origin,
   change cookie security or satisfy the `Origin` checks for browser changes and WebSockets.

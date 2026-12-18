@@ -34,6 +34,23 @@ const BOOT_FAILED: &str =
     "The Mac could not boot the held device. Check Mac approval and fleet support.";
 const BOOT_UNKNOWN: &str = "Boot result unknown. Release was not confirmed.";
 const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
+const INSTALL_NEEDS_APPROVAL: &str = "Build installation needs approval on the Mac, and nobody there could give it. Start that Mac's host with --allow install_app (for example tether serve --hub <origin> --fleet-agent-access --detached --allow install_app, or the same options on tether hub serve --join), or have someone at the Mac approve the install in Tether and choose Always.";
+const INSTALL_DECLINED: &str = "The Mac declined the build installation, or the device hold ended. Ask the person at the Mac, or start its host with --allow install_app.";
+const INSTALL_FAILED: &str = "Build installation failed on the Mac. Check that the build is for this device (platform, architecture and minimum OS), and that the Mac allows installs: --allow install_app on a standalone host, or an approval in the Tether app.";
+
+/// Why the Mac did not install the build, with what to do about it, or `None` when it did.
+fn install_problem(reply: &Reply) -> Option<&'static str> {
+    match reply {
+        Reply::Done { .. } => None,
+        Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_NEEDS_APPROVAL => {
+            Some(INSTALL_NEEDS_APPROVAL)
+        }
+        Reply::Failed { message } if message == tether_hub_link::agent::INSTALL_DECLINED => {
+            Some(INSTALL_DECLINED)
+        }
+        _ => Some(INSTALL_FAILED),
+    }
+}
 
 fn wait<Output>(
     runtime: &Runtime,
@@ -491,12 +508,11 @@ impl Device {
         if let Some(build) = &fleet.build
             && build.install
             && !drained.is_cancelled()
-            && !matches!(
-                self.exchange(&request("install_app", json!({"buildId":build.id})))?,
-                Reply::Done { .. }
-            )
         {
-            return Err("Build installation failed. Check Mac approval and device compatibility.");
+            let reply = self.exchange(&request("install_app", json!({"buildId":build.id})))?;
+            if let Some(problem) = install_problem(&reply) {
+                return Err(problem);
+            }
         }
         Ok(())
     }

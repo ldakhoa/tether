@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Case, Flow};
 use crate::devices::Row;
-use crate::http_client::{HttpClient, SCREENSHOT_LIMIT};
+use crate::http_client::{HttpClient, HubError, SCREENSHOT_LIMIT};
 use crate::remote_connect::RemoteUrl;
 use crate::render;
 use crate::session::exit;
@@ -34,9 +34,77 @@ pub struct Recording {
     share_live: bool,
     run: Option<Run>,
     failed: bool,
+    reporting: Option<Reporting>,
     share_selectors: bool,
     share_screenshots: bool,
     videos: Option<super::video::Uploads>,
+}
+
+/// What became of the hub's record of a run that was meant to be recorded. Written to the JSON
+/// report as a fixed word, so a CI script can act on it without reading any private text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reporting {
+    Recorded,
+    /// The run exists on the hub, but a later report did not reach it.
+    Incomplete,
+    /// The hub did not accept the run token (HTTP 401).
+    TokenRefused,
+    /// The run token may not record runs (HTTP 403).
+    TokenNotAllowed,
+    /// The hub could not be reached, its certificate was not accepted, or it failed.
+    Failed,
+    /// More flows than the hub records in one run.
+    Skipped,
+}
+
+impl Reporting {
+    fn after(error: &HubError) -> Self {
+        match error.status {
+            Some(401) => Self::TokenRefused,
+            Some(403) => Self::TokenNotAllowed,
+            _ => Self::Failed,
+        }
+    }
+
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Recorded => "recorded",
+            Self::Incomplete => "incomplete",
+            Self::TokenRefused => "token_refused",
+            Self::TokenNotAllowed => "token_not_allowed",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    /// One sentence for the summary and the terminal: what happened and what to do. Names no
+    /// origin, run or file.
+    pub(super) fn sentence(self, automatic: bool) -> &'static str {
+        match (self, automatic) {
+            (Self::Recorded, _) => "The hub recorded this run.",
+            (Self::Incomplete, _) => {
+                "The hub's record of this run is incomplete: a report did not reach it. The results here are complete."
+            }
+            (Self::TokenRefused, true) => {
+                "The hub did not record this run: it did not accept TETHER_HUB_RUN_TOKEN (wrong, expired or revoked). Create a Build write token in the hub's Settings ▸ Tokens."
+            }
+            (Self::TokenNotAllowed, true) => {
+                "The hub did not record this run: TETHER_HUB_RUN_TOKEN may not record runs. Use a Build write token from the hub's Settings ▸ Tokens."
+            }
+            (Self::TokenRefused, false) => {
+                "The hub did not record this run: it did not accept the token (wrong, expired or revoked). Create a Build write token in the hub's Settings ▸ Tokens."
+            }
+            (Self::TokenNotAllowed, false) => {
+                "The hub did not record this run: the token may not record runs. Use a Build write token from the hub's Settings ▸ Tokens."
+            }
+            (Self::Failed, _) => {
+                "The hub did not record this run: it could not be reached, its certificate was not accepted, or it failed. Check with tether-fleet doctor hub --hub <origin>."
+            }
+            (Self::Skipped, _) => {
+                "The hub did not record this run: it records up to 500 flows in one run."
+            }
+        }
+    }
 }
 
 pub(super) fn screen(result: Option<&Value>) -> Result<(Vec<u8>, &'static str), &'static str> {
@@ -196,15 +264,24 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Run {
-    fn create(client: HttpClient, mut body: Value, private: bool) -> Result<Self, String> {
+    /// Creates the run on the hub, or says why it could not, with the hub's refusal when it
+    /// refused the token.
+    fn create(
+        client: HttpClient,
+        mut body: Value,
+        private: bool,
+    ) -> Result<Self, (Reporting, String)> {
         body["heartbeat"] = json!(true);
-        let bytes = client.post_hub(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)?;
+        let bytes = client
+            .post_hub_checked(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)
+            .map_err(|error| (Reporting::after(&error), error.into()))?;
+        let failed = |message: &str| (Reporting::Failed, message.to_owned());
         let response: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid JSON response")?;
+            serde_json::from_slice(&bytes).map_err(|_| failed("invalid JSON response"))?;
         let id = response["id"]
             .as_str()
             .filter(|id| valid_id(id))
-            .ok_or("invalid run id")?;
+            .ok_or_else(|| failed("invalid run id"))?;
         let mut run = Self {
             client: Arc::new(client),
             heartbeat: None,
@@ -212,13 +289,13 @@ impl Run {
             private,
         };
         if body["deferredCases"] == true && response["deferredCases"] != true {
-            return Err(
-                run.abort("Update the Fleet hub to report test cases from a running command.")
-            );
+            return Err(failed(&run.abort(
+                "Update the Fleet hub to report test cases from a running command.",
+            )));
         }
         if response["heartbeat"] == true {
             run.start_heartbeat(Duration::from_secs(30))
-                .map_err(|_| run.abort("Could not start Fleet run reporting."))?;
+                .map_err(|_| failed(&run.abort("Could not start Fleet run reporting.")))?;
         }
         Ok(run)
     }
@@ -368,6 +445,8 @@ impl Recording {
                 diagnostic!("skipped automatic reporting; the hub accepts up to 500 flows");
                 return Ok(Self {
                     ci,
+                    automatic: true,
+                    reporting: Some(Reporting::Skipped),
                     ..Self::default()
                 });
             }
@@ -424,8 +503,12 @@ impl Recording {
                     diagnostic!("fleet run {}/?run={}#runs", run.client.hub_origin(), run.id);
                 }
                 recording.run = Some(run);
+                recording.reporting = Some(Reporting::Recorded);
             }
-            Err(message) => recording.error("create run", message),
+            Err((reporting, message)) => {
+                recording.error("create run", message);
+                recording.reporting = Some(reporting);
+            }
         }
         Ok(recording)
     }
@@ -433,6 +516,13 @@ impl Recording {
     fn error(&mut self, action: &str, message: String) {
         diagnostic!("hub reporting failed ({action}): {message}");
         self.failed = true;
+        if self.reporting == Some(Reporting::Recorded) {
+            self.reporting = Some(Reporting::Incomplete);
+        }
+    }
+
+    pub(super) fn automatic(&self) -> bool {
+        self.automatic
     }
 
     fn active(&self) -> Option<&Run> {
@@ -585,7 +675,9 @@ impl Recording {
         }
     }
 
-    pub fn finish(mut self, code: i32) -> i32 {
+    /// Finishes the hub's record, if any, and returns the exit code with what finally became of
+    /// the record: a last report that does not reach the hub leaves it incomplete.
+    pub fn finish(mut self, code: i32) -> (i32, Option<Reporting>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let code = self
             .signals
@@ -625,9 +717,17 @@ impl Recording {
             uploads.finish(deadline, matches!(code, 130 | 143));
         }
         if self.automatic {
-            code
+            // Reporting is optional here: say so plainly, and leave the flows' result alone.
+            if let Some(reporting) = self.reporting.filter(|r| *r != Reporting::Recorded) {
+                diagnostic!(
+                    "{} The flows' own result is unchanged: {}.",
+                    reporting.sentence(true),
+                    super::report::outcome(code).to_lowercase()
+                );
+            }
+            (code, self.reporting)
         } else {
-            exit_code(self.failed)
+            (exit_code(self.failed), self.reporting)
         }
     }
 }

@@ -131,9 +131,14 @@ extension TetherAgentServer {
     /// Runs one remote call on a device (`deviceID` empty for a tool that takes none), recorded in
     /// the activity list under `clientName`. Runs whether or not the agent socket is listening.
     ///
-    /// A call that is put to the person (`AgentRemoteTool.asksThePerson`) is withdrawn when the
-    /// task is cancelled, unless it has started. Any other runs on until it finishes or `timeout`
-    /// passes, and this returns as it did: the Swift bindings pass no cancellation on to the core.
+    /// Cancelling the task withdraws the call: one still waiting, for the person
+    /// (`AgentRemoteTool.asksThePerson`) or for its turn, never runs, and one that has started
+    /// stops where the tool checks for cancellation, or finishes. This returns once the core is
+    /// done with the call.
+    ///
+    /// With `networkSince`, the network tools see, list and count only the requests that started
+    /// after it: the host passes the start of the browser's device session, so nobody reads what
+    /// the session before theirs recorded.
     public func callRemoteTool(
         clientID: String,
         clientName: String,
@@ -141,25 +146,14 @@ extension TetherAgentServer {
         tool: String,
         argumentsJSON: String,
         timeout: Duration,
-        networkCapture: Bool = false
+        networkCapture: Bool = false,
+        networkSince: Date? = nil
     ) async throws(AgentRemoteToolError) -> AgentRemoteToolOutput {
-        let output: FfiRemoteToolOutput
-        if ffiRemoteToolAsksThePerson(name: tool) {
-            output = try await answer(
-                to: core.askRemoteTool(
-                    clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
-                    argumentsJson: argumentsJSON, timeout: timeout.timeInterval))
-        } else {
-            do {
-                output = try await core.callRemoteTool(
-                    clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
-                    argumentsJson: argumentsJSON, timeout: timeout.timeInterval,
-                    networkCapture: networkCapture
-                )
-            } catch {
-                throw AgentRemoteToolError(error)
-            }
-        }
+        let output = try await answer(
+            to: core.callRemoteTool(
+                clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
+                argumentsJson: argumentsJSON, timeout: timeout.timeInterval, networkCapture: networkCapture,
+                networkSince: networkSince))
         return AgentRemoteToolOutput(
             text: output.text,
             images: output.images.map { AgentRemoteToolOutput.Image(mimeType: $0.mimeType, data: $0.data) },
@@ -167,9 +161,9 @@ extension TetherAgentServer {
         )
     }
 
-    /// Waits for a call that may be waiting for the person, telling the core when the task is
-    /// cancelled: cancelling a task does not reach it on its own.
-    private func answer(to call: FfiAskedCall) async throws(AgentRemoteToolError) -> FfiRemoteToolOutput {
+    /// Waits for a call, telling the core when the task is cancelled: cancelling a task does not
+    /// reach it on its own.
+    private func answer(to call: FfiRemoteCall) async throws(AgentRemoteToolError) -> FfiRemoteToolOutput {
         do {
             return try await withTaskCancellationHandler {
                 try await call.result()

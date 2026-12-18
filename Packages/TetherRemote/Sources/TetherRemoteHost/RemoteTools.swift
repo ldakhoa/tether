@@ -16,10 +16,14 @@ public struct RemoteToolCall: Sendable, Hashable {
     /// Whether the person allows network capture in the browser now. The host refuses the
     /// `network_*` tools itself while it is off; a runner refuses them too unless this is set.
     public var allowsNetworkCapture: Bool
+    /// On a Mac that keeps device sessions, when the caller's session on the device began: the
+    /// `network_*` tools then show and count only the requests that started after it, so a
+    /// person never reads what the session before theirs recorded. Nil shows everything.
+    public var networkSince: Date?
 
     public init(
         clientID: String, clientName: String, deviceID: String, tool: String, argumentsJSON: String,
-        allowsNetworkCapture: Bool = false
+        allowsNetworkCapture: Bool = false, networkSince: Date? = nil
     ) {
         self.clientID = clientID
         self.clientName = clientName
@@ -27,6 +31,7 @@ public struct RemoteToolCall: Sendable, Hashable {
         self.tool = tool
         self.argumentsJSON = argumentsJSON
         self.allowsNetworkCapture = allowsNetworkCapture
+        self.networkSince = networkSince
     }
 }
 
@@ -76,7 +81,8 @@ public protocol RemoteToolRunner: Sendable {
     /// run for `RemoteToolLimits.askingTimeout`.
     func askingTools() async -> Set<String>
     /// Runs one call. Throws `RemoteToolRefusal` (or any error, reported as a failure) when the
-    /// call did not run. Cancelled when the client goes away or the call takes too long.
+    /// call did not run. Cancelled when the call is withdrawn (its device session ended, or the
+    /// client lost its access) or takes too long; a client that only goes away stops waiting.
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput
 }
 
@@ -105,6 +111,15 @@ public protocol RemoteAppInstaller: Sendable {
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws
 }
 
+/// A `RemoteToolRunner` that can tell which recording runs on a device. When a device session
+/// ends, the host stops the recording the session started only while that same recording runs:
+/// nothing when it already stopped another way, and never one somebody else started since.
+public protocol RemoteRecordingLookup: Sendable {
+    /// The movie the recording running on `deviceID` writes, or nil when the device is not being
+    /// recorded. Throws when the runner cannot tell.
+    func runningRecording(on deviceID: String) async throws -> URL?
+}
+
 public protocol RemoteFlowRunner: RemoteToolRunner {
     func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String
 }
@@ -131,6 +146,9 @@ public enum RemoteToolLimits {
     /// The same for a call that starts a device: an emulator that starts cold takes minutes on a
     /// busy Mac.
     public static let bootTimeout: Duration = .seconds(6 * 60)
+    /// How long installing an app a person uploaded may take, with the question to the person at
+    /// the host: a large app takes minutes to copy to a device.
+    public static let installTimeout: Duration = .seconds(15 * 60)
     /// The tools that start a device and answer once it is ready.
     public static let bootingTools: Set<String> = ["boot_device", "restart_device", "erase_device"]
 

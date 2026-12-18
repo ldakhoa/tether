@@ -7,6 +7,8 @@ import { BookOpen, ChevronRight, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, 
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
+import { EmptyDevices } from './EmptyDevices.tsx';
+import { emptyDevicesState } from './emptyDevices.ts';
 import { ViewMenu } from './DeviceViews.tsx';
 import { useDeviceSelection } from './DeviceSelection.tsx';
 
@@ -37,11 +39,11 @@ export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOp
       </div>
       {checkbox ? device.favorite && <Star size={16} aria-label="Favorite" fill="currentColor" className="text-warning" /> : <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {device.toggleFavorite && <Tooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
-          <Button variant="ghost" size="icon-sm" data-list-key={`favorite:${device.key}`} className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
+          <Button hub variant="ghost" size="icon-sm" data-list-key={`favorite:${device.key}`} className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
         </Tooltip>}
         {device.edit && device.remove ? <DropdownMenu modal={false}>
-          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${device.name} on ${device.host}`} />}>
+          <DropdownMenuTrigger render={<Button hub variant="ghost" size="icon-sm" aria-label={`Actions for ${device.name} on ${device.host}`} />}>
             <Ellipsis size={17} aria-hidden />
           </DropdownMenuTrigger>
           <DropdownMenuContent>
@@ -49,10 +51,10 @@ export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOp
             <DropdownMenuItem onClick={device.remove}><span className="text-error">Delete from Mac…</span></DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu> : device.edit && <Tooltip label="Edit Device Details">
-          <Button variant="ghost" size="icon-sm" aria-label={`Edit details for ${device.name} on ${device.host}`}
+          <Button hub variant="ghost" size="icon-sm" aria-label={`Edit details for ${device.name} on ${device.host}`}
             onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
         </Tooltip>}
-        <Button variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen || device.browserDisabled}
+        <Button hub variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen || device.browserDisabled}
           aria-describedby={statusId} aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
       </div>}
     </div>
@@ -98,7 +100,7 @@ export function MacCard({ mac, children, noteId, availability }: {
       {mac.rescan && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2 text-xs text-secondary">
         <span role="status" className="min-w-28 flex-1">{mac.rescan.pending ? 'Requesting rescan…'
           : mac.rescan.wait ? `Rescan requested · retry in ${mac.rescan.wait}s` : 'Devices, runtimes and images'}</span>
-        <Button variant="ghost" size="sm" aria-label={`Rescan devices and runtimes on ${mac.name}`}
+        <Button hub variant="ghost" size="sm" aria-label={`Rescan devices and runtimes on ${mac.name}`}
           disabled={!mac.rescan.request} focusableWhenDisabled onClick={mac.rescan.request ?? undefined}>
           <RefreshCw className={mac.rescan.pending ? 'motion-safe:animate-spin' : ''} size={13} aria-hidden />Rescan
         </Button>
@@ -140,16 +142,16 @@ export function Overview({ fleet }: { fleet: FleetView }) {
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex-1">
           <h1 className="text-lg font-semibold tracking-tight">Devices</h1>
-          <p className="text-xs text-secondary" role="status">{fleet.found}</p>
+          <p className="text-xs text-secondary" role="status">{fleet.total === 0 && !fleet.allHidden ? 'No devices' : fleet.found}</p>
         </div>
         {fleet.groupings && <div className="flex items-center gap-2 text-xs text-secondary">
           <span className="hidden sm:inline">Group by</span>
           <Choice ariaLabel="Group devices by" value={finding.group ?? ''} options={fleet.groupings}
             onValueChange={group => find({ ...finding, group }, hidden)} />
         </div>}
-        {available.length === 1 && <Button size="sm" onClick={available[0].create!}>New device…</Button>}
+        {available.length === 1 && <Button hub size="sm" onClick={available[0].create!}>New device…</Button>}
         {available.length > 1 && <DropdownMenu modal={false}>
-          <DropdownMenuTrigger render={<Button size="sm" />}>New device…</DropdownMenuTrigger>
+          <DropdownMenuTrigger render={<Button hub size="sm" />}>New device…</DropdownMenuTrigger>
           <DropdownMenuContent>
             {available.map(host => <DropdownMenuItem key={host.id} onClick={host.create!}>
               <Monitor size={14} aria-hidden /><span className="truncate">{host.name}</span>
@@ -212,12 +214,13 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         </details>
       ))}
       {selection.bar}
-      {!fleet.groups.length && <div className="fleet-card flex flex-col items-center gap-2 px-6 py-7 text-center">
-        <Laptop size={30} strokeWidth={1.45} className="text-secondary" aria-hidden />
-        {fleet.allHidden ? <Button variant="outline" onClick={() => find(finding, true)}>Show hidden devices</Button>
-          : filtered ? <Button variant="outline" onClick={clear}>Clear Filters</Button>
-          : <p className="max-w-sm text-secondary">{connected ? 'Devices will appear here when a Mac reports them.' : 'Connect a Mac to make its devices available here.'}</p>}
-      </div>}
+      {!fleet.groups.length && (fleet.allHidden || filtered || fleet.total > 0
+        ? <div className="fleet-card flex flex-col items-center gap-2 px-6 py-7 text-center">
+          <Laptop size={30} strokeWidth={1.45} className="text-secondary" aria-hidden />
+          {fleet.allHidden ? <Button variant="outline" onClick={() => find(finding, true)}>Show hidden devices</Button>
+            : <Button variant="outline" onClick={clear}>Clear Filters</Button>}
+        </div>
+        : <EmptyDevices state={emptyDevicesState(fleet.hosts, fleet.role === 'admin')} />)}
       <div>
         <div className="mb-2 flex items-baseline justify-between">
           <h2 className="text-base font-semibold">Macs</h2>
@@ -225,9 +228,9 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         </div>
         <div className="grid gap-3">
           {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac}>
-            <Button variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
+            <Button hub variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
           </MacCard>)}
-          {!fleet.hosts.length && <p className="text-secondary">No Macs have been added to this fleet yet.</p>}
+          {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
         </div>
       </div>
     </div>

@@ -56,7 +56,7 @@ final class AgentToolRunner: RemoteAppLogRunner {
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
                 argumentsJSON: call.argumentsJSON,
                 timeout: Self.coreLimit(for: call.tool, asks: await askingTools().contains(call.tool)),
-                networkCapture: call.allowsNetworkCapture
+                networkCapture: call.allowsNetworkCapture, networkSince: call.networkSince
             )
             return RemoteToolOutput(
                 text: output.text,
@@ -71,6 +71,12 @@ final class AgentToolRunner: RemoteAppLogRunner {
     }
 }
 
+extension AgentToolRunner: RemoteRecordingLookup {
+    func runningRecording(on deviceID: String) async throws -> URL? {
+        await server.runningRecording(on: deviceID)
+    }
+}
+
 extension AgentToolRunner: RemoteFlowRunner {
     func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
         if let fleetRegistry { try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry) }
@@ -81,15 +87,12 @@ extension AgentToolRunner: RemoteFlowRunner {
 }
 
 extension AgentToolRunner: RemoteAppInstaller {
-    /// How long an upload's install may take, waiting for the person's answer included.
-    static let installTimeout: Duration = .seconds(15 * 60)
-
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {
         if let fleetRegistry { try await Self.checkFleetDevice(deviceID, in: fleetRegistry) }
         do {
             try await server.installUploadedApp(
                 clientID: clientID, clientName: clientName, deviceID: deviceID, file: file,
-                timeout: Self.installTimeout)
+                timeout: RemoteToolLimits.installTimeout)
         } catch .refused(let message), .failed(let message) {
             throw RemoteToolRefusal(message)
         } catch .cancelled {

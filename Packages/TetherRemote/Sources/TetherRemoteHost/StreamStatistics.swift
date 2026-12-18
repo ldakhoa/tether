@@ -32,6 +32,9 @@ final class StreamStatistics: Sendable {
         var mostQueued = 0
         /// Pictures the encoder dropped instead of encoding.
         var encoderDropped = 0
+        /// Pictures the encoder failed on, from its callback or from the encode call: each such
+        /// failure replaces the encoder or moves the stream to JPEG.
+        var encoderFailed = 0
         /// The client's last feedback, described.
         var feedback: String?
     }
@@ -50,8 +53,9 @@ final class StreamStatistics: Sendable {
         }
     }
 
-    /// One line: "source 60 encoded 60 (paced 12, replaced 0, congested 0) sent 60 1.20 MB
-    /// (largest 41 KB, 1 key) arrival→encoded 4/9 ms gaps 14.2/16.7/19.0 ms queued ≤12 KB": per
+    /// One line: "source 60/s encoded 60/s (paced 12, replaced 0, congested 0) encoder dropped 0
+    /// failed 0 sent 60/s 1.20 Mb/s (largest 41 KB, 1 key) arrival→encoded 4.0/9.0 ms gaps
+    /// 14.2/16.7/19.0 ms queued ≤12 KB": per
     /// second, except the median and worst time from the display delivering a picture to its
     /// encoded frame and the shortest, median and longest time between the display's pictures.
     static func describe(_ counts: Counts, seconds: Double, bitrate: UInt32, size: (Int32, Int32)) -> String {
@@ -65,7 +69,7 @@ final class StreamStatistics: Sendable {
         }
         return "source \(perSecond(counts.source))/s encoded \(perSecond(counts.encoded))/s "
             + "(paced \(counts.paced), replaced \(counts.replaced), congested \(counts.congested)) "
-            + "encoder dropped \(counts.encoderDropped) sent \(perSecond(counts.sent))/s \(String(format: "%.2f", Double(counts.bytes) * 8 / 1e6 / max(seconds, 0.001))) Mb/s "
+            + "encoder dropped \(counts.encoderDropped) failed \(counts.encoderFailed) sent \(perSecond(counts.sent))/s \(String(format: "%.2f", Double(counts.bytes) * 8 / 1e6 / max(seconds, 0.001))) Mb/s "
             + "(largest \(counts.largest / 1024) KB, \(counts.keyframes) key) "
             + "arrival→encoded \(String(format: "%.1f/%.1f", Double(median) / 1000, Double(worst) / 1000)) ms "
             + "gaps \(gap(0))/\(gap(0.5))/\(gap(1)) ms "

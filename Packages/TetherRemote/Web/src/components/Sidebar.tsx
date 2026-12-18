@@ -19,7 +19,6 @@ import {
   inDisplayOrder,
   startingText,
 } from '../lib/devices.ts';
-import { fleetConnectionCover } from '../lib/fleetPage.ts';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
 import { DEVICE_DRAG_TYPE } from '../lib/canvas.ts';
@@ -255,7 +254,6 @@ function ConnectionBanner({ connectionState, onRetryNow, onOpenPairing }: {
   } else {
     text = connectionState.message ?? '';
   }
-  const link = fleetConnectionCover(connectionState)?.link;
 
   return (
     <div
@@ -278,7 +276,6 @@ function ConnectionBanner({ connectionState, onRetryNow, onOpenPairing }: {
       >
         {actionLabel ?? ''}
       </button>
-      {link && <a id="status-link" className="push-button small h-[20px] px-2 text-[11px]" href={link.href}>{link.label}</a>}
     </div>
   );
 }

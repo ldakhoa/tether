@@ -31,6 +31,8 @@ struct Hub {
     devices: Vec<Value>,
     build: Value,
     refuse: &'static str,
+    /// The HTTP status the hub answers `refuse` with.
+    refuse_status: u16,
     refusal: &'static str,
     close: &'static str,
     no_keyframe: bool,
@@ -49,6 +51,7 @@ impl Default for Hub {
             devices: vec![row("A")],
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
             refuse: "",
+            refuse_status: 403,
             refusal: PRIVATE,
             close: "",
             no_keyframe: false,
@@ -293,7 +296,7 @@ impl Hub {
         } else if path == self.refuse
             || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
         {
-            (403, json!({"error":PRIVATE}))
+            (self.refuse_status, json!({"error":PRIVATE}))
         } else {
             match path {
                 "/api/v1/devices" => {
@@ -2051,6 +2054,67 @@ fn product_failure_wins_over_later_device_and_reporting_errors() {
         assert_eq!(ran.code, 0);
         assert!(ran.stderr.contains("hub reporting failed"));
         assert!(trace.actions().contains(&"A:go_back"));
+        let expected = if refuse == "/api/v1/runs" {
+            "token_not_allowed"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(ran.json()["reporting"], expected, "{refuse}");
+        assert!(
+            ran.stderr
+                .contains("The flows' own result is unchanged: passed."),
+            "{}",
+            ran.stderr
+        );
+    }
+}
+
+#[test]
+fn a_refused_run_token_is_never_taken_for_a_recorded_run_and_leaves_the_result_alone() {
+    let world = allow();
+    file(&world, "next.yml", "steps: [back]");
+    file(&world, "missing.yml", "steps: [{visible: Missing}]");
+    for (flow, code, outcome) in [
+        ("next.yml", 0, "passed"),
+        ("missing.yml", 1, "product failure"),
+    ] {
+        let (ran, trace) = Hub {
+            refuse: "/api/v1/runs",
+            refuse_status: 401,
+            ..Hub::default()
+        }
+        .run(
+            &world,
+            &[flow, "--timeout", "0.001", "--summary", "summary.md"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, code, "{} {trace:?}", ran.stderr);
+        let report = ran.json();
+        assert_eq!(report["reporting"], "token_refused");
+        assert!(report.get("run_id").is_none());
+        assert!(report.get("run_url").is_none());
+        assert!(
+            ran.stderr.contains(
+                "The hub did not record this run: it did not accept TETHER_HUB_RUN_TOKEN"
+            )
+        );
+        assert!(ran.stderr.contains("Build write token"));
+        assert!(
+            ran.stderr
+                .contains(&format!("The flows' own result is unchanged: {outcome}.")),
+            "{}",
+            ran.stderr
+        );
+        let summary = std::fs::read_to_string(world.folder().join("summary.md")).unwrap();
+        assert!(
+            summary.contains("did not accept TETHER_HUB_RUN_TOKEN"),
+            "{summary}"
+        );
+        for text in [&ran.stdout, &ran.stderr, &summary] {
+            for secret in [PRIVATE, CONTROL, REPORT] {
+                assert!(!text.contains(secret));
+            }
+        }
     }
 }
 

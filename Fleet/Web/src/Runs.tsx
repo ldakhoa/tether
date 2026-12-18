@@ -1,3 +1,4 @@
+import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
@@ -445,6 +446,7 @@ function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['pre
   const [flows, setFlows] = useState<RunFlow[] | null>(null);
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
+  useNoAnswerCleared(error, setError, () => retry(value => value + 1));
   useEffect(() => {
     const request = new AbortController();
     load(id, request.signal).then(result => {
@@ -548,5 +550,6 @@ function Listing({ results }: { results: RunList }) {
 
 export const Runs = memo(function Runs({ results }: { results: RunResults | null }) {
   if (!results) return null;
+  if ('loading' in results) return <p role="status" className="p-4 text-secondary">Loading runs…</p>;
   return 'run' in results ? <Details key={results.run.id} run={results.run} returning={results.returning} /> : <Listing results={results} />;
 });

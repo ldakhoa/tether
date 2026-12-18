@@ -73,7 +73,11 @@ extension HostClientSession {
         default: break
         }
         guard let target = sessionTarget(of: message) else {
-            if case .stopStream(let streamID) = message, let deviceID = streams[streamID]?.deviceID {
+            // A client replacing a stream stops the old one after starting the new one: the
+            // device is left only with its last stream. Leaving it revokes the access every
+            // stream of it was let in with.
+            if case .stopStream(let streamID) = message, let deviceID = streams[streamID]?.deviceID,
+               !streams.contains(where: { $0.key != streamID && $0.value.deviceID == deviceID }) {
                 await sessions.release(id, deviceID)
             }
             return .allowed(nil)
@@ -112,15 +116,26 @@ extension HostClientSession {
         case .resumeSession(let requestID, let deviceID, let sessionID):
             await reply(requestID, deviceID, await sessions.resume(id, deviceID, sessionID: sessionID), sessions)
         case .endSession(let requestID, let deviceID):
-            await reply(requestID, deviceID, await sessions.endSession(id, deviceID), sessions)
+            // The page asks for the device again once this answers: by then it should be clean.
+            if let refusal = await sessions.endSession(id, deviceID) {
+                await reply(requestID, deviceID, refusal, sessions)
+            } else {
+                answer(requestID, deviceID, sessions) { sessions in
+                    await sessions.finishCleanup(deviceID)
+                    return nil
+                }
+            }
         case .takeOverExact(let requestID, let deviceID, let offer) where version >= 14:
             let refusal = await sessions.takeOver(id, deviceID, matching: offer)
             if case .notHeld = refusal {
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(
                     code: .busy, message: "The session changed. Check who has the device before taking control."
                 ))))
-            } else {
+            } else if let refusal {
                 await reply(requestID, deviceID, refusal, sessions)
+            } else {
+                // The previous session's calls and recordings stop before this one may use the device.
+                answer(requestID, deviceID, sessions) { [id] in await $0.handedOver(id, deviceID) }
             }
         case .takeOver(let requestID, _), .takeOverExact(let requestID, _, _):
             link.send(.reply(requestId: requestID, result: .failed(RemoteError(
@@ -128,6 +143,21 @@ extension HostClientSession {
             ))))
         default:
             break
+        }
+    }
+
+    /// Answers a request that ended or took over a session with what `outcome` says once the
+    /// device is cleaned up after the session that ended (at most `DeviceSessions.handoverWait`).
+    /// The wait is off the connection's messages, which go on meanwhile: the change of session
+    /// itself, and so what it refuses (the old holder's input, the new holder's calls before the
+    /// cleanup), was made in order, before this is called.
+    private func answer(
+        _ requestID: UInt32, _ deviceID: String, _ sessions: DeviceSessions,
+        outcome: @escaping @Sendable (DeviceSessions) async -> SessionRefusal?
+    ) {
+        Task { [weak self] in
+            let refusal = await outcome(sessions)
+            await self?.reply(requestID, deviceID, refusal, sessions)
         }
     }
 

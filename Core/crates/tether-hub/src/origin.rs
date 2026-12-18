@@ -199,6 +199,34 @@ impl OriginPolicy {
         }
     }
 
+    /// The origins [`Self::origin_allowed`] takes for a request whose allowed `Host` is `host`,
+    /// to name in a refusal: the public origin, and `http://` with `host` when it is a loopback
+    /// name.
+    pub fn expected_origins(&self, host: &str) -> Vec<String> {
+        let mut expected: Vec<String> = self.public.iter().map(Origin::serialized).collect();
+        if let Some((name, port)) = authority(host.trim())
+            && is_loopback_name(&name)
+        {
+            expected.push(match port {
+                Some(port) => format!("http://{name}:{port}"),
+                None => format!("http://{name}"),
+            });
+        }
+        expected
+    }
+
+    /// The host names the hub answers to, in a sentence: what its log says when it starts and
+    /// what a request for another name is told.
+    pub fn answers_to(&self) -> String {
+        match &self.public {
+            Some(public) => format!(
+                "{} and to localhost, 127.0.0.1 and [::1]",
+                public.authority()
+            ),
+            None => "localhost, 127.0.0.1 and [::1] only".to_owned(),
+        }
+    }
+
     fn host_is_public(&self, host: &str) -> bool {
         authority(host.trim()).is_some_and(|(name, _)| !is_loopback_name(&name))
     }
@@ -257,6 +285,37 @@ mod tests {
         assert!(!policy.origin_allowed("http://localhost:3000", "localhost:48640"));
         assert!(!policy.origin_allowed("http://127.0.0.1:48640", "localhost:48640"));
         assert!(!policy.origin_allowed("null", "localhost:48640"));
+    }
+
+    #[test]
+    fn names_what_it_expects() {
+        let policy = public();
+        assert_eq!(
+            policy.expected_origins("fleet.example.com"),
+            ["https://fleet.example.com"]
+        );
+        assert_eq!(
+            policy.expected_origins("localhost:48640"),
+            ["https://fleet.example.com", "http://localhost:48640"]
+        );
+        assert_eq!(
+            OriginPolicy::new(None).expected_origins("[::1]:48640"),
+            ["http://[::1]:48640"]
+        );
+        // Every origin it names is one it takes.
+        for host in ["fleet.example.com", "localhost:48640", "127.0.0.1"] {
+            for origin in policy.expected_origins(host) {
+                assert!(policy.origin_allowed(&origin, host), "{origin} for {host}");
+            }
+        }
+        assert_eq!(
+            policy.answers_to(),
+            "fleet.example.com and to localhost, 127.0.0.1 and [::1]"
+        );
+        assert_eq!(
+            OriginPolicy::new(None).answers_to(),
+            "localhost, 127.0.0.1 and [::1] only"
+        );
     }
 
     #[test]

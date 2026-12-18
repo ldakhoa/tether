@@ -88,6 +88,121 @@ fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles(
 }
 
 #[test]
+fn doctor_says_which_argument_is_wrong_and_what_to_type_without_repeating_values() {
+    let home = tempdir().unwrap();
+    for (args, says, usage) in [
+        (
+            &["doctor", "private-response"][..],
+            "doctor takes one check: ios, android, hub, net-filter or worker.",
+            "doctor [ios|android|hub]",
+        ),
+        (
+            &["doctor", "hub", "--private-response"],
+            "doctor takes only --hub, --listen and --json",
+            "doctor [ios|android|hub]",
+        ),
+        (
+            &[
+                "doctor",
+                "hub",
+                "--hub",
+                "http://private-response.example.com",
+            ],
+            "must be on this Mac",
+            "doctor hub --hub <origin>",
+        ),
+        (
+            &[
+                "doctor",
+                "hub",
+                "--hub",
+                "https://private-response.example.com/path",
+            ],
+            "For example: --hub https://fleet.example.com",
+            "doctor hub --hub <origin>",
+        ),
+        (
+            &[
+                "doctor",
+                "hub",
+                "--hub",
+                "https://example.com",
+                "--listen",
+                "42",
+            ],
+            "--hub and --listen check different things",
+            "doctor hub --hub <origin>",
+        ),
+        (
+            &["doctor", "android", "--hub", "https://example.com"],
+            "--hub goes with doctor hub.",
+            "doctor hub --hub <origin>",
+        ),
+        (
+            &["doctor", "hub", "--hub"],
+            "--hub needs the hub's origin",
+            "doctor hub --hub <origin>",
+        ),
+        (
+            &["doctor", "hub", "--listen"],
+            "--listen needs a port",
+            "--listen <address>",
+        ),
+        (
+            &["doctor", "hub", "--listen", "private-response"],
+            "for --listen or TETHER_HUB_LISTEN",
+            "--listen <address>",
+        ),
+        (
+            &["doctor", "hub", "--json", "--json"],
+            "--json was given twice",
+            "doctor [ios|android|hub]",
+        ),
+        (
+            &["doctor", "net-filter", "--listen", "0"],
+            "doctor net-filter takes no --listen.",
+            "doctor net-filter",
+        ),
+        (
+            &["doctor", "worker"],
+            "doctor worker needs --state-dir",
+            "doctor worker --state-dir",
+        ),
+        (
+            &["doctor", "worker", "--state-dir"],
+            "--state-dir needs an absolute path.",
+            "doctor worker --state-dir",
+        ),
+        (
+            &["doctor", "worker", "--state-dir", "private-response"],
+            "--state-dir needs an absolute path without . or ..",
+            "doctor worker --state-dir",
+        ),
+        (
+            &["doctor", "worker", "--state-dir", "/tmp", "--listen", "0"],
+            "leave out --hub and --listen",
+            "doctor worker --state-dir",
+        ),
+        (
+            &["doctor", "worker", "--private-response", "/tmp"],
+            "doctor worker takes only --state-dir, --pool-slot and --json.",
+            "doctor worker --state-dir",
+        ),
+    ] {
+        let output = invoke(cli(home.path()).args(args), 2);
+        assert!(output.contains(says), "{args:?}: {output}");
+        assert!(
+            output.contains(&format!("Usage: tether-fleet {usage}")) || output.contains(usage),
+            "{args:?}: {output}"
+        );
+        // One sentence and the one form that fits, not the whole help.
+        assert!(output.trim().lines().count() <= 3, "{args:?}: {output}");
+    }
+    let help = invoke(cli(home.path()).args(["doctor", "worker", "--help"]), 0);
+    assert!(help.contains("Usage: tether-fleet doctor"));
+}
+
+#[test]
 fn piped_setup_lists_missing_packages_but_cannot_run_a_local_installer() {
     let home = tempdir().unwrap();
     let sdk = home.path().join("private-response");

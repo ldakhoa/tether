@@ -196,7 +196,8 @@ pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<V
     let tests = read(path, parsed.has("share-messages"))?;
     let mut body = metadata(parsed)?;
     body["flows"] = names(&tests);
-    publish(Run::create(client, body, false)?, tests, None)
+    let run = Run::create(client, body, false).map_err(|(_, message)| message)?;
+    publish(run, tests, None)
 }
 
 fn names(tests: &[Test]) -> Value {
@@ -245,7 +246,7 @@ impl Preparation {
 
     pub(in crate::flow) fn reserve(&mut self) -> Result<(), &'static str> {
         if let Some((client, body)) = self.request.take() {
-            let run = Run::create(client, body, false).map_err(|error| {
+            let run = Run::create(client, body, false).map_err(|(_, error)| {
                 diagnostic!("Report failed: {error}");
                 "Cannot create the Fleet run. The command did not start."
             })?;

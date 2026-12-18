@@ -418,6 +418,17 @@ public final class FakeBackend: DeviceBackend {
 /// Records everything it is asked to do and draws touches on its fake screen.
 public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceAudioPreview, AppProcessReporting {
     private let microphoneFactory = Mutex<(@Sendable () async throws -> any DeviceMicrophone)?>(nil)
+    private let mediaImporter = Mutex<(@Sendable ([URL]) async throws -> Void)?>(nil)
+
+    /// Makes `addMedia` run `importer`. Without one, importing media is unsupported.
+    public func setMediaImporter(_ importer: @escaping @Sendable ([URL]) async throws -> Void) {
+        mediaImporter.withLock { $0 = importer }
+    }
+
+    public func addMedia(_ fileURLs: [URL]) async throws {
+        guard let importer = mediaImporter.withLock({ $0 }) else { throw DeviceError.unsupported("importing media") }
+        try await importer(fileURLs)
+    }
 
     public func setMicrophone(_ factory: @escaping @Sendable () async throws -> any DeviceMicrophone) {
         microphoneFactory.withLock { $0 = factory }

@@ -97,6 +97,16 @@ async fn admin(fleet: &Fleet) -> String {
     session(send(fleet,"","POST","/api/account",json!({"action":"setup","name":"Admin","email":"admin@example.com","password":"correct horse passing"})).await)
 }
 
+/// Invites a member with `role` and signs them in.
+async fn colleague(fleet: &Fleet, admin: &str, role: &str) -> String {
+    let invite = json!({"action":"invite","role":role,"email":format!("{role}@example.com")});
+    let link = ok(send(fleet, admin, "POST", "/api/account", invite).await);
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let accept =
+        json!({"action":"accept","name":role,"secret":secret,"password":"correct horse passing"});
+    session(send(fleet, "", "POST", "/api/account", accept).await)
+}
+
 fn ok(answer: Answer) -> Value {
     assert!(
         answer.status.is_success(),
@@ -669,13 +679,16 @@ async fn live_run_views_are_bounded_ephemeral_and_never_forward_input() {
     assert_eq!(details["watchDevices"][1]["slot"], 1);
     assert!(!fleet.get("/api/v1/runs", &cookie).await.text().contains(id));
     let live = Message::text(json!({"state":"live", "runId":run["id"]}).to_string());
+    // A live view has four places, at most two for one person.
+    let qa = colleague(&fleet, &cookie, "qa").await;
+    let developer = colleague(&fleet, &cookie, "developer").await;
     let mut viewers = Vec::new();
-    for _ in 0..4 {
-        let mut socket = fleet.socket(&view, Some(&cookie), None).await.unwrap();
+    for person in [&cookie, &cookie, &qa, &developer] {
+        let mut socket = fleet.socket(&view, Some(person), None).await.unwrap();
         assert_eq!(watch_message(&mut socket).await, live);
         viewers.push(socket);
     }
-    let mut extra = fleet.socket(&view, Some(&cookie), None).await.unwrap();
+    let mut extra = fleet.socket(&view, Some(&qa), None).await.unwrap();
     assert_eq!(
         watch_message(&mut extra).await,
         Message::text(r#"{"state":"full"}"#)
@@ -697,7 +710,7 @@ async fn live_run_views_are_bounded_ephemeral_and_never_forward_input() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), invalid.next())
         .await
         .unwrap();
-    let mut again = fleet.socket(&view, Some(&cookie), None).await.unwrap();
+    let mut again = fleet.socket(&view, Some(&developer), None).await.unwrap();
     assert_eq!(watch_message(&mut again).await, live);
     assert_eq!(watch_message(&mut again).await, frame);
     let mut unsafe_action = activity;

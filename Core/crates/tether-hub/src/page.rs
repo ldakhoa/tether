@@ -102,6 +102,59 @@ pub fn not_member() -> Response<Body> {
     response
 }
 
+/// What a browser that opens an address the hub does not have is shown, in place of the JSON that
+/// programs get. It says what is missing and leads back to the fleet's Devices.
+pub fn missing(what: Missing) -> Response<Body> {
+    let (title, text) = match what {
+        Missing::Mac => (
+            "No such Mac",
+            "There is no Mac by that name in this fleet. The link may be old, or the Mac may \
+             have been removed.",
+        ),
+        Missing::Page => ("Page not found", "There is nothing at this address."),
+        Missing::Reserved => (
+            "Reserved for automation",
+            "This Mac's devices are kept for agents and CI, so they do not open in a browser. \
+             The person who runs that Mac can change this in how it joins the fleet.",
+        ),
+    };
+    let mut response = file(
+        format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+             <meta name=\"color-scheme\" content=\"light dark\">\n\
+             <title>{title} · Tether fleet</title>\n\
+             <link rel=\"icon\" type=\"image/png\" href=\"/fleet-icon.png\">\n\
+             <link rel=\"stylesheet\" href=\"/fleet.css\">\n</head>\n<body>\n<main>\n\
+             <h1>{title}</h1>\n<p>{text}</p>\n<p><a href=\"/#macs\">Back to Devices</a></p>\n\
+             </main>\n</body>\n</html>\n"
+        ),
+        "text/html; charset=utf-8",
+    );
+    *response.status_mut() = what.status();
+    response
+}
+
+/// Why an address has no page to open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// The address names a Mac that the fleet does not have.
+    Mac,
+    /// Any other address.
+    Page,
+    /// The address names a Mac whose devices only automation uses.
+    Reserved,
+}
+
+impl Missing {
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::Mac | Self::Page => StatusCode::NOT_FOUND,
+            Self::Reserved => StatusCode::FORBIDDEN,
+        }
+    }
+}
+
 /// What a Mac's address shows when the hub was started without the browser page.
 pub fn without_page() -> Response<Body> {
     let mut response = file(

@@ -1,9 +1,11 @@
 use std::io::{Read, Write};
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::TryStreamExt;
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
@@ -25,6 +27,10 @@ mod video;
 
 const MIB: u64 = 1024 * 1024;
 const FORM_BYTES: u64 = 64 * 1024;
+/// How often a download made with a token checks that the token still works. A session ends its
+/// downloads the moment it ends; a token has nothing to cancel, so this bounds how much more of a
+/// file a deleted or expired token receives.
+const TOKEN_CHECK: Duration = Duration::from_secs(1);
 
 pub(super) fn build_limit() -> u64 {
     setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)
@@ -48,12 +54,6 @@ fn authenticate_with_team(
 ) -> Result<(Actor, Team)> {
     let reading = *method == Method::GET;
     let webhooks = route.split('/').next() == Some("webhooks");
-    let unauthorized = || {
-        Error(
-            StatusCode::UNAUTHORIZED,
-            "Sign in to use the build library.".into(),
-        )
-    };
     let team;
     let actor = if headers.contains_key(header::AUTHORIZATION) {
         shared.refresh();
@@ -95,6 +95,59 @@ fn authenticate_with_team(
     Ok((actor, team))
 }
 
+fn unauthorized() -> Error {
+    Error(
+        StatusCode::UNAUTHORIZED,
+        "Sign in to use the build library.".into(),
+    )
+}
+
+/// Resolves when whoever sent `headers` can no longer read the library: their session ended,
+/// they were removed, or their token was deleted or expired.
+pub(super) type Revoked = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub(super) fn revoked(shared: &Arc<Shared>, headers: &HeaderMap) -> Result<Revoked> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        let hash = crate::secrets::hash(bearer(headers).ok_or_else(unauthorized)?);
+        let shared = shared.clone();
+        return Ok(Box::pin(async move {
+            let mut check = tokio::time::interval(TOKEN_CHECK);
+            loop {
+                // Read `hub.json` again if it changed, so that a token taken out of it by another
+                // process ends its downloads at this check, not at the hub's next reading.
+                shared.refresh();
+                if !shared.allows_api_key(&hash) {
+                    return;
+                }
+                check.tick().await;
+            }
+        }));
+    }
+    let user = member(shared, headers).ok_or_else(unauthorized)?;
+    Ok(Box::pin(user.cancel.cancelled_owned()))
+}
+
+/// A response body that sends `file` until `revoked` resolves, then fails, so that the
+/// connection closes short of the length the response stated and the client cannot take what it
+/// has for the whole file.
+pub(super) fn until_revoked<S>(file: S, revoked: Revoked) -> Body
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + Unpin + 'static,
+{
+    let chunks = futures_util::stream::unfold(Some((file, revoked)), |state| async move {
+        let (mut file, mut revoked) = state?;
+        tokio::select! {
+            biased;
+            () = &mut revoked => Some((
+                Err(std::io::Error::other("the reader lost access to the library")),
+                None,
+            )),
+            chunk = file.next() => chunk.map(|chunk| (chunk, Some((file, revoked)))),
+        }
+    });
+    StreamBody::new(chunks.map_ok(Frame::data)).boxed_unsync()
+}
+
 pub(super) async fn handle(
     shared: Arc<Shared>,
     request: Request<Incoming>,
@@ -111,6 +164,23 @@ fn unavailable() -> Error {
         StatusCode::SERVICE_UNAVAILABLE,
         "The hub is busy. Try again in a moment.".into(),
     )
+}
+
+/// How many seconds a request the hub had no turn for is told to wait before it is sent again.
+const RETRY_AFTER: u32 = 2;
+
+/// The answer to a request that got no turn: an upload, or the first download of a build, which
+/// waits for a turn to read builds. The hub has done nothing with it, so a client may send it
+/// again as it is, after `Retry-After`. The hub's own mark tells this answer from the
+/// 503 of a reverse proxy, which may have passed the request on; no other answer carries it.
+fn busy(shared: &Shared) -> Response<Body> {
+    use tether_hub_link::health::{HUB_BUSY, HUB_HEADER};
+    let Error(status, message) = unavailable();
+    let mut response = error(shared, status, &message);
+    let headers = response.headers_mut();
+    headers.insert(header::RETRY_AFTER, RETRY_AFTER.into());
+    headers.insert(HUB_HEADER, HeaderValue::from_static(HUB_BUSY));
+    response
 }
 
 async fn execute(
@@ -137,7 +207,7 @@ async fn execute(
     {
         let index = number.parse().map_err(|_| missing())?;
         runs::screenshot_target(&shared.history.database(), &actor, run, index)?;
-        return upload_screenshot(shared, request, (*run).to_owned(), index).await;
+        return upload_screenshot(shared, request, &actor, (*run).to_owned(), index).await;
     }
     let query = Value::Object(
         form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
@@ -158,15 +228,12 @@ async fn execute(
     let folder = library::folder(&shared.history);
     let mut permit = None;
     let input = if let Some(limit) = limit {
-        permit = Some(
-            shared
-                .uploads
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| unavailable())?,
-        );
+        let Some(turn) = shared.uploads.turn(&actor).await else {
+            return Ok(busy(&shared));
+        };
+        permit = Some(turn);
         tokio::time::timeout(
-            Duration::from_secs(20 * 60),
+            crate::uploads::UPLOAD_TIME,
             multipart(request, &folder, limit),
         )
         .await
@@ -195,9 +262,15 @@ async fn execute(
             upload: None,
         }
     };
+    // Files go out only to GET requests; each ends when its reader loses access.
+    let revoked = if method == Method::GET {
+        Some(revoked(&shared, &headers)?)
+    } else {
+        None
+    };
     let worker = shared.clone();
     let route = route.to_owned();
-    let reply = tokio::task::spawn_blocking(move || {
+    let (reply, unhashed) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let prepared = input
             .upload
@@ -234,6 +307,8 @@ async fn execute(
             }
             return Err(error.into());
         }
+        // The first download of a build also works out its checksum, in one of its reader's
+        // turns to read builds. The turn is waited for outside this blocking task, below.
         if let Reply::File(asset) = &reply
             && request.route.starts_with("builds/")
             && database.query_row(
@@ -242,14 +317,7 @@ async fn execute(
                 |row| row.get::<_, bool>(0),
             )?
         {
-            drop(database);
-            let _permit = worker.uploads.try_acquire().map_err(|_| unavailable())?;
-            let digest = package_digest(&folder.join(&asset.file))?;
-            worker.history.database().execute(
-                "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
-                rusqlite::params![digest, asset.file],
-            )?;
-            return Ok(reply);
+            return Ok((reply, Some(request.actor.id)));
         }
         if let Some(run) = request.route.strip_prefix("runs/") {
             if request.method == Method::GET
@@ -288,13 +356,37 @@ async fn execute(
         {
             library::discard(&database, &folder)?;
         }
-        Ok::<_, Error>(reply)
+        Ok::<_, Error>((reply, None))
     })
     .await
     .map_err(|_| unavailable())??;
+    if let (Reply::File(asset), Some(reader)) = (&reply, unhashed) {
+        // Waiting here holds no thread of the blocking pool, and an answer of `busy` means the
+        // hub has stored nothing and sent nothing for this request.
+        let Some(turn) = shared
+            .build_reads
+            .take(&reader, crate::fleet::BUILD_READ_WAIT)
+            .await
+        else {
+            return Ok(busy(&shared));
+        };
+        let worker = shared.clone();
+        let file = asset.file.clone();
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let digest = package_digest(&library::folder(&worker.history).join(&file))?;
+            worker.history.database().execute(
+                "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
+                rusqlite::params![digest, file],
+            )?;
+            Ok::<_, Error>(())
+        })
+        .await
+        .map_err(|_| unavailable())??;
+    }
     match reply {
         Reply::Json(status, value) => Ok(json_response(&shared, status, value)),
-        Reply::File(asset) => stream(&shared, asset).await,
+        Reply::File(asset) => stream(&shared, asset, revoked.ok_or_else(missing)?).await,
     }
 }
 
@@ -452,6 +544,16 @@ impl From<multer::Error> for Error {
             multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
                 too_large()
             }
+            multer::Error::StreamReadFailed(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut) =>
+            {
+                Error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "The upload is too slow.".into(),
+                )
+            }
             _ => invalid("The upload is incomplete or malformed."),
         }
     }
@@ -485,14 +587,13 @@ fn prepare_screenshot(folder: &Path, bytes: bytes::Bytes) -> Result<(NamedTempFi
 async fn upload_screenshot(
     shared: Arc<Shared>,
     request: Request<Incoming>,
+    actor: &Actor,
     run: String,
     index: i64,
 ) -> Result<Response<Body>> {
-    let permit = shared
-        .uploads
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| unavailable())?;
+    let Some(permit) = shared.uploads.turn(actor).await else {
+        return Ok(busy(&shared));
+    };
     let (parts, body) = request.into_parts();
     let body = tokio::time::timeout(
         Duration::from_secs(30),
@@ -569,7 +670,10 @@ async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Res
     check_space(folder, length)?;
     let constraints = Constraints::new().size_limit(SizeLimit::new().whole_stream(total));
     let mut parts = Multipart::with_constraints(
-        request.into_body().into_data_stream(),
+        crate::uploads::rate_limited(
+            request.into_body().into_data_stream(),
+            if length > 0 { length } else { total },
+        ),
         boundary,
         constraints,
     );
@@ -688,13 +792,17 @@ fn package_digest(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-async fn stream(shared: &Shared, asset: library::Download) -> Result<Response<Body>> {
+async fn stream(
+    shared: &Shared,
+    asset: library::Download,
+    revoked: Revoked,
+) -> Result<Response<Body>> {
     let file = tokio::fs::File::open(library::folder(&shared.history).join(asset.file))
         .await
         .map_err(|_| missing())?;
     let length = file.metadata().await?.len();
-    let stream = ReaderStream::with_capacity(file, 64 * 1024).map_ok(Frame::data);
-    let mut response = Response::new(StreamBody::new(stream).boxed_unsync());
+    let file = ReaderStream::with_capacity(file, 64 * 1024);
+    let mut response = Response::new(until_revoked(file, revoked));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, length.into());
     headers.insert(
@@ -709,4 +817,224 @@ async fn stream(shared: &Shared, asset: library::Download) -> Result<Response<Bo
         headers.insert(header::CONTENT_DISPOSITION, attachment(Some(&name)));
     }
     Ok(secure(shared, response))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::accounts::{self, Action, Client, Reply};
+    use crate::fleet::FleetRules;
+    use crate::history::History;
+    use crate::origin::OriginPolicy;
+    use crate::store::StateDir;
+
+    fn hub(folder: &Path) -> Arc<Shared> {
+        Arc::new(
+            Shared::new(
+                StateDir::open(folder).unwrap(),
+                History::open(folder, crate::fleet::now()).unwrap(),
+                OriginPolicy::new(None),
+                HashSet::new(),
+                None,
+                FleetRules::default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn change(shared: &Shared, cookie: &str, action: Action) -> Value {
+        match accounts::apply(shared, action, Some(cookie), false, Client::Unknown) {
+            Ok(Reply::Changed(value)) => value,
+            _ => panic!("the change was refused"),
+        }
+    }
+
+    /// A token that another process takes out of `hub.json`, such as a second hub on the same
+    /// folder, ends its downloads at the next token check, a second later at most.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_removed_from_the_fleet_file_ends_its_downloads_within_a_second() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = StateDir::open(folder.path()).unwrap();
+        let key = accounts::initialize(
+            &state,
+            "Test Admin",
+            "admin@example.com",
+            "correct horse battery staple",
+        )
+        .unwrap();
+        let reader = hub(folder.path());
+        let cookie = reader.open_session(key.clone(), accounts::LIFETIME, 4);
+        let action = Action::Token {
+            name: "Downloads".into(),
+            days: None,
+            host: false,
+            write: false,
+            devices: false,
+        };
+        let token = change(&reader, &cookie, action)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut headers = HeaderMap::new();
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).unwrap();
+        headers.insert(header::AUTHORIZATION, bearer);
+        let mut revoked = revoked(&reader, &headers).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), &mut revoked)
+                .await
+                .is_err(),
+            "a working token counted as revoked"
+        );
+
+        let other = hub(folder.path());
+        let cookie = other.open_session(key.clone(), accounts::LIFETIME, 4);
+        let id = other.fleet().team.settings(&key).unwrap()["tokens"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        change(&other, &cookie, Action::Revoke { id });
+
+        assert!(
+            tokio::time::timeout(TOKEN_CHECK + Duration::from_millis(100), &mut revoked)
+                .await
+                .is_ok(),
+            "a download went on after its token left hub.json"
+        );
+    }
+
+    /// Sends `GET` for `route` with `token` through the hub's own handler, over a real HTTP/1
+    /// connection, and returns the answer and its body.
+    async fn get(shared: &Arc<Shared>, route: &str, token: &str) -> (Response<()>, Bytes) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let shared = shared.clone();
+        let route = route.to_owned();
+        let service = hyper::service::service_fn(move |request| {
+            let shared = shared.clone();
+            let route = route.clone();
+            async move { Ok::<_, std::convert::Infallible>(handle(shared, request, &route).await) }
+        });
+        tokio::spawn(
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(server), service),
+        );
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(client))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let request = Request::get("/")
+            .header(header::HOST, "hub.example.com")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(http_body_util::Empty::<Bytes>::new())
+            .unwrap();
+        let (head, body) = sender.send_request(request).await.unwrap().into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        (Response::from_parts(head, ()), body)
+    }
+
+    /// The first download of a build waits for a turn to read builds without holding a thread
+    /// of the blocking pool, so other requests go on meanwhile; if no turn comes it gets the
+    /// hub's own `busy` answer with nothing done, and the same request works once a turn is free.
+    #[test]
+    fn a_download_waiting_for_a_turn_holds_no_thread_and_is_answered_busy() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let folder = tempfile::tempdir().unwrap();
+            let state = StateDir::open(folder.path()).unwrap();
+            let key = accounts::initialize(
+                &state,
+                "Test Admin",
+                "admin@example.com",
+                "correct horse battery staple",
+            )
+            .unwrap();
+            let shared = hub(folder.path());
+            let cookie = shared.open_session(key, accounts::LIFETIME, 4);
+            let action = Action::Token {
+                name: "Downloads".into(),
+                days: None,
+                host: false,
+                write: false,
+                devices: false,
+            };
+            let token = change(&shared, &cookie, action)["token"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let package = b"a stored build".repeat(1000);
+            let library = library::folder(&shared.history);
+            std::fs::create_dir_all(&library).unwrap();
+            // Stored files are named like the hub's own secrets: 43 URL-safe characters.
+            let name = "B".repeat(43);
+            std::fs::write(library.join(&name), &package).unwrap();
+            shared
+                .history
+                .database()
+                .execute_batch(&format!(
+                    "INSERT INTO apps(name, created_at) VALUES ('Lakeside', 0);
+                     INSERT INTO builds(app_id, platform, uploader, uploaded_at, file, bytes)
+                     VALUES (1, 'android', 'Test Admin', 0, '{name}', {});",
+                    package.len()
+                ))
+                .unwrap();
+            let digest = || {
+                shared
+                    .history
+                    .database()
+                    .query_row("SELECT package_sha256 FROM builds WHERE id=1", [], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })
+                    .unwrap()
+            };
+
+            // Two other people hold every turn the hub has to read builds.
+            let held = (0..crate::fleet::BUILD_READS_EACH)
+                .flat_map(|_| ["someone-1", "someone-2"])
+                .map(|person| shared.build_reads.try_take(person).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(held.len(), crate::fleet::BUILD_READS);
+            let waiting = tokio::spawn({
+                let shared = shared.clone();
+                let token = token.clone();
+                async move { get(&shared, "builds/1/file", &token).await }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let started = std::time::Instant::now();
+            let (listing, _) = get(&shared, "builds", &token).await;
+            assert_eq!(listing.status(), StatusCode::OK);
+            assert!(
+                started.elapsed() < Duration::from_millis(2500),
+                "a listing waited {:?} behind a download that waited for a turn",
+                started.elapsed()
+            );
+
+            let (refused, _) = waiting.await.unwrap();
+            assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(refused.headers()[header::RETRY_AFTER], "2");
+            assert_eq!(
+                refused.headers()[tether_hub_link::health::HUB_HEADER],
+                tether_hub_link::health::HUB_BUSY
+            );
+            assert_eq!(digest(), None, "a busy answer stored a checksum");
+
+            drop(held);
+            let (answer, body) = get(&shared, "builds/1/file", &token).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            assert_eq!(body, package);
+            let expected = ring::digest::digest(&ring::digest::SHA256, &package);
+            let expected = expected
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(digest(), Some(expected));
+        });
+    }
 }

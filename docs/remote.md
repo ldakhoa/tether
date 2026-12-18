@@ -404,6 +404,28 @@ person at a time. Without either, nothing here shows and every browser can use e
 - **A device an agent drives** shows its live picture with a line above it saying so; it takes no
   input from the page until you choose Take Control… and confirm, after which the agents' calls
   on it are refused until your session ends.
+- **When a session ends**, however it ends (you end it, someone takes the device over, its time
+  runs out or your access is removed), what it started on the device ends with it before anyone
+  else gets the device. Its live pictures stop. Calls, flow steps, app installs and media imports
+  still waiting never run. A recording it started on the Mac stops if it still runs, and the movie
+  stays on the Mac, offered to no one. A network capture it started stops if it still runs, and
+  the device's network settings are put back. One that already stopped another way (at the Mac,
+  by an agent, or with the device) needs nothing, and one someone else started since goes on. A
+  call that already reached the device is waited for, up to its own time limit and ten seconds
+  more; meanwhile the device says it is being cleaned up. A call that takes longer still keeps the
+  device refused until it returns, and what it left running is stopped then. If stopping a
+  recording or capture fails, the Mac refuses the device until remote access restarts.
+- **Captured requests** are read per session: in a session, the Network tab, its details, bodies
+  and Export HAR… show only the requests that started after the session began and the cleanup
+  after the last one was done, also from a capture started at the Mac, so nobody reads what the
+  person before them did. The person at the Mac and agents see every request.
+- **Ending a session or taking a device over** answers at once when nothing needs cleaning up,
+  and otherwise after at most ten seconds; the page stays responsive meanwhile. Asking again
+  after that wait gives you the device once it is free.
+- **Reloading or closing the page** stops waiting for its calls but does not cancel them: a call
+  under way finishes on the device. Only the end of the session withdraws it.
+- **Watching an agent**: the picture stays while the agent lets the device go and nobody else
+  takes it, and ends as soon as someone else holds the device.
 - **Take Control** and **Take Over** need protocol 14 or later on both ends.
   The Mac checks the exact agent session or the current period of absence.
   If the holder changes or returns, review the new state before confirming again.
@@ -641,8 +663,9 @@ clear a photo library. The browser cannot open these files by path on the Mac.
 ### Screenshots, recordings and settings
 
 The page's screenshots can include the device frame. When connected directly to a Mac, a
-recording is saved on that Mac and downloaded by the browser that made it. No other files on
-the Mac are reachable that way.
+recording is saved on that Mac and downloaded by the browser that made it, and, with [one person
+per device](#one-person-per-device), only in the session that made it. No other files on the Mac
+are reachable that way.
 
 On a fleet, the browser records the device picture without sound. Use the recording control or
 ⇧⌘Y to start and stop. On iPhone, iPad and Android the page requests the screen's own resolution
