@@ -2053,6 +2053,33 @@ mod tests {
         assert!(!table.failing.failing(member, now()));
     }
 
+    /// Review finding: someone with one account of their own, at an address that keeps failing at
+    /// other people's accounts, must not get the turn kept for clean addresses back by signing in
+    /// to that account between guesses. The failures at the other accounts are still on record.
+    #[test]
+    fn signing_in_to_ones_own_account_does_not_clear_failures_at_others() {
+        let sign_ins = SignIns::default();
+        let stranger = Client::from(IpAddr::from([192, 0, 2, 4]));
+        fail(&sign_ins, stranger, "member@example.com", 2);
+        assert!(lock(&sign_ins.attempts).failing.failing(stranger, now()));
+        // The stranger's own account: an attempt with the right password, then the clear that a
+        // sign-in that works makes (as `apply` does for `SignIn` and `SignOutOthers`).
+        fail(&sign_ins, stranger, "own@example.com", 1);
+        sign_ins.clear(stranger, "own@example.com");
+        let table = lock(&sign_ins.attempts);
+        assert!(
+            table
+                .records
+                .contains_key(&(stranger, secrets::hash("member@example.com"))),
+            "the failures at the other account are still on record"
+        );
+        assert!(
+            table.failing.failing(stranger, now()),
+            "a sign-in to its own account took an address that keeps failing at another account \
+             off the record, so it may take the turn kept for clean addresses again"
+        );
+    }
+
     /// A full queue answers within the bounded wait rather than holding the request.
     #[tokio::test(start_paused = true)]
     async fn a_turn_is_refused_after_the_bounded_wait() {
