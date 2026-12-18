@@ -3,6 +3,7 @@
 
 import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, SignedOut, loadConfig, openSocket, writeBytes } from './transport.ts';
 import type { HostConfig } from './transport.ts';
+import { fleetRoute } from './deviceLink.ts';
 import type { SessionTarget } from './deviceLink.ts';
 import { nowUs } from './protocol.ts';
 import { bench } from './bench.ts';
@@ -48,6 +49,24 @@ export function versionsMessage(pageVersion: number, host: { min: number; max: n
     return 'Tether on this Mac is newer than the fleet hub’s copy of this page. Ask whoever runs the hub to update the page it serves.';
   }
   return 'Tether on this Mac is too old for the fleet hub’s copy of this page. Update Tether on this Mac.';
+}
+
+/**
+ * What the page says while it cannot read `config.json` from where it was served. Served by Tether
+ * itself, the page asks whether Tether runs with browser access on. Under a fleet hub the page's
+ * address is the hub's, so that is what cannot be reached, and the page tries again by itself.
+ */
+export function unreachableMessage(error: unknown, fleetHub: boolean): string {
+  if (error instanceof HostUnreachable) return sentence(error.message);
+  if (!fleetHub) {
+    return error instanceof TypeError
+      ? 'Tether is not reachable. Is it running, with browser access on?'
+      : `Tether is not reachable. ${sentence(errorMessage(error))}`.trim();
+  }
+  const reconnects = 'This page reconnects by itself when it is back.';
+  return error instanceof TypeError
+    ? `The fleet’s hub cannot be reached. ${reconnects}`
+    : `The fleet’s hub cannot be reached. ${sentence(errorMessage(error))} ${reconnects}`;
 }
 
 type ConnectionMode =
@@ -209,10 +228,8 @@ export class Connection {
         // Trying again cannot help: the person has to sign in.
         this.#setState('signedOut', { message: MESSAGES.signedOut });
       } else if (attempt === this.#attempt) {
-        this.#scheduleRetry(error instanceof TypeError
-          ? 'Tether is not reachable. Is it running, with browser access on?'
-          : error instanceof HostUnreachable ? sentence(error.message)
-          : `Tether is not reachable. ${sentence(errorMessage(error))}`.trim());
+        this.#scheduleRetry(unreachableMessage(error, this.config
+          ? this.config.fleetHub : typeof location !== 'undefined' && fleetRoute(location.pathname)));
       }
       return;
     } finally {
