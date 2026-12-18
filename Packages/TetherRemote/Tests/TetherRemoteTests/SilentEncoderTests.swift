@@ -19,16 +19,25 @@ extension EncoderHookTests {
         static let maxLongSide: UInt32 = 280
         static let encoded = (width: Int32(128), height: Int32(280))
 
-        /// Makes low-latency 128×280 encoders lose the pictures `lose` picks, counting each picture
-        /// given to one from 0. Returns how many pictures they were given so far.
+        /// The same screen in a stream at most 520 pixels long, 240×520, for the tests that expect
+        /// low-latency mode to be kept: at 128×280 the software encoder of a virtual Mac really
+        /// gives nothing in that mode, and a stream there rightly leaves it. No other test encodes
+        /// this size either.
+        static let widerMaxLongSide: UInt32 = 520
+        static let wider = (width: Int32(240), height: Int32(520))
+
+        /// Makes low-latency encoders of `size` (128×280 unless given) lose the pictures `lose`
+        /// picks, counting each picture given to one from 0. Returns how many pictures they were
+        /// given so far.
         @discardableResult
         static func simulateLowLatencyLoss(
+            at size: (width: Int32, height: Int32) = encoded,
             _ lose: @escaping @Sendable (_ index: Int) -> EncoderLoss.Kind? = { _ in .dropped }
         ) -> @Sendable () -> Int {
             let count = Mutex(0)
             VideoEncoder.simulatedLowLatencyLoss.withLock {
                 $0 = { width, height, _ in
-                    guard width == encoded.width, height == encoded.height else { return nil }
+                    guard width == size.width, height == size.height else { return nil }
                     let index = count.withLock { value -> Int in
                         defer { value += 1 }
                         return value
@@ -50,11 +59,16 @@ extension EncoderHookTests {
             EncoderLossTests.stopSimulating()
         }
 
-        static func start(_ loop: Loopback, codecs: [VideoCodec] = [.h264]) async throws -> (SessionCore, RemoteStream, StreamInfo) {
+        static func start(
+            _ loop: Loopback, codecs: [VideoCodec] = [.h264], wider: Bool = false
+        ) async throws -> (SessionCore, RemoteStream, StreamInfo) {
             let client = try await loop.pairCore()
-            let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: maxLongSide, codecs: codecs)
+            let request = StreamRequest(
+                deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: wider ? widerMaxLongSide : maxLongSide, codecs: codecs
+            )
             let reply = try await client.request { .startStream(requestId: $0, request: request) }
             guard case .streamStarted(let info) = reply else { throw TestFailure("the stream did not start: \(reply)") }
+            let encoded = wider ? Self.wider : Self.encoded
             #expect(info.width == UInt32(encoded.width) && info.height == UInt32(encoded.height))
             return (client, try #require(client.stream(info.streamId)), info)
         }
@@ -113,12 +127,12 @@ extension EncoderHookTests {
         /// again: it keeps its low-latency rate control.
         @Test func anEncoderThatDropsPicturesInBurstsKeepsLowLatency() async throws {
             // A third of a second of pictures lost out of each second, on a moving screen.
-            Self.simulateLowLatencyLoss { index in index % 30 < 10 ? .dropped : nil }
+            Self.simulateLowLatencyLoss(at: Self.wider) { index in index % 30 < 10 ? .dropped : nil }
             defer { Self.stopSimulating() }
             let lines = Mutex<[String]>([])
             let loop = try await Loopback(log: { line in lines.withLock { $0.append(line) } }, logsStreamStatistics: true)
             defer { loop.server.stop() }
-            let (client, stream, _) = try await Self.start(loop)
+            let (client, stream, _) = try await Self.start(loop, wider: true)
             defer { client.close(.closedByClient) }
             let watched = EncoderLossTests.Watched(stream)
             let display = try loop.session().fakeDisplay
@@ -128,23 +142,23 @@ extension EncoderHookTests {
             try await Task.sleep(for: .seconds(3))
             #expect(watched.ended == nil)
             #expect(watched.frames.count > 10)
-            #expect(VideoEncoder.lowLatencyWorks(width: Self.encoded.width, height: Self.encoded.height))
+            #expect(VideoEncoder.lowLatencyWorks(width: Self.wider.width, height: Self.wider.height))
             #expect(!lines.withLock { $0.contains { $0.contains("replaced the encoder") } })
         }
 
         @Test func aStillScreenWhoseFirstPicturesAreDroppedForLessThanASecondKeepsLowLatency() async throws {
             // Lost, then tried again after 67, 133 and 267 ms; the fifth try, after 533 ms, comes out.
-            let given = Self.simulateLowLatencyLoss { index in index < 4 ? .dropped : nil }
+            let given = Self.simulateLowLatencyLoss(at: Self.wider) { index in index < 4 ? .dropped : nil }
             defer { Self.stopSimulating() }
             let loop = try await Loopback()
             defer { loop.server.stop() }
-            let (client, stream, _) = try await Self.start(loop)
+            let (client, stream, _) = try await Self.start(loop, wider: true)
             defer { client.close(.closedByClient) }
             let watched = EncoderLossTests.Watched(stream)
             let frame = try #require(try await watched.frames(1).first)
             #expect(frame.keyframe)
             #expect(given() == 5)
-            #expect(VideoEncoder.lowLatencyWorks(width: Self.encoded.width, height: Self.encoded.height))
+            #expect(VideoEncoder.lowLatencyWorks(width: Self.wider.width, height: Self.wider.height))
         }
 
         @Test func aStreamWhoseEncodersAllGiveNothingMovesToJpegWhenTheClientTakesIt() async throws {
