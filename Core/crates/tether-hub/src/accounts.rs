@@ -1578,6 +1578,43 @@ mod tests {
         assert!(record.retry > now() + 20);
     }
 
+    /// An address that has pushed many of its own waiting records out has filled many cells of
+    /// the summary. A waiting record it pushes out after that often lands in a cell another of
+    /// its records holds, and is then dropped: trying other accounts must still not end the wait
+    /// of the account it is after.
+    #[test]
+    fn filling_the_summary_does_not_end_a_wait() {
+        let sign_ins = SignIns::default();
+        let stranger = IpAddr::from([192, 0, 2, 4]);
+        let mut dummy = 0;
+        let mut wait_on = |count: usize| {
+            for _ in 0..count {
+                let email = format!("nobody-{dummy}@example.com");
+                fail(&sign_ins, stranger, &email, FREE_ATTEMPTS);
+                dummy += 1;
+            }
+        };
+        // Each of these waits, and pushes out the oldest waiting record of the address.
+        wait_on(60_000);
+        let mut shortened = Vec::new();
+        for target in 0..20 {
+            let email = format!("target-{target}@example.com");
+            fail(&sign_ins, stranger, &email, FREE_ATTEMPTS);
+            let key = (Client::from(stranger), secrets::hash(&email));
+            let ends = lock(&sign_ins.attempts).records[&key].retry;
+            wait_on(REMEMBERED_PER_ADDRESS);
+            assert!(!lock(&sign_ins.attempts).records.contains_key(&key));
+            if sign_ins.attempt(stranger, &email).is_ok() && now() < ends {
+                shortened.push(target);
+            }
+        }
+        assert!(
+            shortened.is_empty(),
+            "the waits of {} of 20 accounts ended early: {shortened:?}",
+            shortened.len()
+        );
+    }
+
     /// A forgotten record gives its failures and its wait back to itself only, never to another
     /// account or address that falls into the same cell, and a shorter wait cannot take the cell.
     #[test]
