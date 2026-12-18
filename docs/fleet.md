@@ -319,7 +319,9 @@ The Mac stays joined until `tether serve` stops; the hub then shows it as not co
 The terminal (and `--json`) says when the Mac joins, under the name the hub knows it by, when the
 link drops and comes back, and when the hub refuses the Mac. A token the hub does not know, for
 example after `host remove`, is reported once with what to do, and the Mac asks the hub again
-only every few minutes.
+only every few minutes. A hub that cannot be reached, because it is stopped or its name does not
+resolve, is reported once with the cause, the address and that the Mac keeps trying; a name that has
+not resolved after 10 seconds counts as a failure.
 
 While it is joined the Mac stays awake (see [Staying awake](#staying-awake)).
 
