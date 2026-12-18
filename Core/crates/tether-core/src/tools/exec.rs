@@ -1758,12 +1758,12 @@ fn tree_of_launched(session: &dyn DeviceSession, launched: Option<i32>) -> Optio
 /// is drawn, so a screenshot or a tree read right after it shows an empty screen. The wait never
 /// fails the launch: a device that cannot tell is not waited on.
 ///
-/// A device that says which process a tree came from answers whether the tree is the launched
-/// app's by itself, and nothing else is asked. Otherwise the frontmost app is asked before each
-/// read, so that a tree with content is known to have been read with the app in front. So is a
-/// session's first read, before which the device has named no process, and every read after one
-/// that showed content of another process: a system alert over the app comes from the system's
-/// process, although the launched app is the one in front.
+/// A device that says which app was in front for a tree answers whether the tree is the launched
+/// app's by itself, and nothing else is asked: a system alert over the launched app, such as a
+/// permission question at its first launch, counts as the app's screen, and is what the result
+/// shows. Otherwise the frontmost app is asked before each read, so that a tree with content is
+/// known to have been read with the app in front. So is a session's first read, before which the
+/// device has named no process, and every read after one that showed content of another app.
 async fn wait_until_drawn(
     session: &dyn DeviceSession,
     bundle_id: &str,

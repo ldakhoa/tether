@@ -61,6 +61,74 @@ struct StartingAppTests {
         #expect(after(now - 2) == 20)
     }
 
+    @Test func anAppTheServiceHasNamedIsNotAwaited() {
+        // Launched from the Home Screen: named once, then the system's permission question over
+        // it makes the service name SpringBoard, older than the app, again.
+        let home = Process(pid: 10, started: now - 600, isApplication: true)
+        let launched = Process(pid: 20, started: now - 1, isApplication: true)
+        #expect(SimulatorSession.newerApplication(than: 10, among: [home, launched], now: now, named: [10]) != nil)
+        #expect(SimulatorSession.newerApplication(than: 10, among: [home, launched], now: now, named: [10, 20]) == nil)
+        // An app named before does not hide a newer one the service has not named yet.
+        let next = Process(pid: 30, started: now - 0.2, isApplication: true)
+        #expect(SimulatorSession.newerApplication(than: 20, among: [home, launched, next], now: now, named: [20])?.pid == 30)
+    }
+
+    private func front(
+        read: Int32, launchedAt: TimeInterval? = nil, namedSince: TimeInterval? = nil,
+        coveredBy: (pid: Int32, at: TimeInterval)? = nil, focal: Bool = true, systemInput: TimeInterval = -.infinity
+    ) -> Int32 {
+        SimulatorSession.frontApplication(
+            read: read, launched: launchedAt.map { (20, $0) }, namedSince: namedSince, coveredBy: coveredBy,
+            launchedIsFocal: focal, systemInput: systemInput)
+    }
+
+    @Test func aProcessFoundOnTopOfTheLaunchedAppStandsForIt() {
+        // The question came up before the service ever named the app, or was there before the
+        // launch: the process the service names answered hit tests well after the launch.
+        #expect(front(read: 10, launchedAt: now - 2, coveredBy: (10, now - 0.5)) == 20)
+        // Another process than the one read, or found before the launch or right after it, when
+        // the app in front before still answers.
+        #expect(front(read: 10, launchedAt: now - 2, coveredBy: (11, now - 0.5)) == 10)
+        #expect(front(read: 10, launchedAt: now - 2, coveredBy: (10, now - 3)) == 10)
+        #expect(front(read: 10, launchedAt: now - 2, coveredBy: (10, now - 1.9)) == 10)
+        // Not once the app has left the front.
+        #expect(front(read: 10, launchedAt: now - 2, coveredBy: (10, now - 0.5), focal: false) == 10)
+    }
+
+    @Test func onlyAProcessOnTopWellAfterTheLaunchMayCoverIt() {
+        let launch: (pid: Int32, at: TimeInterval) = (20, now - 2)
+        #expect(SimulatorSession.mayCover(10, launched: launch, now: now, systemInput: -.infinity))
+        // Right after the request the app in front before still answers hit tests.
+        #expect(!SimulatorSession.mayCover(10, launched: (20, now - 0.3), now: now, systemInput: -.infinity))
+        // Long after, the launch is no longer waited on.
+        #expect(!SimulatorSession.mayCover(10, launched: (20, now - 30), now: now, systemInput: -.infinity))
+        // Home or the end of an app since the launch; the app itself; no process named.
+        #expect(!SimulatorSession.mayCover(10, launched: launch, now: now, systemInput: now - 1))
+        #expect(!SimulatorSession.mayCover(20, launched: launch, now: now, systemInput: -.infinity))
+        #expect(!SimulatorSession.mayCover(0, launched: launch, now: now, systemInput: -.infinity))
+    }
+
+    @Test func anotherProcessOverTheLaunchedAppStandsForIt() {
+        // The service named the launched app after the launch, and names the system's process now.
+        #expect(front(read: 10, launchedAt: now - 2, namedSince: now - 1) == 20)
+        #expect(front(read: 20, launchedAt: now - 2, namedSince: now - 1) == 20)
+    }
+
+    @Test func aReadBeforeTheServiceCaughtUpIsOfTheAppItNames() {
+        // Not named since the launch: the service may still name the app in front before, as when
+        // an app in the background is brought back and the Home Screen is still named.
+        #expect(front(read: 10, launchedAt: now - 2) == 10)
+        #expect(front(read: 10, launchedAt: now - 2, namedSince: now - 30) == 10)
+        // Nothing launched by this session.
+        #expect(front(read: 10) == 10)
+    }
+
+    @Test func anAppThatLeftTheFrontIsNotStoodFor() {
+        // Home, by the session or by a swipe, or the end of an app since the launch.
+        #expect(front(read: 10, launchedAt: now - 2, namedSince: now - 1, systemInput: now - 0.5) == 10)
+        #expect(front(read: 10, launchedAt: now - 2, namedSince: now - 1, focal: false) == 10)
+    }
+
     @Test func onlyAnAppsOwnExecutableCounts() {
         #expect(SimulatorSession.isApplicationExecutable("/Runtime/Applications/Preferences.app/Preferences"))
         #expect(SimulatorSession.isApplicationExecutable("/data/Containers/Bundle/Application/X/Demo.app/Demo"))

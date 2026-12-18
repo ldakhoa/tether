@@ -204,8 +204,10 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Nil when the session does not keep track.
     var uiTreeAge: Duration? { get }
 
-    /// The process of the app whose elements the last `uiTree()` read, when the session can tell.
-    /// A launch compares it with the process it started instead of asking which app is in front.
+    /// The process of the app that was in front for the last `uiTree()` read, when the session can
+    /// tell: the app whose elements it read or, when the read found another process's window over
+    /// the app the session launched, such as the system's permission question, that app. A launch
+    /// compares it with the process it started instead of asking which app is in front.
     var uiTreeProcessID: Int32? { get }
 
     /// What the app in front lists itself, without web pages and other processes' windows, to find
