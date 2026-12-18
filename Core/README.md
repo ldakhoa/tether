@@ -260,7 +260,8 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   them under one device lock, each as the tool call it stands for, so feed entries, approvals
   and errors are that tool's own; consecutive fills become one call. After each command it
   compares the screen the action returned with the one before (`ax_refs/page.rs`) and stops,
-  without an error, when it has become another page. The parser and the runner are kept apart
+  without an error, when it has become another page, unless the next command is a `wait` for an
+  element, which names the page the commands after it are for. The parser and the runner are kept apart
   from the tool so that other callers can drive the same commands.
 - **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an
   image, a video played in a loop, or one of this Mac's cameras, and with `bundle_id` launches the

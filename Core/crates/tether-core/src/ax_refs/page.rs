@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::{Name, Nodes};
+use super::{Name, Node, Nodes};
 use crate::model::UiElement;
 
 /// Why `after` is no longer the page `before` showed, or `None` when it still is. `scrolled`
@@ -24,10 +24,12 @@ use crate::model::UiElement;
 ///
 /// An *anchor* is an element on screen that has an identifier or a name (role and label, or
 /// value) no other element in its tree shares, outside the on-screen keyboard and other than
-/// the system clock; for a scroll, only the anchors outside every scroll container count. An
-/// anchor is *still there* when the pairing that keeps refs across reads pairs it with an
-/// element on screen in the other tree. Rules 3 and 4 say nothing about a tree with no
-/// anchors.
+/// the system clock and the titles rule 2 has already compared; for a scroll, only the anchors
+/// outside every scroll container count. An anchor is *still there* when the pairing that keeps
+/// refs across reads pairs it with an element on screen in the other tree, or when the other
+/// tree shows the same element in the same place: the pairing wants a neighbor that stayed as
+/// well, which the only named element beside a list does not have. Rules 3 and 4 say nothing
+/// about a tree with no anchors.
 ///
 /// So a switch that flips, a field that fills, a label that changes, a keyboard that comes or
 /// goes, or a few rows that appear keep the page; a push to a screen with another title, a
@@ -55,7 +57,10 @@ pub(crate) fn page_change(before: &UiElement, after: &UiElement, scrolled: bool)
     let anchors = old.anchors(scrolled);
     let kept = anchors
         .iter()
-        .filter(|&&index| pairs[index].is_some_and(|paired| !new.items[paired].offscreen))
+        .filter(|&&index| {
+            pairs[index].is_some_and(|paired| !new.items[paired].offscreen)
+                || new.shows_in_place(&old.items[index])
+        })
         .count();
     if kept * 4 < anchors.len() * 3 {
         return Some(format!(
@@ -68,7 +73,7 @@ pub(crate) fn page_change(before: &UiElement, after: &UiElement, scrolled: bool)
     let new_anchors = new.anchors(scrolled);
     let came = new_anchors
         .iter()
-        .filter(|index| !carried.contains(index))
+        .filter(|&&index| !carried.contains(&index) && !old.shows_in_place(&new.items[index]))
         .count();
     if came * 2 > new_anchors.len() {
         return Some(format!(
@@ -88,11 +93,25 @@ impl Nodes<'_> {
                 !node.offscreen
                     && !node.in_keyboard
                     && !node.system_clock()
+                    && !(node.heading && node.scope == 0)
                     && (!scrolled || node.scope == 0)
                     && (node.identifier.is_some() || node.name().is_some())
                     && self.has_unique_identity(index)
             })
             .collect()
+    }
+
+    /// Whether this tree shows, on screen, an element with `node`'s role, identifier, name and
+    /// frame, at the same depth of scroll containers.
+    fn shows_in_place(&self, node: &Node<'_>) -> bool {
+        self.items.iter().any(|other| {
+            !other.offscreen
+                && other.scope == node.scope
+                && other.role == node.role
+                && other.identifier == node.identifier
+                && other.name() == node.name()
+                && other.element.frame == node.element.frame
+        })
     }
 }
 
@@ -261,6 +280,23 @@ mod tests {
         };
         // After a scroll, every row is new, and the page is the same.
         assert_eq!(page_change(&page(0), &page(10), true), None);
+        // So is a page with nothing named outside its list but the title, or but one button.
+        let only = |outside: UiElement, first| screen(vec![outside, rows(first)]);
+        for outside in [navigation("Inbox"), at("Button", "Compose", 740.0)] {
+            assert_eq!(
+                page_change(&only(outside.clone(), 0), &only(outside, 10), true),
+                None
+            );
+        }
+        // That one button giving way to another is a different page.
+        assert!(
+            page_change(
+                &only(at("Button", "Compose", 740.0), 0),
+                &only(at("Button", "Send", 740.0), 10),
+                true
+            )
+            .is_some()
+        );
         // The same change after a tap is judged on the whole screen.
         assert!(page_change(&page(0), &page(10), false).is_some());
     }

@@ -237,11 +237,21 @@ The commands are meant for one page. After each command Tether compares the scre
 left with the one before, and stops, without an error, when it is no longer the same page:
 another app is in front, the screen's title changed, or most of the elements it identified by
 name have gone or are new (for a scroll, only what stays outside the scrolled list counts).
-After a `launch`, the next command runs only if its element is on the launched screen. A tap
-or fill whose element is missing or disabled stops the run before it. A command that fails
-stops the run with an error, and nothing is sent again. The result has one line for each
+A tap or fill whose element is missing or disabled stops the run before it. A command that
+fails stops the run with an error, and nothing is sent again. The result has one line for each
 command that ran, the line where it stopped, and the screen as text with refs, so the next
 commands can be written from it.
+
+Two commands say themselves that another page follows: `launch`, and `wait <target>` without
+`gone`, which names something the next page shows. A `wait` runs even after a command that left
+the page, and the commands after either of them run on the screen it ends on, each tap or fill
+only if its element is there:
+
+```sh
+tether steps --text 'tap "Continue"
+wait "Payment"
+fill #cardholder "Someone Example"'
+```
 
 Add `wait` only when the next screen takes time to appear, and `wait <target> gone` only for
 something known to disappear, such as a spinner or a sheet.

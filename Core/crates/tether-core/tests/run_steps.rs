@@ -2,10 +2,15 @@
 //! the run stops once the screen is no longer the page the commands were written for.
 mod common;
 
+use std::sync::Arc;
+
 use common::Harness;
 use serde_json::json;
 use tether_core::host::ActivityOutcome;
 use tether_core::model::{Rect, TouchPhase, UiElement};
+use tether_core::prompts::fake::FakePromptHost;
+use tether_core::prompts::{Prompt, PromptButton};
+use tether_core::testing::FakeScroll;
 use tether_core::tools::ToolFailure;
 
 fn screen(nodes: Vec<UiElement>) -> UiElement {
@@ -277,4 +282,185 @@ async fn after_a_launch_the_next_command_needs_its_element_on_the_launched_scree
         "{all}"
     );
     assert_eq!(phone.launches()[0].0, "com.example.Notes");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_the_next_page_carries_the_run_onto_it() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_tree_after_tap(second_page());
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "tap \"Next\"\nwait \"Enter your card.\"\ntap \"Cancel\"\ntap \"Monthly\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(all.starts_with("1. tap \"Next\": Tapped"), "{all}");
+    assert!(all.contains("\n2. wait \"Enter your card.\": "), "{all}");
+    // The wait named the page, so the tap written for it runs there.
+    assert!(all.contains("\n3. tap \"Cancel\": Tapped"), "{all}");
+    // A tap on that page still needs its element.
+    assert!(
+        all.contains(
+            "\nStopped before line 4 (tap \"Monthly\"): \"Monthly\" is not on the current screen. The remaining 1 command, from line 4, did not run."
+        ),
+        "{all}"
+    );
+    assert_eq!(taps(&h), 2);
+    assert_eq!(feed_tools(&h), ["run_steps", "tap", "wait_for", "tap"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_something_to_go_does_not_carry_the_run_on() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_tree_after_tap(second_page());
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "tap \"Next\"\nwait \"Monthly\" gone\ntap \"Cancel\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(
+        all.contains("\nStopped before line 2 (wait \"Monthly\" gone): line 1 left the page"),
+        "{all}"
+    );
+    assert_eq!(taps(&h), 1);
+    assert_eq!(feed_tools(&h), ["run_steps", "tap"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_times_out_fails_the_run_and_nothing_after_it_runs() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_tree_after_tap(second_page());
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "tap \"Next\"\nwait \"Receipt\"\ntap \"Cancel\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(all.contains("\n2. wait \"Receipt\": failed. "), "{all}");
+    assert!(
+        all.contains(
+            "\nStopped at line 2: it failed, and nothing was sent again. The remaining 1 command, from line 3, did not run."
+        ),
+        "{all}"
+    );
+    // The page the tap opened comes back, for the next commands to be written from.
+    assert!(all.contains("\"Enter your card.\""), "{all}");
+    assert_eq!(taps(&h), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scroll_until_brings_a_row_into_view_and_the_next_tap_lands_on_it() {
+    let h = Harness::new(vec![]);
+    // 200 rows of 50 points in a table that shows 700 points of them, under a title.
+    h.phone()
+        .set_scroll(FakeScroll::new(200.0 * 50.0 - 700.0, |offset| {
+            let cells = (0..200)
+                .map(|n| (n, 100.0 + f64::from(n) * 50.0 - offset))
+                .filter(|(_, y)| *y > 0.0 && *y < 850.0)
+                .map(|(n, y)| {
+                    UiElement::new("Cell", Rect::new(0., y, 402., 50.)).label(format!("Row {n}"))
+                })
+                .collect();
+            screen(vec![
+                navigation("Rows"),
+                UiElement::new("Table", Rect::new(0., 100., 402., 700.)).children(cells),
+            ])
+        }));
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "scroll down until \"Row 60\"\ntap \"Row 60\"\ntap \"Row 190\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(
+        all.starts_with("1. scroll down until \"Row 60\": "),
+        "{all}"
+    );
+    // Every row on screen is new after the scroll, and it is still the same page.
+    assert!(all.contains("\n2. tap \"Row 60\": Tapped"), "{all}");
+    assert!(
+        all.contains(
+            "\nStopped before line 3 (tap \"Row 190\"): \"Row 190\" is not on the current screen."
+        ),
+        "{all}"
+    );
+    assert_eq!(feed_tools(&h), ["run_steps", "scroll", "tap"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_alert_command_answers_the_prompt_on_screen() {
+    let prompts = Arc::new(FakePromptHost::default());
+    let host = prompts.clone();
+    let h = Harness::with(vec![], move |t| t.prompts = Some(host));
+    h.phone().set_ui_tree(first_page());
+    let button = |label: &str, role: &str| PromptButton {
+        label: label.into(),
+        role: role.into(),
+        enabled: true,
+    };
+    prompts.show(
+        "FAKE-IPHONE",
+        Prompt {
+            kind: "permission".into(),
+            permission: Some("location".into()),
+            app: Some("Example".into()),
+            title: Some("Allow “Example” to use your location?".into()),
+            message: None,
+            buttons: vec![
+                button("Allow Once", "allowOnce"),
+                button("Don't Allow", "dontAllow"),
+            ],
+            needs_person: false,
+        },
+    );
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "alert \"Allow Once\"\ntap \"Monthly\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(
+        all.starts_with("1. alert \"Allow Once\": Answered"),
+        "{all}"
+    );
+    assert!(all.contains("\n2. tap \"Monthly\": Tapped"), "{all}");
+    assert_eq!(
+        prompts.answers(),
+        [("FAKE-IPHONE".into(), "Allow Once".into())]
+    );
+    assert_eq!(feed_tools(&h), ["run_steps", "handle_alert", "tap"]);
+    // With no alert on screen the command fails, and the run stops there.
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "alert accept\ntap \"Yearly\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(all.starts_with("1. alert accept: failed. "), "{all}");
+    assert_eq!(taps(&h), 1);
 }

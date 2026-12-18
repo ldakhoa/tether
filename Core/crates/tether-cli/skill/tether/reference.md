@@ -261,12 +261,15 @@ Tether may offer more tools than this file lists.
   Consecutive fill lines go out as one fill. The run stops, without an error, when the screen is
   no longer the page the commands were written for: another app is in front, its title changed,
   or most of the elements it identified by name left or were replaced (a scroll is judged by what
-  stays outside the scrolled list). After a launch, the next command runs only if its element is
-  on the launched screen; after the first command, a tap or fill whose element is missing or
-  disabled stops the run before it. A failed command stops the run with an error, and nothing is
-  sent again. The result has one line per command that ran, the line it stopped at, and the
-  screen with refs as text, static text included. Add a wait only when the next screen takes
-  time to appear, and gone only for something known to disappear (a spinner, a sheet).
+  stays outside the scrolled list). A `wait <target>` (without gone) names something the next
+  page shows: it runs even after a command that left the page, and the commands after it run on
+  the page it ends on. Use it only for a page you have seen before. After a launch or such a
+  wait, the next command runs only if its element is on that screen; after the first command, a
+  tap or fill whose element is missing or disabled stops the run before it. A failed command
+  (a wait that times out is one) stops the run with an error, and nothing is sent again. The
+  result has one line per command that ran, the line it stopped at, and the screen with refs as
+  text, static text included. Use gone only for something known to disappear (a spinner, a
+  sheet).
 
 ## Alerts on Apple devices and Android system permission dialogs
 

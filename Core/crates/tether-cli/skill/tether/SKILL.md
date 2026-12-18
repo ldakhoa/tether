@@ -79,7 +79,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - On iOS Simulator, use `set_picker_value` on a `PickerWheel` ref, e.g.
   `{"ref":"@e4","value":"9","return_ui":true}`. Recheck the other columns before saving.
 - Use `run_steps` for several actions on the screen you just read, one command per line in `commands` (`fill #email "a@example.com"`, `tap @e3`, `scroll down until "Save"`, `alert accept`, `launch "Notes"`). Consecutive fills go out as one fill.
-  It stops without an error once the screen becomes another page, or before an element that is missing or disabled, and returns the screen with refs: read it and go on. Add `wait "Done"` only when the next screen takes time to appear, and `wait #spinner gone` only for something you know disappears.
+  It stops without an error once the screen becomes another page, or before an element that is missing or disabled, and returns the screen with refs: read it and go on. To carry on onto a page you have seen before, write `wait "Payment"` (something that page shows) before its commands; use `wait #spinner gone` only for something you know disappears.
 - Use `batch` for a known sequence. Set `device` once. Give each step a `tool`, `arguments` and an optional `wait_for` condition for the expected transition. Use `return_ui` on the batch to get fresh refs from the last action. Stop and inspect any failed step.
   A step's `when` runs it only if something is on screen (a dialog to dismiss, a switch whose `value` is `"0"`); `repeat_until` with `max_times` repeats it until something appears (`Next` until `Get Started`). Both judge live reads.
 - For adaptive CLI clients use `tether replay - --stream`. Send one trusted JSON call per

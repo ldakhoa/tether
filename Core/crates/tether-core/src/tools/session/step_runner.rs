@@ -8,8 +8,10 @@
 //! as a normal result rather than an error:
 //!
 //! - before any command that follows one that left the device on a different page (see
-//!   [`page_change`]); `launch` starts a new page by definition, so instead the command after it
-//!   runs only when its element is on the screen the launch returned;
+//!   [`page_change`]). Two commands say themselves that a new page follows, so the one after
+//!   them instead runs only when its element is on the screen they returned: `launch`, and
+//!   `wait <target>`, which names what the next page must show and so also runs right after a
+//!   command that left the page;
 //! - before a `tap` or `fill` (other than the first command) whose element is not on the
 //!   current screen, or is disabled.
 //!
@@ -119,7 +121,9 @@ impl<'a> StepRun<'a> {
         if self.stop.is_some() {
             return Ok(Flow::Stopped);
         }
-        if let Some((after, why)) = self.moved.take() {
+        if let Some((after, why)) = self.moved.take()
+            && !names_the_next_page(&first.command)
+        {
             return Ok(self.stop_before(
                 first,
                 format!("line {after} left the page these commands were written for: {why}"),
@@ -204,7 +208,7 @@ impl<'a> StepRun<'a> {
             _ => self.read_screen(true).await?,
         };
         let last = group.last().expect("a group has a line").number;
-        if !matches!(first.command, Command::Launch(_)) {
+        if !matches!(first.command, Command::Launch(_)) && !names_the_next_page(&first.command) {
             let scrolled = matches!(first.command, Command::Scroll { .. });
             self.moved = page_change(&self.screen, &tree, scrolled).map(|why| (last, why));
         }
@@ -449,6 +453,14 @@ impl<'a> StepRun<'a> {
             ))
         })
     }
+}
+
+/// Whether `command` is a `wait` for an element to appear. It names something the page the
+/// writer expects next must show, so it runs even when the command before it left the page, and
+/// the page it ends on is the one the commands after it were written for: a `tap` or `fill` there
+/// still runs only when its element is on that screen.
+fn names_the_next_page(command: &Command) -> bool {
+    matches!(command, Command::Wait { gone: false, .. })
 }
 
 fn target_field(target: &Target) -> (&'static str, &str) {
