@@ -1444,7 +1444,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : []),
             ...(longIdle ? ['--long-idle'] : []), ...(suiteVideo ? ['--native-size'] : [])], env)
         let reported = 0
-        let bootCount = 0
+        // Name the stage a failed boot stopped in. A suite after an earlier boot on the same
+        // daemon reports only its own stages.
+        let bootCount = android ? 0 : simulatorBootStages(daemon.output).length
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
                 await Promise.race([child.done, delay(1000)])
@@ -1453,11 +1455,13 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
                 assert.equal(child.signalCode, null, 'suite CLI terminated by signal')
             }
-            if (iosLogin) {
+            if (!android) {
                 const stages = simulatorBootStages(daemon.output)
                 const kind = privateIOS ? 'Private' : 'Shared'
                 for (const stage of stages.slice(bootCount)) progress(kind + ' simulator boot ' + stage)
                 bootCount = stages.length
+            }
+            if (iosLogin) {
                 const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
                 for (const sample of times.slice(reported)) progress(sample + ' ms')
                 reported = times.length
