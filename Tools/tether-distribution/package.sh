@@ -19,7 +19,7 @@ fi
 source="${2:-$root/build/standalone}"
 out="$root/build/release/browser-cli"
 
-for name in tether tether-mcp tether-daemon; do
+for name in tether tether-mcp tether-fleet tether-daemon; do
     path="$source/bin/$name"
     if [[ ! -f "$path" || ! -x "$path" ]] || ! lipo -verify_arch arm64 "$path"; then
         echo "Missing Apple silicon executable $path. Run make standalone first." >&2
@@ -49,6 +49,11 @@ if [[ ! "$version_output" =~ $version_pattern ]]; then
     exit 1
 fi
 version="${BASH_REMATCH[1]}"
+fleet_version="$("$source/bin/tether-fleet" --version)"
+if [[ "$fleet_version" != "tether-fleet $version" ]]; then
+    echo "Expected 'tether-fleet $version' from tether-fleet --version, got: $fleet_version" >&2
+    exit 1
+fi
 # npm names a scoped package's archive after the scope and name: @scope/name -> scope-name-<version>.tgz.
 package_name="$(node -p "require('$root/Tools/tether-distribution/package.json').name")"
 archive="$(printf '%s' "${package_name#@}" | tr '/' '-')-$version.tgz"
@@ -94,12 +99,13 @@ class Tether < Formula
 
   def install
     libexec.install "bin", "driver", "web"
-    bin.install_symlink libexec/"bin/tether", libexec/"bin/tether-mcp"
+    bin.install_symlink libexec/"bin/tether", libexec/"bin/tether-mcp", libexec/"bin/tether-fleet"
     pkgshare.install "LICENSE", "NOTICE", "RUST-NOTICES.txt"
   end
 
   test do
     assert_equal "tether #{version}", shell_output("#{bin}/tether --version").strip
+    assert_equal "tether-fleet #{version}", shell_output("#{bin}/tether-fleet --version").strip
     assert_match "--web-root", shell_output("#{bin}/tether help serve")
     assert_path_exists libexec/"web/index.html"
     assert_path_exists libexec/"web/THIRD-PARTY-LICENSES.txt"

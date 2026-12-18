@@ -13,7 +13,8 @@
   "cpu": ["arm64"],
   "bin": {
     "tether": "tether.sh",
-    "tether-mcp": "tether.sh"
+    "tether-mcp": "tether.sh",
+    "tether-fleet": "tether.sh"
   },
   "files": ["tether.sh", "bin/", "driver/", "web/", "NOTICE", "RUST-NOTICES.txt"]
 }
