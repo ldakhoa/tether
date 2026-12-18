@@ -92,7 +92,7 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "This invite link is not valid (any more). Ask whoever runs the hub for a new one." (HTTP 403) | The shared invitation was removed, or the hub now has accounts, which turns shared invitations off. | Create a new one with `tether-hub invite add`. See [Shared invitations without accounts](fleet-people.md#shared-invitations-without-accounts). |
 | "This invite link is already open in as many browsers as it may be. Ask whoever runs the hub for a new one." (HTTP 409) | The invitation is in use in 100 browsers. | Create another invitation. |
 | Signed out after a hub restart | The hub could not save the members' sessions. The log says "could not save the members' sessions". | Free space. The hub logs "saved the members' sessions again" when it can; wait for that line before you restart it. |
-| A device link opens "Sign In to See This Fleet" | The sign-in in this browser has ended, or it has not signed in yet. | Choose Sign In, sign in on the fleet page, then open the device again from Devices. On a hub without accounts the page says "Join This Fleet" instead: open the invite link you were given. |
+| A device link opens "Sign In to See This Fleet" | Your sign-in in this browser has ended, or you have not signed in there yet. | Choose Sign In, sign in on the fleet page, then open the device again from Devices. On a hub without accounts the page says "Join This Fleet" instead: open the invite link you were given. |
 
 ## A device does not open, shows no picture, is busy or the session ended
 

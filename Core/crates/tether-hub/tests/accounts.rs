@@ -71,7 +71,7 @@ async fn a_browser_without_a_sign_in_that_opens_a_device_link_gets_a_page_to_sig
         "{html}"
     );
     assert!(
-        html.contains("has ended, or it has not signed in yet"),
+        html.contains("has ended, or you have not signed in here yet"),
         "{html}"
     );
     assert!(

@@ -97,8 +97,8 @@ pub fn not_member(has_accounts: bool) -> Response<Body> {
     let (title, text, action) = if has_accounts {
         (
             "Sign In to See This Fleet",
-            "The sign-in in this browser has ended, or it has not signed in yet. After signing \
-             in, open the device again from Devices.",
+            "Your sign-in in this browser has ended, or you have not signed in here yet. After \
+             signing in, open the device again from Devices.",
             "Sign In",
         )
     } else {
