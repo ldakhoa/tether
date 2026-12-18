@@ -3,7 +3,7 @@ import { liveTitle } from './fixtures/live-report.mjs'
 import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
-import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
+import { bootStageCount, confirmBootInterrupted, confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
 import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -1189,15 +1189,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const marker = join(directory, 'daemon', 'FleetShutdown', key)
         assert.ok(!existsSync(marker), 'first boot did not retire')
         const challenger = await captureAgent({ newToken: true })
+        const boot = { android, since: bootStageCount(daemon) }
         async function interrupt(child) {
             await until('boot admission', () => {
                 if (child) assert.equal(child.exitCode, null, 'local CLI exited before boot admission')
                 return existsSync(marker)
             })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
             if (child) assert.equal(child.exitCode, null)
             await verifyQuarantine({
-                start, daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                start, daemon, marker, pending: target, challenger, inventoryRows, until, progress, boot,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
@@ -1233,6 +1234,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     async function interruptBoot(target, fault) {
         const writer = await account({ action: 'token', name: 'Interrupted boot ' + fault, host: false, write: fault !== 'read-only' })
         const marker = join(directory, 'unexpected-dispatch')
+        const boot = { android, since: bootStageCount(daemon) }
         const child = start('tether-fleet', ['run', '--hub', origin, '--session', target.sessionId,
             ...(worker ? ['--capabilities', 'single_use'] : []), '--', '/usr/bin/touch', marker], {
             ...deviceEnv, ...(worker ? { ANDROID_AVD_HOME: privateAVDs } : {}),
@@ -1291,11 +1293,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         if (fault === 'shared-hub') {
             const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
-            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress })
+            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
             assert.ok(existsSync(pending))
             assert.equal(child.exitCode, null)
             assert.ok(!existsSync(marker))
-            await crashHub()
+            // The hub is killed as crashHub starts: read the Mac's stages then, not once it has gone.
+            const crashed = crashHub()
+            await confirmBootInterrupted({ ...boot, daemon })
+            await crashed
             await restartHub()
             await until('shared cleanup after hub loss', async () => {
                 const row = (await devices()).find(item => item.sessionId === target.sessionId)
@@ -1310,12 +1315,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             progress('Hub restarted during native boot and Mac confirmed shutdown before reuse')
         } else if (fault === 'shared-loss') {
             const challenger = await captureAgent({ newToken: true })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
             assert.equal(child.exitCode, null)
             assert.equal((await detail()).flows[0].status, 'pending')
             assert.ok(!existsSync(marker))
             await verifyQuarantine({
-                start, daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress,
+                start, daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress, boot,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
