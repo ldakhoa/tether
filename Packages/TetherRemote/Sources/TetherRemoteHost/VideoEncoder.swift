@@ -19,6 +19,24 @@ struct EncodedFrame: Sendable {
     var arrivedMicros: UInt64
 }
 
+/// A picture the encoder gave no frame for.
+struct EncoderLoss: Sendable, Equatable {
+    enum Kind: Sendable, Equatable {
+        /// Rate control left the picture out: the encoder still works, and a later picture
+        /// will come out. The low-latency encoder does this whenever the target bitrate cannot
+        /// hold the picture.
+        case dropped
+        /// The encoder failed with this status. It may not encode anything again.
+        case failed(OSStatus)
+    }
+
+    var kind: Kind
+    /// The `tag` the picture was given in `VideoEncoder.encode`.
+    var tag: UInt64
+    /// Whether the picture was to be a keyframe: what follows cannot be decoded without one.
+    var forcedKeyframe: Bool
+}
+
 /// Hardware H.264 in low-latency mode: no frame reordering, real-time rate control, keyframes
 /// only when asked for (and every 10 s as a safety net).
 ///
@@ -30,23 +48,22 @@ final class VideoEncoder: @unchecked Sendable {
     private let session: VTCompressionSession
     private let transfer: VTPixelTransferSession
     private let output: @Sendable (EncodedFrame) -> Void
-    /// Called for a picture the encoder dropped instead of encoding (its rate control does that
-    /// when the target bitrate cannot hold the picture).
-    private let dropped: (@Sendable () -> Void)?
+    /// Called for a picture the encoder gave no frame for, dropped or failed, on its callback thread.
+    private let lost: (@Sendable (EncoderLoss) -> Void)?
     /// The session is used from the pipeline actor only; this guards against invalidation races.
     private let lock = Mutex(false)
     private let liveCounts: HostLiveCounts
 
     init(
         width: Int32, height: Int32, fps: Int, bitrate: Int, liveCounts: HostLiveCounts = .unowned,
-        dropped: (@Sendable () -> Void)? = nil,
+        lost: (@Sendable (EncoderLoss) -> Void)? = nil,
         output: @escaping @Sendable (EncodedFrame) -> Void
     ) throws {
         self.liveCounts = liveCounts
         self.width = width
         self.height = height
         self.output = output
-        self.dropped = dropped
+        self.lost = lost
 
         let specification: [CFString: Any] = [
             kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
@@ -133,8 +150,15 @@ final class VideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
     }
 
-    func encode(_ surface: IOSurface, captureMicros: UInt64, arrivedMicros: UInt64, forceKeyframe: Bool) throws {
+    /// Encodes `surface`. `tag` comes back in the `EncoderLoss` if the picture gives no frame.
+    func encode(_ surface: IOSurface, captureMicros: UInt64, arrivedMicros: UInt64, forceKeyframe: Bool, tag: UInt64 = 0) throws {
         guard !lock.withLock({ $0 }) else { return }
+        if let loss = Self.simulatedLoss.withLock({ $0 })?(width, height, forceKeyframe) {
+            let lost = self.lost
+            let report = EncoderLoss(kind: loss, tag: tag, forcedKeyframe: forceKeyframe)
+            DispatchQueue.global().async { lost?(report) }
+            return
+        }
         var source: Unmanaged<CVPixelBuffer>?
         let surfaceRef = unsafeBitCast(surface, to: IOSurfaceRef.self)
         guard CVPixelBufferCreateWithIOSurface(nil, surfaceRef, nil, &source) == kCVReturnSuccess, let source = source?.takeRetainedValue() else {
@@ -153,7 +177,7 @@ final class VideoEncoder: @unchecked Sendable {
         }
         let options: CFDictionary? = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let output = self.output
-        let dropped = self.dropped
+        let lost = self.lost
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: destination,
@@ -162,8 +186,12 @@ final class VideoEncoder: @unchecked Sendable {
             frameProperties: options,
             infoFlagsOut: nil
         ) { status, _, sample in
-            guard status == noErr, let sample, let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
-                dropped?()
+            guard status == noErr else {
+                lost?(EncoderLoss(kind: .failed(status), tag: tag, forcedKeyframe: forceKeyframe))
+                return
+            }
+            guard let sample, let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
+                lost?(EncoderLoss(kind: .dropped, tag: tag, forcedKeyframe: forceKeyframe))
                 return
             }
             output(frame)
@@ -172,6 +200,11 @@ final class VideoEncoder: @unchecked Sendable {
             throw DeviceError.operationFailed("The video encoder failed (\(status)).")
         }
     }
+
+    /// For tests: decides, for each picture given to an encoder of a width and height, whether
+    /// it gives no frame, as a real encoder's rate control or a failing encoder would. Nil (the
+    /// default) encodes every picture.
+    static let simulatedLoss = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?)?>(nil)
 
     private static func extract(_ sample: CMSampleBuffer, captureMicros: UInt64, arrivedMicros: UInt64) -> EncodedFrame? {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }

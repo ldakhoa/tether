@@ -17,9 +17,11 @@ extension DeviceSession {
 ///
 /// Pacing: `FramePacer` limits the sustained rate to `maxFPS` and allows for callback jitter.
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
-/// of changes is always sent. An idle screen
-/// produces no frames at all. The capture time usually records delivery. If the display rewrites
-/// a held surface before it is encoded, the capture time records when the new pixels are sampled.
+/// of changes is always sent. An idle screen produces no frames at all, so a picture the encoder
+/// gives no frame for is encoded again from the display's latest picture unless a newer one
+/// follows it (see `encoderLost`). The capture time usually records delivery. If the display
+/// rewrites a held surface before it is encoded, the capture time records when the new pixels
+/// are sampled.
 ///
 /// Congestion: while the socket has more than a few frames' worth of bytes queued, new pictures
 /// wait instead of being encoded, and the bitrate controller lowers the target.
@@ -73,6 +75,18 @@ actor StreamPipeline {
     /// Whether the display switched to has delivered a picture yet, for the fold timeline in the statistics log.
     private var awaitingFirstPicture = false
     private var trailing: Task<Void, Never>?
+    /// Encodes the latest picture again after the encoder gave no frame for the last one.
+    private var resend: Task<Void, Never>?
+    /// Numbers the pictures given to the encoder, so a loss can be matched to its picture.
+    private var pictureTag: UInt64 = 0
+    /// The first tag given to the current H.264 encoder: losses before it are an earlier encoder's.
+    private var encoderFirstTag: UInt64 = 1
+    /// Frames sent, counted on the encoder's callback thread.
+    private let framesOut = Atomic<UInt64>(0)
+    /// `framesOut` when the last loss was counted, and the losses and failures since a frame came out.
+    private var framesOutAtLoss: UInt64 = 0
+    private var lossStreak = 0
+    private var failureStreak = 0
     private var forceKeyframe = true
     private var clientBacklog: UInt64 = 0
     private var clientDropped: UInt32 = 0
@@ -294,6 +308,8 @@ actor StreamPipeline {
             displayRevision &+= 1
             trailing?.cancel()
             trailing = nil
+            resend?.cancel()
+            resend = nil
             pending = nil
             pacer.reset()
             try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
@@ -483,6 +499,8 @@ actor StreamPipeline {
         frameTask = nil
         trailing?.cancel()
         trailing = nil
+        resend?.cancel()
+        resend = nil
         pending = nil
         encoder?.invalidate()
         encoder = nil
@@ -549,6 +567,7 @@ actor StreamPipeline {
         }
         sourceSize = size
         forceKeyframe = true
+        encoderFirstTag = pictureTag &+ 1
     }
 
     private func makeH264Encoder(for size: CGSize) throws -> VideoEncoder {
@@ -559,16 +578,82 @@ actor StreamPipeline {
         return try VideoEncoder(
             width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
             liveCounts: liveCounts,
-            dropped: {
-                statistics.update { $0.encoderDropped += 1 }
-                videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")
+            lost: { [weak self] loss in
+                switch loss.kind {
+                case .dropped:
+                    statistics.update { $0.encoderDropped += 1 }
+                    videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")
+                case .failed(let status):
+                    videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderFailed \(status)")
+                }
+                Task { await self?.encoderLost(loss) }
             }
         ) { [weak self] frame in
             self?.send(frame)
         }
     }
 
+    /// The encoder gave no frame for a picture. Nothing else would send that picture while the
+    /// screen stays still, and after a new format or a keyframe request the viewer has nothing
+    /// to show until it comes: so the latest picture goes again, as a keyframe when the lost one
+    /// was one, unless a newer picture already carries the screen on. Repeated losses wait
+    /// longer each time, up to a second.
+    ///
+    /// A failed encoder may not encode again, so it is replaced; when its replacement fails too,
+    /// the stream moves to JPEG if the client takes it, or ends with the encoder's status.
+    private func encoderLost(_ loss: EncoderLoss) {
+        guard !stopped, encoder != nil, loss.tag >= encoderFirstTag else { return }
+        let out = framesOut.load(ordering: .relaxed)
+        if out != framesOutAtLoss {
+            framesOutAtLoss = out
+            lossStreak = 0
+            failureStreak = 0
+        }
+        lossStreak += 1
+        if loss.forcedKeyframe { forceKeyframe = true }
+        if case .failed(let status) = loss.kind {
+            failureStreak += 1
+            do {
+                if failureStreak == 1 {
+                    encoder?.invalidate()
+                    encoder = nil
+                    encoder = try makeH264Encoder(for: sourceSize)
+                    encoderFirstTag = pictureTag &+ 1
+                } else if allowsMjpeg {
+                    encoder?.invalidate()
+                    encoder = nil
+                    codec = .mjpeg
+                    mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
+                    link.send(.streamFormat(info()))
+                } else {
+                    throw DeviceError.operationFailed("The video encoder failed (\(status)).")
+                }
+            } catch {
+                link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))
+                stop()
+                return
+            }
+            forceKeyframe = true
+        } else if !loss.forcedKeyframe, loss.tag != pictureTag {
+            return
+        }
+        guard pending == nil, resend == nil else { return }
+        let delay = min(pacer.interval * (1 << min(lossStreak - 1, 6)), .seconds(1))
+        resend = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.resendLatest()
+        }
+    }
+
+    private func resendLatest() {
+        resend = nil
+        guard !stopped, pending == nil, let latest = display.latestFrame ?? display.standInFrame else { return }
+        submit(latest, arrivedMicros: RemoteClock.nowMicros())
+    }
+
     private nonisolated func send(_ frame: EncodedFrame) {
+        framesOut.add(1, ordering: .relaxed)
         let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
         let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
         videoStopped.withLock { stopped in
@@ -675,6 +760,8 @@ actor StreamPipeline {
     private func encode(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32?) {
         trailing?.cancel()
         trailing = nil
+        resend?.cancel()
+        resend = nil
         pending = nil
         do {
             if frame.pixelSize != sourceSize || (encoder == nil && mjpegEncoder == nil) {
@@ -695,7 +782,10 @@ actor StreamPipeline {
                     keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros
                 ))
             } else {
-                try encoder?.encode(frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force)
+                pictureTag &+= 1
+                try encoder?.encode(
+                    frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force, tag: pictureTag
+                )
             }
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))

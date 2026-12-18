@@ -1,0 +1,159 @@
+#if os(macOS)
+import CoreGraphics
+import Foundation
+import Synchronization
+import TetherCore
+import TetherCoreTesting
+import Testing
+@testable import TetherRemoteClient
+@testable import TetherRemoteHost
+
+/// A stream whose encoder gives no frame for a picture: the low-latency encoder drops pictures
+/// its bitrate cannot hold, and an encoder can fail. The fake iPhone's screen stays still in
+/// these tests, so no newer picture would ever replace the lost one.
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct EncoderLossTests {
+    /// The fake iPhone (1206×2622) in a stream at most 300 pixels long: 138×300, a size no other
+    /// test encodes, so the simulated losses touch only these streams.
+    static let maxLongSide: UInt32 = 300
+    static let encoded = (width: Int32(138), height: Int32(300))
+
+    /// Loses the pictures `lose` picks, counting each picture given to a 138×300 encoder from 0.
+    static func simulate(_ lose: @escaping @Sendable (_ index: Int, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?) {
+        let count = Mutex(0)
+        VideoEncoder.simulatedLoss.withLock {
+            $0 = { width, height, forced in
+                guard width == encoded.width, height == encoded.height else { return nil }
+                let index = count.withLock { value -> Int in
+                    defer { value += 1 }
+                    return value
+                }
+                return lose(index, forced)
+            }
+        }
+    }
+
+    static func stopSimulating() {
+        VideoEncoder.simulatedLoss.withLock { $0 = nil }
+    }
+
+    static func start(_ loop: Loopback, codecs: [VideoCodec] = [.h264]) async throws -> (SessionCore, RemoteStream, StreamInfo) {
+        let client = try await loop.pairCore()
+        let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: maxLongSide, codecs: codecs)
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = reply else { throw TestFailure("the stream did not start: \(reply)") }
+        return (client, try #require(client.stream(info.streamId)), info)
+    }
+
+    /// Everything a stream delivers, collected by a task of its own so that the test can wait
+    /// for something with a time limit.
+    final class Watched: Sendable {
+        let events = Mutex<[RemoteStreamEvent]>([])
+        private let task: Mutex<Task<Void, Never>?> = Mutex(nil)
+
+        init(_ stream: RemoteStream) {
+            let task = Task { [weak self] in
+                for await event in stream.events { self?.events.withLock { $0.append(event) } }
+            }
+            self.task.withLock { $0 = task }
+        }
+
+        deinit { task.withLock { $0?.cancel() } }
+
+        var frames: [VideoFrame] {
+            events.withLock { $0.compactMap { if case .frame(let frame) = $0 { frame } else { nil } } }
+        }
+
+        var ended: String? {
+            events.withLock { $0.lazy.compactMap { if case .ended(let reason) = $0 { reason } else { nil } }.first }
+        }
+
+        /// Waits for the stream to have delivered `count` frames.
+        func frames(_ count: Int) async throws -> [VideoFrame] {
+            try await eventually("\(count) frame(s)") {
+                if let ended { throw TestFailure("the stream ended: \(ended)") }
+                return frames.count >= count
+            }
+            return frames
+        }
+    }
+
+    @Test func aDroppedFirstPictureOfAStillScreenIsSentAgainAsAKeyframe() async throws {
+        Self.simulate { index, _ in index == 0 ? .dropped : nil }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, info) = try await Self.start(loop)
+        defer { client.close(.closedByClient) }
+        #expect(info.width == UInt32(Self.encoded.width) && info.height == UInt32(Self.encoded.height))
+
+        let watched = Watched(stream)
+        let frame = try #require(try await watched.frames(1).first)
+        #expect(frame.keyframe)
+        let picture = try #require(try VideoDecoder().decode(frame))
+        #expect(picture.width == Int(Self.encoded.width) && picture.height == Int(Self.encoded.height))
+    }
+
+    @Test func aDroppedLastPictureOfAStillScreenIsSentAgain() async throws {
+        // The second picture, the redraw after the first, is the one lost.
+        Self.simulate { index, _ in index == 1 ? .dropped : nil }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, _) = try await Self.start(loop)
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        let first = try #require(try await watched.frames(1).first)
+
+        let display = try loop.session().fakeDisplay
+        display.render(touch: CGPoint(x: 40, y: 40))
+        let redrawn = try #require(try await watched.frames(2).last)
+        #expect(redrawn.sequence > first.sequence)
+        // It shows the redraw: decoded after the first picture, it is what the screen shows now.
+        let decoder = VideoDecoder()
+        _ = try decoder.decode(first)
+        #expect(try decoder.decode(redrawn) != nil)
+    }
+
+    @Test func anEncoderThatFailsOnceIsReplaced() async throws {
+        Self.simulate { index, _ in index == 0 ? .failed(-12903) : nil }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, _) = try await Self.start(loop)
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        let frame = try #require(try await watched.frames(1).first)
+        #expect(frame.keyframe)
+        #expect(try VideoDecoder().decode(frame) != nil)
+    }
+
+    @Test func aStreamWhoseEncoderKeepsFailingEndsWithTheEncodersStatus() async throws {
+        Self.simulate { _, _ in .failed(-12903) }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, _) = try await Self.start(loop)
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        try await eventually("the stream to end") { watched.ended != nil }
+        #expect(watched.ended == "The video encoder failed (-12903).")
+        #expect(watched.frames.isEmpty)
+    }
+
+    @Test func aStreamWhoseEncoderKeepsFailingMovesToJpegWhenTheClientTakesIt() async throws {
+        Self.simulate { _, _ in .failed(-12903) }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, info) = try await Self.start(loop, codecs: [.h264, .mjpeg])
+        defer { client.close(.closedByClient) }
+        #expect(info.codec == .h264)
+        let watched = Watched(stream)
+        let frame = try #require(try await watched.frames(1).first)
+        #expect(frame.data.starts(with: [0xFF, 0xD8]))
+        let formats = watched.events.withLock { $0.compactMap { if case .format(let format) = $0 { format } else { nil } } }
+        #expect(formats.map(\.codec) == [.mjpeg])
+    }
+}
+#endif
