@@ -30,6 +30,7 @@ const groups = [
   ['Reference', [
     ['fleet.md', 'How a fleet works'],
     ['fleet-configuration.md', 'Configuration reference'],
+    ['fleet-security.md', 'Security'],
     ['remote.md', 'Remote control'],
   ]],
 ]

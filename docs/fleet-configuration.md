@@ -230,5 +230,5 @@ None of these can be changed.
 | API tokens per account | 100 |
 | Time to resolve the hub's name on a Mac | 10 seconds |
 
-See the security guide for what the limits on sign-ins and uploads
+See [Security](fleet-security.md#limits-against-abuse) for what the limits on sign-ins and uploads
 protect against.

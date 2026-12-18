@@ -43,6 +43,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
   fixed limit of the hub, a Mac and the `tether-fleet` client.
 - [Troubleshoot a fleet](fleet-troubleshooting.md): what each message means and what to do, from
   the hub to a flow run.
+- [Fleet security](fleet-security.md): who is trusted with what, credentials, what the hub can see,
+  and limits.
 - [Trusted reverse proxies](fleet-proxy.md): what the hub trusts when it runs behind a proxy.
 - [The `tether-fleet` client](fleet-cli.md): use a fleet from Linux or macOS without the host.
 - [Running a flow](flows.md): write and run automated flows, on one device or across a fleet.
@@ -75,41 +77,9 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 
 ## What the hub can and cannot see
 
-The hub is trusted with who gets in, and with the page:
-
-- It decides who is a member (individual accounts or shared invitations) and which Macs may
-  connect (host tokens).
-- It serves the page members run, so whoever runs the hub decides what a browser runs.
-- It passes on the pairing codes members ask Macs for, so whoever runs the hub could pair a
-  browser of their own with any Mac in the fleet.
-- Build uploads, reviews, recordings and [run reports](fleet-runs.md#flow-runs) go to the hub itself. Unlike
-  a paired remote-control session, live flow sharing and fleet agent control let the hub see the
-  screen. The hub also sees agent requests and replies. Only share test data that is safe for
-  the entire team and the operator.
-
-A Mac is trusted with less. Every Mac's address is under the hub's one origin, so nothing a Mac
-sends may run there, and nothing does:
-
-- The page, its script and its styles are the hub's. A Mac cannot replace them, add files beside
-  them, redirect the member or set cookies: the hub never passes a Mac's response headers on,
-  except a download's length, ranges and validators.
-- `config.json` reaches the browser only as the hub's own JSON, under the hub's headers. Anything
-  else a Mac answers there is an error.
-- A download is always saved, never shown: it is sent as an attachment, under a policy that
-  sandboxes it, with `nosniff`, and as one of a few file types Tether makes or as plain bytes.
-  The file name is cut to its last part and stripped of characters that could disguise it.
-- Over the encrypted session a Mac sends the page data (device lists, pictures, replies), which
-  the page shows as data, as it does without a hub.
-- What the browser keeps for each Mac (its pairing, the canvas, the agent calls cleared) is filed
-  under the Mac's address on the hub as well as the host id the Mac states, so a Mac that gives
-  another Mac's host id reaches only what is kept for its own address.
-
-So a Mac in the fleet, or whoever holds its host token, can show a member wrong devices and
-pictures on its own address, but cannot run script on the hub's origin, read, replace or remove
-the pairings the browser keeps with other Macs, or act as the member on the hub.
-
-The hub forwards the paired browser connection without reading its picture or input. A download
-from a Mac passes through without being stored. **Shared material is different:** when you upload
-a build, attach a picture, share a recording or report a flow run, the hub stores it for the team.
-Keep private data off the screen before recording. Protect the state folder and its backups: they
-also contain account details, password hashes, hashed access credentials and [load history](fleet-macs.md#history).
+The hub decides who gets in and serves the page members run, so whoever runs it is trusted; a Mac
+is trusted with less, and nothing it sends can run on the hub's origin. A paired remote-control
+session is encrypted end to end and the hub carries only ciphertext, but builds, recordings, run
+reports, live flow sharing and agent control are visible to the hub and stored for the team.
+[Security](fleet-security.md#what-the-hub-can-and-cannot-see) has the full list, and who is
+trusted with what.

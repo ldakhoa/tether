@@ -40,7 +40,7 @@ and discusses the results. One Mac can run both the hub and the devices.
 
 This setup runs the hub and an iOS simulator on one Mac. Use a dedicated test environment.
 Every fleet member can pair with the Mac without someone at the Mac approving the pairing.
-Use only data you can share with the team and the [hub operator](fleet.md#what-the-hub-can-and-cannot-see).
+Use only data you can share with the team and the [hub operator](fleet-security.md#what-the-hub-can-and-cannot-see).
 
 ### Prepare the Mac
 

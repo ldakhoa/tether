@@ -1,0 +1,156 @@
+# Fleet security
+
+This page says what a fleet trusts and to whom, what each credential is and how long it lasts, what
+the hub can see, how the hub is exposed to a network, how sessions are kept apart and what the hub
+stores. To report a weakness in Tether, follow [SECURITY.md](../SECURITY.md): it asks for a private
+report through the repository's Security tab, not a public issue.
+
+## Who is trusted with what
+
+| Who | Is trusted with | Is not trusted with |
+| --- | --- | --- |
+| The hub's operator, who runs the hub and holds its state folder | Who becomes a member, which Macs may connect, the page members run, the pairing codes members ask Macs for, and everything uploaded to the hub. | Nothing in a paired remote-control session's pictures and input: the hub carries only ciphertext. |
+| A Mac, and whoever holds its host token | Showing members the devices and pictures on its own address. | Running script on the hub's origin, reading or replacing what the browser keeps for other Macs, or acting as a member on the hub. |
+| A member | What their role allows: see [Adding people](fleet-people.md). Members hold a device one person at a time. | A device that someone else holds. |
+| A token | What its kind allows: a read-only token reads; a Build write token uploads builds and records runs; a Device control token controls devices and runs flows. See [Create a token](fleet-agents.md#2-create-a-token). | Anything of another kind. A Mac's token is not accepted as an API token. |
+
+A Device control token can take any eligible virtual device unless you restrict it by
+[device pool](fleet-device-control.md#restrict-device-control-by-pool).
+
+## What the hub can and cannot see
+
+The hub is trusted with who gets in, and with the page:
+
+- It decides who is a member (individual accounts or shared invitations) and which Macs may
+  connect (host tokens).
+- It serves the page members run, so whoever runs the hub decides what a browser runs.
+- It passes on the pairing codes members ask Macs for, so whoever runs the hub could pair a
+  browser of their own with any Mac in the fleet.
+- Build uploads, reviews, recordings and [run reports](fleet-runs.md#flow-runs) go to the hub itself. Unlike
+  a paired remote-control session, live flow sharing and fleet agent control let the hub see the
+  screen. The hub also sees agent requests and replies. Only share test data that is safe for
+  the entire team and the operator.
+
+A Mac is trusted with less. Every Mac's address is under the hub's one origin, so nothing a Mac
+sends may run there, and nothing does:
+
+- The page, its script and its styles are the hub's. A Mac cannot replace them, add files beside
+  them, redirect the member or set cookies: the hub never passes a Mac's response headers on,
+  except a download's length, ranges and validators.
+- `config.json` reaches the browser only as the hub's own JSON, under the hub's headers. Anything
+  else a Mac answers there is an error.
+- A download is always saved, never shown: it is sent as an attachment, under a policy that
+  sandboxes it, with `nosniff`, and as one of a few file types Tether makes or as plain bytes.
+  The file name is cut to its last part and stripped of characters that could disguise it.
+- Over the encrypted session a Mac sends the page data (device lists, pictures, replies), which
+  the page shows as data, as it does without a hub.
+- What the browser keeps for each Mac (its pairing, the canvas, the agent calls cleared) is filed
+  under the Mac's address on the hub as well as the host id the Mac states, so a Mac that gives
+  another Mac's host id reaches only what is kept for its own address.
+
+So a Mac in the fleet, or whoever holds its host token, can show a member wrong devices and
+pictures on its own address, but cannot run script on the hub's origin, read, replace or remove
+the pairings the browser keeps with other Macs, or act as the member on the hub.
+
+The hub forwards the paired browser connection without reading its picture or input. A download
+from a Mac passes through without being stored. **Shared material is different:** when you upload
+a build, attach a picture, share a recording or report a flow run, the hub stores it for the team.
+Keep private data off the screen before recording. Protect the state folder and its backups: they
+also contain account details, password hashes, hashed access credentials and [load history](fleet-macs.md#history).
+
+## Credentials
+
+| Credential | Lifetime | Kept as | How to end it |
+| --- | --- | --- | --- |
+| Password | Until changed. 8 characters at least, at most 1,024 bytes. | A salted PBKDF2-HMAC-SHA512 hash, 220,000 rounds, in `hub.json`. | A reset link lasts 2 hours. |
+| Invitation link for an account | 7 days | In `hub.json`. | It expires; an administrator can send a new one. |
+| Shared invitation link | Set when it is created: see [Shared invitations](fleet-people.md#shared-invitations-without-accounts) | In `hub.json`. | `tether-hub invite remove`. A removed link answers "This invite link is not valid (any more). …" |
+| Browser session of a member | 7 days; the newest 20 per account are kept | `sessions.json`. In the browser, a cookie named `__Host-tether-hub` under HTTPS, else `tether-hub`, with `Path=/`, `HttpOnly` and `SameSite=Strict`, and `Secure` under HTTPS. | It expires and the hub keeps only the newest 20. A password reset ends a person's sessions and revokes their tokens, and removing a member revokes their tokens ([Adding people](fleet-people.md)). |
+| Browser session of a shared invitation | 30 days; at most 100 per invitation | `sessions.json`. The same cookie. | It expires; removing the invitation stops new ones. |
+| API token (`thub_api_…`) | 1 to 365 days, or no expiry; at most 100 per account | Only a SHA-256 hash. It carries 256 random bits. | Revoke it in **Settings ▸ Tokens**. |
+| Mac token (`thub_host_…`) | Until the Mac is removed, or its token expires | Only a SHA-256 hash, in `hub.json`. The Mac keeps it in a file only its owner can read, or in `TETHER_HUB_TOKEN`. | `tether-hub host remove`. The Mac is told "This Mac was removed from the fleet. …" |
+
+A token is never accepted as an argument to `tether-fleet`: it comes from the environment, which
+the command and the Mac's daemon then clear. The
+test command that `tether-fleet run` starts gets none of the tokens either. See
+[The `tether-fleet` command and its MCP server](fleet-configuration.md#the-tether-fleet-command-and-its-mcp-server).
+
+
+## What is end-to-end encrypted and what is not
+
+| Traffic | Who can read it |
+| --- | --- |
+| The remote-control session between a browser and a Mac (pictures, input, device lists): a Noise session | The browser and the Mac. The hub forwards ciphertext. |
+| The Mac's `config.json` | The hub: it reads it and sends the member its own copy. |
+| The pairing codes members ask Macs for | The hub passes them on. |
+| Build uploads, reviews, recordings, run reports | The hub, which stores them. |
+| Live flow sharing and fleet agent control, and the requests and replies of agents | The hub. |
+| A download from a Mac | The hub passes it on without storing it. |
+| Everything between a browser or client and the hub | Whoever sits between them, unless it is HTTPS: see below. |
+
+## Network exposure
+
+- The hub does not serve HTTPS itself. It refuses to listen on an address other computers can
+  reach unless it is given an `https://` public origin, and the public origin itself must use
+  `https://`, because invitation links, cookies and the Macs' tokens would otherwise cross the
+  network in the clear. Put a reverse proxy in front: see
+  [Over HTTPS](fleet-hub.md#over-https).
+- The hub answers only to its public origin and to loopback names, takes WebSockets only from
+  pages of that origin and refuses the rest (HTTP 421, 403 and 426). See
+  [When the hub refuses a request](fleet-hub.md#when-the-hub-refuses-a-request).
+- Behind a proxy, `--trusted-proxies` takes a comma-separated list of exact IP addresses, without
+  ports or prefixes. Only a listed peer may tell the hub a client's address or host name; a
+  reported address never grants local access. See [Trusted reverse proxies](fleet-proxy.md).
+- A Mac opens the control channel to the hub, and keeps serving its own page on its own loopback
+  port.
+- The hub's state folder and its files are readable by the user the hub runs as only (mode 0700
+  and 0600).
+
+## Isolation between sessions
+
+- **One person per device.** A device has one holder at a time, however many browsers that holder
+  uses; every local agent on a Mac shares one holder. A Mac that is joined to a hub confirms each
+  hold with the hub before it sends a picture or accepts input. See
+  [One person per device](fleet-sessions.md#one-person-per-device).
+- **Between holders.** After a session the Mac shuts down and cleans up the device before the next
+  person may use it, and says so to anyone who tries meanwhile.
+- **What a device pool restricts.** With a `device-pools.json`, a Device control token reaches only
+  the devices of the pools it is listed in, for at most the pool's lease limit. Without the file,
+  any such token can take any eligible device; `TETHER_HUB_REQUIRE_DEVICE_POOLS` makes a missing
+  file a refusal. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool).
+- **What a single-use worker guarantees.** It is for a dedicated macOS account and an isolated
+  hub, and it checks Simulator's pasteboard sync before it boots, before it advertises and when it
+  opens a session, and retires instead of serving if sync is on. Polling cannot catch a change
+  between two checks. See [Disposable workers](fleet-disposable-workers.md#disposable-workers).
+- **What a shared device does not isolate.** With Simulator's **Automatically Sync Pasteboard** on,
+  every simulator on a Mac shares the Mac's clipboard, so a holder can paste what anyone last copied
+  there, and what they copy reaches the Mac. See
+  [Simulators and the Mac's clipboard](fleet-sessions.md#simulators-and-the-macs-clipboard).
+
+## What the hub stores, and how to delete it
+
+Everything is in the state folder: accounts and password hashes, hashed tokens, sessions, the Macs,
+load history (samples kept for 30 days), builds, recordings and review hooks. See
+[the state folder](fleet-configuration.md#the-state-folder). Builds are removed after
+`TETHER_BUILD_TTL_DAYS` days (7 unless set) and recordings after 72 hours.
+
+To delete what the hub holds, stop it and remove its state folder, or remove one Mac with
+`host remove`. A backup of the folder holds everything the folder
+holds: protect it the same way. See [Back up and restore](fleet-operations.md#back-up-and-restore)
+and [Remove a Mac or the hub](fleet-operations.md#remove-a-mac-or-the-hub).
+
+## Limits against abuse
+
+- **Sign-in.** Five wrong attempts for an account or an address, and twenty for an IPv6 /48 range,
+  start a wait of up to 15 minutes, answered "Too many attempts. Try again later." (HTTP 429). Only
+  four password checks run at once for strangers, and a sign-in that cannot start within 5 seconds
+  is answered 429. The hub keeps at most 4,096 records of recent failures.
+- **Connections.** At most 4,096 at once. A client must send its request headers within 20
+  seconds, and the hub answers an API request within 30.
+- **Requests.** An API request body may be 4 KiB; a Mac's `config.json` 64 KiB.
+- **Uploads.** 8 at once and 4 per person, each at most 20 minutes and no slower than a floor
+  rate, and the sizes in [Fixed limits](fleet-configuration.md#fixed-limits). A busy hub answers
+  "The hub is busy. Try again in a moment."
+- **Devices.** Queues are 32 per Mac and 4 per account, and watchers 4 per device and 2 per
+  person.
+
