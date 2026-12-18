@@ -615,7 +615,7 @@ actor StreamPipeline {
     /// encoder's status. A failure the encoder reports twice, from `encode` and from its
     /// callback, replaces it once: the second report's picture was given to the encoder replaced.
     ///
-    /// An encoder that keeps giving nothing (`encoderGivesNothing`) is replaced by one without
+    /// A new encoder that gives nothing at all (`encoderGivesNothing`) is replaced by one without
     /// low-latency rate control, which some encoders need at small sizes; when that one gives
     /// nothing too, the stream moves to JPEG or ends as after a failure.
     private func encoderLost(_ loss: EncoderLoss) {
@@ -646,7 +646,7 @@ actor StreamPipeline {
             }
             guard encoder != nil || leaveH264(because: ending) else { return }
             forceKeyframe = true
-        } else if encoderGivesNothing() {
+        } else if let encoder, !encoder.hasGivenFrame, encoderGivesNothing() {
             replaceSilentEncoder()
             return
         } else if !loss.needsKeyframe, loss.tag != pictureTag {
@@ -661,12 +661,16 @@ actor StreamPipeline {
         }
     }
 
-    /// How long the current encoder must give no frame, and how many pictures it must have lost
-    /// in that time, before it counts as giving nothing.
+    /// How long a new encoder must give no frame, and how many pictures it must have lost in that
+    /// time, before it counts as giving nothing.
     ///
-    /// A working encoder drops pictures in bursts when its bitrate cannot hold them, and gives a
-    /// frame again once its budget allows: on a moving screen it does not lose every one of 27
-    /// pictures (0.9 s at 30 frames a second). On a still screen the lost picture is given again
+    /// Only an encoder that has never given a frame counts. One that has is working: when a
+    /// screen full of fine detail moves at a low bitrate, a hardware encoder drops every picture
+    /// for as long as two seconds, and then gives frames again.
+    ///
+    /// A new encoder that works gives its first picture, or drops a few when its bitrate cannot
+    /// hold them: on a moving screen it does not lose every one of its first 27 pictures (0.9 s
+    /// at 30 frames a second). On a still screen the lost picture is given again
     /// after 67, 133, 267 and 533 ms (at 30 frames a second), so the fifth try, a second after the
     /// first, is the one that decides; the 0.1 s to spare keeps that from depending on how late
     /// timers fire. A viewer of an encoder that gives nothing then waits about a second for the
@@ -675,9 +679,9 @@ actor StreamPipeline {
     static let silentTime: Duration = .milliseconds(900)
     static let silentPictures = 3
 
-    /// Counts a picture the current H.264 encoder dropped. True once no frame has come out of it
-    /// for `silentTime` while it lost at least `silentPictures` pictures. A frame coming out, or
-    /// a new encoder, starts the count again.
+    /// Counts a picture dropped by an H.264 encoder that has not given a frame yet. True once it
+    /// has gone on for `silentTime` and lost at least `silentPictures` pictures. A new encoder
+    /// starts the count again.
     private func encoderGivesNothing() -> Bool {
         let now = ContinuousClock.now
         var current = silence ?? (since: now, losses: 0)

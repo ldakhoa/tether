@@ -46,9 +46,9 @@ struct EncoderLoss: Sendable, Equatable {
 /// Some encoders, such as the software one a virtual Mac has, give no frame at all in low-latency
 /// mode at small sizes. The stream then uses an encoder made with `lowLatency` off: the same
 /// settings with the encoder's usual rate control, which holds the bitrate over a longer span.
-/// Such an encoder may keep pictures to look ahead (the software one keeps about half a second
-/// of them), so each picture is completed as it is given: a still screen's last picture comes
-/// out, and no picture waits for the ones after it.
+/// A software encoder then keeps pictures to look ahead (about half a second of them), so each
+/// picture is completed as it is given: a still screen's last picture comes out, and no picture
+/// waits for the ones after it.
 ///
 /// Frames come from an `IOSurface` the device keeps drawing into, so each one is first copied
 /// (and scaled, and converted to 4:2:0) into a buffer of the encoder's own pool.
@@ -57,6 +57,13 @@ final class VideoEncoder: @unchecked Sendable {
     let height: Int32
     /// Whether the encoder uses low-latency rate control.
     let lowLatency: Bool
+    /// Whether each picture is completed as it is given: an encoder without low-latency rate
+    /// control that runs in software keeps pictures to look ahead. A hardware one gives each
+    /// frame as soon without being asked, and asking makes `encode` wait for it.
+    private let completesEachPicture: Bool
+    private let gaveFrame = Atomic(false)
+    /// Whether a frame has come out of this encoder.
+    var hasGivenFrame: Bool { gaveFrame.load(ordering: .relaxed) }
     private let session: VTCompressionSession
     private let transfer: VTPixelTransferSession
     private let output: @Sendable (EncodedFrame) -> Void
@@ -141,6 +148,14 @@ final class VideoEncoder: @unchecked Sendable {
             VTCompressionSessionInvalidate(session)
             throw DeviceError.operationFailed("The video encoder could not prepare its buffers (\(prepared)).")
         }
+        var hardware: CFTypeRef?
+        let asked = withUnsafeMutablePointer(to: &hardware) {
+            VTSessionCopyProperty(
+                created, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, allocator: nil, valueOut: $0
+            )
+        }
+        // An encoder that does not say is taken for a software one.
+        completesEachPicture = !lowLatency && !(asked == noErr && (hardware as? Bool) == true)
 
         var transferSession: VTPixelTransferSession?
         guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transferSession) == noErr, let transferSession else {
@@ -224,7 +239,7 @@ final class VideoEncoder: @unchecked Sendable {
             duration: .invalid,
             frameProperties: options,
             infoFlagsOut: nil
-        ) { status, _, sample in
+        ) { [weak self] status, _, sample in
             guard status == noErr else {
                 lost?(EncoderLoss(kind: .failed(status), tag: tag, needsKeyframe: forceKeyframe))
                 return
@@ -239,12 +254,13 @@ final class VideoEncoder: @unchecked Sendable {
                 lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: true))
                 return
             }
+            self?.gaveFrame.store(true, ordering: .relaxed)
             output(frame)
         }
         guard status == noErr else {
             throw EncodeFailure(status: status)
         }
-        if !lowLatency {
+        if completesEachPicture {
             VTCompressionSessionCompleteFrames(
                 session, untilPresentationTimeStamp: CMTime(value: CMTimeValue(captureMicros), timescale: 1_000_000)
             )

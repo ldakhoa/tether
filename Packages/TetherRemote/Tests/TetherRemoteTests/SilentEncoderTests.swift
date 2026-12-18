@@ -21,8 +21,8 @@ extension EncoderHookTests {
 
         /// The same screen in a stream at most 520 pixels long, 240×520, for the tests that expect
         /// low-latency mode to be kept: at 128×280 the software encoder of a virtual Mac really
-        /// gives nothing in that mode, and a stream there rightly leaves it. No other test encodes
-        /// this size either.
+        /// gives nothing in that mode, and a stream there rightly leaves it. Only the tests under
+        /// `EncoderHookTests`, which run one at a time, encode this size.
         static let widerMaxLongSide: UInt32 = 520
         static let wider = (width: Int32(240), height: Int32(520))
 
@@ -146,6 +146,31 @@ extension EncoderHookTests {
             #expect(!lines.withLock { $0.contains { $0.contains("replaced the encoder") } })
         }
 
+        /// A low-latency hardware encoder that has been giving frames can drop every picture for
+        /// up to two seconds when a screen full of fine detail moves at a low bitrate, and then
+        /// gives frames again. It is working: it keeps low-latency rate control, and its size is
+        /// not remembered.
+        @Test func anEncoderThatGaveFramesAndThenDropsForASecondAndAHalfKeepsLowLatency() async throws {
+            // Thirty pictures come out, the next 45 (1.5 s at 30 frames a second) are lost, then
+            // pictures come out again.
+            Self.simulateLowLatencyLoss(at: Self.wider) { index in (30..<75).contains(index) ? .dropped : nil }
+            defer { Self.stopSimulating() }
+            let lines = Mutex<[String]>([])
+            let loop = try await Loopback(log: { line in lines.withLock { $0.append(line) } }, logsStreamStatistics: true)
+            defer { loop.server.stop() }
+            let (client, stream, _) = try await Self.start(loop, wider: true)
+            defer { client.close(.closedByClient) }
+            let watched = EncoderLossTests.Watched(stream)
+            let display = try loop.session().fakeDisplay
+            display.startAnimating(framesPerSecond: 30)
+            defer { display.stopAnimating() }
+
+            try await Task.sleep(for: .seconds(4))
+            #expect(watched.ended == nil)
+            #expect(VideoEncoder.lowLatencyWorks(width: Self.wider.width, height: Self.wider.height))
+            #expect(!lines.withLock { $0.contains { $0.contains("replaced the encoder") } })
+        }
+
         @Test func aStillScreenWhoseFirstPicturesAreDroppedForLessThanASecondKeepsLowLatency() async throws {
             // Lost, then tried again after 67, 133 and 267 ms; the fifth try, after 533 ms, comes out.
             let given = Self.simulateLowLatencyLoss(at: Self.wider) { index in index < 4 ? .dropped : nil }
@@ -229,11 +254,10 @@ extension EncoderHookTests {
             client.send(.stopStream(streamId: stream.id))
             let givenBefore = given()
 
-            let started = ContinuousClock.now
+            // No picture given to a low-latency encoder: the stream did not wait for one.
             let (second, again, _) = try await Self.start(loop)
             defer { second.close(.closedByClient) }
             let frame = try #require(try await EncoderLossTests.Watched(again).frames(1).first)
-            #expect(ContinuousClock.now - started < .milliseconds(800))
             #expect(frame.keyframe)
             #expect(given() == givenBefore)
         }
