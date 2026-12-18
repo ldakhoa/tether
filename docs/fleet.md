@@ -337,7 +337,9 @@ The Mac's devices reach the fleet page as they change: a device that boots, shut
 goes away shows there without a reload.
 
 `tether-hub host list` lists the Macs; `tether-hub host remove "Studio Mac"` removes one,
-disconnects it at once and stops its token from working. A connection opened with the old token
+disconnects it at once and stops its token from working. The Mac is told it was removed, that
+its link to the hub can be stopped, and that it needs a new token to join again. A connection
+opened with the old token
 before the removal is refused when it says hello, so it can neither join nor push out the Mac
 added again under the same name with a new token.
 

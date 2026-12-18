@@ -902,7 +902,10 @@ async fn refuses_strangers_bad_tokens_and_what_was_removed() {
     })
     .await
     {
-        LinkStatus::Rejected { reason, .. } => assert!(reason.contains("removed"), "{reason}"),
+        LinkStatus::Rejected { reason, .. } => assert_eq!(
+            reason,
+            "This Mac was removed from the fleet. You can stop its link to the hub; to rejoin, it needs a new token from the hub."
+        ),
         _ => unreachable!(),
     }
     connector.stop().await;

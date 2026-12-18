@@ -140,7 +140,7 @@ pub async fn run(
         send(
             &mut socket,
             &shared.shutdown,
-            close_frame(CLOSE_TOKEN_REVOKED, "The hub no longer accepts this token."),
+            close_frame(CLOSE_TOKEN_REVOKED, crate::fleet::MAC_TOKEN_REFUSED),
         )
         .await;
         return;

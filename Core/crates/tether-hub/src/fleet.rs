@@ -487,8 +487,16 @@ impl CircuitWait<'_> {
     }
 }
 
+/// What a Mac is told when the hub ends its connection for good: it was removed, its token
+/// expired, or the hub no longer knows its token. Each fits a WebSocket close frame (123 bytes).
+pub(crate) const MAC_REMOVED: &str = "This Mac was removed from the fleet. You can stop its link to the hub; to rejoin, it needs a new token from the hub.";
+pub(crate) const MAC_TOKEN_EXPIRED: &str = "This Mac's token expired. You can stop its link to the hub; to rejoin, it needs a new token from the hub.";
+pub(crate) const MAC_TOKEN_REFUSED: &str = "The hub no longer accepts this token. You can stop this Mac's link to the hub; to rejoin, it needs a new token.";
+
 #[cfg(test)]
 mod circuit_tests;
+#[cfg(test)]
+mod close_reason_tests;
 #[cfg(test)]
 mod control_wait_tests;
 mod pools;
@@ -790,7 +798,7 @@ impl Shared {
                 log(&format!("Mac {id} was removed; disconnecting it"));
                 *lock(&host.close) = Some((
                     tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
-                    "This Mac was removed from the fleet.".into(),
+                    MAC_REMOVED.into(),
                 ));
                 host.cancel.cancel();
             }
@@ -1851,9 +1859,9 @@ impl Shared {
             for (id, host) in lock(&self.hosts).iter() {
                 if !host_current(&registry.fleet, id, &host.token_hash) {
                     let reason = if registry.fleet.team.host_allowed(&host.token_hash) {
-                        "This Mac was removed from the fleet."
+                        MAC_REMOVED
                     } else {
-                        "This Mac's token expired."
+                        MAC_TOKEN_EXPIRED
                     };
                     *lock(&host.close) = Some((
                         tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
