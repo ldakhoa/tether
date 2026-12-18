@@ -73,6 +73,9 @@ jobs:
             # cannot keep up with. `make test-packages` runs them.
             skip=()
             [[ $package == TetherCore ]] && skip=(--skip FakeDisplayAnimationTests)
+            # These open real sockets and encode video against deadlines of a few seconds. Run
+            # together on a runner's three cores they starve one another, so one at a time here.
+            [[ $package == TetherRemote ]] && skip=(--no-parallel)
             Scripts/report-stuck.py Scripts/heavy.sh swift test --package-path "Packages/$package" -j "$JOBS" \
               -Xswiftc -warnings-as-errors "${skip[@]}" || {
               echo "::error::$package tests failed"
