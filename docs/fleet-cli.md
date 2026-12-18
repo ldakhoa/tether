@@ -295,11 +295,13 @@ ID, not version numbers. A completed review still needs reopening before a test 
 ## Run and inspect tests
 
 In the test job, supply a **device control** token. To publish reports, set a separate write
-token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. The run
-still produces local results if the hub cannot store the report: it says why on standard error
-and in the summary, keeps its exit code, and sets the JSON report's `reporting` field (see
-[reporting](flows.md#run-on-a-fleet)). For local validation use
-`flow check` without `--hub`.
+token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. Without the
+token the run is not recorded, and before it starts the command says so on standard error (one
+line that names `TETHER_HUB_RUN_TOKEN`; `--no-record` leaves it out); standard output and the
+exit code do not change. The run still produces local results if the hub cannot store the
+report: it says why on standard error and in the summary, keeps its exit code, and sets the
+JSON report's `reporting` field (see [reporting](flows.md#run-on-a-fleet)). For local
+validation use `flow check` without `--hub`.
 
 ```sh
 tether-fleet flow check ./flows --json

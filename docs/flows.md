@@ -268,8 +268,10 @@ reuse. A release acknowledgement alone does not prove shutdown or disposal.
 Only unassigned files count as errors from a timed-out worker.
 
 **Reporting is separate from control.** Set `TETHER_HUB_RUN_TOKEN` to a different token with
-build-write access to record on the same hub. Omit it or pass `--no-record` to keep results
-local. Automatic reporting failures are warnings, not changes to the local exit code: the
+build-write access to record on the same hub. Pass `--no-record` to keep results local. Without
+the token the run is not recorded either, and before it starts the command says so once on
+standard error, naming the variable (standard output and the exit code do not change);
+`--no-record` leaves that line out. Automatic reporting failures are warnings, not changes to the local exit code: the
 terminal and the summary say that the hub did not record the run, why, and that the flows'
 own result is unchanged. The JSON report's `reporting` field says what became of the record:
 `recorded`, `incomplete` (a later report did not reach the hub), `token_refused` (HTTP 401:
