@@ -452,14 +452,15 @@ impl ToolSession {
         locked(&self.client).clone()
     }
 
-    /// Records who is on the other end, from the MCP `initialize` request.
+    /// Records who is on the other end, from the MCP `initialize` request or from a request's
+    /// `_meta` when the client sends none.
     pub fn identify(&self, name: &str, version: Option<&str>) {
         let mut client = locked(&self.client);
         client.name = name.to_owned();
         client.version = version.map(str::to_owned);
     }
 
-    /// Records the software name the agent sent in `initialize` (`clientInfo.name`, which
+    /// Records the software name the agent sent (`clientInfo.name`, which
     /// `identify` does not keep when there is a display title).
     pub fn identify_software(&self, name: &str) {
         *locked(&self.software) = Some(name.to_owned());

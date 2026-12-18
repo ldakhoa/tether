@@ -4,7 +4,7 @@
 //! No vendor API key is involved. The model is reached through the command-line program of the
 //! agent that is calling, logged in as the person already is, and run as a plain text model: no
 //! tools, no MCP servers, none of the person's settings, in an empty working folder. Which
-//! program follows from the name the agent gives in the MCP `initialize` request
+//! program follows from the name the agent gives when it connects
 //! ([`ModelSource::for_client`]); an agent Tether does not recognise is not offered the tool.
 //!
 //! The tool is off until the person turns it on ([`Goals::set_enabled`]), and it is listed only
@@ -47,7 +47,8 @@ pub enum ModelSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceDefaults {
     pub source: ModelSource,
-    /// The `clientInfo.name` its agent sends in the MCP `initialize` request.
+    /// The `clientInfo.name` its agent sends, in the MCP `initialize` request or in each
+    /// request's `_meta`.
     pub client_name: &'static str,
     /// The program's file name, looked for by [`locate`].
     pub program: &'static str,
@@ -85,7 +86,7 @@ pub const SOURCES: [SourceDefaults; 3] = [
 impl ModelSource {
     pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Antigravity];
 
-    /// The source of the agent whose MCP `initialize` request named its software `client_name`
+    /// The source of the agent that named its software `client_name` when it connected
     /// (`clientInfo.name`, not the display title). Anything else has none.
     pub fn for_client(client_name: &str) -> Option<Self> {
         let name = client_name.trim();

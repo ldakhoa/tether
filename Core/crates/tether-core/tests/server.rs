@@ -101,6 +101,17 @@ impl Client {
         self.request("tools/call", json!({"name": tool, "arguments": arguments}))
             .await
     }
+
+    /// What every request of a client of the 2026-07-28 protocol carries in `_meta`. Such a
+    /// client sends no `initialize`.
+    fn inline_meta(software: &str) -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo":
+                {"name": software, "title": "Test Agent", "version": "9.9"},
+            "io.modelcontextprotocol/clientCapabilities": {}
+        })
+    }
 }
 
 fn text_of(response: &Value) -> String {
@@ -310,6 +321,63 @@ async fn run_goal_and_the_advice_to_use_it_follow_the_agent_that_connects() {
             assert_eq!(tool["inputSchema"]["required"], json!(["goal"]));
         }
     }
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_never_sends_initialize_is_known_by_what_its_requests_carry() {
+    let s = setup(vec![]);
+    let goals = s.server.host().goals.clone();
+    goals.set_starter(Some(Arc::new(NoModel)));
+    goals.set_enabled(true);
+    s.server.start().await.unwrap();
+    let listed = |tools: &Value| {
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "run_goal")
+    };
+    for (software, offered, advised) in [
+        ("claude-code", true, false),
+        ("antigravity-client", true, true),
+        ("test-agent", false, false),
+    ] {
+        // It opens with server/discover, which is where it gets the instructions.
+        let meta = Client::inline_meta(software);
+        let mut client = Client::connect(&s.path).await;
+        let discovered = client
+            .request("server/discover", json!({"_meta": meta}))
+            .await;
+        let instructions = discovered["result"]["instructions"].as_str().unwrap();
+        assert_eq!(
+            instructions.contains("call run_goal"),
+            advised,
+            "{software}"
+        );
+        let tools = client.request("tools/list", json!({"_meta": meta})).await;
+        assert_eq!(listed(&tools), offered, "{software}");
+
+        // One that lists the tools without discovering first is known all the same.
+        let mut client = Client::connect(&s.path).await;
+        let tools = client.request("tools/list", json!({"_meta": meta})).await;
+        assert_eq!(listed(&tools), offered, "{software} without discover");
+    }
+
+    // Its name reaches the activity feed, as a name from initialize does.
+    let mut client = Client::connect(&s.path).await;
+    let meta = Client::inline_meta("claude-code");
+    let response = client
+        .request(
+            "tools/call",
+            json!({"name": "list_devices", "arguments": {}, "_meta": meta}),
+        )
+        .await;
+    assert!(response["error"].is_null(), "{response}");
+    let feed = s.feed.finished();
+    let last = feed.last().expect("the call is in the feed");
+    assert_eq!(last.client.name, "Test Agent");
+    assert_eq!(last.client.version.as_deref(), Some("9.9"));
     s.server.stop().await;
 }
 
