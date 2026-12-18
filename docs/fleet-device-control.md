@@ -106,6 +106,112 @@ not revoke an active lease. Cleanup remains available. This is a local safety
 floor. Size storage for the actual image, installed apps and concurrent
 jobs. The check reserves no space and does not coordinate multiple daemons.
 
+### Hold a device from an agent: discovery, queueing and release
+
+Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
+pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
+includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
+disappear, its reported identity change or the Mac reconnect, a stale revision prevents
+a new claim. List devices again and review the new choice.
+
+To wait for a pinned device, pass its revision and `waitSeconds` (1–300) to MCP
+`connect_device`. Omit it for immediate admission. The hub starts with the oldest request
+for that device on the current Mac connection. After a queued grant, the
+same account's remaining requests move behind other accounts already waiting
+for that device. Each account keeps its own request order across tokens.
+When the first request expires while a device is free, the next eligible
+request can take its turn even if the expired caller has yet to resume.
+The hub checks the queue deadline again before sending the request to the
+Mac. The budget covers queueing through dispatch. A dispatched request may
+still be waiting for the Mac to answer when that budget ends. A different device can proceed.
+Each Mac accepts up to 32 queued requests, including up to four per account across all its tokens.
+A disconnect cancels the wait. A replacement Mac or changed device requires
+new discovery. The Mac still decides ownership and may refuse a grant.
+If you revoke the device token while the Mac is preparing the session,
+the hub rechecks access when the Mac answers and closes the connection
+without forwarding the grant. The Mac may already have taken a hold.
+Check its release before requesting another session.
+
+When the caller explicitly accepts interchangeable devices, pass up to three
+`alternatives` to MCP `connect_device` alongside the primary `sessionId`,
+`revision` and `waitSeconds`. Each entry contains a distinct `sessionId` and
+its `revision` from the same discovery. Choose devices that meet the same
+platform, build, model, OS, capability and isolation requirements. Omit
+alternatives for a pinned request.
+
+The hub validates the entire list against the token's current pool grants
+before queueing. It tries the primary first, then candidates in list order.
+Only waiting tickets count toward the Mac's queue limits. Unrelated idle
+devices remain available. If one Mac's queue or account limit is full,
+the hub rechecks that candidate once a second while another candidate
+has a waiting ticket. It joins at the back when space opens, using the
+original revision and deadline. If every queue is full, the hub refuses
+the request immediately. Extra idle probes never join the queue.
+The first reservation removes all sibling tickets.
+If the chosen device disappears before the hub opens a connection, or a
+new load report or full connection queue blocks dispatch, the hub can
+still choose an immediately available alternative
+from the original list within the remaining wait. It checks the revision again
+and respects earlier tickets. This never moves a pinned request.
+If the Mac refuses, the connection drops or the outcome is uncertain, the
+hub never repeats the claim on a different Mac after dispatch. Use the
+**returned** `sessionId` for actions, capture and disconnection. An older
+hub cannot serve this request. List devices again after a revision conflict.
+
+One stdio connection holds one device at a time. Hidden devices are still
+eligible. A queued boot belongs to the agent that requested it. If the lease
+changes while waiting, the Mac refuses the old request. A local command
+cannot use another agent's Fleet lease.
+
+Boot a stopped device with
+`boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
+Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a
+`label`, `identifier`, `ref` or `x` and `y` in points; add `holdMs` for a long press. Other
+actions are `swipe`, `type_text`, `press_key`, `press_button` and `shutdown_device`.
+Use `hide_keyboard` to request dismissal. On an iPhone or iPad simulator you can also focus
+a text field and use `toggle_keyboard` to switch the software keyboard on or off. Both tools
+take only the held `sessionId` and are omitted from flow capture. Check the keyboard state
+after delivery. Repeating a toggle can undo the first action.
+When enabled, `screenshot` returns a PNG or, with `format: "jpeg"`, a JPEG (up to 8 MiB).
+Check each result on the device. A failed action says why when Tether knows the reason: no element
+matches, the element is off screen or under the keyboard, the ref is from an earlier hold, or the
+device is off or did not answer in time. It never quotes other text from the screen or the Mac.
+Use `run_flow` to [replay a reviewed flow](flows.md#replaying-on-a-fleet-device)
+on the held device. Inline YAML is supported by default; reading files on the agent's machine
+requires `--allow-flow-files`. The CLI offers [build installation](fleet-device-control.md#installing-from-an-agent)
+only when explicitly enabled. To allow reviewed flows to [clear one app's data](flows.md#clearing-one-app),
+add `--allow-clear-state` alongside `--allow-devices`. This restricts the CLI, not the token.
+The Mac asks for approval on every clear. There is no device-wide reset or general Mac tool access.
+For a reusable regression test, [capture an agent's actions](flows.md#capture-a-fleet-agents-steps)
+with `connect_device` and `capture: true` before launching a library build. `capture_flow` needs
+`--allow-clear-state` and returns YAML only after an approved replay succeeds.
+
+Always call `disconnect_device` when done. The Mac also releases the hold on connection loss,
+token revocation or five minutes without a request. While it holds the device, the Mac checks
+every three seconds that the hold is still the agent's. A busy Mac, compiling while it serves
+devices, keeps the hold while those checks are slow: it ends the hold when a check refuses it,
+or when one goes unanswered for up to 20 seconds. A read waits for its check before the screen's
+contents leave the Mac. A browser user can take control from an
+agent, but agents cannot take over a person's or another agent's device. Normal load, start
+and cleanup rules apply: a device started during the session may shut down on release. After
+a dropped connection, reconnect explicitly and inspect the screen before retrying any input.
+
+The hub reserves a virtual device while an agent connects and throughout its
+connection. One-off HTTP inspections use the same reservation. A second agent,
+even with the same token, must wait for release and try again. The device list
+reports `busy: true` during this interval, including while the Mac is deciding
+whether to grant control. The Mac still checks ownership, permissions and load.
+If the Mac reports that the device disappeared or its identity changed, the
+hub cancels that device’s agent connection or inspection. A change in boot
+state alone keeps the reservation. During explicit release, a retiring
+worker may disappear before its acknowledgement arrives. The hub keeps
+the slot reserved for that final exchange and accepts no further tools.
+Rediscover the device and check the
+result of any pending action before proceeding. A replacement with identical
+metadata and no reported gap is indistinguishable from the original.
+If the Mac reconnects, start a fresh request. Reservations belong to a single
+connection and do not survive a hub restart.
+
 ### Read a virtual device over HTTP
 
 For a one-off check without an MCP client, use a **device control token** and a Mac that
