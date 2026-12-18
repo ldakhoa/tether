@@ -1,0 +1,102 @@
+//! Shared limits on account changes that one signed-in member must not use up for everybody else,
+//! least of all for the administrator who would remove them.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Answer, Fleet};
+
+const PASSWORD: &str = "correct horse passing";
+
+async fn account(fleet: &Fleet, cookie: &str, fields: Value) -> Answer {
+    fleet
+        .send(
+            "POST",
+            "/api/account",
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", cookie),
+                ("content-type", "application/json"),
+            ],
+            fields.to_string(),
+        )
+        .await
+}
+
+fn ok(answer: Answer) -> Value {
+    assert!(answer.status.is_success(), "{}", answer.text());
+    answer.json()
+}
+
+fn cookie(answer: &Answer) -> String {
+    assert!(answer.status.is_success(), "{}", answer.text());
+    let header = answer.header("set-cookie").unwrap();
+    header.split(';').next().unwrap().to_owned()
+}
+
+/// Account changes by signed-in members share four turns at the hub, and each member has one of
+/// them. A viewer who keeps a thousand changes waiting that each need a password check (here
+/// "sign out my other sessions", with their own right password, which is never counted as a
+/// failure) fills only their own queue: the administrator who removes that viewer is answered at
+/// once, and so is every other member's password, role, token or visibility change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_member_cannot_keep_an_administrator_from_removing_them() {
+    support::allow_open_files(8192);
+    let fleet = Fleet::start("member-turns").await;
+    let setup =
+        json!({"action":"setup","name":"Admin","email":"admin@example.com","password":PASSWORD});
+    let admin = cookie(&account(&fleet, "", setup).await);
+    let invite = json!({"action":"invite","role":"viewer","email":"viewer@example.com"});
+    let link = ok(account(&fleet, &admin, invite).await);
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let accept = json!({"action":"accept","name":"Viewer","secret":secret,"password":PASSWORD});
+    let viewer = cookie(&account(&fleet, "", accept).await);
+    let people = ok(fleet.get("/api/account", &admin).await);
+    let viewer_id = people["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|person| person["role"] == "viewer")
+        .unwrap()["id"]
+        .clone();
+
+    // The viewer keeps 1,000 changes waiting, on connections opened one at a time.
+    let address = fleet.address;
+    let origin = fleet.origin();
+    let mut flood = Vec::new();
+    for _ in 0..1000 {
+        let mut connection = Fleet::view(address).connect().await;
+        let (origin, viewer) = (origin.clone(), viewer.clone());
+        flood.push(tokio::spawn(async move {
+            let body = json!({"action":"sign_out_others","current":PASSWORD}).to_string();
+            loop {
+                let headers = [
+                    ("origin", origin.as_str()),
+                    ("cookie", viewer.as_str()),
+                    ("content-type", "application/json"),
+                ];
+                let answer = connection
+                    .send("POST", "/api/account", &headers, body.clone())
+                    .await;
+                if answer.is_none() {
+                    return;
+                }
+            }
+        }));
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let started = Instant::now();
+    let removal = account(&fleet, &admin, json!({"action":"remove","id":viewer_id})).await;
+    let waited = started.elapsed();
+    for request in &flood {
+        request.abort();
+    }
+    assert!(
+        removal.status.is_success() && waited < Duration::from_millis(2500),
+        "while the viewer kept the account queue busy, removing them was answered HTTP {} after {waited:?}",
+        removal.status,
+    );
+}

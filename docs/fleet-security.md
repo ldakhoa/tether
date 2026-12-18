@@ -158,6 +158,10 @@ Mac's state folder.
   (HTTP 429). Only four password checks run at once for people who are not signed in, and a
   sign-in that cannot start within 5 seconds is also answered 429. The hub keeps the failures of
   4,096 account and address pairs in full, and the waits of up to 200,000 more.
+- **Account changes.** Four changes by signed-in members run at once (passwords, roles, invitations,
+  tokens, removing a member), and one per member: a member who sends many at once waits behind
+  their own, and holds up nobody else's. A change that cannot start within 5 seconds is answered
+  429.
 - **Connections.** At most 4,096 at once. A client must send its request headers within 20
   seconds, and a Mac must answer a request the hub passes on within 30.
 - **Requests.** An API request body may be 4 KiB; a Mac's `config.json` 64 KiB.

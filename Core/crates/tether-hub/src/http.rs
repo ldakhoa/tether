@@ -693,14 +693,10 @@ async fn change_account(
     };
     let turn = if action.needs_member() {
         // Refused here, so that requests without a session never wait in the members' queue.
-        if previous
-            .as_deref()
-            .and_then(|cookie| shared.member(cookie))
-            .is_none()
-        {
+        let Some(member) = previous.as_deref().and_then(|cookie| shared.member(cookie)) else {
             return account_error(shared, accounts::Error::SignedOut);
-        }
-        shared.sign_ins.member_turn().await
+        };
+        shared.sign_ins.member_turn(&member.key).await
     } else {
         shared.sign_ins.stranger_turn(client).await
     };
