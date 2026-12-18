@@ -22,9 +22,11 @@ struct EncodedFrame: Sendable {
 /// A picture the encoder gave no frame for.
 struct EncoderLoss: Sendable, Equatable {
     enum Kind: Sendable, Equatable {
-        /// Rate control left the picture out: the encoder still works, and a later picture
-        /// will come out. The low-latency encoder does this whenever the target bitrate cannot
-        /// hold the picture.
+        /// No frame came out for the picture, but the encoder still works and later pictures
+        /// will come out. Either rate control left the picture out, as the low-latency encoder
+        /// does whenever the target bitrate cannot hold it, or the encoder made a frame that
+        /// could not be read; the encoder keeps such a frame as a reference, so `needsKeyframe`
+        /// is then set.
         case dropped
         /// The encoder failed with this status. It may not encode anything again.
         case failed(OSStatus)
@@ -33,7 +35,8 @@ struct EncoderLoss: Sendable, Equatable {
     var kind: Kind
     /// The `tag` the picture was given in `VideoEncoder.encode`.
     var tag: UInt64
-    /// Whether the picture was to be a keyframe: what follows cannot be decoded without one.
+    /// Whether what follows cannot be decoded without a keyframe: the picture was to be one, or
+    /// the encoder made a frame for it that could not be sent and that later frames refer to.
     var needsKeyframe: Bool
 }
 
@@ -208,8 +211,14 @@ final class VideoEncoder: @unchecked Sendable {
                 lost?(EncoderLoss(kind: .failed(status), tag: tag, needsKeyframe: forceKeyframe))
                 return
             }
-            guard let sample, let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
+            // No sample: rate control left the picture out, and nothing refers to it.
+            guard let sample else {
                 lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: forceKeyframe))
+                return
+            }
+            // A frame that cannot be read is still a reference for the frames after it.
+            guard let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
+                lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: true))
                 return
             }
             output(frame)
