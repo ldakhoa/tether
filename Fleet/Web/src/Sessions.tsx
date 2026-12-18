@@ -124,7 +124,7 @@ function ReminderLink({ waiting, now, current }: { waiting: ActiveSession[]; now
   const seconds = first.expires === null ? null : Math.ceil((first.expires - now) / 1000);
   const countdown = seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const label = waiting.length === 1 ? `${first.name} is waiting for you` : `${waiting.length} sessions waiting for you`;
-  return <a ref={link} href="#sessions/waiting" aria-label={label} title={label}
+  return <a ref={link} href="#sessions/waiting" title={label}
     aria-current={current ? 'page' : undefined}
     className="fleet-reminder flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted aria-current:bg-muted">
     <Clock3 size={15} aria-hidden className="shrink-0 text-warning" />

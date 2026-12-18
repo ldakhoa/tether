@@ -10,7 +10,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureLinkLabel, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -70,7 +70,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
         </a>}
         {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome -my-1 py-1 font-medium hover:underline"
           data-state={link.cause === 'product' ? 'failed' : link.cause}
-          aria-label={`${link.label} failures: ${link.count}. Open first affected flow`}>
+          aria-label={failureLinkLabel(link)}>
           {link.label} {link.count}
         </a>)}
       </div>

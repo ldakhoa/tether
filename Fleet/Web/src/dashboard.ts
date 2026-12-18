@@ -618,6 +618,19 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
   return results;
 }
 
+/**
+ * A navigation link is named by what it shows. Only the collapsed sidebar shows an icon alone, and
+ * only there does the link need a name of its own, which a tooltip repeats.
+ */
+export function navigationNames(label: string, compact: boolean): { 'aria-label'?: string; title?: string } {
+  return compact ? { 'aria-label': label, title: label } : {};
+}
+
+/** What a failure-count link shows ("Product 1") stays whole at the start of its name. */
+export function failureLinkLabel({ label, count }: { label: string; count: number }): string {
+  return `${label} ${count} ${count === 1 ? 'failure' : 'failures'}. Open first affected flow`;
+}
+
 export function roleName(role?: string): string {
   if (!role) return 'Shared invitation';
   return role === 'qa' ? 'QA' : role.charAt(0).toUpperCase() + role.slice(1);
