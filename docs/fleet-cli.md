@@ -734,6 +734,30 @@ The reported duration includes the initial claim and polling for release.
 This case uses a shared host and runs separately from contention, restart,
 HTTPS and timing checks.
 
+To watch a hub, a joined Mac and an emulator under sustained shared use, give an
+Android frame run a length in seconds (30 to 14400) and a folder for its ledger.
+
+```sh
+TETHER_SUSTAINED_SECONDS=1800 TETHER_SUSTAINED_DIR=/path/to/ledger FLOW_ANDROID_API=35 \
+  bash Scripts/test-flow-live.sh android-frame
+```
+
+Three MCP clients on separate tokens queue for the one device, each holding it for a few
+seconds with a Watch open while it taps, swipes and reads the UI tree, then releasing it, until
+the time is up. The run then makes three rounds of faults. Each ends clients with SIGKILL (once
+with a waiter queued, once with none, once in the middle of input), stops the hub while a client
+holds the device and restarts it, kills the hub and restarts it, and kills the Mac's daemon and
+starts it again. After each, a client that never held the device must take it, and the run records
+how long that took from the fault. It passes only if every one of those takes succeeds and the hub
+then shows the device free.
+
+The ledger folder holds what a sampler outside the run needs: `pids.txt` (a role and a process
+id per line, rewritten when the hub or the daemon restarts), `phase.txt` (`sustained`,
+`interruption` or `final`), `clients.txt`, `hub-state.txt` (the hub's state folder, for
+`tether hub status`) and `events.csv`, one line per recovery with its times. The run keeps no
+samples itself. This case needs a loopback hub, so it does not combine with HTTPS, keyboard,
+handoff or resource sampling.
+
 To check iOS reinstall behavior, repeat the cold suite on fresh simulators.
 
 ```sh

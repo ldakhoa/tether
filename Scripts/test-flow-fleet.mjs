@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
+import { drill, sustainedSeconds } from './fixtures/fleet-sustained.mjs'
 import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
@@ -855,7 +856,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             })
             context.diagnostic('Fleet Web Remote sample ' + JSON.stringify({ platform: android ? 'android' : 'ios', ...sample }))
         }
-        return { directory, target, devices, watchFrame, browserWire, checkExpiry, recoverHub, raceClaims, handoffs, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { directory, target, devices, watchFrame, browserWire, checkExpiry, recoverHub, raceClaims, handoffs, sustainedDrill, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -1107,6 +1108,31 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         const [sample] = await Promise.all([resources, series()])
         context.diagnostic('Fleet handoff resources ' + JSON.stringify({ platform, ...sample }))
+    }
+
+    // Hours of shared use, then faults, with an outside sampler reading the ledger in `state`.
+    function sustainedDrill(seconds, state) {
+        return drill({
+            seconds, directory: state,
+            ops: {
+                name: liveName, hubState,
+                newClient: async () => captureAgent({ uploadBuild: false, newToken: true }),
+                rows: () => inventoryRows(),
+                watch: (link, sample, during) => watchFrame(link, sample, during),
+                stopHub: async () => {
+                    hub.kill('SIGINT')
+                    await hub.done
+                    assert.equal(hub.exitCode, 0)
+                },
+                crashHub, restartHub,
+                killDaemon: async () => {
+                    assert.ok(daemon.kill('SIGKILL'))
+                    await daemon.done
+                },
+                startDaemon: () => { daemon = startDaemon() },
+                pids: () => ({ hub: hub.pid, daemon: daemon.pid, emulator: Number(process.env.TETHER_EMULATOR_PID) }),
+            },
+        })
     }
 
     async function raceClaims({ sessionId, revision }) {
@@ -1865,7 +1891,10 @@ if (process.env.TETHER_LIVE_FRAME) {
     const iosFrame = !suite && process.env.TETHER_LIVE_FRAME === 'ios'
     const frameBudget = 180_000
     const preparation = iosFrame && process.env.TETHER_TEST_FLEET_INPUT === '1' ? iosPreparationBudget : 0
-    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) + preparation }, async context => {
+    // A sustained run adds its own time, and half an hour for the faults that follow.
+    const sustained = sustainedSeconds(process.env)
+    const sustainedBudget = sustained ? (sustained + 1800) * 1000 : 0
+    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) + preparation + sustainedBudget }, async context => {
         const started = performance.now()
         let prepared = 0
         let preboot
@@ -1914,6 +1943,13 @@ if (process.env.TETHER_LIVE_FRAME) {
             else if (suite) execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', id],
                 { timeout: 60_000, killSignal: 'SIGKILL' })
         }
+        if (sustained) {
+            assert.ok(!suite && android && process.env.TETHER_SUSTAINED_DIR?.startsWith('/'), 'a sustained run needs an Android frame target and an absolute TETHER_SUSTAINED_DIR')
+            for (const flag of ['TETHER_HANDOFF_SAMPLES', 'TETHER_FRAME_SAMPLES', 'TETHER_WATCH_RESOURCES', 'TETHER_TEST_FLEET_HTTPS',
+                'TETHER_TEST_FLEET_INPUT', 'TETHER_TEST_FLEET_RACE', 'TETHER_TEST_HUB_RESTART', 'TETHER_TEST_LEASE_EXPIRY']) {
+                assert.ok(!process.env[flag] || process.env[flag] === '0', 'a sustained run cannot combine with ' + flag)
+            }
+        }
         const transfers = Number(process.env.TETHER_HANDOFF_SAMPLES ?? 0)
         if (process.env.TETHER_HANDOFF_SAMPLES !== undefined) {
             assert.ok(Number.isInteger(transfers) && transfers >= 1 && transfers <= 100)
@@ -1931,9 +1967,15 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
         }
         const { directory, target, devices, captureAgent, watchFrame, browserWire, checkInspection, externalSuite,
-            hub, daemon, raceClaims, handoffs, recoverHub, checkExpiry } = await fleet(context, {
+            hub, daemon, raceClaims, handoffs, sustainedDrill, recoverHub, checkExpiry } = await fleet(context, {
             android, liveName, deviceSet, preboot, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
         })
+        if (sustained) {
+            const result = await sustainedDrill(sustained, process.env.TETHER_SUSTAINED_DIR)
+            context.diagnostic('Fleet sustained run ' + JSON.stringify(result))
+            assert.ok(result.summary.turns > 0 && result.device_free && result.busy === 0, 'the device did not come back free')
+            return
+        }
         if (transfers) return handoffs(target, transfers, platform)
         if (expiry) return checkExpiry(target)
         const testInput = process.env.TETHER_TEST_FLEET_INPUT === '1'
