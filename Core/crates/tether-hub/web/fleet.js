@@ -1401,7 +1401,9 @@ async function signedOut(response) {
   joined = false;
   resources = null;
   readings.clear();
-  document.getElementById('account-link').hidden = false;
+  const signIn = document.getElementById('account-link');
+  signIn.href = `/account?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+  signIn.hidden = false;
   document.getElementById('workspace').textContent = 'Tether fleet';
   lastFleet = null;
   showSections();

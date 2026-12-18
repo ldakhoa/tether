@@ -32,6 +32,7 @@ interface Answer { status: number; body?: unknown }
 function accountPage(options: {
   path?: string;
   hash?: string;
+  search?: string;
   answer: (method: string, body?: any) => Answer;
 }) {
   const nodes = new Map<string, Node>();
@@ -45,10 +46,16 @@ function accountPage(options: {
   }));
   const byId = (id: string) => nodes.get(id) ?? nodes.set(id, node()).get(id)!;
   const posted: any[] = [];
-  const location = { pathname: options.path ?? '/account', hash: options.hash ?? '' };
+  const replaced: string[] = [];
+  const location = {
+    pathname: options.path ?? '/account', hash: options.hash ?? '', search: options.search ?? '', origin: 'https://fleet.example.com',
+    replace: (address: string) => { replaced.push(address); },
+  };
   const context = vm.createContext({
     document: { getElementById: (id: string) => byId(id) },
     location,
+    URL,
+    URLSearchParams,
     history: { replaceState() {} },
     addEventListener() {},
     Option: class {},
@@ -63,7 +70,7 @@ function accountPage(options: {
   });
   vm.runInContext(readFileSync(new URL('../../Core/crates/tether-hub/web/account.js', import.meta.url), 'utf8'), context);
   const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setTimeout(resolve, 0)); };
-  return { tabs, posted, settle, byId };
+  return { tabs, posted, replaced, settle, byId };
 }
 
 const member = (role: string) => ({
@@ -144,4 +151,38 @@ test('the page says it is loading until the account answers', async () => {
   assert.equal(page.byId('loading').hidden, false);
   await page.settle();
   assert.equal(page.byId('loading').hidden, true);
+});
+
+/** Signs in on the account page opened at `search`, and returns where the page sent the person. */
+async function signInAt(search: string, path = '/account') {
+  const page = accountPage({
+    path, search,
+    answer: (method, body) => method === 'GET' ? { status: 200, body: { initialized: true } } : { status: 200, body: { ok: Boolean(body) } },
+  });
+  await page.settle();
+  await page.byId('entry').onsubmit({ preventDefault() {} });
+  await page.settle();
+  assert.equal(page.posted.at(-1)?.action ?? 'sign_in', 'sign_in');
+  assert.equal(page.replaced.length, 1, 'the page goes somewhere once');
+  return page.replaced[0];
+}
+
+test('signing in returns to the page the person was sent from, and to Devices when there is none', async () => {
+  assert.equal(await signInAt(''), '/', 'the Devices page, not Builds');
+  assert.equal(await signInAt('?next=%2F%23builds'), '/#builds');
+  assert.equal(await signInAt('?next=%2Fh%2Fstudio-mac%2F%3Fdevice%3DA'), '/h/studio-mac/?device=A');
+  assert.equal(await signInAt('?next=%2F%23sessions%2Fid-1'), '/#sessions/id-1');
+});
+
+test('signing in never leaves the hub, whatever address it was asked to return to', async () => {
+  for (const next of [
+    '//example.com', '//example.com/path', 'https://example.com', 'https://example.com/', 'example.com', '/\\example.com', '\\\\example.com',
+    '/\\/example.com', '/\t/example.com', '/.//example.com', 'javascript:alert(1)', 'data:text/html,x', '', '/\n/example.com',
+  ]) {
+    assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/', JSON.stringify(next));
+  }
+  // The sign-in pages themselves are no place to come back to.
+  for (const next of ['/account', '/accept#secret', '/reset', '/setup', '/join']) {
+    assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/', next);
+  }
 });

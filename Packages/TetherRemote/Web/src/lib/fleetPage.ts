@@ -18,6 +18,14 @@ export type PageLink = NonNullable<StageMessage['link']>;
 export const DEVICES_LINK: PageLink = { label: 'Back to Devices', href: FLEET_DEVICES_URL };
 export const SIGN_IN_LINK: PageLink = { label: 'Sign In', href: FLEET_SIGN_IN_URL };
 
+/**
+ * The link to sign in from `page` (a path on the hub, with its query), which the hub returns the
+ * person to once they have signed in. The hub ignores anything that is not a page of its own.
+ */
+export function signInLinkFrom(page: string): PageLink {
+  return { label: SIGN_IN_LINK.label, href: `${FLEET_SIGN_IN_URL}?next=${encodeURIComponent(page)}` };
+}
+
 /** A phone on its side. A short window on a computer has the width, and a mouse, for the usual layout. */
 export const SHORT_WINDOW = '(max-height: 500px) and (pointer: coarse)';
 /**
@@ -48,10 +56,10 @@ export const SESSION_ENDED_LABEL = 'Session Ended';
  * What the stage says instead of a picture when the connection cannot be made and the fleet knows
  * why. Null for every other state, which the page words as it does on a Mac's own address.
  */
-export function fleetConnectionCover(state: ConnectionState): Pick<StageMessage, 'title' | 'text' | 'link'> | null {
+export function fleetConnectionCover(state: ConnectionState, page?: string): Pick<StageMessage, 'title' | 'text' | 'link'> | null {
   switch (state.name) {
     case 'signedOut':
-      return { title: 'You’re Signed Out', text: state.message, link: SIGN_IN_LINK };
+      return { title: 'You’re Signed Out', text: state.message, link: page ? signInLinkFrom(page) : SIGN_IN_LINK };
     case 'unavailable':
       return { title: 'No Longer Available', text: state.message, link: DEVICES_LINK };
     default:

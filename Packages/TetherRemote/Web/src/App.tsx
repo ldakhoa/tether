@@ -1636,7 +1636,7 @@ function RemoteApp() {
     let style: StageMessage['style'];
     const hold = selectedDevice ? sessionsSnapshot.byDevice.get(selectedDevice.id) : undefined;
     const cover = selectedDevice ? heldCover(selectedDevice.name, hold, sessionNow) : null;
-    const fleetCover = fleetConnectionCover(connectionState);
+    const fleetCover = fleetConnectionCover(connectionState, `${location.pathname}${location.search}`);
     if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
       title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
       text = connectionState.name === 'needsPairing'
