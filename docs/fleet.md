@@ -1184,7 +1184,8 @@ data already delivered to a viewer.
 The **screen is not redacted**, including notifications and typed text. Unlike
 `--allow-screenshots`, `--share-live` does not give the model an image tool. The hub requests
 reduced [Watch frames](flows.md#sharing-a-live-run) from the Mac only while someone is watching, up to five times per second
-between device operations. The picture can pause during a long operation or approval.
+between device operations. The picture can pause during a long operation or approval, and
+while a busy Mac is slow to confirm that it still holds the device.
 The **Agent Activity** pane shows direct actions and expandable `run_flow` steps. It shows
 character counts, not typed text, key values, selectors or app IDs. Blue marks indicate touches
 and swipes. The hub saves no video or run report.

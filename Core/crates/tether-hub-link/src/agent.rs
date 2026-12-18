@@ -391,6 +391,13 @@ const RENEWAL_LIMIT: Duration = Duration::from_secs(20);
 /// limit, so it still reaches the hub within [`Request::host_reply_limit`].
 const READ_FENCE_AFTER_LIMIT: Duration = Duration::from_secs(4);
 
+/// How long a live frame may take to capture, and then to confirm the hold before it leaves the
+/// Mac. The hub waits five seconds for a whole frame, and a person's next request waits behind
+/// it, so both stay short. A frame whose check is only slow is sent empty and the hold stays:
+/// the periodic check above decides whether a silent provider has lost it.
+const FRAME_CAPTURE_LIMIT: Duration = Duration::from_secs(2);
+const FRAME_CHECK_LIMIT: Duration = Duration::from_secs(2);
+
 /// Stop polling a stalled exchange at its deadline, even if input or output
 /// is already buffered. Reject a result from a poll that crossed the deadline.
 /// Dropping a dispatched call leaves its outcome unknown.
@@ -516,14 +523,17 @@ async fn run_claimed(
             }
             if request.tool == FRAME && request.arguments.is_empty() && sharing {
                 let capture = async {
-                    let data = with_deadline(Duration::from_secs(2), agent.frame())
+                    let data = with_deadline(FRAME_CAPTURE_LIMIT, agent.frame())
                         .await
                         .ok()
                         .flatten();
-                    let valid = with_deadline(Duration::from_secs(2), agent.renew())
-                        .await
-                        .unwrap_or(false);
-                    valid.then_some(data)
+                    // Only a refusal ends the hold. A check that has not answered in
+                    // time withholds this picture; the next frame asks again.
+                    match with_deadline(FRAME_CHECK_LIMIT, agent.renew()).await {
+                        Ok(true) => Some(data),
+                        Ok(false) => None,
+                        Err(_) => Some(None),
+                    }
                 };
                 let Some(data) = (tokio::select! {
                     biased;

@@ -960,3 +960,56 @@ async fn a_read_near_its_limit_still_settles_inside_the_hubs_reply_window() {
     );
     released(&mac).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_frame_check_withholds_the_picture_but_keeps_the_hold() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.static_image.store(true, Ordering::SeqCst);
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    request(&mut client, FRAME).await;
+    assert_eq!(
+        client.read_u32().await.unwrap(),
+        0,
+        "unconfirmed picture sent"
+    );
+    assert_eq!(start.elapsed(), FRAME_CHECK_LIMIT);
+    assert!(FRAME_CAPTURE_LIMIT + FRAME_CHECK_LIMIT < Duration::from_secs(5));
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
+    // The provider catches up: the next frame is confirmed and sent.
+    mac.slow_renew.store(false, Ordering::SeqCst);
+    mac.finish_renew.notify_waiters();
+    request(&mut client, FRAME).await;
+    let size = client.read_u32().await.unwrap() as usize;
+    let mut bytes = vec![0; size];
+    client.read_exact(&mut bytes).await.unwrap();
+    assert!(crate::watch::valid_frame(&bytes));
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 1);
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { text } if text == "tree"));
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    request(&mut client, "disconnect_device").await;
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watched_provider_that_stops_answering_still_ends_the_hold_in_bounded_time() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    let mut withheld = 0;
+    loop {
+        request(&mut client, FRAME).await;
+        match client.read_u32().await {
+            Ok(0) => withheld += 1,
+            Ok(size) => panic!("sent an unconfirmed {size}-byte frame"),
+            Err(_) => break,
+        }
+    }
+    assert!(withheld > 1);
+    assert_eq!(start.elapsed(), RENEW_INTERVAL + RENEWAL_LIMIT);
+    released(&mac).await;
+}
