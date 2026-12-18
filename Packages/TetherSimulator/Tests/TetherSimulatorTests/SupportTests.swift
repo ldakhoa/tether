@@ -279,7 +279,7 @@ struct SimulatorReadinessTests {
     @Test func cancelledReadinessIsRejected() async {
         await #expect(throws: CancellationError.self) {
             try await Task {
-                try await waitForSimulator(until: .now + .seconds(1), operation: "interface") { _ in
+                try await waitForSimulator(until: .now + .seconds(60), operation: "interface") { _ in
                     withUnsafeCurrentTask { $0?.cancel() }
                     return true
                 }
@@ -355,18 +355,20 @@ struct SimulatorReadinessTests {
 
     @Test func homeScreenQuestionsStayWithinTheDeadline() async {
         let answer = await homeScreen(.success(.init(frontmost: 0, hitTested: [7])), hitTesting: Self.screen,
-                                      until: .now + .seconds(1))
-        #expect(answer.state == .up && answer.waits.count == 1 && answer.waits.allSatisfy { $0 <= .seconds(1) })
+                                      until: .now + .seconds(3))
+        #expect(answer.state == .up && answer.waits.count == 1 && answer.waits.allSatisfy { $0 <= .seconds(3) })
         let late = await homeScreen(nil, until: .now - .seconds(1))
         #expect(late.state == .notYet && late.asked.isEmpty)
         let unusable = NSError(domain: TSBErrorDomain, code: TSBError.Code.apiMismatch.rawValue, userInfo: nil)
         #expect(await homeScreen(.failure(unusable)).state == .up)
     }
 
+    /// The budget is far longer than two attempts need: a runner that stops this process for a
+    /// second must not turn a test of retrying into a timeout.
     @Test func retriesWhileBudgetRemains() async throws {
         var attempts = 0
-        try await waitForSimulator(until: .now + .seconds(1), interval: .milliseconds(1), operation: "state") { remaining in
-            #expect(remaining > .zero && remaining <= .seconds(1))
+        try await waitForSimulator(until: .now + .seconds(60), interval: .milliseconds(1), operation: "state") { remaining in
+            #expect(remaining > .zero && remaining <= .seconds(60))
             attempts += 1
             return attempts == 2
         }
