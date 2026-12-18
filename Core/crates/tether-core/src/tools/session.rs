@@ -16,6 +16,8 @@ use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, steps};
+
+mod step_runner;
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
 use crate::device_holds::{DeviceHolds, StartTurn};
@@ -590,6 +592,7 @@ impl ToolSession {
             ToolCall::Batch { steps, return_ui } => {
                 self.batch(steps, device.as_ref(), *return_ui).await
             }
+            ToolCall::RunSteps { lines } => self.run_steps(lines, device.as_ref()).await,
             _ => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
@@ -1445,6 +1448,28 @@ impl ToolSession {
                 "{NOBODY_HERE_PREFIX}review the screen: nobody is watching Tether, and this connection has no terminal to ask in. Open Tether's window to review visually, or use screenshot and describe_ui."
             ))),
         }
+    }
+
+    // MARK: Run steps
+
+    /// Runs text commands in order on one device, holding its turn throughout: see
+    /// [`step_runner`].
+    async fn run_steps(
+        &self,
+        lines: &[super::step_text::Line],
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let device =
+            device.ok_or_else(|| ToolFailure::Invalid("run_steps needs a device.".into()))?;
+        let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+        let mut run = step_runner::StepRun::begin(self, device).await?;
+        for group in step_runner::groups(lines) {
+            if run.run(group).await? == step_runner::Flow::Stopped {
+                break;
+            }
+        }
+        let not_run = &lines[run.lines_run()..];
+        run.finish(not_run).await
     }
 
     // MARK: Batch

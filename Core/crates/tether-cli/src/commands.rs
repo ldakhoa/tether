@@ -163,6 +163,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("fill", "fill"),
     ("rotate", "rotate"),
     ("batch", "batch"),
+    ("run_steps", "steps"),
     ("request_user", "ask"),
     ("request_review", "review request"),
     ("list_reviews", "review list"),
@@ -3332,6 +3333,22 @@ fn batch(p: &Parsed) -> Built {
     plan("batch", args)
 }
 
+/// Text commands for `run_steps`: from a file, from stdin with `-`, or given with `--text`.
+fn run_steps(p: &Parsed) -> Built {
+    let text = match (p.value("text"), p.positionals.first()) {
+        (Some(_), Some(_)) => return Err("give a file of commands or --text, not both".into()),
+        (Some(text), None) => text.to_owned(),
+        (None, Some(source)) => read_source(source)?,
+        (None, None) => {
+            return Err("missing commands: a file of them, - for stdin, or --text".into());
+        }
+    };
+    plan(
+        "run_steps",
+        Map::from_iter([("commands".into(), Value::String(text))]),
+    )
+}
+
 fn save_screenshot(p: &Parsed) -> Built {
     let mut args = Map::new();
     let path = p.positionals.first().map(|path| absolute(path));
@@ -5384,6 +5401,21 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         notes: "The file holds a list of steps, each {\"tool\": <name>, \"arguments\": {…}}, or an object with that list as \"steps\". Steps run in order with normal approvals. Use wait_for per action and return_ui on the batch to get the last action’s snapshot. A failed step stops the batch.",
         example: "tether batch steps.json",
         build: batch,
+    },
+    Cmd {
+        name: "steps",
+        group: Group::Touch,
+        summary: "Run short text commands, one per line, on the screen you see.",
+        usage: "<file|-> | --text <commands>",
+        options: &[Opt::value(
+            "text",
+            "commands",
+            "The commands themselves, one per line, instead of a file.",
+        )],
+        max_positionals: 1,
+        notes: "Commands: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [gone], alert <accept|dismiss|\"label\">, launch \"<app>\". A target is #identifier, @eN or a \"label\". Every line is read before any runs. The run stops when a command leaves the page, or the next tap or fill finds its element missing or disabled; a failed command stops it. Prints a line per command and the screen with refs.",
+        example: "tether steps --text 'fill #email \"someone@example.com\"\ntap \"Sign In\"'\n  tether steps login.txt",
+        build: run_steps,
     },
     crate::script::REPLAY,
     Cmd {
@@ -8077,6 +8109,19 @@ mod tests {
         assert!(refused("batch", &[path]).contains("steps"));
         std::fs::remove_file(&file).unwrap();
         assert!(refused("batch", &[path]).contains("could not read"));
+
+        let text = "fill #email \"someone@example.com\"\ntap \"Sign In\"\n";
+        std::fs::write(&file, text).unwrap();
+        maps(&["steps", path], "run_steps", json!({"commands": text}));
+        maps(
+            &["steps", "--text", "back"],
+            "run_steps",
+            json!({"commands": "back"}),
+        );
+        assert!(refused("steps", &[path, "--text", "back"]).contains("not both"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(refused("steps", &[]).starts_with("missing commands"));
+        assert!(refused("steps", &[path]).contains("could not read"));
 
         maps(&["save-screenshot"], "save_screenshot", json!({}));
         maps(

@@ -539,6 +539,10 @@ pub enum ToolCall {
         steps: Vec<BatchStep>,
         return_ui: bool,
     },
+    /// `run_steps`: text commands, read and checked before any runs.
+    RunSteps {
+        lines: Vec<super::step_text::Line>,
+    },
     /// The `lookin_*` tools.
     Lookin(LookinCall),
     /// The `network_*` tools.
@@ -1735,6 +1739,7 @@ impl ToolCall {
                     if matches!(
                         step_tool,
                         Tool::Batch
+                            | Tool::RunSteps
                             | Tool::RequestUser
                             | Tool::RequestReview
                             | Tool::WatchFrame
@@ -1880,6 +1885,24 @@ impl ToolCall {
                 }
                 Self::Batch { steps, return_ui }
             }
+            Tool::RunSteps => {
+                let Some(text) = args.string("commands")? else {
+                    return Err(args.required_error("commands"));
+                };
+                let lines = super::step_text::parse("run_steps", &text)?;
+                if let Some(line) = lines.iter().find(|line| {
+                    matches!(
+                        line.command,
+                        super::step_text::Command::Done(_) | super::step_text::Command::Handoff(_)
+                    )
+                }) {
+                    return Err(invalid(format!(
+                        "run_steps: line {} ({}) ends a goal, which run_steps does not do: leave it out, and answer in your own reply. Nothing was done.",
+                        line.number, line.command
+                    )));
+                }
+                Self::RunSteps { lines }
+            }
         })
     }
 
@@ -1888,6 +1911,12 @@ impl ToolCall {
     pub fn carries_typed_text(&self) -> bool {
         match self {
             Self::TypeText { .. } | Self::Fill { .. } | Self::KeySequence { .. } => true,
+            Self::RunSteps { lines } => lines.iter().any(|line| {
+                matches!(
+                    line.command,
+                    super::step_text::Command::Fill(..) | super::step_text::Command::Type(_)
+                )
+            }),
             Self::UserDefaults(call) => call.carries_secret(),
             Self::Clipboard(super::clipboard::Call::Set { .. }) => true,
             _ => false,
@@ -2067,6 +2096,13 @@ impl ToolCall {
                     "Batch of 1 step".into()
                 } else {
                     format!("Batch of {} steps", steps.len())
+                }
+            }
+            Self::RunSteps { lines } => {
+                if lines.len() == 1 {
+                    "Run 1 command".into()
+                } else {
+                    format!("Run {} commands", lines.len())
                 }
             }
         }

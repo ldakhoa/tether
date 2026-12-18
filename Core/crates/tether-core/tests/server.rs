@@ -175,8 +175,15 @@ async fn handshake_tools_and_calls() {
         .collect();
     // This test host has no prompt service, so get_alert must stay hidden.
     assert!(!tools.iter().any(|t| t["name"] == "get_alert"));
-    assert_eq!(upfront.len(), 13);
-    for name in ["list_devices", "describe_ui", "tap", "wait_for", "batch"] {
+    assert_eq!(upfront.len(), 14);
+    for name in [
+        "list_devices",
+        "describe_ui",
+        "tap",
+        "wait_for",
+        "batch",
+        "run_steps",
+    ] {
         assert!(upfront.contains(&name), "missing upfront tool {name}");
     }
     let deferred = tools.iter().find(|t| t["name"] == "list_cameras").unwrap();

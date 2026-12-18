@@ -71,6 +71,7 @@ pub enum Tool {
     BuildHistory,
     RequestUser,
     Batch,
+    RunSteps,
     LookinStatus,
     LookinHierarchy,
     LookinViewAttributes,
@@ -177,7 +178,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 156] = [
+    pub const ALL: [Self; 157] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -242,6 +243,7 @@ impl Tool {
         Self::BuildHistory,
         Self::RequestUser,
         Self::Batch,
+        Self::RunSteps,
         Self::LookinStatus,
         Self::LookinHierarchy,
         Self::LookinViewAttributes,
@@ -451,6 +453,7 @@ impl Tool {
             Self::BuildHistory => "build_history",
             Self::RequestUser => "request_user",
             Self::Batch => "batch",
+            Self::RunSteps => "run_steps",
             Self::LookinStatus => "lookin_status",
             Self::LookinHierarchy => "lookin_hierarchy",
             Self::LookinViewAttributes => "lookin_view_attributes",
@@ -822,6 +825,7 @@ impl Tool {
             Self::BuildHistory => "Build history",
             Self::RequestUser => "Ask the user",
             Self::Batch => "Batch",
+            Self::RunSteps => "Run steps",
             Self::LookinStatus => "View inspection status",
             Self::LookinHierarchy => "View hierarchy",
             Self::LookinViewAttributes => "View attributes",
@@ -1070,6 +1074,9 @@ impl Tool {
             }
             Self::Batch => {
                 "Run known steps in order on one device. Give a step wait_for only for a transition you have seen, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."
+            }
+            Self::RunSteps => {
+                "Run short text commands, one per line, on one device, each as a call of its tool: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [gone], alert <accept|dismiss|\"button label\">, launch \"<bundle id or app name>\". A target is #identifier, @eN or a \"label\". Write the commands for the screen you see: the run stops when a command leaves that page, or when the next tap or fill finds its element missing or disabled, and a failed command stops it. Use wait only when the next screen takes time to appear, and wait … gone only for something known to disappear, such as a spinner. Returns a line per command and the screen with refs."
             }
             Self::LookinStatus => {
                 "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
@@ -2510,6 +2517,15 @@ impl Tool {
                     ),
                 ])),
                 &["steps"],
+            ),
+            Self::RunSteps => object(
+                with_device(props(&[(
+                    "commands",
+                    string(
+                        "One command per line, such as:\nfill #email \"someone@example.com\"\nfill #password \"secret\"\ntap \"Sign In\"\nQuoted text takes \\\", \\\\ and \\n. Every line is read first: if one is not a command, nothing runs.",
+                    ),
+                )])),
+                &["commands"],
             ),
             Self::RequestReview
             | Self::ListReviews

@@ -251,6 +251,22 @@ Tether may offer more tools than this file lists.
   batch stops with an error; if the batch has `return_ui`, or that step asked for `return_ui`, the
   first block is that step's JSON (for a repeat, what happened) with the latest screen and a
   note of which step failed and which steps did not run.
+- `run_steps`: `commands`* (text, one command per line), `device`. Runs short commands on one
+  device, each as the tool it stands for: `tap <target>`, `fill <target> "<text>"`,
+  `type "<text>"`, back, hide_keyboard, `scroll <down|up|left|right> [until <target>]`,
+  `wait <target> [gone]`, `alert <accept|dismiss|"button label">`, `launch "<bundle id or app
+  name>"`. A target is `#identifier`, `@e3` or a `"quoted label"`; quoted text takes `\"`, `\\`
+  and `\n`. Blank lines, Markdown fences and leading bullets or numbers are ignored; any other
+  line that is not a command refuses the whole call, naming the line, and nothing is done.
+  Consecutive fill lines go out as one fill. The run stops, without an error, when the screen is
+  no longer the page the commands were written for: another app is in front, its title changed,
+  or most of the elements it identified by name left or were replaced (a scroll is judged by what
+  stays outside the scrolled list). After a launch, the next command runs only if its element is
+  on the launched screen; after the first command, a tap or fill whose element is missing or
+  disabled stops the run before it. A failed command stops the run with an error, and nothing is
+  sent again. The result has one line per command that ran, the line it stopped at, and the
+  screen with refs as text, static text included. Add a wait only when the next screen takes
+  time to appear, and gone only for something known to disappear (a spinner, a sheet).
 
 ## Alerts on Apple devices and Android system permission dialogs
 
@@ -559,6 +575,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether views`, `tether views tree [--root id] [--depth n]`, `tether views attributes <id>`, `tether views image [id…] [-o file]`, `tether views find [--class c] [--text t]`, `tether views modify <id> <attribute> <value>` (each takes `--bundle-id`) | `lookin_status`, `lookin_hierarchy`, `lookin_view_attributes`, `lookin_view_image`, `lookin_find_views`, `lookin_modify_view` |
 | `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |
 | `tether batch <file.json \| ->` | `batch` |
+| `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps` |
 | `tether ask <message> [--reason r]` | `request_user` |
 | `tether review request <message>`, `tether review [list] [--open-only] [--limit n]`, `tether review show [<id>] [--no-images]`, `tether review resolve <review-id> <note> <summary> [--needs-user] [--no-capture]`, `tether review save [--request-id id] [--outcome o] [--prompt p] [--title t] [--notes json]` | `request_review`, `list_reviews`, `get_review`, `resolve_note`, `save_review` |
 | `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |

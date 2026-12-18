@@ -37,6 +37,7 @@ mod simulator_controls;
 pub mod simulators;
 pub mod snapshots;
 pub mod standalone;
+pub mod step_text;
 mod steps;
 mod tap;
 pub mod targeting;

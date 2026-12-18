@@ -214,6 +214,38 @@ skipped step.
 }
 ```
 
+For several actions on the screen you have just read, `tether steps` (the `run_steps` tool) is
+shorter. It takes one command per line, from a file, from standard input with `-`, or with
+`--text`:
+
+```sh
+tether steps --text 'fill #email "someone@example.com"
+fill #password "example-password"
+tap "Sign In"'
+```
+
+The commands are `tap <target>`, `fill <target> "<text>"`, `type "<text>"`, `back`,
+`hide_keyboard`, `scroll <down|up|left|right> [until <target>]`, `wait <target> [gone]`,
+`alert <accept|dismiss|"button label">` and `launch "<bundle id or app name>"`. A target is
+`#identifier`, a ref such as `@e3` from the last screen read, or a `"quoted label"`; quoted text
+takes `\"`, `\\` and `\n`. Blank lines, Markdown fences and leading bullets or numbers are
+ignored. Every line is read before anything runs: one line that is not a command refuses the
+whole text, and nothing is done. Each command runs as the tool it stands for, with that tool's
+approvals and its entry in the activity feed, and consecutive fills go out as one fill.
+
+The commands are meant for one page. After each command Tether compares the screen the action
+left with the one before, and stops, without an error, when it is no longer the same page:
+another app is in front, the screen's title changed, or most of the elements it identified by
+name have gone or are new (for a scroll, only what stays outside the scrolled list counts).
+After a `launch`, the next command runs only if its element is on the launched screen. A tap
+or fill whose element is missing or disabled stops the run before it. A command that fails
+stops the run with an error, and nothing is sent again. The result has one line for each
+command that ran, the line where it stopped, and the screen as text with refs, so the next
+commands can be written from it.
+
+Add `wait` only when the next screen takes time to appear, and `wait <target> gone` only for
+something known to disappear, such as a spinner or a sheet.
+
 ## Device and simulator controls
 
 | Command | Where and what it changes |

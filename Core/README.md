@@ -254,6 +254,14 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   runs on the device's own session, not the upright wrapper. Only `delete_simulator` asks the user
   first, never remembers the answer for the session, and refuses anything that is not a simulator
   before asking.
+- **Step commands.** `run_steps` takes short text commands, one per line. `tools/step_text.rs`
+  parses them into a closed `Command` enum (it also has `done` and `handoff`, which `run_steps`
+  refuses) and refuses the whole text over one bad line. `tools/session/step_runner.rs` runs
+  them under one device lock, each as the tool call it stands for, so feed entries, approvals
+  and errors are that tool's own; consecutive fills become one call. After each command it
+  compares the screen the action returned with the one before (`ax_refs/page.rs`) and stops,
+  without an error, when it has become another page. The parser and the runner are kept apart
+  from the tool so that other callers can drive the same commands.
 - **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an
   image, a video played in a loop, or one of this Mac's cameras, and with `bundle_id` launches the
   app with the camera; only apps launched that way see it. Only a Mac camera asks the user first.

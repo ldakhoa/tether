@@ -1,0 +1,487 @@
+//! Runs the commands of [`step_text`](super::super::step_text) on one device: `run_steps` hands
+//! it a whole text, and a caller that receives commands one at a time (as a model writes them)
+//! can hand it each group as it is complete. Every command becomes a call of its tool through
+//! [`ToolSession::run_one`], so it asks approval, shows in the activity feed and keeps that
+//! tool's rules exactly as when an agent calls the tool itself.
+//!
+//! The commands are a plan written against the screen the writer last saw, so the run stops,
+//! as a normal result rather than an error:
+//!
+//! - before any command that follows one that left the device on a different page (see
+//!   [`page_change`]); `launch` starts a new page by definition, so instead the command after it
+//!   runs only when its element is on the screen the launch returned;
+//! - before a `tap` or `fill` (other than the first command) whose element is not on the
+//!   current screen, or is disabled.
+//!
+//! A command that fails stops the run with its error, and nothing is sent again.
+
+use std::sync::Mutex;
+
+use serde_json::{Map, Value, json};
+
+use super::super::call::ParsedCall;
+use super::super::step_text::{AlertAnswer, Command, Line, Target};
+use super::super::{Content, Tool, ToolFailure, ToolOutput, look, steps};
+use super::{ToolSession, locked};
+use crate::activity::ActivityRecorder;
+use crate::ax_refs::{self, SnapshotFilter, page_change};
+use crate::model::{DeviceDescriptor, UiElement};
+use crate::ui::{self, ElementQuery};
+
+/// The commands in the groups they run in: consecutive `fill` lines become one `fill` call
+/// with a field each; every other command runs on its own. A caller that streams commands
+/// should hold a `fill` until the next command, or the end, shows whether more fields follow.
+pub(crate) fn groups(lines: &[Line]) -> Vec<&[Line]> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for index in 1..=lines.len() {
+        let joins = index < lines.len()
+            && matches!(lines[index].command, Command::Fill(..))
+            && matches!(lines[index - 1].command, Command::Fill(..));
+        if !joins {
+            groups.push(&lines[start..index]);
+            start = index;
+        }
+    }
+    groups
+}
+
+/// Whether the run may go on after a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flow {
+    Continue,
+    Stopped,
+}
+
+/// One run of commands on one device. The caller holds the device's turn throughout.
+/// Why a run stopped.
+struct Stop {
+    /// The line in the result.
+    line: String,
+    /// The activity feed's summary of the run, which never repeats a command (a `fill` may hold
+    /// a password).
+    summary: String,
+    failed: bool,
+}
+
+pub(crate) struct StepRun<'a> {
+    tools: &'a ToolSession,
+    device: &'a DeviceDescriptor,
+    /// The screen the next command acts on: the one the last command left, or before the first,
+    /// the latest the agent was shown (read now when it was shown none).
+    screen: UiElement,
+    /// The same screen in the text form of `describe_ui` with refs, once a command has run.
+    screen_text: Option<String>,
+    /// How many groups have run, and how many lines they held, failed ones included.
+    ran: usize,
+    lines_run: usize,
+    /// Why the last command's screen is a different page from the one it acted on.
+    moved: Option<(usize, String)>,
+    report: Vec<String>,
+    /// Set when the run stopped: the stop line, and whether a command failed.
+    stop: Option<Stop>,
+}
+
+impl<'a> StepRun<'a> {
+    pub(crate) async fn begin(
+        tools: &'a ToolSession,
+        device: &'a DeviceDescriptor,
+    ) -> Result<Self, ToolFailure> {
+        let shown = ax_refs::lock(&tools.host.ax_refs)
+            .get(&device.id)
+            .and_then(|state| state.latest_screen().map(|(tree, _)| tree.clone()));
+        let screen = match shown {
+            Some(tree) => tree,
+            None => {
+                let session = steps::live_session(&tools.host, device).await?;
+                steps::read(session.as_ref()).await?
+            }
+        };
+        Ok(Self {
+            tools,
+            device,
+            screen,
+            screen_text: None,
+            ran: 0,
+            lines_run: 0,
+            moved: None,
+            report: Vec::new(),
+            stop: None,
+        })
+    }
+
+    /// Runs one group from [`groups`], unless the run has stopped or the group no longer fits
+    /// the screen.
+    pub(crate) async fn run(&mut self, group: &[Line]) -> Result<Flow, ToolFailure> {
+        let Some(first) = group.first() else {
+            return Ok(Flow::Continue);
+        };
+        if self.stop.is_some() {
+            return Ok(Flow::Stopped);
+        }
+        if let Some((after, why)) = self.moved.take() {
+            return Ok(self.stop_before(
+                first,
+                format!("line {after} left the page these commands were written for: {why}"),
+            ));
+        }
+        if self.ran > 0 {
+            for line in group {
+                if let Some(target) = line.command.acts_on()
+                    && let Err(why) = self.check_target(target)
+                {
+                    return Ok(self.stop_before(line, why));
+                }
+            }
+        }
+        let numbers = span(group);
+        let written = group
+            .iter()
+            .map(|line| line.command.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        self.lines_run += group.len();
+        let parsed = match self.call_for(group) {
+            Ok(parsed) => parsed,
+            Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+            // Arguments the tool refuses, or a ref `wait` cannot name: a failure of this command,
+            // reported with the ones that ran before it.
+            Err(failure) => return self.fail(&numbers, &written, failure.to_string()).await,
+        };
+        let mut recorder = ActivityRecorder::new(
+            self.tools.host.observer.clone(),
+            self.tools.client(),
+            parsed.tool.name(),
+        );
+        recorder.begin(parsed.call.summary(), Some(self.device.id.clone()));
+        let result = {
+            let recorder = Mutex::new(&mut recorder);
+            let progress = |line: String| locked(&recorder).progress(line);
+            let note = |line: String| locked(&recorder).note(line);
+            self.tools
+                .run_one(&parsed, Some(self.device), true, &progress, &note)
+                .await
+        };
+        self.ran += 1;
+        let output = match result {
+            Ok(output) => output,
+            Err(ToolFailure::Cancelled) => {
+                ToolSession::finish_failure(&mut recorder, ToolFailure::Cancelled, false);
+                return Err(ToolFailure::Cancelled);
+            }
+            Err(failure) => {
+                let message = failure.to_string();
+                ToolSession::finish_failure(
+                    &mut recorder,
+                    failure,
+                    parsed.call.carries_typed_text(),
+                );
+                return self.fail(&numbers, &written, message).await;
+            }
+        };
+        let said = what_it_said(&output);
+        if output.is_error {
+            recorder.finish(
+                crate::host::ActivityOutcome::Failed(
+                    output.summary.clone().unwrap_or_else(|| "Failed".into()),
+                ),
+                output.summary.clone(),
+            );
+            return self.fail(&numbers, &written, said).await;
+        }
+        recorder.finish(
+            crate::host::ActivityOutcome::Succeeded,
+            output.summary.clone(),
+        );
+        self.report.push(format!("{numbers}. {written}: {said}"));
+        // The action's own read of the screen, when it returned one; a read here otherwise.
+        let published = ax_refs::lock(&self.tools.host.ax_refs)
+            .get(&self.device.id)
+            .and_then(|state| state.latest_screen().map(|(t, s)| (t.clone(), s)));
+        let fresh = parsed.observation.is_some() || matches!(first.command, Command::Wait { .. });
+        let (tree, text) = match published {
+            Some(screen) if fresh => screen,
+            _ => self.read_screen(true).await?,
+        };
+        let last = group.last().expect("a group has a line").number;
+        if !matches!(first.command, Command::Launch(_)) {
+            let scrolled = matches!(first.command, Command::Scroll { .. });
+            self.moved = page_change(&self.screen, &tree, scrolled).map(|why| (last, why));
+        }
+        self.screen = tree;
+        self.screen_text = Some(text);
+        Ok(Flow::Continue)
+    }
+
+    /// How many of the lines handed over ran, the failed one included; they come first.
+    pub(crate) fn lines_run(&self) -> usize {
+        self.lines_run
+    }
+
+    /// The result of the run: a line per command that ran, the stop line if it stopped, and the
+    /// screen now. `not_run` are the commands the caller did not hand over because the run
+    /// stopped.
+    pub(crate) async fn finish(mut self, not_run: &[Line]) -> Result<ToolOutput, ToolFailure> {
+        let mut text = self.report.join("\n");
+        let (summary, is_error) = match &self.stop {
+            Some(Stop {
+                line,
+                summary,
+                failed,
+            }) => {
+                text.push_str(&format!("\n{line}"));
+                if let Some(first) = not_run.first() {
+                    let count = not_run.len();
+                    let commands = if count == 1 { "command" } else { "commands" };
+                    text.push_str(&format!(
+                        " The remaining {count} {commands}, from line {}, did not run.",
+                        first.number
+                    ));
+                }
+                (summary.clone(), *failed)
+            }
+            None => {
+                let count = self.lines_run;
+                let noun = if count == 1 { "command" } else { "commands" };
+                (format!("Ran {count} {noun}"), false)
+            }
+        };
+        let screen = match self.screen_text.take() {
+            Some(screen) => screen,
+            None => self.read_screen(false).await?.1,
+        };
+        text.push_str("\n\n");
+        text.push_str(&screen);
+        Ok(ToolOutput {
+            content: vec![Content::Text(text.trim_start().to_owned())],
+            summary: Some(summary),
+            is_error,
+        })
+    }
+
+    fn stop_before(&mut self, line: &Line, why: String) -> Flow {
+        self.stop = Some(Stop {
+            line: format!(
+                "Stopped before line {} ({}): {why}.",
+                line.number, line.command
+            ),
+            summary: format!("Stopped before line {}", line.number),
+            failed: false,
+        });
+        Flow::Stopped
+    }
+
+    /// Records a failed command and reads the screen it left.
+    async fn fail(
+        &mut self,
+        numbers: &str,
+        written: &str,
+        message: String,
+    ) -> Result<Flow, ToolFailure> {
+        let message = message.trim().replace('\n', " ");
+        self.report
+            .push(format!("{numbers}. {written}: failed. {message}"));
+        let line = numbers.split('–').next().unwrap_or(numbers);
+        self.stop = Some(Stop {
+            line: format!("Stopped at line {line}: it failed, and nothing was sent again."),
+            summary: format!("Failed at line {line}"),
+            failed: true,
+        });
+        match self.read_screen(true).await {
+            Ok((tree, text)) => {
+                self.screen = tree;
+                self.screen_text = Some(text);
+            }
+            Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+            Err(error) => self.screen_text = Some(format!("The screen could not be read: {error}")),
+        }
+        Ok(Flow::Stopped)
+    }
+
+    /// Reads the screen and gives it fresh refs, once it is at rest when `rest` is set.
+    async fn read_screen(&self, rest: bool) -> Result<(UiElement, String), ToolFailure> {
+        let session = steps::live_session(&self.tools.host, self.device).await?;
+        let mut tree = steps::read(session.as_ref()).await?;
+        if rest {
+            tree = look::at_rest(session.as_ref(), tree).await?;
+        }
+        let snapshot = ax_refs::lock(&self.tools.host.ax_refs)
+            .entry(self.device.id.clone())
+            .or_default()
+            .snapshot(tree.clone(), SnapshotFilter::default());
+        Ok((tree, snapshot.text()))
+    }
+
+    /// Whether `target` is on the current screen and enabled.
+    fn check_target(&self, target: &Target) -> Result<(), String> {
+        let screen = &self.screen;
+        let found: Vec<&UiElement> = match target {
+            Target::Ref(reference) => {
+                let refs = ax_refs::lock(&self.tools.host.ax_refs);
+                refs.get(&self.device.id)
+                    .and_then(|state| state.locate(state.check(reference).ok()?, screen))
+                    .into_iter()
+                    .collect()
+            }
+            Target::Identifier(identifier) => {
+                ui::matches(&ElementQuery::Identifier(identifier.clone()), screen)
+            }
+            Target::Label(label) => ui::matches(&ElementQuery::Label(label.clone()), screen),
+        };
+        let shown: Vec<&UiElement> = found
+            .into_iter()
+            .filter(|e| screen.frame.contains(e.center()))
+            .collect();
+        if shown.is_empty() {
+            return Err(format!("{target} is not on the current screen"));
+        }
+        if shown.iter().all(|e| !e.is_enabled) {
+            return Err(format!("{target} is disabled"));
+        }
+        Ok(())
+    }
+
+    /// The tool call a group stands for, as an agent would have written it, with the screen
+    /// returned so the run can judge the next command.
+    fn call_for(&self, group: &[Line]) -> Result<ParsedCall, ToolFailure> {
+        let first = &group[0].command;
+        let mut arguments = Map::new();
+        let mut set = |key: &str, value: Value| {
+            arguments.insert(key.to_owned(), value);
+        };
+        let tool = match first {
+            Command::Tap(target) => {
+                let (key, value) = target_field(target);
+                set(key, json!(value));
+                Tool::Tap
+            }
+            Command::Fill(..) => {
+                let fields: Vec<Value> = group
+                    .iter()
+                    .filter_map(|line| match &line.command {
+                        Command::Fill(target, text) => {
+                            let (key, value) = target_field(target);
+                            Some(json!({key: value, "text": text}))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                set("fields", Value::Array(fields));
+                Tool::Fill
+            }
+            Command::Type(text) => {
+                set("text", json!(text));
+                Tool::TypeText
+            }
+            Command::Back => Tool::GoBack,
+            Command::HideKeyboard => Tool::HideKeyboard,
+            Command::Scroll { direction, until } => {
+                set("direction", json!(direction.name()));
+                if let Some(target) = until {
+                    let (key, value) = target_field(target);
+                    set("until", json!({key: value}));
+                }
+                Tool::Scroll
+            }
+            Command::Wait { target, gone } => {
+                let (key, value) = match target {
+                    Target::Ref(reference) => self.ref_as_query(reference)?,
+                    other => {
+                        let (key, value) = target_field(other);
+                        (key, value.to_owned())
+                    }
+                };
+                set(key, json!(value));
+                set("gone", json!(gone));
+                Tool::WaitFor
+            }
+            Command::Alert(answer) => {
+                set(
+                    "action",
+                    json!(match answer {
+                        AlertAnswer::Accept => "accept",
+                        AlertAnswer::Dismiss => "dismiss",
+                        AlertAnswer::Button(label) => label.as_str(),
+                    }),
+                );
+                Tool::HandleAlert
+            }
+            Command::Launch(app) => {
+                let key = if super::super::call::exact_app_id(app) {
+                    "bundle_id"
+                } else {
+                    "name"
+                };
+                set(key, json!(app));
+                Tool::LaunchApp
+            }
+            Command::Done(_) | Command::Handoff(_) => {
+                return Err(ToolFailure::Invalid(format!(
+                    "{} ends a goal; it is not a command for the device.",
+                    first.verb()
+                )));
+            }
+        };
+        if tool.supports_observation() || tool == Tool::WaitFor {
+            set("return_ui", json!(true));
+            set("format", json!("json"));
+        }
+        ParsedCall::parse(tool, &arguments, &self.tools.host.paths.home)
+    }
+
+    /// `wait_for` takes no ref: the identifier, or failing that the label, of the element the
+    /// ref names on the current screen.
+    fn ref_as_query(&self, reference: &str) -> Result<(&'static str, String), ToolFailure> {
+        let refs = ax_refs::lock(&self.tools.host.ax_refs);
+        let element = refs.get(&self.device.id).and_then(|state| {
+            let id = state.check(reference).ok()?;
+            state.locate(id, &self.screen)
+        });
+        let named = element.and_then(|element| {
+            let text = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
+            text(&element.identifier)
+                .map(|identifier| ("identifier", identifier))
+                .or_else(|| text(&element.label).map(|label| ("label", label)))
+        });
+        named.ok_or_else(|| {
+            ToolFailure::Failed(format!(
+                "{reference} names no element with an identifier or label on the current screen; wait for a #identifier or a \"label\" instead."
+            ))
+        })
+    }
+}
+
+fn target_field(target: &Target) -> (&'static str, &str) {
+    match target {
+        Target::Identifier(identifier) => ("identifier", identifier),
+        Target::Ref(reference) => ("ref", reference),
+        Target::Label(label) => ("label", label),
+    }
+}
+
+/// "3" for one line, "3–4" for a group of several.
+fn span(group: &[Line]) -> String {
+    match (group.first(), group.last()) {
+        (Some(first), Some(last)) if first.number != last.number => {
+            format!("{}–{}", first.number, last.number)
+        }
+        (Some(first), _) => first.number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// What a tool said it did, without the screen it returned: the `action` and `wait_for` of a
+/// JSON result, or its text.
+fn what_it_said(output: &ToolOutput) -> String {
+    let text = output.joined_text();
+    if let Ok(Value::Object(result)) = serde_json::from_str::<Value>(&text) {
+        let said: Vec<&str> = ["action", "wait_for", "stopped"]
+            .iter()
+            .filter_map(|key| result.get(*key).and_then(Value::as_str))
+            .collect();
+        if !said.is_empty() {
+            return said.join(" ").replace('\n', " ");
+        }
+    }
+    text.replace('\n', " ")
+}
