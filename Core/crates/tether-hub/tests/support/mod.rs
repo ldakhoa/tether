@@ -655,22 +655,29 @@ impl Fleet {
 
     /// Joins with the invite and returns the `Cookie` header to send.
     pub async fn join(&self) -> String {
-        let response = self
-            .send(
-                "POST",
-                "/api/join",
-                &[
-                    ("origin", &self.origin()),
-                    ("content-type", "application/json"),
-                ],
-                format!(r#"{{"secret":"{}"}}"#, self.invite),
-            )
-            .await;
+        let response = self.try_join(None).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.text());
         let cookie = response.header("set-cookie").unwrap();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
         assert!(!cookie.contains("Secure"));
         cookie.split(';').next().unwrap().to_owned()
+    }
+
+    /// Opens the invite link in a browser that has session `cookie`, or none.
+    pub async fn try_join(&self, cookie: Option<&str>) -> Answer {
+        let origin = self.origin();
+        let mut headers = vec![
+            ("origin", origin.as_str()),
+            ("content-type", "application/json"),
+        ];
+        headers.extend(cookie.map(|cookie| ("cookie", cookie)));
+        self.send(
+            "POST",
+            "/api/join",
+            &headers,
+            format!(r#"{{"secret":"{}"}}"#, self.invite),
+        )
+        .await
     }
 
     /// Sends one request with `Host` set to the hub's loopback address unless given.

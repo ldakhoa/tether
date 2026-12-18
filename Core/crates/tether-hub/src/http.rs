@@ -43,7 +43,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
-use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, Member, SESSION_LIFETIME, Shared};
+use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, JoinRefused, Member, SESSION_LIFETIME, Shared};
 use crate::{ConnectionPermit, accounts, control, page};
 
 mod devices;
@@ -494,15 +494,30 @@ async fn read_json_limit(request: Request<Incoming>, limit: usize) -> Option<ser
 }
 
 async fn join(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
+    let previous = session_cookie(shared, request.headers());
     let secret = read_json(request)
         .await
         .and_then(|body| body.get("secret")?.as_str().map(str::to_owned));
-    let Some((cookie, name)) = secret.and_then(|secret| shared.join(&secret)) else {
-        return error(
-            shared,
-            StatusCode::FORBIDDEN,
-            "This invite link is not valid (any more). Ask whoever runs the hub for a new one.",
-        );
+    let joined = match secret {
+        Some(secret) => shared.join(&secret, previous.as_deref()),
+        None => Err(JoinRefused::Invalid),
+    };
+    let (cookie, name) = match joined {
+        Ok(joined) => joined,
+        Err(JoinRefused::Invalid) => {
+            return error(
+                shared,
+                StatusCode::FORBIDDEN,
+                "This invite link is not valid (any more). Ask whoever runs the hub for a new one.",
+            );
+        }
+        Err(JoinRefused::Full) => {
+            return error(
+                shared,
+                StatusCode::CONFLICT,
+                "This invite link is already open in as many browsers as it may be. Ask whoever runs the hub for a new one.",
+            );
+        }
     };
     crate::log(&format!("a member joined with the invite for {name}"));
     let mut response = json_response(shared, StatusCode::OK, json!({ "member": name }));

@@ -128,8 +128,8 @@ tether hub serve --join
   the fleet can then pair a browser with this Mac without anyone at the Mac approving.**
 - It prints the hub's address. If there are no accounts or shared invitations yet, it also makes
   one shared invitation and prints the join link once. Like every
-  [shared invitation](#shared-invitations-without-accounts), it keeps its 100 newest browser
-  sessions.
+  [shared invitation](#shared-invitations-without-accounts), it can be open in up to 100
+  browsers at once.
 - Other Macs join it with `tether serve --hub`, once the hub is reachable from them (behind an
   HTTPS proxy, with `--listen` and `--public-origin`): the output says how.
 - Control-C stops this Mac's link first and the hub last, so members see the Mac leave before the
@@ -416,10 +416,14 @@ tether-hub invite add "Design team"
 ```
 
 It prints a join link once, `https://fleet.example.com/join#<secret>`. Whoever opens it joins the
-fleet in that browser for 30 days. One link keeps its 100 newest browser sessions; joining once
-more signs out the oldest. The secret stays in the part of the address after `#`, which
-browsers do not send; the page posts it to the hub and removes it from the address bar.
-`tether-hub invite remove "Design team"` signs out everyone who joined with that link.
+fleet in that browser for 30 days. One link can be open in up to 100 browsers at once; opening it
+again in a browser that has joined replaces that browser's session. With all 100 places taken,
+the hub refuses another browser (HTTP 409) rather than sign anyone out, until someone signs out
+or a session ends. Anyone who has the link can take its free places, so share it as you would a
+password. The secret stays in the part of the address after `#`, which browsers do not send;
+the page posts it to the hub and removes it from the address bar.
+`tether-hub invite remove "Design team"` signs out everyone who joined with that link; add a new
+invitation to start again with a new link.
 
 Changes made with `host` and `invite` apply to a running hub without a restart.
 

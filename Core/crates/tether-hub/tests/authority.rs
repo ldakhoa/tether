@@ -185,14 +185,65 @@ async fn wrong_sign_ins_do_not_keep_a_member_out() {
 #[tokio::test]
 async fn one_invite_cannot_open_sessions_without_end() {
     let fleet = Fleet::start("endless-sessions").await;
+    let mut joined = 0;
     for _ in 0..300 {
-        fleet.join().await;
+        let answer = fleet.try_join(None).await;
+        match answer.status {
+            StatusCode::OK => joined += 1,
+            StatusCode::CONFLICT => {}
+            status => panic!("a join was answered with {status}: {}", answer.text()),
+        }
     }
+    assert_eq!(joined, tether_hub::INVITE_SESSIONS);
     let count = stored_sessions(&fleet);
-    assert!(
-        count <= 100,
+    assert_eq!(
+        count,
+        tether_hub::INVITE_SESSIONS,
         "{count} live sessions of one invite are stored"
     );
+}
+
+/// Anyone holding a shared link could open it again and again, so a link with all its places
+/// taken refuses new browsers rather than signing out the people who joined first. A browser that
+/// opens the link again keeps its place, and one that leaves frees its place.
+#[tokio::test]
+async fn one_holder_of_a_shared_link_cannot_sign_the_others_out() {
+    let fleet = Fleet::start("invite-sessions").await;
+    let first = fleet.join().await;
+    let mut others = Vec::new();
+    for _ in 1..tether_hub::INVITE_SESSIONS {
+        others.push(fleet.join().await);
+    }
+    let refused = fleet.try_join(None).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text());
+    assert!(refused.header("set-cookie").is_none());
+    assert_eq!(fleet.get("/api/fleet", &first).await.status, StatusCode::OK);
+    assert_eq!(stored_sessions(&fleet), tether_hub::INVITE_SESSIONS);
+
+    let again = fleet.try_join(Some(&first)).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.text());
+    let again = cookie(&again);
+    assert_eq!(fleet.get("/api/fleet", &again).await.status, StatusCode::OK);
+    assert_eq!(
+        fleet.get("/api/fleet", &first).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(stored_sessions(&fleet), tether_hub::INVITE_SESSIONS);
+
+    let leave = fleet
+        .send(
+            "POST",
+            "/api/leave",
+            &[("origin", &fleet.origin()), ("cookie", &others[0])],
+            "",
+        )
+        .await;
+    assert_eq!(leave.status, StatusCode::OK);
+    fleet.join().await;
+    assert_eq!(fleet.try_join(None).await.status, StatusCode::CONFLICT);
+    for other in &others[1..] {
+        assert_eq!(fleet.get("/api/fleet", other).await.status, StatusCode::OK);
+    }
 }
 
 /// Signing in once more than an account may stay signed in ends its oldest session only.
@@ -215,17 +266,6 @@ async fn an_account_keeps_its_newest_sessions() {
     for session in &sessions[1..] {
         assert!(signed_in(session).await);
     }
-
-    let more_joins = Fleet::start("invite-sessions").await;
-    let first = more_joins.join().await;
-    for _ in 0..tether_hub::INVITE_SESSIONS {
-        more_joins.join().await;
-    }
-    assert_eq!(stored_sessions(&more_joins), tether_hub::INVITE_SESSIONS);
-    assert_eq!(
-        more_joins.get("/api/fleet", &first).await.status,
-        http::StatusCode::UNAUTHORIZED
-    );
 }
 
 /// Whether an account exists must not show in how long a wrong sign-in takes: an unknown account

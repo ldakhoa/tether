@@ -47,8 +47,9 @@ pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Browser sessions one account keeps, the oldest ending first. A person signs in on a few
 /// browsers; every session is kept in memory and in a file written again for each new one.
 pub const ACCOUNT_SESSIONS: usize = 20;
-/// Browser sessions one shared invitation keeps, the oldest ending first: one link may serve a
-/// whole team, each person on a browser or two.
+/// Browser sessions one shared invitation may have open at once: one link may serve a whole
+/// team, each person on a browser or two. Joining once more is refused rather than ending the
+/// oldest, since anyone holding the link could otherwise sign everyone else out.
 pub const INVITE_SESSIONS: usize = 100;
 /// Circuits one Mac may have waiting to be claimed at once.
 const MAX_PENDING_CIRCUITS: usize = 32;
@@ -516,6 +517,15 @@ struct Session {
     /// sessions read from the state folder at start.
     opened: u64,
     cancel: CancellationToken,
+}
+
+/// Why a join link opened no session.
+#[derive(Debug, PartialEq, Eq)]
+pub enum JoinRefused {
+    /// The secret is no invite's, or accounts have replaced shared invitations.
+    Invalid,
+    /// The invite has [`INVITE_SESSIONS`] sessions open already.
+    Full,
 }
 
 /// A member, as a request's session cookie shows them.
@@ -1811,16 +1821,21 @@ impl Shared {
     // MARK: Members
 
     /// Opens a session for an invite secret: the new session's cookie value and the invite's
-    /// name.
-    pub fn join(&self, secret: &str) -> Option<(String, String)> {
+    /// name. The session the browser had, `previous`, ends and makes way for the new one; beyond
+    /// that, an invite with [`INVITE_SESSIONS`] open is refused.
+    pub fn join(
+        &self,
+        secret: &str,
+        previous: Option<&str>,
+    ) -> Result<(String, String), JoinRefused> {
         if !secrets::well_formed(secret) {
-            return None;
+            return Err(JoinRefused::Invalid);
         }
         self.refresh();
         let invite = {
             let registry = lock(&self.registry);
             if registry.fleet.has_accounts() {
-                return None;
+                return Err(JoinRefused::Invalid);
             }
             let mut found = None;
             for record in &registry.fleet.invites {
@@ -1828,15 +1843,45 @@ impl Shared {
                     found = Some(record.clone());
                 }
             }
-            found?
+            found.ok_or(JoinRefused::Invalid)?
         };
-        Some((
-            self.open_session(invite.secret_hash, SESSION_LIFETIME, INVITE_SESSIONS),
-            invite.name,
-        ))
+        let cookie = secrets::random_secret();
+        {
+            let mut sessions = lock(&self.sessions);
+            let time = now();
+            let previous = previous
+                .map(secrets::hash)
+                .filter(|hash| sessions.contains_key(hash));
+            let open = sessions
+                .iter()
+                .filter(|(hash, session)| {
+                    session.invite == invite.secret_hash
+                        && session.expires_at > time
+                        && previous.as_ref() != Some(*hash)
+                })
+                .count();
+            if open >= INVITE_SESSIONS {
+                return Err(JoinRefused::Full);
+            }
+            if let Some(session) = previous.and_then(|hash| sessions.remove(&hash)) {
+                session.cancel.cancel();
+            }
+            sessions.insert(
+                secrets::hash(&cookie),
+                Session {
+                    invite: invite.secret_hash,
+                    expires_at: time + SESSION_LIFETIME.as_secs() as i64,
+                    opened: self.next_number(),
+                    cancel: CancellationToken::new(),
+                },
+            );
+        }
+        self.save_sessions();
+        Ok((cookie, invite.name))
     }
 
-    /// Opens a session for invite or account `key`, ending its oldest sessions beyond `limit`.
+    /// Opens a session for account `key`, ending its oldest sessions beyond `limit`. Only someone
+    /// who knows the account's password gets here, so only its own sessions can end.
     pub fn open_session(&self, key: String, lifetime: Duration, limit: usize) -> String {
         let cookie = secrets::random_secret();
         {
