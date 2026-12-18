@@ -32,6 +32,7 @@ import { Profile } from './Profile.tsx';
 import { mountActivity } from './WatchActivity.tsx';
 import { installHubLink } from './hubLink.ts';
 import { HubBanner } from './HubStatus.tsx';
+import { pathLink } from './routeLinks.ts';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
@@ -456,6 +457,14 @@ const activity = document.getElementById('watch-activity');
 if (shell || activity) initializeTheme();
 if (activity) mountActivity(activity);
 if (shell) {
+  if (!document.body.classList.contains('account')) {
+    const openLink = () => {
+      const link = pathLink(location.hash);
+      if (link) location.replace(link);
+    };
+    openLink();
+    addEventListener('hashchange', openLink);
+  }
   const draw: Draw = model => current.set(model);
   if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { profile: true, invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true });
   else connectFleetDashboard(draw, { buildReview: true, buildPicker: true });
