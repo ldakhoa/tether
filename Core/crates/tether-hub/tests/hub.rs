@@ -407,9 +407,12 @@ async fn serves_its_own_page_whatever_the_mac_sends() {
         .await;
     assert_eq!(post.status, StatusCode::METHOD_NOT_ALLOWED);
     // A WebSocket address asked without a WebSocket.
-    assert_eq!(
-        fleet.get("/h/studio-mac/ws", &cookie).await.status,
-        StatusCode::UPGRADE_REQUIRED
+    let plain = fleet.get("/h/studio-mac/ws", &cookie).await;
+    assert_eq!(plain.status, StatusCode::UPGRADE_REQUIRED);
+    assert!(
+        plain.text().contains("pass WebSocket upgrades on"),
+        "{}",
+        plain.text()
     );
     assert_eq!(page.count(), before, "the Mac saw a request");
 
@@ -938,6 +941,10 @@ async fn refuses_other_origins_and_host_names() {
         )
         .await;
     assert_eq!(join.status, StatusCode::FORBIDDEN);
+    // The answer names the origin the hub takes and the one it was given.
+    let said = join.json()["error"].as_str().unwrap().to_owned();
+    assert!(said.contains(&fleet.origin()), "{said}");
+    assert!(said.contains("“https://evil.example.com”"), "{said}");
     let pairing = fleet
         .send(
             "POST",
@@ -947,6 +954,9 @@ async fn refuses_other_origins_and_host_names() {
         )
         .await;
     assert_eq!(pairing.status, StatusCode::FORBIDDEN);
+    let said = pairing.json()["error"].as_str().unwrap().to_owned();
+    assert!(said.contains("had no Origin header"), "{said}");
+    assert!(said.contains("proxy"), "{said}");
 
     // A name the hub does not serve under (DNS rebinding) gets nothing.
     for host in ["evil.example.com", "evil.example.com:80", "192.0.2.4"] {
@@ -963,7 +973,24 @@ async fn refuses_other_origins_and_host_names() {
             .send("GET", "/", &[("host", host)], Bytes::new())
             .await;
         assert_eq!(answer.status, StatusCode::MISDIRECTED_REQUEST, "{host}");
+        // It says which host it received, which it answers to, and what to change.
+        let said = answer.json()["error"].as_str().unwrap().to_owned();
+        assert!(said.contains(&format!("not to “{host}”")), "{said}");
+        assert!(
+            said.contains("localhost, 127.0.0.1 and [::1] only"),
+            "{said}"
+        );
+        assert!(said.contains("--public-origin"), "{said}");
     }
+    // What a client sent reaches the answer bounded, and the answer stays JSON.
+    let long = format!("{}.example.com", "a".repeat(400));
+    let answer = fleet
+        .send("GET", "/", &[("host", &long)], Bytes::new())
+        .await;
+    assert_eq!(answer.status, StatusCode::MISDIRECTED_REQUEST);
+    let said = answer.json()["error"].as_str().unwrap().to_owned();
+    assert!(said.len() < 600, "{said}");
+    assert!(!said.contains(&long), "{said}");
     // Any loopback name works, as for the Mac's own page.
     let local = fleet
         .send(

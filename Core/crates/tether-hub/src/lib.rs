@@ -35,6 +35,7 @@ mod fleet;
 pub mod history;
 mod http;
 mod library;
+mod notices;
 pub mod origin;
 mod page;
 mod runs;
@@ -289,6 +290,9 @@ impl Hub {
                     tokio::select! {
                         () = shared.shutdown.cancelled() => return,
                         _ = tick.tick() => {
+                            for line in shared.notices.flush(std::time::Instant::now()) {
+                                log(&line);
+                            }
                             shared.refresh();
                             shared.sweep();
                             ticks += 1;
@@ -324,6 +328,30 @@ impl Hub {
             }
         });
         log(&format!("the hub listens on {local}"));
+        log(&format!(
+            "the hub answers to {}{}",
+            shared.policy.answers_to(),
+            match shared.policy.public() {
+                Some(public) => format!(
+                    "; people open it at {} (--public-origin)",
+                    public.serialized()
+                ),
+                None => "; to open it under another name, give that address with --public-origin"
+                    .to_owned(),
+            }
+        ));
+        if !shared.trusted_proxies.is_empty() {
+            let mut proxies: Vec<String> = shared
+                .trusted_proxies
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            proxies.sort();
+            log(&format!(
+                "the hub takes X-Forwarded-For and X-Forwarded-Host from {} only (--trusted-proxies)",
+                proxies.join(", ")
+            ));
+        }
         Ok(Self {
             shared,
             local,

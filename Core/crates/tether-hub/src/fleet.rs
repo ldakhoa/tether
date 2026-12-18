@@ -575,6 +575,8 @@ pub struct Shared {
     pub build_reads: crate::shares::Shares,
     pub inspections: tokio::sync::Semaphore,
     pub sign_ins: crate::accounts::SignIns,
+    /// Log lines about requests anyone can send, at most one of each kind a minute.
+    pub(crate) notices: crate::notices::Notices,
     pub state: StateDir,
     /// The database: load history and when each Mac was last seen.
     pub history: History,
@@ -708,6 +710,7 @@ impl Shared {
             disconnect_grace: tokio::sync::watch::Sender::new(fleet.team.disconnect_grace()),
             watches: Default::default(),
             sign_ins: crate::accounts::SignIns::default(),
+            notices: crate::notices::Notices::default(),
             uploads: crate::uploads::Uploads::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: tokio::sync::Semaphore::new(4),

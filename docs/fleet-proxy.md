@@ -144,6 +144,8 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
   invalid chain gets the external limit. The page receives the connection category, not the IP.
 - For a trusted peer with a non-loopback HTTPS public origin, the hub requires one valid `Host`.
   `X-Forwarded-Host`, if present, must be a single authority matching the configured public host
-  and port; otherwise `Host` itself must match. A mismatch returns HTTP 421. Other peers still
+  and port; otherwise `Host` itself must match. A mismatch returns HTTP 421, whose answer names
+  the header and the host it held, and the hub logs it (see
+  [When the hub refuses a request](fleet.md#when-the-hub-refuses-a-request)). Other peers still
   face the normal `Host` check and cannot override it. Forwarding cannot set the public origin,
   change cookie security or satisfy the `Origin` checks for browser changes and WebSockets.

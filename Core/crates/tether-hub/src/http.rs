@@ -49,6 +49,7 @@ use crate::{ConnectionPermit, accounts, control, page};
 mod devices;
 mod library;
 mod proxy;
+mod refusals;
 mod watch;
 
 pub(crate) use watch::Watches;
@@ -114,7 +115,52 @@ fn json_response(shared: &Shared, status: StatusCode, value: serde_json::Value) 
 }
 
 fn error(shared: &Shared, status: StatusCode, sentence: &str) -> Response<Body> {
-    json_response(shared, status, json!({ "error": sentence }))
+    let mut response = json_response(shared, status, json!({ "error": sentence }));
+    if status.is_server_error() {
+        response
+            .extensions_mut()
+            .insert(Answered(sentence.to_owned()));
+    }
+    response
+}
+
+/// The sentence a server error told the client, for the hub's log when no [`Cause`] is known.
+#[derive(Clone)]
+struct Answered(String);
+
+/// Why the hub could not answer, for its log only: it may name a path on the hub's machine, so
+/// it never goes into an answer.
+#[derive(Clone)]
+struct Cause(String);
+
+/// `response`, with `cause` for the hub's log line about it.
+fn caused(mut response: Response<Body>, cause: impl std::fmt::Display) -> Response<Body> {
+    response.extensions_mut().insert(Cause(cause.to_string()));
+    response
+}
+
+/// The line the hub logs for an answer of HTTP 500 or 507, else None.
+fn server_error_line(
+    method: &Method,
+    path: &str,
+    peer: IpAddr,
+    response: &Response<Body>,
+) -> Option<String> {
+    let status = response.status();
+    if status != StatusCode::INTERNAL_SERVER_ERROR && status != StatusCode::INSUFFICIENT_STORAGE {
+        return None;
+    }
+    let extensions = response.extensions();
+    let cause = match (extensions.get::<Cause>(), extensions.get::<Answered>()) {
+        (Some(Cause(cause)), _) => cause.clone(),
+        (None, Some(Answered(sentence))) => format!("answered “{sentence}”"),
+        (None, None) => "no cause was recorded".to_owned(),
+    };
+    Some(format!(
+        "answered HTTP {} to {method} {} from {peer}: {cause}",
+        status.as_u16(),
+        crate::notices::shown(path.as_bytes())
+    ))
 }
 
 /// Whether a person's browser is opening this address, which wants a page it can read; programs
@@ -224,8 +270,25 @@ fn session_set_cookie(shared: &Shared, value: &str, max_age: u64) -> HeaderValue
     .expect("cookie values are ASCII")
 }
 
-/// Answers one request.
+/// Answers one request, and logs an answer of HTTP 500 or 507 with its route and cause (at most
+/// one such line a minute, see `crate::notices`).
 pub async fn handle(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    peer: IpAddr,
+) -> Result<Response<Body>, Infallible> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let response = route(shared.clone(), request, peer).await?;
+    if let Some(line) = server_error_line(&method, &path, peer, &response) {
+        shared
+            .notices
+            .log(crate::notices::Kind::ServerError, || line);
+    }
+    Ok(response)
+}
+
+async fn route(
     shared: Arc<Shared>,
     mut request: Request<Incoming>,
     peer: IpAddr,
@@ -240,19 +303,21 @@ pub async fn handle(
         return Ok(secure(&shared, response));
     }
     if path == CONTROL_PATH {
-        return Ok(host_endpoint(shared, request, None));
+        return Ok(host_endpoint(shared, request, None, peer));
     }
     if let Some(circuit) = path.strip_prefix(CIRCUIT_PATH_PREFIX) {
         let circuit = circuit.to_owned();
-        return Ok(host_endpoint(shared, request, Some(circuit)));
+        return Ok(host_endpoint(shared, request, Some(circuit), peer));
     }
 
     let peer = proxy::Peer::new(peer, &shared.trusted_proxies);
-    if !peer.validate_host(&shared.policy, request.headers_mut()) {
-        return Ok(error(
+    if let Err(header) = peer.validate_host(&shared.policy, request.headers_mut()) {
+        return Ok(refusals::host(
             &shared,
-            StatusCode::MISDIRECTED_REQUEST,
-            "This hub does not answer to that host name.",
+            request.headers(),
+            &header,
+            peer.address(),
+            &path,
         ));
     }
     if request.method() == Method::POST
@@ -289,10 +354,12 @@ pub async fn handle(
         return Ok(library::handle(shared, request, route).await);
     }
     if request.method() == Method::POST && !same_origin(&shared, request.headers()) {
-        return Ok(error(
+        return Ok(refusals::origin(
             &shared,
-            StatusCode::FORBIDDEN,
-            "This request must come from the hub's own page.",
+            request.headers(),
+            peer.address(),
+            &path,
+            false,
         ));
     }
 
@@ -421,6 +488,7 @@ fn host_endpoint(
     shared: Arc<Shared>,
     request: Request<Incoming>,
     circuit: Option<String>,
+    peer: IpAddr,
 ) -> Response<Body> {
     let Some(record) = bearer(request.headers()).and_then(|token| shared.authenticate_host(token))
     else {
@@ -431,11 +499,7 @@ fn host_endpoint(
         );
     };
     let Some(accept) = websocket_accept(request.headers()) else {
-        return error(
-            &shared,
-            StatusCode::BAD_REQUEST,
-            "This address takes a WebSocket.",
-        );
+        return refusals::upgrade(&shared, StatusCode::BAD_REQUEST, peer, request.uri().path());
     };
     // An upgraded connection counts towards the hub's limit for as long as it stays open.
     let permit = request.extensions().get::<ConnectionPermit>().cloned();
@@ -595,6 +659,9 @@ fn account_error(shared: &Shared, failure: accounts::Error) -> Response<Body> {
         Error::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let mut response = error(shared, status, &failure.to_string());
+    if let Error::Store(cause) = &failure {
+        response = caused(response, cause);
+    }
     if let Error::Busy(seconds) = failure {
         response
             .headers_mut()
@@ -667,10 +734,13 @@ async fn change_account(
             json_response(shared, StatusCode::OK, value)
         }
         Ok(Err(failure)) => account_error(shared, failure),
-        Err(_) => error(
-            shared,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The hub could not make this change.",
+        Err(failure) => caused(
+            error(
+                shared,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The hub could not make this change.",
+            ),
+            format!("the account change stopped: {failure}"),
         ),
     }
 }
@@ -776,12 +846,25 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
         Ok::<_, rusqlite::Error>((samples, recent))
     })
     .await;
-    let Ok(Ok((mut samples, recent))) = read else {
-        return error(
-            &shared,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The hub could not read its load history.",
-        );
+    let unreadable = |cause: String| {
+        caused(
+            error(
+                &shared,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The hub could not read its load history.",
+            ),
+            cause,
+        )
+    };
+    let (mut samples, recent) = match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(failure)) => {
+            return unreadable(format!(
+                "could not read the load history in {}: {failure}",
+                shared.history.path().display()
+            ));
+        }
+        Err(failure) => return unreadable(format!("reading the load history stopped: {failure}")),
     };
     let hosts: Vec<serde_json::Value> = shared
         .listing()
@@ -1054,7 +1137,7 @@ async fn mac_address(
         return response;
     }
     if below == "ws" {
-        return socket(shared, request, id, &member).await;
+        return socket(shared, request, id, &member, peer.address()).await;
     }
     if below == "config.json" {
         let video_link = peer.video_link(request.headers(), shared.policy.secure_cookies());
@@ -1229,24 +1312,18 @@ async fn socket(
     mut request: Request<Incoming>,
     id: &str,
     member: &Member,
+    peer: IpAddr,
 ) -> Response<Body> {
     let Some(accept) = websocket_accept(request.headers()) else {
-        let mut response = error(
+        return refusals::upgrade(
             shared,
             StatusCode::UPGRADE_REQUIRED,
-            "This address takes a WebSocket.",
+            peer,
+            request.uri().path(),
         );
-        response
-            .headers_mut()
-            .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-        return response;
     };
     if !same_origin(shared, request.headers()) {
-        return error(
-            shared,
-            StatusCode::FORBIDDEN,
-            "A WebSocket must come from the hub's own pages.",
-        );
+        return refusals::origin(shared, request.headers(), peer, request.uri().path(), true);
     }
     // The Mac takes a WebSocket only from its own loopback origin.
     let mut forwarded = to_mac("/ws")
@@ -1693,5 +1770,49 @@ mod tests {
             "attachment; filename=\"Test iPhone _.mp4\"; filename*=UTF-8''Test%20iPhone%20%E2%9C%93.mp4"
         );
         assert_eq!(attachment(None), "attachment");
+    }
+
+    #[test]
+    fn logs_server_errors_with_their_route_and_cause() {
+        let peer: IpAddr = "192.0.2.4".parse().unwrap();
+        let answer = |status| {
+            let mut response = Response::new(full(""));
+            *response.status_mut() = status;
+            response
+        };
+        for status in [
+            StatusCode::OK,
+            StatusCode::BAD_REQUEST,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(
+                server_error_line(&Method::GET, "/", peer, &answer(status)),
+                None
+            );
+        }
+        let mut failed = answer(StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            server_error_line(&Method::POST, "/api/account", peer, &failed).unwrap(),
+            "answered HTTP 500 to POST /api/account from 192.0.2.4: no cause was recorded"
+        );
+        failed.extensions_mut().insert(Answered(
+            "The hub could not save the account change.".into(),
+        ));
+        assert_eq!(
+            server_error_line(&Method::POST, "/api/account", peer, &failed).unwrap(),
+            "answered HTTP 500 to POST /api/account from 192.0.2.4: answered “The hub could not save the account change.”"
+        );
+        let failed = caused(
+            failed,
+            "could not save hub.json in /Users/someone/hub: Disk full",
+        );
+        assert_eq!(
+            server_error_line(&Method::POST, "/api/account", peer, &failed).unwrap(),
+            "answered HTTP 500 to POST /api/account from 192.0.2.4: could not save hub.json in /Users/someone/hub: Disk full"
+        );
+        let full = answer(StatusCode::INSUFFICIENT_STORAGE);
+        let line = server_error_line(&Method::POST, "/api/v1/builds\r\nforged", peer, &full);
+        assert!(line.unwrap().contains("POST /api/v1/builds"));
     }
 }

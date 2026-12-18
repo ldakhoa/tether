@@ -189,6 +189,25 @@ computers can reach without an `https://` public origin.
 If the proxy rewrites `Host` or you want the hub to count failed sign-ins by client IP, follow
 [Trusted reverse proxies](fleet-proxy.md). Do not trust client-supplied forwarding headers.
 
+When it starts, the hub logs the names it answers to, so a mistyped origin shows at once:
+
+```text
+the hub answers to fleet.example.com and to localhost, 127.0.0.1 and [::1]; people open it at https://fleet.example.com (--public-origin)
+```
+
+### When the hub refuses a request
+
+A request the hub refuses for its host, its origin or a missing WebSocket upgrade gets an answer
+that says what the hub received and what it expected, and the hub logs one line about it, with
+the address it came from. Of each kind it logs at most one line a minute, then says how many it
+left out. An answer of HTTP 500 or 507 is logged the same way, with the address and the cause.
+
+| What you see | What to check |
+| --- | --- |
+| "This hub answers to …, not to “…”" (HTTP 421) | The address people open is not the public origin (a wrong port, say): correct `--public-origin`. Or the proxy changes `Host`: make it pass the public host name on, or [send `X-Forwarded-Host`](fleet-proxy.md#what-to-send). |
+| "… must come from the hub's own page, …" (HTTP 403) | The proxy drops or rewrites the browser's `Origin` header. Pass it on unchanged. |
+| "… was not a WebSocket upgrade" (HTTP 426) | The proxy does not pass WebSocket upgrades on. Pass the `Upgrade` and `Connection` headers. |
+
 ### In a container
 
 `Tools/tether-distribution/hub/Dockerfile` builds an image with the hub and the browser page it

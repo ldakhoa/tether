@@ -98,33 +98,44 @@ impl<'a> Peer<'a> {
         None
     }
 
-    pub(super) fn validate_host(&self, policy: &OriginPolicy, headers: &mut HeaderMap) -> bool {
+    /// Checks the request's host (see `crate::origin`), and with a trusted proxy in front of a
+    /// public hub takes `X-Forwarded-Host` as the host. On refusal, the header whose value did not
+    /// match: `X-Forwarded-Host` when a trusted proxy sent one, `Host` otherwise.
+    pub(super) fn validate_host(
+        &self,
+        policy: &OriginPolicy,
+        headers: &mut HeaderMap,
+    ) -> Result<(), HeaderName> {
         let Some(host) = header_text(headers, &header::HOST) else {
-            return false;
+            return Err(header::HOST);
         };
         let Some(public) = policy.public().filter(|public| {
             self.proxies.is_some() && public.secure && !is_loopback_name(&public.host)
         }) else {
-            return policy.host_allowed(host);
+            return if policy.host_allowed(host) {
+                Ok(())
+            } else {
+                Err(header::HOST)
+            };
         };
-        let effective = if headers.contains_key(&FORWARDED_HOST) {
+        let (effective, compared) = if headers.contains_key(&FORWARDED_HOST) {
             if authority(host).is_none() {
-                return false;
+                return Err(header::HOST);
             }
-            header_text(headers, &FORWARDED_HOST)
+            (header_text(headers, &FORWARDED_HOST), FORWARDED_HOST)
         } else {
-            Some(host)
+            (Some(host), header::HOST)
         };
         let Some((name, port)) = effective.and_then(authority) else {
-            return false;
+            return Err(compared);
         };
         if name != public.host || port.unwrap_or(443) != public.port {
-            return false;
+            return Err(compared);
         }
         if let Some(forwarded) = headers.get(&FORWARDED_HOST).cloned() {
             headers.insert(header::HOST, forwarded);
         }
-        true
+        Ok(())
     }
 }
 
@@ -306,16 +317,29 @@ mod tests {
         let peer = Peer::new(ip("192.0.2.4"), &proxies);
         let mut headers = HeaderMap::new();
         headers.insert(FORWARDED_HOST, "fleet.example.com:443".parse().unwrap());
-        assert!(!peer.validate_host(&policy, &mut headers));
+        assert_eq!(peer.validate_host(&policy, &mut headers), Err(header::HOST));
         headers.insert(header::HOST, "bad/host".parse().unwrap());
-        assert!(!peer.validate_host(&policy, &mut headers));
+        assert_eq!(peer.validate_host(&policy, &mut headers), Err(header::HOST));
         headers.insert(header::HOST, "hub:48640".parse().unwrap());
-        assert!(!Peer::new(ip("192.0.2.5"), &proxies).validate_host(&policy, &mut headers));
-        assert!(!peer.validate_host(&OriginPolicy::new(None), &mut headers));
+        assert_eq!(
+            Peer::new(ip("192.0.2.5"), &proxies).validate_host(&policy, &mut headers),
+            Err(header::HOST)
+        );
+        assert_eq!(
+            peer.validate_host(&OriginPolicy::new(None), &mut headers),
+            Err(header::HOST)
+        );
         headers.append(header::HOST, "hub:48640".parse().unwrap());
-        assert!(!peer.validate_host(&policy, &mut headers));
+        assert_eq!(peer.validate_host(&policy, &mut headers), Err(header::HOST));
         headers.insert(header::HOST, "hub:48640".parse().unwrap());
-        assert!(peer.validate_host(&policy, &mut headers));
+        // A forwarded host that does not match is named as the one refused.
+        headers.insert(FORWARDED_HOST, "other.example.com".parse().unwrap());
+        assert_eq!(
+            peer.validate_host(&policy, &mut headers),
+            Err(FORWARDED_HOST)
+        );
+        headers.insert(FORWARDED_HOST, "fleet.example.com:443".parse().unwrap());
+        assert_eq!(peer.validate_host(&policy, &mut headers), Ok(()));
         assert_eq!(headers[header::HOST], "fleet.example.com:443");
     }
 }
