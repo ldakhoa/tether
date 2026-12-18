@@ -93,7 +93,7 @@ impl CertificateProblem {
     pub fn explain(self, host: &str) -> String {
         match self {
             Self::UntrustedIssuer => format!(
-                "The certificate {host} presented is signed by a certificate authority {THIS} does not trust. {TRUST_PRIVATE_CA}"
+                "The certificate {host} presented is signed by a certificate authority {THIS} does not trust. {TRUST_PRIVATE_CA} If it already is from a public authority, the hub or its proxy is not sending the intermediate certificates: serve the full chain."
             ),
             Self::Expired => format!(
                 "The certificate {host} presented has expired, or the clock on {THIS} is wrong. Renew the certificate on the hub or the proxy in front of it, and check the date and time here."

@@ -174,8 +174,9 @@ every Mac and CI runner that connects. Teammates' browsers need it too.
 
 When a connection fails on the certificate, the message says which problem it is: an authority
 this machine does not trust (with the command above for its system), a certificate that has
-expired or is not valid yet, or one that is not issued for the host name in the address. No
-option turns verification off. Check from each machine with the [Fleet command](fleet-cli.md):
+expired or is not valid yet, or one that is not issued for the host name in the address. A
+certificate from a public authority that is served without its intermediate certificates reads
+as an untrusted authority too: serve the full chain. No option turns verification off. Check from each machine with the [Fleet command](fleet-cli.md):
 
 ```sh
 tether-fleet doctor hub --hub https://fleet.example.com
