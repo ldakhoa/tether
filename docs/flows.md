@@ -387,12 +387,16 @@ Each failure ends instead with a fixed sentence that names the input to fix: a r
 reach, or a certificate it does not trust. The last line always says whether the flows passed.
 
 When the hub does not record the run (the writer token is refused, may not record runs, or the
-hub cannot be reached), the action never sets `run-id` and adds a **Fleet run not recorded**
-annotation that says why and what the flows' result was. By default that is a warning and the
-step passes or fails with the flows. Set `require-report: 'true'` when the record matters, for
-example for a release gate: the annotation becomes an error, and a run whose flows all passed
-fails the step with exit code 2. A run with a failed flow keeps exit code 1, and the
-`exit-code` output keeps the flow command's own status in both cases.
+hub cannot be reached), the action adds a **Fleet run not recorded** annotation that says why
+and what the flows' result was, and sets no `run-id`. When the hub created the run but a later
+report did not reach it, the record is incomplete: the annotation says so, and `run-id` names
+what the hub has. By default the annotation is a warning and the step passes or fails with the
+flows. Set `require-report: 'true'` when the record matters, for example for a release gate: the
+annotation becomes an error, and a run whose flows all passed fails the step with exit code 2.
+A run with a failed flow keeps exit code 1, and the `exit-code` output keeps the flow command's
+own status in both cases. With `install: 'false'`, `require-report` needs a `tether-fleet` that
+writes the `reporting` field; an older one fails the step, because it cannot say whether the
+whole run was recorded.
 
 #### Link the two reports
 

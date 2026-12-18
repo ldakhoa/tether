@@ -144,11 +144,13 @@ if jq -se --argjson code "$status" 'length == 1 and (.[0] | .exit_code == $code 
     fi
   fi
   # A run counts as recorded only when the hub gave it an ID and the client did not report a
-  # problem. A client older than the reporting field gives only the ID.
+  # problem. A client older than the reporting field gives only the ID, also for a run whose
+  # later reports the hub refused, so the ID alone is not enough when the record is required.
   case "$reporting" in
     recorded) [[ -n ${run_id-} ]] && recorded=true || why='The hub gave it no run ID.' ;;
     '')
-      if [[ -n ${run_id-} ]]; then recorded=true
+      if [[ -n ${run_id-} && $require_report != true ]]; then recorded=true
+      elif [[ -n ${run_id-} ]]; then why='This tether-fleet is too old to say whether the hub recorded the whole run: use install: true, or a newer tether-fleet.'
       elif [[ $status == 0 ]]; then why='The hub gave it no run ID.'
       else why='The run stopped before the hub could record it.'
       fi ;;

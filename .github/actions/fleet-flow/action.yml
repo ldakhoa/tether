@@ -54,7 +54,7 @@ outputs:
     description: Hub run ID if a run was created (with a warning when its record is incomplete)
     value: ${{ steps.test.outputs.run-id }}
   run-url:
-    description: Fleet run link, only with dashboard-origin and a recorded run
+    description: Fleet run link, only with dashboard-origin and a run the hub created
     value: ${{ steps.test.outputs.run-url }}
   first-failure-url:
     description: First failed flow or step in report order, only with run-url and a failed flow
