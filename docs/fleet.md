@@ -382,8 +382,11 @@ the four turns that check passwords. One of the four is kept for peers with no f
 the last 15 minutes, so peers that keep failing cannot keep out someone whose peer has not,
 however many addresses they use. Someone who brings a new IPv4 address or IPv6 /48 for about
 every two wrong passwords can still make everyone's sign-in wait, or be refused, for as long as
-they keep that up. Changes by signed-in members have turns of their own. A wrong sign-in takes as long whether or not the account exists. Behind a proxy, the peer is the
-proxy unless you [configure trusted proxies](fleet-proxy.md).
+they keep that up. Changes by signed-in members have turns of their own. A wrong sign-in takes
+as long whether or not the account exists. Behind a proxy, the peer is the proxy unless you
+[configure trusted proxies](fleet-proxy.md) and the proxy sends `X-Forwarded-For`; until then,
+everyone behind it counts as one peer, and five wrong passwords from any of them make an account
+wait for all of them.
 
 - **Administrators** manage the workspace and members under **Settings → Team**. Invite a person
   with their email and role, then send them the one-time link privately. It expires in seven days.

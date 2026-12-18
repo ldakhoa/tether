@@ -123,10 +123,14 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
   reading from the right, an entry before the first unlisted IP is not a bare IP, more than 15
   listed proxies come first, or every address is listed, the hub uses the direct peer.
   `Forwarded` and `X-Real-IP` are not alternatives. A reported address never grants local access.
-- A listed peer that sends no `X-Forwarded-For` at all leaves the client unknown. The hub logs a
-  warning the first time, and limits those sign-ins only per account, for all of them together,
-  so that one client behind the proxy cannot lock the others out. Fix the proxy rather than rely
-  on this.
+- A listed peer that sends no `X-Forwarded-For` at all leaves the client unknown, and the hub
+  logs a warning the first time. It cannot tell those clients apart, so they share every sign-in
+  limit: five wrong passwords for an account from any one of them make that account's sign-ins
+  wait for all of them, its owner included, for up to 15 minutes at a time and for as long as
+  someone keeps it up, and one of them can keep the turns that check passwords busy for all the
+  others. Other accounts are not held up by such a wait. Configure the proxy to send
+  `X-Forwarded-For` as described above: until it does, the hub cannot keep the people behind it
+  from locking each other out.
 - For [browser video](fleet.md#live-picture-quality), the hub uses the same first unlisted IP
   and the configured public origin, not a forwarded scheme. A trusted peer with a missing or
   invalid chain gets the external limit. The page receives the connection category, not the IP.
