@@ -336,6 +336,22 @@ exit "$STATUS"
         self.assertEqual(self.invoke(BUILD='42', REQUIRE_REPORT='yes'), {})
         self.assertIn('require-report must be true or false', self.public)
 
+    def test_require_report_fails_when_the_client_does_not_say_the_run_was_recorded(self):
+        # A client from before the reporting field (install: false with an older tether-fleet)
+        # gives a run ID even when a later report, such as finishing the run, did not reach the
+        # hub. With require-report, a run ID alone must not pass for a recorded run.
+        client = self.root / 'stand-in'
+        client.write_text('''#!/usr/bin/env bash
+printf '%s' "$REPORT"
+exit 0
+''')
+        client.chmod(0o700)
+        report = dict(exit_code=0, flows=[dict(status='passed')], run_id=RUN)
+        outputs = self.invoke(expected=2, CLIENT=client, BUILD='42', REQUIRE_REPORT='true',
+                              REPORT=json.dumps(report))
+        self.assertEqual(outputs['exit-code'], '0')
+        self.assertIn('::error title=Fleet run not recorded::', self.annotations)
+
     def test_each_refused_request_names_the_input_and_what_to_do(self):
         for refuse, inputs, words in [
             ((('POST', '/api/v1/builds'), 401), dict(UPLOAD='App.app.zip', LABEL='release/main'),
