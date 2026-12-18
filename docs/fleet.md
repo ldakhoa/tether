@@ -41,6 +41,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 - [Operating a fleet](fleet-operations.md): services, backups, upgrades and removal.
 - [Fleet configuration reference](fleet-configuration.md): every option, variable, state file and
   fixed limit of the hub, a Mac and the `tether-fleet` client.
+- [Troubleshoot a fleet](fleet-troubleshooting.md): what each message means and what to do, from
+  the hub to a flow run.
 - [Trusted reverse proxies](fleet-proxy.md): what the hub trusts when it runs behind a proxy.
 - [The `tether-fleet` client](fleet-cli.md): use a fleet from Linux or macOS without the host.
 - [Running a flow](flows.md): write and run automated flows, on one device or across a fleet.

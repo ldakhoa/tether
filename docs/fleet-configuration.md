@@ -124,7 +124,7 @@ The daemon unsets `TETHER_HUB_TOKEN`, `TETHER_HUB_API_TOKEN`, `TETHER_HUB_RUN_TO
 ### Android on the Mac
 
 The Mac reads `ANDROID_HOME` to find the Android SDK. A host whose SDK is missing or has no
-emulator says so when it starts: see Android on this Mac.
+emulator says so when it starts: see [Android on this Mac](fleet-troubleshooting.md#a-mac-does-not-appear-is-not-connected-is-full-or-is-on-a-different-version).
 
 ## The `tether-fleet` command and its MCP server
 

@@ -136,6 +136,9 @@ Administrators, developers, and QA members can upload builds. Use a build from a
 | All matching devices are busy. | Choose another OS version or wait for a teammate to end their session. If the Mac is at capacity, check its [load limits](fleet-sessions.md#when-a-mac-is-full). |
 | You can't install a build. | Check that the device has started and matches the build's platform. If the review is **Done**, ask a developer or QA member to reopen it. |
 
+[Troubleshoot a fleet](fleet-troubleshooting.md) covers the hub's own messages, Macs that do not
+connect, sign-in, devices and CI.
+
 To keep the hub running after you close the terminal, [start it at login](fleet-operations.md#start-at-login).
 To expand the fleet, [connect another Mac](fleet-macs.md#adding-macs) or
 [connect agents and CI](fleet-agents.md).
