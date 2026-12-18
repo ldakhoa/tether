@@ -226,6 +226,11 @@ impl Password {
                 "Use a password with at least 8 characters and at most 1,024 bytes.",
             ));
         }
+        Ok(Self::derive(text))
+    }
+
+    /// A hash of `text` with [`WORK`] iterations, whatever `text` is.
+    fn derive(text: &str) -> Self {
         let salt = secrets::random_secret();
         let mut bytes = [0; 64];
         pbkdf2::derive(
@@ -235,28 +240,43 @@ impl Password {
             text.as_bytes(),
             &mut bytes,
         );
-        Ok(Self {
+        Self {
             salt,
             digest: URL_SAFE_NO_PAD.encode(bytes),
             iterations: WORK,
-        })
+        }
     }
 
     /// Does the work of checking `text` against a password for an account that does not exist,
     /// whatever `text` is, so that a wrong sign-in takes as long whether or not the account
     /// exists.
     fn check_nothing(text: &str) {
+        Self::waste(WORK, text);
+    }
+
+    fn waste(iterations: NonZeroU32, text: &str) {
         let mut bytes = [0; 64];
         pbkdf2::derive(
             PBKDF2_HMAC_SHA512,
-            WORK,
+            iterations,
             b"tether-hub: no such account",
             text.as_bytes(),
             &mut bytes,
         );
     }
 
+    /// Whether `text` is this password. One stored with fewer iterations than [`WORK`], before
+    /// the hub asked for as many, is checked with the rest done on top, so that a wrong password
+    /// takes as long as for an account that does not exist. A sign-in that works stores it again
+    /// with [`WORK`] (see [`Password::upgrade`]).
     fn matches(&self, text: &str) -> bool {
+        if let Some(rest) = WORK
+            .get()
+            .checked_sub(self.iterations.get())
+            .and_then(NonZeroU32::new)
+        {
+            Self::waste(rest, text);
+        }
         URL_SAFE_NO_PAD.decode(&self.digest).is_ok_and(|digest| {
             pbkdf2::verify(
                 PBKDF2_HMAC_SHA512,
@@ -267,6 +287,32 @@ impl Password {
             )
             .is_ok()
         })
+    }
+
+    /// After `text` was found to be the password of the person with `key`, stores it again with
+    /// [`WORK`] iterations if it was stored with another count, unless it changed meanwhile. A
+    /// sign-in still works when this cannot be saved; the next one tries again.
+    fn upgrade(&self, state: &StateDir, key: &str, text: &str) {
+        if self.iterations == WORK {
+            return;
+        }
+        let stronger = Self::derive(text);
+        let saved = state.update(|fleet| {
+            if let Some(person) = fleet
+                .team
+                .people
+                .iter_mut()
+                .find(|person| person.key == key && person.password == *self)
+            {
+                person.password = stronger;
+            }
+            Ok::<_, io::Error>(())
+        });
+        if let Err(error) = saved {
+            crate::log(&format!(
+                "could not store a password with more work: {error}"
+            ));
+        }
     }
 }
 
@@ -1180,6 +1226,7 @@ pub fn apply(
             return Err(Error::Credentials);
         }
         shared.sign_ins.clear(peer, &person.email);
+        person.password.upgrade(state, actor, current);
         Ok(actor)
     };
     let key = match action {
@@ -1204,6 +1251,7 @@ pub fn apply(
                 return Err(Error::Credentials);
             }
             shared.sign_ins.clear(peer, &email);
+            person.password.upgrade(state, &person.key, &password);
             person.key.clone()
         }
         Action::Accept {

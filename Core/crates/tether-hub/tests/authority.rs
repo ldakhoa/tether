@@ -303,6 +303,65 @@ async fn an_account_keeps_its_newest_sessions() {
     }
 }
 
+/// A password stored with fewer iterations than the hub now asks for, as one stored before the
+/// hub asked for as many would be, takes as long to check as any other, and is stored again with
+/// the full count once its owner signs in.
+#[tokio::test]
+async fn a_password_stored_with_less_work_is_stored_again_at_sign_in() {
+    let mut fleet = Fleet::start("old-password-work").await;
+    let _admin = admin(&fleet).await;
+    fleet.stop().await;
+    let file = fleet.state_dir.join("hub.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut digest = [0; 64];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA512,
+        std::num::NonZeroU32::new(1_000).unwrap(),
+        b"an-older-salt",
+        PASSWORD.as_bytes(),
+        &mut digest,
+    );
+    let old = json!({
+        "salt": "an-older-salt",
+        "digest": base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest),
+        "iterations": 1_000,
+    });
+    stored["team"]["people"][0]["password"] = old.clone();
+    std::fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
+    fleet.restart().await;
+
+    let fastest = async |email: &str| {
+        let mut fastest = Duration::MAX;
+        for _ in 0..3 {
+            let fields = json!({"action":"sign_in","email":email,"password":"wrong password"});
+            let started = Instant::now();
+            let answer = account(&fleet, "", fields).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+            fastest = fastest.min(started.elapsed());
+        }
+        fastest
+    };
+    let known = fastest("admin@example.com").await;
+    let unknown = fastest("nobody@example.com").await;
+    assert!(
+        known * 2 > unknown,
+        "a known account answers in {known:?}, an unknown one in {unknown:?}"
+    );
+
+    let sign_in = json!({"action":"sign_in","email":"admin@example.com","password":PASSWORD});
+    cookie(&account(&fleet, "", sign_in.clone()).await);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let password = &stored["team"]["people"][0]["password"];
+    assert_eq!(password["iterations"], 220_000);
+    assert_ne!(password["salt"], old["salt"]);
+    cookie(&account(&fleet, "", sign_in).await);
+    let wrong = json!({"action":"sign_in","email":"admin@example.com","password":"wrong password"});
+    assert_eq!(
+        account(&fleet, "", wrong).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 /// Whether an account exists must not show in how long a wrong sign-in takes: an unknown account
 /// with a password too short to be valid must cost the hub the same hash as a known one.
 #[tokio::test]
