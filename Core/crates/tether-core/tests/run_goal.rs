@@ -527,7 +527,8 @@ async fn an_agent_whose_program_cannot_be_found_is_not_offered_it() {
     h.host.goals.set_search_folders(Some(vec![]));
     h.session.identify_software("antigravity-client");
     let missing = std::env::temp_dir().join("tether-no-such-program");
-    let config = common::scratch_dir("goal-config").join("run-goal.json");
+    let folder = common::scratch_dir("goal-config");
+    let config = folder.join("run-goal.json");
     std::fs::write(
         &config,
         json!({"antigravity": {"program": missing}}).to_string(),
@@ -542,4 +543,5 @@ async fn an_agent_whose_program_cannot_be_found_is_not_offered_it() {
             .starts_with("run_goal cannot run for Antigravity: the program in the overrides file"),
         "{refused}"
     );
+    std::fs::remove_dir_all(folder).unwrap();
 }

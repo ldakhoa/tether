@@ -16,7 +16,7 @@ Each turn you get what every command you wrote said, then the screen as it is no
 
 How to write a reply:
 1. Write every command that belongs to the screen you see, in order: fill all the fields of a form, then tap its button. Commands for a screen you have not seen yet will not run: stop at the command that opens a new screen.
-2. When you know what the next screen shows (you have seen it on this device), wait <target> for it, then the commands for it.
+2. When you know what the next screen shows (you have seen it on this device), wait <target> for it, then the commands for it. Never wait for what you only guess a screen will show: such a wait fails after seconds, and the commands after it do not run.
 3. A switch's value is 1 when on and 0 when off: tap it only to change it.
 4. Never delete, buy or send anything the goal does not ask for.
 5. When a command fails, or the run stops before a command, you get the screen it left: write what to do from there. Nothing is ever sent twice for you.
