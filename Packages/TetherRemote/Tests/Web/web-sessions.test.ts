@@ -13,6 +13,7 @@ import {
   sessionEndedNotice,
   sessionLabel,
   shownDevices,
+  streamStep,
   takeOverQuestion,
   tickInterval,
 } from '../../Web/src/lib/sessions.ts';
@@ -323,4 +324,59 @@ test('the submit handler rechecks the deadline and negotiated version without wa
   link.protocolVersion = 13;
   await page.takeOver(agent);
   assert.deepEqual(requests, []);
+});
+
+// What a page's mirror does as other people take and free a device it showed. `shown` and `status`
+// are the mirror's; `Mirror.show` starts a stream (live), `Mirror.stop` makes it idle.
+function pageMirror(wanted: string) {
+  const mirror: { shown: string | null; status: 'idle' | 'live' | 'ended' } = { shown: null, status: 'idle' };
+  const starts: string[] = [];
+  return {
+    mirror,
+    starts,
+    /** The page's `syncMirror`, run after every change of who holds the device. */
+    sync(session: Parameters<typeof streamStep>[0]['session'], streamable = true) {
+      const step = streamStep({ wanted, streamable, session, shown: mirror.shown, status: mirror.status });
+      if (step === 'start') { mirror.shown = wanted; mirror.status = 'live'; starts.push(wanted); }
+      if (step === 'stop') { mirror.shown = null; mirror.status = 'idle'; }
+      return step;
+    },
+    /** The host ended the stream: this person ended their session, or it expired. */
+    streamEnded() { mirror.status = 'ended'; },
+  };
+}
+
+test('a stream that ended is not started again when someone else has the device and then frees it', () => {
+  const page = pageMirror(A);
+  const other = book([{ deviceId: A, holder: { kind: 'person', name: 'Test team' }, sinceMs: NOW }]).session(A);
+  const mine = book([{ deviceId: A, holder: { kind: 'you' }, sinceMs: NOW }]).session(A);
+
+  assert.equal(page.sync(undefined), 'start', 'a free device is shown');
+  assert.equal(page.sync(mine), 'leave');
+  page.streamEnded();
+  assert.equal(page.sync(undefined), 'leave', 'the session ended and the device is free: the page waits to be asked');
+
+  assert.equal(page.sync(other), 'leave', 'someone else takes the device: the ended page stays as it is');
+  assert.equal(page.mirror.status, 'ended');
+  assert.equal(page.sync(undefined), 'leave', 'they end their session: still not started by the page');
+  assert.equal(page.sync(undefined, false), 'stop', 'a stream that cannot run, such as a lost connection, is still stopped');
+  assert.deepEqual(page.starts, [A], 'the device was started once, when the person chose it');
+
+  // Choosing the device again (the page stops an ended mirror first) starts it.
+  page.mirror.shown = null; page.mirror.status = 'idle';
+  assert.equal(page.sync(undefined), 'start');
+});
+
+test('a stream that is not ended follows who holds the device: stopped while someone else has it, started when it is free', () => {
+  const page = pageMirror(A);
+  const other = book([{ deviceId: A, holder: { kind: 'person', name: 'Test team' }, sinceMs: NOW }]).session(A);
+  assert.equal(page.sync(undefined), 'start');
+  assert.equal(page.sync(other), 'stop', 'taken by someone else while it was live');
+  assert.equal(page.sync(other), 'leave');
+  assert.equal(page.sync(undefined), 'start', 'a page that only waited for the device takes it when it is free');
+  // An ended mirror on another device does not keep the device that is shown now from the hold.
+  const elsewhere = pageMirror(B);
+  elsewhere.mirror.shown = A; elsewhere.mirror.status = 'ended';
+  assert.equal(elsewhere.sync(book([{ deviceId: B, holder: { kind: 'person', name: 'Test team' }, sinceMs: NOW }]).session(B)), 'stop');
+  assert.equal(elsewhere.sync(undefined), 'start');
 });

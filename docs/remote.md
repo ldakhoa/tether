@@ -437,7 +437,8 @@ person at a time. Without either, nothing here shows and every browser can use e
   Copy Screen, a screenshot or Reconnect, stays.
 - **Your own device** has a line above it with End Session, which frees it at once; a simulator or
   emulator your session started is then shut down, and one that was already running keeps
-  running.
+  running. The page then says the session ended and offers Use Again; it does not take the
+  device again by itself, not even after someone else has used it and freed it.
 - **Leaving** keeps the device for you for the grace period: closing the tab, reloading, a minute
   of sleep or a dropped network, and on the canvas each of its devices you leave alone, all only
   start the wait. Coming back within it, from any browser you joined with or from the device's

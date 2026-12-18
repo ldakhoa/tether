@@ -101,7 +101,7 @@ test('a signed-out page says so once and does not keep asking the hub', async co
   assert.equal(asked, 1, 'no retry while signed out');
 });
 
-test('a person who ended their own session sees it until a session starts on the device again', async () => {
+test('a person who ended their own session sees it until they hold the device again', async () => {
   const listeners = new Map<string, (event: unknown) => void>();
   let answer: object = { type: 'done' };
   const link = {
@@ -129,7 +129,11 @@ test('a person who ended their own session sees it until a session starts on the
   listeners.get('deviceSessions')?.({ sessions: [] });
   assert.equal(page.endedHere.getSnapshot().has('A'), true, 'a report without the device keeps it');
   listeners.get('deviceSessions')?.({ sessions: [{ deviceId: 'A', holder: { kind: 'person', name: 'Test team' }, sinceMs: Date.now() }] });
-  assert.equal(page.endedHere.getSnapshot().has('A'), false, 'a new session on the device clears it');
+  assert.equal(page.endedHere.getSnapshot().has('A'), true, 'someone else’s session on the device keeps it');
+  listeners.get('deviceSessions')?.({ sessions: [] });
+  assert.equal(page.endedHere.getSnapshot().has('A'), true, 'and so does their session ending');
+  listeners.get('deviceSessions')?.({ sessions: [{ deviceId: 'A', holder: { kind: 'you' }, sinceMs: Date.now() }] });
+  assert.equal(page.endedHere.getSnapshot().has('A'), false, 'a new session of their own on the device clears it');
 
   await page.endSession('B');
   listeners.get('disconnected')?.({});

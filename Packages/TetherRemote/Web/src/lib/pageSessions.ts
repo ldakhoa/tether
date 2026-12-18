@@ -23,7 +23,11 @@ export class PageSessions {
   readonly book = new SessionBook();
   readonly notices = new LiveStore<readonly SessionEndedMessage[]>([]);
   readonly question = new LiveStore<Question | null>(null);
-  /** The devices whose session this person ended here, until a session starts on them again. */
+  /**
+   * The devices whose session this person ended here, until they hold one again. Someone else's
+   * session on a device does not undo it: when that ends, the page still says the person ended
+   * theirs, and does not start the device again on its own.
+   */
   readonly endedHere = new LiveStore<ReadonlySet<string>>(new Set());
   #connection: SessionLink | null = null;
   #listed: Set<string> | null = null;
@@ -47,7 +51,7 @@ export class PageSessions {
       connection.on('deviceSessions', ({ sessions }: { sessions: DeviceSessionMessage[] }) => {
         if (!connection.isConnected) return;
         this.book.apply(sessions, Date.now(), connection.protocolVersion);
-        this.#forgetEnded(sessions.map(session => session.deviceId));
+        this.#forgetEnded(sessions.filter(session => session.holder.kind === 'you').map(session => session.deviceId));
         const pending = this.question.getSnapshot();
         if (pending && !this.#current(pending.deviceId, pending.hold)) this.question.set(null);
       }),

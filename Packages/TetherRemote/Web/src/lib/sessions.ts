@@ -13,6 +13,7 @@
 // draws it.
 
 import { LiveStore } from './liveStore.ts';
+import type { MirrorStatus } from '../types.ts';
 
 /** Version 14 binds confirmation to the hold shown when the dialog opened. */
 export const EXACT_TAKEOVER_VERSION = 14;
@@ -139,6 +140,32 @@ export function sessionAccess(session: HeldSession | undefined): SessionAccess {
 /** Whether the page may stream the device: its own, a free one, or one an agent drives. */
 export function mayShow(session: HeldSession | undefined): boolean {
   return sessionAccess(session) !== 'blocked';
+}
+
+/** What a page does next with the stream on one of its mirrors: start the device's, stop it, or leave it. */
+export type StreamStep = 'start' | 'stop' | 'leave';
+
+/**
+ * What to do with the mirror a page shows a device in, when the device, who holds it or the mirror
+ * changes. The device is `wanted` (null: none is shown here); `streamable` says nothing but who
+ * holds it stands in the way (it is running, the page is connected and the person has not stopped
+ * the picture). The mirror is on `shown` in `status`.
+ *
+ * A stream that ended (this person ended their session, or the host ended it) is not stopped by
+ * someone else's session starting. Stopping it would make the mirror look new, and the page would
+ * start it again as soon as the device is free, which takes the device for a tab nobody is using.
+ * It stays as it is, saying that it ended, until the person chooses the device again.
+ */
+export function streamStep({ wanted, streamable, session, shown, status }: {
+  wanted: string | null;
+  streamable: boolean;
+  session: HeldSession | undefined;
+  shown: string | null;
+  status: MirrorStatus;
+}): StreamStep {
+  if (wanted === null || !streamable) return shown === null ? 'leave' : 'stop';
+  if (!mayShow(session)) return shown === null || (shown === wanted && status === 'ended') ? 'leave' : 'stop';
+  return shown === wanted ? 'leave' : 'start';
 }
 
 /**

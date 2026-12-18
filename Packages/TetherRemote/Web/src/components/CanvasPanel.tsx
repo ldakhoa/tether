@@ -24,7 +24,7 @@ import { describeState, describeSystem, startingText, unavailabilityAdvice } fro
 import { InputController } from '../lib/input.ts';
 import { TouchStore } from '../lib/liveStore.ts';
 import { Mirror } from '../lib/mirror.ts';
-import { heldCover } from '../lib/sessions.ts';
+import { heldCover, streamStep } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Point, Protocol, Rect, Size } from '../types.ts';
 import {
@@ -805,19 +805,23 @@ const CanvasDevice = memo(function CanvasDevice({
   const hold = sessions.byDevice.get(id);
   const cover = heldCover(name, hold, useSessionClock(sessions));
 
-  // The picture runs while the device does, unless the person stopped it.
-  const streams = device.state === 'booted' && !mirrorStopped && !cover && Boolean(connection?.isConnected);
+  // The picture runs while the device does, unless the person stopped it. A stream that ended
+  // while someone else has the device stays ended (see `streamStep`).
+  const streamable = device.state === 'booted' && !mirrorStopped && Boolean(connection?.isConnected);
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    if (streams && engine.mirror.deviceId !== id) {
+    const step = streamStep({
+      wanted: id, streamable, session: hold, shown: engine.mirror.deviceId, status: engine.mirror.status,
+    });
+    if (step === 'start') {
       engine.input.cancelAll();
       void engine.mirror.show(id, deviceRef.current);
-    } else if (!streams && engine.mirror.deviceId !== null) {
+    } else if (step === 'stop') {
       engine.input.cancelAll();
       engine.mirror.stop();
     }
-  }, [streams, id, connection, protocol, codecPreference]);
+  }, [streamable, hold, id, connection, protocol, codecPreference]);
 
   // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {
