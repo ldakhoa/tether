@@ -135,6 +135,30 @@ async fn consecutive_fills_become_one_fill_call() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_run_starts_from_the_screen_the_device_shows_now() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    // The agent is shown the first page, with refs.
+    h.call("run_steps", json!({"commands": "tap \"Monthly\""}))
+        .await
+        .unwrap();
+    // Something else moves the device on, and the next commands are written for that page.
+    phone.set_ui_tree(second_page());
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "tap \"Next\"\ntap \"Cancel\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!all.contains("Stopped"), "{all}");
+    assert!(all.contains("\n2. tap \"Cancel\": Tapped"), "{all}");
+    assert_eq!(taps(&h), 3);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_tap_that_opens_another_page_stops_the_rest_without_an_error() {
     let h = Harness::new(vec![]);
     let phone = h.phone();

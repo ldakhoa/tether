@@ -1462,8 +1462,9 @@ impl ToolSession {
         let device =
             device.ok_or_else(|| ToolFailure::Invalid("run_steps needs a device.".into()))?;
         let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
-        let mut run = step_runner::StepRun::begin(self, device).await?;
-        for group in step_runner::groups(lines) {
+        let groups = step_runner::groups(lines);
+        let mut run = step_runner::StepRun::begin(self, device, &groups).await?;
+        for group in groups {
             if run.run(group).await? == step_runner::Flow::Stopped {
                 break;
             }

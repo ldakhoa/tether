@@ -70,8 +70,9 @@ pub(crate) struct StepRun<'a> {
     tools: &'a ToolSession,
     device: &'a DeviceDescriptor,
     /// The screen the next command acts on: the one the last command left, or before the first,
-    /// the latest the agent was shown (read now when it was shown none).
-    screen: UiElement,
+    /// the screen read when the run began. `None` before the only command of a run, which has
+    /// no use for it.
+    screen: Option<UiElement>,
     /// The same screen in the text form of `describe_ui` with refs, once a command has run.
     screen_text: Option<String>,
     /// How many groups have run, and how many lines they held, failed ones included.
@@ -85,19 +86,32 @@ pub(crate) struct StepRun<'a> {
 }
 
 impl<'a> StepRun<'a> {
+    /// Starts a run of `groups` (see [`groups`]). The screen is read now, not taken from what
+    /// the agent was last shown: another client, a person or a relaunch may have moved the
+    /// device since, and the first command would be blamed for a page change it did not make.
+    /// The first command's page change only matters to a command after it, and only a `wait`
+    /// looks a ref up before it runs, so a run of one other command skips the read.
     pub(crate) async fn begin(
         tools: &'a ToolSession,
         device: &'a DeviceDescriptor,
+        groups: &[&[Line]],
     ) -> Result<Self, ToolFailure> {
-        let shown = ax_refs::lock(&tools.host.ax_refs)
-            .get(&device.id)
-            .and_then(|state| state.latest_screen().map(|(tree, _)| tree.clone()));
-        let screen = match shown {
-            Some(tree) => tree,
-            None => {
-                let session = steps::live_session(&tools.host, device).await?;
-                steps::read(session.as_ref()).await?
-            }
+        let waits_for_a_ref = groups.first().is_some_and(|group| {
+            group.iter().any(|line| {
+                matches!(
+                    &line.command,
+                    Command::Wait {
+                        target: Target::Ref(_),
+                        ..
+                    }
+                )
+            })
+        });
+        let screen = if groups.len() > 1 || waits_for_a_ref {
+            let session = steps::live_session(&tools.host, device).await?;
+            Some(steps::read(session.as_ref()).await?)
+        } else {
+            None
         };
         Ok(Self {
             tools,
@@ -208,16 +222,18 @@ impl<'a> StepRun<'a> {
             _ => self.read_screen(true).await?,
         };
         let last = group.last().expect("a group has a line").number;
-        if !matches!(first.command, Command::Launch(_)) && !names_the_next_page(&first.command) {
+        if let Some(before) = &self.screen
+            && !matches!(first.command, Command::Launch(_))
+            && !names_the_next_page(&first.command)
+        {
             let scrolled = matches!(first.command, Command::Scroll { .. });
             let page = |tree| Page {
                 tree,
                 keyboard_top: navigation::keyboard_top(tree),
             };
-            self.moved =
-                page_change(page(&self.screen), page(&tree), scrolled).map(|why| (last, why));
+            self.moved = page_change(page(before), page(&tree), scrolled).map(|why| (last, why));
         }
-        self.screen = tree;
+        self.screen = Some(tree);
         self.screen_text = Some(text);
         Ok(Flow::Continue)
     }
@@ -298,7 +314,7 @@ impl<'a> StepRun<'a> {
         });
         match self.read_screen(true).await {
             Ok((tree, text)) => {
-                self.screen = tree;
+                self.screen = Some(tree);
                 self.screen_text = Some(text);
             }
             Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
@@ -321,9 +337,12 @@ impl<'a> StepRun<'a> {
         Ok((tree, snapshot.text()))
     }
 
-    /// Whether `target` is on the current screen and enabled.
+    /// Whether `target` is on the current screen and enabled. Before any screen is known there
+    /// is nothing to check it against, and the command's own tool looks for it.
     fn check_target(&self, target: &Target) -> Result<(), String> {
-        let screen = &self.screen;
+        let Some(screen) = &self.screen else {
+            return Ok(());
+        };
         let found: Vec<&UiElement> = match target {
             Target::Ref(reference) => {
                 let refs = ax_refs::lock(&self.tools.host.ax_refs);
@@ -451,7 +470,7 @@ impl<'a> StepRun<'a> {
         let refs = ax_refs::lock(&self.tools.host.ax_refs);
         let element = refs.get(&self.device.id).and_then(|state| {
             let id = state.check(reference).ok()?;
-            state.locate(id, &self.screen)
+            state.locate(id, self.screen.as_ref()?)
         });
         let named = element.and_then(|element| {
             let text = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
