@@ -17,7 +17,8 @@ tether-hub serve --listen 127.0.0.1:48640 \
 `tether hub serve` takes the same option. Use one comma-separated list of exact IPv4 or IPv6
 addresses, or set `TETHER_HUB_TRUSTED_PROXIES=192.0.2.4,2001:db8::1`. The option replaces the
 environment value. Use addresses as the hub sees them, without ports, brackets, names or network
-prefixes. `127.0.0.1` and `::1` are separate addresses.
+prefixes. `127.0.0.1` and `::1` are separate addresses, and so is the `::ffff:192.0.2.4` that a
+hub listening on `[::]` sees for an IPv4 proxy: list that form then.
 
 **Only list addresses that the proxies control.** Anyone connecting from a listed address can
 report a client IP. This includes other programs on the same machine for loopback and potentially
@@ -131,6 +132,13 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
   others. Other accounts are not held up by such a wait. Configure the proxy to send
   `X-Forwarded-For` as described above: until it does, the hub cannot keep the people behind it
   from locking each other out.
+- A listed peer that passes on the `X-Forwarded-For` it received, without adding the address it
+  was connected from, is worse: the hub then counts each client by whatever address that client
+  wrote. A client can give a new address with every guess, so no sign-in limit applies to it,
+  and it can put someone else's address into a wait. The hub cannot detect this and logs
+  nothing. nginx does it by default: `proxy_pass` forwards the client's header unchanged unless
+  you set `proxy_set_header X-Forwarded-For $remote_addr;`, as the second point of
+  [What to send](#what-to-send) asks.
 - For [browser video](fleet.md#live-picture-quality), the hub uses the same first unlisted IP
   and the configured public origin, not a forwarded scheme. A trusted peer with a missing or
   invalid chain gets the external limit. The page receives the connection category, not the IP.
