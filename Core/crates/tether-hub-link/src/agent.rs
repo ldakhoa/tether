@@ -374,6 +374,23 @@ impl Drop for Lease {
 const CONTROL_WRITE: Duration = Duration::from_secs(5);
 const REPLY_WRITE: Duration = Duration::from_secs(15);
 
+/// How often a claimed circuit asks its provider whether it still holds the device.
+const RENEW_INTERVAL: Duration = Duration::from_secs(3);
+
+/// How long one ownership check may take before the Mac gives the hold up. A denial ends the
+/// hold at once; this limit only applies to a provider that has not answered.
+///
+/// A Mac that compiles while it serves devices can leave a task that its provider has already
+/// answered unpolled for several seconds, so a single late answer is not evidence that the
+/// provider is gone. A provider that stops answering still ends the circuit within
+/// `RENEW_INTERVAL + RENEWAL_LIMIT` of its last answer. Nothing is granted while a check is
+/// pending: every device call checks the hold again, and a read's reply waits for its own check.
+const RENEWAL_LIMIT: Duration = Duration::from_secs(20);
+
+/// A read's reply waits for an ownership check, but never past this much after the read's own
+/// limit, so it still reaches the hub within [`Request::host_reply_limit`].
+const READ_FENCE_AFTER_LIMIT: Duration = Duration::from_secs(4);
+
 /// Stop polling a stalled exchange at its deadline, even if input or output
 /// is already buffered. Reject a result from a poll that crossed the deadline.
 /// Dropping a dispatched call leaves its outcome unknown.
@@ -468,8 +485,8 @@ async fn run_claimed(
 ) -> SessionEnd {
     let refresh = async {
         loop {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            match trace.renew(agent.renew()).await {
+            tokio::time::sleep(RENEW_INTERVAL).await;
+            match trace.renew(RENEWAL_LIMIT, agent.renew()).await {
                 Ok(true) => {}
                 Ok(false) => return SessionEnd::RenewalDenied,
                 Err(_) => return SessionEnd::RenewalTimeout,
@@ -558,6 +575,7 @@ async fn run_claimed(
                 "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
             );
             let limit = request.operation_limit();
+            let fence_by = Instant::now() + limit + READ_FENCE_AFTER_LIMIT;
             let operation = async {
                 timer.mark("provider");
                 match staged {
@@ -571,7 +589,11 @@ async fn run_claimed(
                 result = with_deadline(limit, operation) => result?,
             };
             timer.mark("completed");
-            if reading && !with_deadline(Duration::from_secs(4), agent.renew()).await? {
+            // Send what was read only once the hold is confirmed. A slow answer
+            // delays the reply; only a denial or a provider that never answers
+            // ends the hold.
+            let fence = (Instant::now() + RENEWAL_LIMIT).min(fence_by);
+            if reading && !provider_until(fence, agent.renew()).await? {
                 return Ok(SessionEnd::ReadDenied);
             }
             timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;
