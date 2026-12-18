@@ -105,7 +105,7 @@ Treat 2 as a problem with the fleet, not the app.
 | What you see | What to check |
 | --- | --- |
 | "the hub did not accept the token (HTTP 401)" | The token was revoked or has expired, or it is a Mac's token. Create a new one in **Settings ▸ Tokens**. |
-| "the token is not allowed to do this (HTTP 403)" | A read-only or build-write token was used to control devices, or a device control token to upload builds or record runs. |
+| "the token is not allowed to do this (HTTP 403)" | A read-only or build-write token was used to control devices, or a device control token to upload builds or record runs. A device request with a device control token that was revoked or has expired gets this answer too: create a new one. |
 | No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet.md#restrict-device-control-by-pool) leaves this token out. |
 | "Build installation needs approval on the Mac" | Start the Mac's host with `--allow install_app`, or approve the install at the Mac and choose **Always**. |
 | "The Mac declined the build installation" | Someone at the Mac declined it, or the device hold ended. |
