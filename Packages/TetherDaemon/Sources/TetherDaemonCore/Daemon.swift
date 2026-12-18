@@ -422,6 +422,9 @@ public enum Daemon {
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)
         }
+        if let notice = DaemonAndroidNotice.notice(options: options, availability: await registry.availability()) {
+            output.emit("android_sdk", notice)
+        }
         if let notice = DaemonSoundNotice.notice(options: options) {
             output.emit("device_sound", notice, fields: ["enabled": options.deviceSound ? "true" : "false"])
         }

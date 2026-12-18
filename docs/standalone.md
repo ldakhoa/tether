@@ -355,7 +355,10 @@ at startup, or boot them after startup from the browser's device list or with
 `/config.json` and `/ws` proxy setup as above.
 
 Tether finds the Android SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
-`~/Library/Android/sdk`. Use the emulator package and a system image for AVDs and platform-tools
+`~/Library/Android/sdk`. A variable that names a folder without an emulator is skipped. If that
+leaves no SDK that can run emulators, or another SDK takes its place, `tether serve --android-only`
+still starts and says so in one line: the first missing piece, or the SDK it uses instead.
+`tether-fleet doctor android` lists everything Android needs. Use the emulator package and a system image for AVDs and platform-tools
 for connected devices. The standalone binaries include the Android mirroring and input helper
 when the Android SDK build tools and a JDK are available at build time.
 
