@@ -234,9 +234,10 @@ test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
 	$(XCODEBUILD) SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
 .PHONY: lint
-lint: ## Clippy with warnings as errors, and the Rust formatting check
+lint: ## Clippy with warnings as errors, the Rust formatting check, and the links in the guides
 	cd Core && ../$(HEAVY) cargo clippy -j $(JOBS) --workspace --all-targets -- -D warnings
 	cd Core && cargo fmt --all --check
+	node Scripts/check-doc-links.mjs
 
 .PHONY: fmt
 fmt: ## Format the Rust code
