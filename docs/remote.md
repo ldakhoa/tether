@@ -438,7 +438,11 @@ person at a time. Without either, nothing here shows and every browser can use e
 - **Your own device** has a line above it with End Session, which frees it at once; a simulator or
   emulator your session started is then shut down, and one that was already running keeps
   running. The page then says the session ended and offers Use Again; it does not take the
-  device again by itself, not even after someone else has used it and freed it.
+  device again by itself, not even after someone else has used it and freed it. The same holds
+  for a session the Mac or the hub ended while you were connected (the page says why and offers
+  Try Again), and when the network drops and comes back, or the hub restarts, in between: the
+  tab says what it said before. A picture that was running when the connection dropped starts
+  again by itself when it is back.
 - **Leaving** keeps the device for you for the grace period: closing the tab, reloading, a minute
   of sleep or a dropped network, and on the canvas each of its devices you leave alone, all only
   start the wait. Coming back within it, from any browser you joined with or from the device's

@@ -42,6 +42,11 @@ export function useEndedHere(deviceId: string | undefined): boolean {
   return deviceId !== undefined && ended.has(deviceId);
 }
 
+/** The devices whose stream ended and is not started again yet, with the reasons. */
+export function useEndedStreams(): ReadonlyMap<string, string> {
+  return useSyncExternalStore(pageSessions.endedStreams.subscribe, pageSessions.endedStreams.getSnapshot);
+}
+
 /** The time now, redrawn every 15 seconds while a session waits, so minutes left stay true. */
 export function useSessionClock(snapshot: SessionsSnapshot): number {
   const [now, setNow] = useState(() => Date.now());

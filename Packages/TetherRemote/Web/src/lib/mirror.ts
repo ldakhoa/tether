@@ -160,6 +160,18 @@ export interface MirrorOptions {
    */
   displayScale?: number;
   codecPreference?: StreamCodecPreference;
+  /**
+   * Whether a stream the host ended stays as it ended when the connection drops, saying why: on a
+   * host that keeps sessions it does (see `endedStays`). Otherwise the lost connection is the
+   * reason the picture ended, and the page starts it again when the connection is back.
+   */
+  keepsEnded?: () => boolean;
+  /**
+   * Told when the stream of a device ends for a reason other than the connection dropping, with
+   * that reason, and with `null` when it is started or stopped again: so the page knows which
+   * devices it leaves ended, and neither shows them to the host nor starts them, until chosen.
+   */
+  onEnded?: (deviceId: string, reason: string | null) => void;
   onChange: () => void;
 }
 
@@ -254,6 +266,8 @@ export class Mirror {
   posture: FoldableState | null = null;
   status: MirrorStatus = 'idle';
   reason = '';
+  /** Whether the stream ended because the connection dropped, not because the host ended it. */
+  endedByConnection = false;
 
   #streamId: number | null = null;
   #unsubscribeVideo?: () => void;
@@ -305,11 +319,13 @@ export class Mirror {
   #countingPresented = false;
   #cleanups: Array<() => void> = [];
   #destroyed = false;
+  #onEnded: ((deviceId: string, reason: string | null) => void) | undefined;
 
   constructor({
     protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview,
-    displayScale = 1, codecPreference = 'auto', onChange,
+    displayScale = 1, codecPreference = 'auto', keepsEnded, onEnded, onChange,
   }: MirrorOptions) {
+    this.#onEnded = onEnded;
     this.#maxFps = preview?.maxFps ?? 60;
     this.#displayScale = displayScale > 0 ? displayScale : 1;
     this.#protocol = protocol;
@@ -355,7 +371,10 @@ export class Mirror {
         this.#end(reason || 'Tether stopped the picture.');
       }),
       connection.on('disconnected', () => {
-        if (this.deviceId && this.status !== 'idle') this.#end('The connection to Tether was lost.');
+        if (!this.deviceId || this.status === 'idle') return;
+        // A stream the host ended stays as it ended, with its reason.
+        if (this.status === 'ended' && keepsEnded?.()) return;
+        this.#end('The connection to Tether was lost.', true);
       }),
     );
 
@@ -746,6 +765,8 @@ export class Mirror {
     this.#quality = !this.#preview && this.#connection.config?.fleetHub ? new FleetQuality() : null;
     this.status = 'starting';
     this.reason = '';
+    this.endedByConnection = false;
+    this.#onEnded?.(deviceId, null);
     this.#changed();
     const codecs = streamCodecs(this.#codecPreference, this.#connection.protocolVersion);
     if (codecs.length === 0) {
@@ -783,13 +804,30 @@ export class Mirror {
     if (document.visibilityState !== 'visible') this.#scheduleRelease();
   }
 
+  /**
+   * Shows a stream the host ended before the connection dropped as it ended, for a mirror made
+   * again since: the person has not chosen the device again, so nothing starts.
+   */
+  restoreEnded(deviceId: string, reason: string): void {
+    this.stop();
+    this.deviceId = deviceId;
+    this.status = 'ended';
+    this.reason = reason;
+    this.#canvas.hidden = true;
+    this.#onEnded?.(deviceId, reason);
+    this.#changed();
+  }
+
   stop(): void {
     this.#recording?.fail(new Error('Recording discarded because the session ended.'));
     this.#recording = null;
     this.#releaseStream();
+    // A mirror taken down with its canvas is made again, and keeps what it showed ended.
+    if (this.deviceId && this.status === 'ended' && !this.#destroyed) this.#onEnded?.(this.deviceId, null);
     this.deviceId = null;
     this.#device = null;
     this.status = 'idle';
+    this.endedByConnection = false;
     this.#changed();
   }
 
@@ -992,7 +1030,7 @@ export class Mirror {
     clearTimeout(this.#resizeTimer);
   }
 
-  #end(reason: string): void {
+  #end(reason: string, byConnection = false): void {
     this.#recording?.fail(new Error(reason));
     this.#recording = null;
     clearTimeout(this.#hiddenTimer);
@@ -1003,6 +1041,8 @@ export class Mirror {
     this.#cancelStreamRequests();
     this.status = 'ended';
     this.reason = reason;
+    this.endedByConnection = byConnection;
+    if (!byConnection && this.deviceId) this.#onEnded?.(this.deviceId, reason);
     this.posture = null;
     this.#canvas.hidden = true;
     this.#changed();

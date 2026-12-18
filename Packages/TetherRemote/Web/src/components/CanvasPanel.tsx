@@ -733,6 +733,8 @@ const CanvasDevice = memo(function CanvasDevice({
       stage,
       canvas,
       codecPreference,
+      keepsEnded: () => pageSessions.keepsSessions,
+      onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
       modelCanvas: modelCanvasRef.current,
       modelOverlay: modelOverlayRef.current,
       frame: {
@@ -770,6 +772,10 @@ const CanvasDevice = memo(function CanvasDevice({
       },
     });
     mirror.setShowsFrame(showsFrameRef.current);
+    // A device whose stream the host ended before the connection dropped is shown as it ended,
+    // not started again, now that the canvas made its mirror again.
+    const carriedEnd = pageSessions.takeCarriedEnd(id);
+    if (carriedEnd !== undefined) mirror.restoreEnded(id, carriedEnd);
     const controller = createInput(mirror, stage, touches);
     input = controller;
     const engine: CanvasEngine = {
@@ -813,6 +819,7 @@ const CanvasDevice = memo(function CanvasDevice({
     if (!engine) return;
     const step = streamStep({
       wanted: id, streamable, session: hold, shown: engine.mirror.deviceId, status: engine.mirror.status,
+      lost: engine.mirror.endedByConnection, kept: pageSessions.keepsSessions,
     });
     if (step === 'start') {
       engine.input.cancelAll();

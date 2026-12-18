@@ -113,13 +113,15 @@ async function session(t) {
   };
   deliver({ type: 'established', version: 4 });
 
-  const tile = (preview = true, stageId = '') => {
+  const tile = (preview = true, stageId = '', keepsEnded?: () => boolean, onEnded?: (deviceId: string, reason: string | null) => void) => {
     const changes = [];
     const context = { setTransform() {}, rotate() {}, drawImage() {} };
     const canvas = { getContext: () => context, style: {}, hidden: true };
     const mirror = new Mirror({
       connection, protocol, canvas, stage: { id: stageId, dataset: {}, clientWidth: 300, clientHeight: 400 },
       preview: preview ? GRID_PREVIEW : undefined,
+      keepsEnded,
+      onEnded,
       onChange: () => {
         if (changes.at(-1) !== mirror.status) changes.push(mirror.status);
       },
@@ -477,4 +479,68 @@ test('a stream ending, a start failing and a disconnect only affect the appropri
   assert.equal(Decoder.instances[1].state, 'closed');
   assert.equal(second.canvas.hidden, true);
   assert.ok(f.sent.every(({ type }) => type !== 'stopStream'));
+});
+
+test('a stream the host ended keeps its end and its reason when the connection drops, on a host that keeps sessions', async (t) => {
+  const f = await session(t);
+  const kept = f.tile(true, '', () => true);
+  const cut = f.tile(true, '', () => true);
+  const unkept = f.tile(true, '', () => false);
+  const opens = [kept.mirror.show(device(0).id), cut.mirror.show(device(1).id), unkept.mirror.show(device(2).id)];
+  const [a, b, c] = f.requests();
+  f.deliver(started(a, 1), frame(1), started(b, 2), frame(2), started(c, 3), frame(3));
+  await Promise.all(opens);
+  f.deliver({ type: 'streamEnded', streamId: 1, reason: 'A fleet administrator ended your session.' },
+    { type: 'streamEnded', streamId: 3, reason: 'The host ended it too.' });
+  assert.equal(kept.mirror.status, 'ended');
+  assert.equal(kept.mirror.endedByConnection, false);
+
+  f.socket.onclose();
+  assert.equal(kept.mirror.status, 'ended');
+  assert.equal(kept.mirror.reason, 'A fleet administrator ended your session.', 'the host\'s reason is not replaced by the lost connection');
+  assert.equal(kept.mirror.endedByConnection, false, 'it did not end because the connection dropped');
+  assert.equal(cut.mirror.reason, 'The connection to Tether was lost.', 'a stream that was running ended with the connection');
+  assert.equal(cut.mirror.endedByConnection, true);
+  assert.equal(unkept.mirror.reason, 'The connection to Tether was lost.', 'a host that keeps no sessions: as before, the connection is why');
+  assert.equal(unkept.mirror.endedByConnection, true);
+
+  // Starting it again is a choice: the flag is reset by it, and by stopping.
+  void cut.mirror.show(device(1).id);
+  assert.equal(cut.mirror.endedByConnection, false);
+  cut.mirror.stop();
+  assert.equal(cut.mirror.status, 'idle');
+});
+
+test('a mirror says which stream ended and which started again, and a mirror made again shows one as it ended', async (t) => {
+  const f = await session(t);
+  const told: [string, string | null][] = [];
+  const first = f.tile(true, '', () => true, (deviceId, reason) => told.push([deviceId, reason]));
+  const open = first.mirror.show(device(0).id);
+  f.deliver(started(f.requests()[0], 1), frame(1));
+  await open;
+  assert.deepEqual(told, [[device(0).id, null]], 'starting a stream tells it is no longer ended');
+  f.deliver({ type: 'streamEnded', streamId: 1, reason: 'This session has ended.' });
+  assert.deepEqual(told.at(-1), [device(0).id, 'This session has ended.']);
+  f.socket.onclose();
+  assert.equal(told.length, 2, 'the connection dropping adds nothing, and does not undo it');
+  first.mirror.destroy();
+  assert.equal(told.length, 2, 'nor does taking the mirror down with its canvas');
+
+  // The canvas makes the mirror again when the connection is back.
+  const again = f.tile(true, '', () => true, (deviceId, reason) => told.push([deviceId, reason]));
+  again.mirror.restoreEnded(device(0).id, 'This session has ended.');
+  assert.equal(again.mirror.status, 'ended');
+  assert.equal(again.mirror.deviceId, device(0).id);
+  assert.equal(again.mirror.reason, 'This session has ended.');
+  assert.equal(again.mirror.endedByConnection, false);
+  assert.equal(f.requests().length, 1, 'nothing was asked of the host');
+  void again.mirror.show(device(0).id);
+  assert.equal(again.mirror.status, 'starting', 'choosing it again starts it');
+  assert.deepEqual(told.at(-1), [device(0).id, null]);
+
+  // Stopping an ended stream is also the person's: it no longer counts as ended.
+  const stopped = f.tile(true, '', () => true, (deviceId, reason) => told.push([deviceId, reason]));
+  stopped.mirror.restoreEnded(device(1).id, 'ended');
+  stopped.mirror.stop();
+  assert.deepEqual(told.at(-1), [device(1).id, null]);
 });

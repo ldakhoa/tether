@@ -137,7 +137,80 @@ test('a person who ended their own session sees it until they hold the device ag
 
   await page.endSession('B');
   listeners.get('disconnected')?.({});
-  assert.equal(page.endedHere.getSnapshot().size, 0, 'a lost connection clears it');
+  assert.equal(page.endedHere.getSnapshot().has('B'), true, 'a lost connection does not clear it');
+  listeners.get('established')?.({});
+  assert.equal(page.endedHere.getSnapshot().has('B'), true, 'nor does the connection coming back');
+  assert.equal(page.book.getSnapshot().kept, false, 'but who holds the devices is not known until the host says so again');
+  listeners.get('deviceSessions')?.({ sessions: [{ deviceId: 'B', holder: { kind: 'you' }, sinceMs: Date.now() }] });
+  assert.equal(page.endedHere.getSnapshot().has('B'), false, 'a session of their own again clears it');
+});
+
+test('the page remembers that its host keeps sessions through a lost connection, and not into another one', () => {
+  const makeLink = () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    return {
+      listeners,
+      link: {
+        isConnected: true, protocolVersion: 14,
+        on(type: string, handler: (event: unknown) => void) { listeners.set(type, handler); return () => { listeners.delete(type); }; },
+        send() { return true; },
+        async request() { return { type: 'done' }; },
+      },
+    };
+  };
+  const page = new PageSessions();
+  const first = makeLink();
+  const detach = page.attach(first.link, () => {});
+  assert.equal(page.keepsSessions, false, 'a host that has not said who holds its devices keeps none');
+  first.listeners.get('established')?.({});
+  first.listeners.get('deviceSessions')?.({ sessions: [] });
+  assert.equal(page.keepsSessions, true);
+  first.listeners.get('disconnected')?.({});
+  assert.equal(page.book.getSnapshot().kept, false, 'the book empties with the connection');
+  assert.equal(page.keepsSessions, true, 'what the host does stays known while the connection is away');
+  first.listeners.get('established')?.({});
+  assert.equal(page.keepsSessions, true, 'and when it is back, before the host reports again');
+  detach();
+  assert.equal(page.keepsSessions, false);
+  page.attach(makeLink().link, () => {});
+  assert.equal(page.keepsSessions, false, 'another connection starts from nothing');
+});
+
+test('a stream that ended is remembered, left out of what the page shows, and carried over a lost connection on a host that keeps sessions', () => {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const link = {
+    isConnected: true, protocolVersion: 14,
+    on(type: string, handler: (event: unknown) => void) { listeners.set(type, handler); return () => { listeners.delete(type); }; },
+    send() { return true; },
+    async request() { return { type: 'done' }; },
+  };
+  const page = new PageSessions();
+  const detach = page.attach(link, () => {});
+  // A host that keeps no sessions: the lost connection is the reason, and nothing is carried over.
+  page.streamEnded('d0', 'x');
+  listeners.get('disconnected')?.({});
+  assert.equal(page.takeCarriedEnd('d0'), undefined);
+
+  listeners.get('deviceSessions')?.({ sessions: [] });
+  page.streamEnded('d1', 'A fleet administrator ended your session.');
+  page.streamEnded('d1', 'A fleet administrator ended your session.');
+  assert.deepEqual([...page.endedStreams.getSnapshot()], [['d0', 'x'], ['d1', 'A fleet administrator ended your session.']]);
+  page.streamEnded('d0', null);
+  page.streamEnded('d9', null);
+  assert.deepEqual([...page.endedStreams.getSnapshot().keys()], ['d1'], 'starting the stream again forgets it');
+  listeners.get('disconnected')?.({});
+  listeners.get('established')?.({});
+  assert.equal(page.endedStreams.getSnapshot().get('d1'), 'A fleet administrator ended your session.', 'the drop does not undo it');
+  assert.equal(page.takeCarriedEnd('d1'), 'A fleet administrator ended your session.', 'the mirror made again takes it');
+  assert.equal(page.takeCarriedEnd('d1'), undefined, 'once');
+  assert.equal(page.takeCarriedEnd('d0'), undefined);
+
+  // Another connection starts from nothing.
+  page.streamEnded('d2', 'y');
+  listeners.get('disconnected')?.({});
+  detach();
+  assert.equal(page.endedStreams.getSnapshot().size, 0);
+  assert.equal(page.takeCarriedEnd('d2'), undefined);
 });
 
 test('only a session that is over reads as ended; a link or version that cannot be used leads to Devices', () => {
