@@ -198,14 +198,22 @@ struct EncoderLossTests {
     // second still picture would.
 
     @Test func aMovingScreenWhoseEncoderRefusesAPictureGetsANewEncoderAndKeepsStreaming() async throws {
-        let given = Self.simulateRefusal { index in index == 3 ? -12903 : nil }
+        // The third picture given after the stream's first frame is refused. Counted from there,
+        // because an encoder that gives nothing at first is replaced before any frame comes out,
+        // and how many pictures that takes depends on the Mac.
+        let firstFrameAt = Mutex<Int?>(nil)
+        let given = Self.simulateRefusal { index in
+            firstFrameAt.withLock { $0 } == index - 2 ? -12903 : nil
+        }
         defer { Self.stopSimulating() }
         let loop = try await Loopback()
         defer { loop.server.stop() }
         let (client, stream, _) = try await Self.start(loop)
         defer { client.close(.closedByClient) }
         let watched = Watched(stream)
-        _ = try await watched.frames(1)
+        let before = try await watched.frames(1).count
+        let start = given()
+        firstFrameAt.withLock { $0 = start }
         let display = try loop.session().fakeDisplay
         display.startAnimating(framesPerSecond: 30)
         defer { display.stopAnimating() }
@@ -214,10 +222,10 @@ struct EncoderLossTests {
         try await eventually("a keyframe from the new encoder and frames after it") {
             if let ended = watched.ended { throw TestFailure("the stream ended: \(ended)") }
             let frames = watched.frames
-            guard let keyframe = frames.dropFirst().firstIndex(where: \.keyframe) else { return false }
+            guard let keyframe = frames.dropFirst(before).firstIndex(where: \.keyframe) else { return false }
             return frames.count > keyframe + 2
         }
-        #expect(given() > 4)
+        #expect(given() > start + 3)
         // The stream decodes from start to end.
         let decoder = VideoDecoder()
         var last: VideoDecoder.Decoded?
