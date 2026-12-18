@@ -129,7 +129,7 @@ with `%XX` for every byte that is not a visible ASCII character, a space include
 | "This hub answers to …, not to “…”" (HTTP 421) | The address people open is not the public origin (a wrong port, say): correct `--public-origin`. Or the proxy changes `Host`: make it pass the public host name on, or [send `X-Forwarded-Host`](fleet-proxy.md#what-to-send). |
 | "This hub answers requests that come through its proxy only to …, not to “…”" (HTTP 421) | A [trusted proxy](fleet-proxy.md) sent the hub's own address, or another name, as the host. Make it pass the public host name on in `Host`, or send it in `X-Forwarded-Host`. |
 | "… must come from the hub's own page, …" (HTTP 403) | The proxy drops or rewrites the browser's `Origin` header. Pass it on unchanged. |
-| "… was not a WebSocket upgrade" (HTTP 426) | The proxy does not pass WebSocket upgrades on. Pass the `Upgrade` and `Connection` headers. |
+| "This address takes a WebSocket, and this request was not a WebSocket upgrade. …" (HTTP 426; HTTP 400 on a Mac's address) | The proxy does not pass WebSocket upgrades on. Pass the `Upgrade` and `Connection` headers. |
 
 ## When the hub cannot write its state folder
 

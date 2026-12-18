@@ -194,8 +194,9 @@ require confirmation at that Mac and can briefly interrupt connections.
 
 Choose **Settings → Tokens → New token** on the hub. Viewers can create read-only tokens.
 Developers, QA and administrators can also choose build write or device control. Only
-administrators can connect a Mac. The default is read-only for 30 days. Filter by name or
-expiration to review tokens due within seven days. Revoking a Mac token disconnects that Mac.
+administrators can connect a Mac. The form starts at read-only and 30 days; a token can last 1 to
+365 days or not expire. Filter by name or expiration to review tokens due within seven days.
+Revoking a Mac token disconnects that Mac.
 
 Supply the API token as `TETHER_HUB_API_TOKEN`
 through a secret manager or masked job variable. Never put a token in arguments or a URL.
