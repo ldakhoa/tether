@@ -19,13 +19,15 @@ private func call(
     )
 }
 
-/// Waits until `feed` has recorded `count` calls; the feed reads the server on tasks of its own.
-private func settle(_ feed: AgentActivityFeed, count: Int) async throws {
+/// Waits until `feed` has recorded `count` calls, the newest of them `newest` when given; the feed
+/// reads the server on tasks of its own. A feed at its capacity holds the same number of calls
+/// before and after the last one arrives, so a test that fills it names the call it waits for.
+private func settle(_ feed: AgentActivityFeed, count: Int, newest: String? = nil) async throws {
     for _ in 0..<500 {
-        if feed.entries.count == count { return }
+        if feed.entries.count == count, newest == nil || feed.entries.first?.activity.tool == newest { return }
         try await Task.sleep(for: .milliseconds(5))
     }
-    throw TestFailure("the feed has \(feed.entries.count) calls, not \(count)")
+    throw TestFailure("the feed has \(feed.entries.map(\.activity.tool)), not \(count) calls with \(newest ?? "any") newest")
 }
 
 /// The next message on `updates` (the suite's time limit stops a test that waits for ever).
@@ -44,7 +46,7 @@ struct AgentActivityTests {
         let first = call("tap", on: "FAKE-IPHONE", outcome: .running)
         server.emit(first)
         for tool in ["swipe", "type_text", "screenshot"] { server.emit(call(tool, on: "FAKE-IPHONE")) }
-        try await settle(feed, count: 3)
+        try await settle(feed, count: 3, newest: "screenshot")
         #expect(feed.entries.map(\.activity.tool) == ["screenshot", "type_text", "swipe"])
 
         let finished = AgentActivity(id: feed.entries[0].activity.id, client: agent, tool: "screenshot", summary: "done", outcome: .denied)
