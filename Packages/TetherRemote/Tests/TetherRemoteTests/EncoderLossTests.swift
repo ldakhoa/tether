@@ -33,8 +33,43 @@ struct EncoderLossTests {
         }
     }
 
+    /// Makes `encode` refuse the pictures `refuse` picks with a status, counting each picture
+    /// given to a 138×300 encoder from 0. Returns how many pictures were given so far.
+    @discardableResult
+    static func simulateRefusal(_ refuse: @escaping @Sendable (_ index: Int) -> OSStatus?) -> @Sendable () -> Int {
+        let count = Mutex(0)
+        VideoEncoder.simulatedEncodeFailure.withLock {
+            $0 = { width, height, _ in
+                guard width == encoded.width, height == encoded.height else { return nil }
+                let index = count.withLock { value -> Int in
+                    defer { value += 1 }
+                    return value
+                }
+                return refuse(index)
+            }
+        }
+        return { count.withLock { $0 } }
+    }
+
+    /// Makes 138×300 encoders after the first `working` fail to start.
+    static func simulateStartFailure(after working: Int) {
+        let count = Mutex(0)
+        VideoEncoder.simulatedStartFailure.withLock {
+            $0 = { width, height in
+                guard width == encoded.width, height == encoded.height else { return nil }
+                let index = count.withLock { value -> Int in
+                    defer { value += 1 }
+                    return value
+                }
+                return index < working ? nil : -12902
+            }
+        }
+    }
+
     static func stopSimulating() {
         VideoEncoder.simulatedLoss.withLock { $0 = nil }
+        VideoEncoder.simulatedEncodeFailure.withLock { $0 = nil }
+        VideoEncoder.simulatedStartFailure.withLock { $0 = nil }
     }
 
     static func start(_ loop: Loopback, codecs: [VideoCodec] = [.h264]) async throws -> (SessionCore, RemoteStream, StreamInfo) {
@@ -143,6 +178,92 @@ struct EncoderLossTests {
 
     @Test func aStreamWhoseEncoderKeepsFailingMovesToJpegWhenTheClientTakesIt() async throws {
         Self.simulate { _, _ in .failed(-12903) }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, info) = try await Self.start(loop, codecs: [.h264, .mjpeg])
+        defer { client.close(.closedByClient) }
+        #expect(info.codec == .h264)
+        let watched = Watched(stream)
+        let frame = try #require(try await watched.frames(1).first)
+        #expect(frame.data.starts(with: [0xFF, 0xD8]))
+        let formats = watched.events.withLock { $0.compactMap { if case .format(let format) = $0 { format } else { nil } } }
+        #expect(formats.map(\.codec) == [.mjpeg])
+    }
+
+    // An encoder whose session has died refuses the next picture from `encode` itself, before
+    // its callback reports anything. On a moving screen that picture comes long before a
+    // second still picture would.
+
+    @Test func aMovingScreenWhoseEncoderRefusesAPictureGetsANewEncoderAndKeepsStreaming() async throws {
+        let given = Self.simulateRefusal { index in index == 3 ? -12903 : nil }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, _) = try await Self.start(loop)
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        _ = try await watched.frames(1)
+        let display = try loop.session().fakeDisplay
+        display.startAnimating(framesPerSecond: 30)
+        defer { display.stopAnimating() }
+
+        // The new encoder starts with a keyframe, and frames follow it.
+        try await eventually("a keyframe from the new encoder and frames after it") {
+            if let ended = watched.ended { throw TestFailure("the stream ended: \(ended)") }
+            let frames = watched.frames
+            guard let keyframe = frames.dropFirst().firstIndex(where: \.keyframe) else { return false }
+            return frames.count > keyframe + 2
+        }
+        #expect(given() > 4)
+        // The stream decodes from start to end.
+        let decoder = VideoDecoder()
+        var last: VideoDecoder.Decoded?
+        for frame in watched.frames { last = try decoder.decode(frame) }
+        #expect(last != nil)
+    }
+
+    @Test func aMovingScreenWhoseNewEncoderAlsoRefusesMovesToJpegWhenTheClientTakesIt() async throws {
+        let given = Self.simulateRefusal { _ in -12903 }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, _) = try await Self.start(loop, codecs: [.h264, .mjpeg])
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        let display = try loop.session().fakeDisplay
+        display.startAnimating(framesPerSecond: 30)
+        defer { display.stopAnimating() }
+
+        let frame = try #require(try await watched.frames(1).first)
+        #expect(frame.data.starts(with: [0xFF, 0xD8]))
+        let formats = watched.events.withLock { $0.compactMap { if case .format(let format) = $0 { format } else { nil } } }
+        #expect(formats.map(\.codec) == [.mjpeg])
+        // One picture to the first encoder, one to its replacement, none after.
+        #expect(given() == 2)
+    }
+
+    @Test func aMovingScreenWhoseNewEncoderAlsoRefusesEndsWithTheStatus() async throws {
+        let given = Self.simulateRefusal { _ in -12903 }
+        defer { Self.stopSimulating() }
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let (client, stream, _) = try await Self.start(loop)
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        let display = try loop.session().fakeDisplay
+        display.startAnimating(framesPerSecond: 30)
+        defer { display.stopAnimating() }
+
+        try await eventually("the stream to end") { watched.ended != nil }
+        #expect(watched.ended == "The video encoder failed (-12903).")
+        #expect(watched.frames.isEmpty)
+        #expect(given() == 2)
+    }
+
+    @Test func aFailedEncoderWhoseReplacementCannotStartMovesToJpeg() async throws {
+        Self.simulateStartFailure(after: 1)
+        Self.simulateRefusal { index in index == 0 ? -12903 : nil }
         defer { Self.stopSimulating() }
         let loop = try await Loopback()
         defer { loop.server.stop() }

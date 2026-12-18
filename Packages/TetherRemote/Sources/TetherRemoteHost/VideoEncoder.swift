@@ -34,7 +34,7 @@ struct EncoderLoss: Sendable, Equatable {
     /// The `tag` the picture was given in `VideoEncoder.encode`.
     var tag: UInt64
     /// Whether the picture was to be a keyframe: what follows cannot be decoded without one.
-    var forcedKeyframe: Bool
+    var needsKeyframe: Bool
 }
 
 /// Hardware H.264 in low-latency mode: no frame reordering, real-time rate control, keyframes
@@ -54,11 +54,21 @@ final class VideoEncoder: @unchecked Sendable {
     private let lock = Mutex(false)
     private let liveCounts: HostLiveCounts
 
+    /// Why `encode` could not give a picture to the encoder: the session refused it, or the
+    /// buffers it encodes from are gone. The encoder may not encode anything again.
+    struct EncodeFailure: Error, LocalizedError, Equatable {
+        var status: OSStatus
+        var errorDescription: String? { "The video encoder failed (\(status))." }
+    }
+
     init(
         width: Int32, height: Int32, fps: Int, bitrate: Int, liveCounts: HostLiveCounts = .unowned,
         lost: (@Sendable (EncoderLoss) -> Void)? = nil,
         output: @escaping @Sendable (EncodedFrame) -> Void
     ) throws {
+        if let status = Self.simulatedStartFailure.withLock({ $0 })?(width, height) {
+            throw DeviceError.operationFailed("The video encoder could not start (\(status)).")
+        }
         self.liveCounts = liveCounts
         self.width = width
         self.height = height
@@ -151,11 +161,17 @@ final class VideoEncoder: @unchecked Sendable {
     }
 
     /// Encodes `surface`. `tag` comes back in the `EncoderLoss` if the picture gives no frame.
+    ///
+    /// Throws `EncodeFailure` when the encoder could not take the picture, and `DeviceError` when
+    /// the display's surface could not be read.
     func encode(_ surface: IOSurface, captureMicros: UInt64, arrivedMicros: UInt64, forceKeyframe: Bool, tag: UInt64 = 0) throws {
         guard !lock.withLock({ $0 }) else { return }
+        if let status = Self.simulatedEncodeFailure.withLock({ $0 })?(width, height, forceKeyframe) {
+            throw EncodeFailure(status: status)
+        }
         if let loss = Self.simulatedLoss.withLock({ $0 })?(width, height, forceKeyframe) {
             let lost = self.lost
-            let report = EncoderLoss(kind: loss, tag: tag, forcedKeyframe: forceKeyframe)
+            let report = EncoderLoss(kind: loss, tag: tag, needsKeyframe: forceKeyframe)
             DispatchQueue.global().async { lost?(report) }
             return
         }
@@ -164,16 +180,18 @@ final class VideoEncoder: @unchecked Sendable {
         guard CVPixelBufferCreateWithIOSurface(nil, surfaceRef, nil, &source) == kCVReturnSuccess, let source = source?.takeRetainedValue() else {
             throw DeviceError.operationFailed("Could not read the display surface.")
         }
+        // A session that has lost its pool can no longer encode: an invalidated session does that.
         guard let pool = VTCompressionSessionGetPixelBufferPool(session) else {
-            throw DeviceError.operationFailed("The video encoder has no buffers.")
+            throw EncodeFailure(status: kVTInvalidSessionErr)
         }
         var destination: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &destination) == kCVReturnSuccess, let destination else {
-            throw DeviceError.operationFailed("The video encoder ran out of buffers.")
+        let allocated = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &destination)
+        guard allocated == kCVReturnSuccess, let destination else {
+            throw EncodeFailure(status: allocated == kCVReturnSuccess ? kVTInvalidSessionErr : allocated)
         }
         let copied = VTPixelTransferSessionTransferImage(transfer, from: source, to: destination)
         guard copied == noErr else {
-            throw DeviceError.operationFailed("Could not copy the display surface (\(copied)).")
+            throw EncodeFailure(status: copied)
         }
         let options: CFDictionary? = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let output = self.output
@@ -187,17 +205,17 @@ final class VideoEncoder: @unchecked Sendable {
             infoFlagsOut: nil
         ) { status, _, sample in
             guard status == noErr else {
-                lost?(EncoderLoss(kind: .failed(status), tag: tag, forcedKeyframe: forceKeyframe))
+                lost?(EncoderLoss(kind: .failed(status), tag: tag, needsKeyframe: forceKeyframe))
                 return
             }
             guard let sample, let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
-                lost?(EncoderLoss(kind: .dropped, tag: tag, forcedKeyframe: forceKeyframe))
+                lost?(EncoderLoss(kind: .dropped, tag: tag, needsKeyframe: forceKeyframe))
                 return
             }
             output(frame)
         }
         guard status == noErr else {
-            throw DeviceError.operationFailed("The video encoder failed (\(status)).")
+            throw EncodeFailure(status: status)
         }
     }
 
@@ -205,6 +223,15 @@ final class VideoEncoder: @unchecked Sendable {
     /// it gives no frame, as a real encoder's rate control or a failing encoder would. Nil (the
     /// default) encodes every picture.
     static let simulatedLoss = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?)?>(nil)
+
+    /// For tests: decides, for each picture given to an encoder of a width and height, whether
+    /// `encode` refuses it with a status, as an encoder whose session has died does. Nil (the
+    /// default) refuses none. Checked before `simulatedLoss`.
+    static let simulatedEncodeFailure = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> OSStatus?)?>(nil)
+
+    /// For tests: decides, for each encoder of a width and height about to be created, whether
+    /// it cannot start, with this status. Nil (the default) starts every encoder.
+    static let simulatedStartFailure = Mutex<(@Sendable (_ width: Int32, _ height: Int32) -> OSStatus?)?>(nil)
 
     private static func extract(_ sample: CMSampleBuffer, captureMicros: UInt64, arrivedMicros: UInt64) -> EncodedFrame? {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }

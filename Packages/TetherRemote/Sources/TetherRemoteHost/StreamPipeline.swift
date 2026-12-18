@@ -600,7 +600,9 @@ actor StreamPipeline {
     /// longer each time, up to a second.
     ///
     /// A failed encoder may not encode again, so it is replaced; when its replacement fails too,
-    /// the stream moves to JPEG if the client takes it, or ends with the encoder's status.
+    /// or cannot start, the stream moves to JPEG if the client takes it, or ends with the
+    /// encoder's status. A failure the encoder reports twice, from `encode` and from its
+    /// callback, replaces it once: the second report's picture was given to the encoder replaced.
     private func encoderLost(_ loss: EncoderLoss) {
         guard !stopped, encoder != nil, loss.tag >= encoderFirstTag else { return }
         let out = framesOut.load(ordering: .relaxed)
@@ -610,31 +612,34 @@ actor StreamPipeline {
             failureStreak = 0
         }
         lossStreak += 1
-        if loss.forcedKeyframe { forceKeyframe = true }
+        if loss.needsKeyframe { forceKeyframe = true }
         if case .failed(let status) = loss.kind {
             failureStreak += 1
-            do {
-                if failureStreak == 1 {
-                    encoder?.invalidate()
-                    encoder = nil
+            encoder?.invalidate()
+            encoder = nil
+            var ending: any Error = VideoEncoder.EncodeFailure(status: status)
+            if failureStreak == 1 {
+                do {
                     encoder = try makeH264Encoder(for: sourceSize)
                     encoderFirstTag = pictureTag &+ 1
-                } else if allowsMjpeg {
-                    encoder?.invalidate()
-                    encoder = nil
-                    codec = .mjpeg
-                    mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
-                    link.send(.streamFormat(info()))
-                } else {
-                    throw DeviceError.operationFailed("The video encoder failed (\(status)).")
+                } catch {
+                    ending = error
                 }
-            } catch {
-                link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))
-                stop()
-                return
+            }
+            if encoder == nil {
+                guard allowsMjpeg else {
+                    link.send(.streamEnded(streamId: streamID, reason: (ending as? LocalizedError)?.errorDescription ?? "\(ending)"))
+                    stop()
+                    return
+                }
+                restingEncoder?.encoder.invalidate()
+                restingEncoder = nil
+                codec = .mjpeg
+                mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
+                link.send(.streamFormat(info()))
             }
             forceKeyframe = true
-        } else if !loss.forcedKeyframe, loss.tag != pictureTag {
+        } else if !loss.needsKeyframe, loss.tag != pictureTag {
             return
         }
         guard pending == nil, resend == nil else { return }
@@ -763,12 +768,13 @@ actor StreamPipeline {
         resend?.cancel()
         resend = nil
         pending = nil
+        var force = false
         do {
             if frame.pixelSize != sourceSize || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
                 link.send(.streamFormat(info()))
             }
-            let force = forceKeyframe
+            force = forceKeyframe
             forceKeyframe = false
             pacer.encoded(at: .now)
             statistics.update { $0.encoded += 1 }
@@ -787,6 +793,9 @@ actor StreamPipeline {
                     frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force, tag: pictureTag
                 )
             }
+        } catch let failure as VideoEncoder.EncodeFailure {
+            // The encoder refused the picture: recover as from a failure its callback reports.
+            encoderLost(EncoderLoss(kind: .failed(failure.status), tag: pictureTag, needsKeyframe: force))
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))
             stop()
