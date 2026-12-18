@@ -118,12 +118,19 @@ fleet.example.com {
 
 With nginx, pass them on yourself. `client_max_body_size` has to allow your largest build (the hub
 takes up to 500 MiB unless `TETHER_MAX_BUILD_BYTES` says otherwise), and the timeout has to outlast
-a quiet session:
+a quiet session. The first server sends anyone who types the name without `https://` to the hub's
+address, which Caddy does by itself:
 
 ```nginx
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
+}
+
+server {
+    listen 80;
+    server_name fleet.example.com;
+    return 301 https://$host$request_uri;
 }
 
 server {
@@ -221,8 +228,8 @@ isolated and complete these checks.
 ### Rehearse a restore
 
 Rehearse a restore on a disposable loopback hub from a macOS checkout after
-building the standalone CLI and Fleet CLI. Use Node 24 or newer with
-`sqlite3` and `zip` installed.
+`make standalone` and `make fleet-cli` (the test runs the Fleet CLI that the
+second one builds). Use Node 24 or newer with `sqlite3` and `zip` installed.
 
 ```sh
 Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
@@ -242,9 +249,10 @@ version pair and backup medium separately.
 ## Upgrade
 
 1. Let running jobs end, then stop the hub and back it up.
-2. Keep the previous version's package until the new one has proved itself. An older hub refuses
-   a state folder that a newer one has opened, so going back means the old version **and** the
-   backup.
+2. Keep the previous version's package until the new one has proved itself. When the new version
+   changed how the hub's database is laid out, an older hub refuses the state folder ("the
+   database is from a newer version of the hub"), so going back means the old version **and** the
+   backup. When it did not, the old version starts on the same folder.
 3. Upgrade the hub (`brew upgrade tether`, or the way you installed it) and start it.
    `tether hub status` shows each Mac as it reconnects.
 4. Upgrade the other Macs one at a time. [Different versions](fleet.md#macs-and-hubs-of-different-versions)
