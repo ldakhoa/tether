@@ -29,6 +29,7 @@ The hub writes to its standard error, one line per event, each starting with a U
 | "“…” is not an origin. Give the address people open, such as https://fleet.example.com, without a path." | `--public-origin` has a path or is not an address. | Give scheme and host only. |
 | "Set both TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD, or neither." | Only one of the two is set. | Set both or neither. |
 | "… started without the browser page, so members cannot open a Mac: build it with `make standalone-web` …" in the log | The hub found no `index.html` in its web root. | Point `--web-root` at a folder with the page. See [In a container](fleet-hub.md#in-a-container). |
+| "The page folder … has no built index.html. Build the page with `make standalone-web` and give its folder, build/standalone/web." | The hub does not start: the folder given with `--web-root` or `TETHER_HUB_WEB_ROOT` holds no built page. | Build the page and give its folder. See [In a container](fleet-hub.md#in-a-container). |
 | "Invalid device-pools.json. Check Mac IDs, modes, device token IDs and optional positive lease limits." | The pool file is not valid, so device control is refused. | Fix the file. See [Restrict device control by pool](fleet-device-control.md#restrict-device-control-by-pool). |
 | "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub used this folder. | Run that version or a later one, or use another folder. |
 
@@ -39,7 +40,7 @@ A request the hub refuses gets an answer that says what it received and what it 
 | "This hub answers to …, not to “…”" (HTTP 421) | The address in the browser is not the public origin. Without one the hub answers to loopback names only. | Open the hub at its public origin, or start it with `--public-origin`. A proxy that changes `Host` must pass the public name on, or send it in `X-Forwarded-Host`. See [Over HTTPS](fleet-hub.md#over-https). |
 | "This hub answers requests that come through its proxy only to …, not to “…”" (HTTP 421) | A trusted proxy sent a different host name. | Make the proxy pass the public host name on. See [What to send](fleet-proxy.md#what-to-send). |
 | "A WebSocket must come from the hub's own pages, …" or "This request must come from the hub's own page, …" (HTTP 403) | The proxy drops or rewrites the browser's `Origin` header. | Pass `Origin` on unchanged. |
-| "This address takes a WebSocket, and this request was not a WebSocket upgrade. If a proxy is in front of the hub, make it pass WebSocket upgrades on (the Upgrade and Connection headers)." (HTTP 426; HTTP 400 on a Mac's address) | The proxy does not pass WebSocket upgrades on. The device picture, the page's live connection and the Macs' control channels all need them. | Pass the `Upgrade` and `Connection` headers. See [What to send](fleet-proxy.md#what-to-send). |
+| "This address takes a WebSocket, and this request was not a WebSocket upgrade. If a proxy is in front of the hub, make it pass WebSocket upgrades on (the Upgrade and Connection headers)." (HTTP 426; HTTP 400 on a Mac's address) | The proxy does not pass WebSocket upgrades on. The device picture, the page's live connection and the Macs' control channels all need them. In the browser this shows as "This link is no longer available. …" on first opening a Mac and as "The connection to Tether was lost." afterwards (see [A device does not open](#a-device-does-not-open-shows-no-picture-is-busy-or-the-session-ended)). | Pass the `Upgrade` and `Connection` headers. See [What to send](fleet-proxy.md#what-to-send). |
 
 The hub logs one line of each kind of refusal a minute, then says how many it left out. A hub that
 cannot be reached at all answers neither: check `tether-hub health` on its own computer, then the
@@ -84,11 +85,11 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | What you see | Why | What to do |
 | --- | --- | --- |
 | "The email or password is incorrect." | The email or password is wrong. The hub does not say which. | Check both. An administrator can send a reset link. |
-| "Too many attempts. Try again later." (HTTP 429, with `Retry-After`) | Too many failed sign-ins from the account or the address. A block lasts up to 15 minutes. | Wait. If many people share one address, see [Trusted reverse proxies](fleet-proxy.md). |
+| "Too many attempts. Try again later." (HTTP 429, with `Retry-After`) | Too many failed sign-ins to this account from this address. A block lasts up to 15 minutes. | Wait. If many people share one address, see [Trusted reverse proxies](fleet-proxy.md). |
 | "This link is invalid or has expired. Ask your administrator for a new one." | An invitation link lasts 7 days and a reset link 2 hours. | Ask an administrator for a new one. See [Adding people](fleet-people.md). |
 | "This fleet already has an administrator." | An administrator already exists. | Sign in with that account. |
 | "The hub's disk is full; free some space on it and try again." / "The hub could not save the account change." | The hub could not write the change. | See [When the hub cannot write its state folder](fleet-hub.md#when-the-hub-cannot-write-its-state-folder). |
-| "This invite link is not valid (any more). Ask whoever runs the hub for a new one." (HTTP 403) | A shared invitation was removed or has expired. | Create a new one with `tether-hub invite add`. See [Shared invitations without accounts](fleet-people.md#shared-invitations-without-accounts). |
+| "This invite link is not valid (any more). Ask whoever runs the hub for a new one." (HTTP 403) | The shared invitation was removed, or the hub now has accounts, which turns shared invitations off. | Create a new one with `tether-hub invite add`. See [Shared invitations without accounts](fleet-people.md#shared-invitations-without-accounts). |
 | "This invite link is already open in as many browsers as it may be. Ask whoever runs the hub for a new one." (HTTP 409) | The invitation is in use in 100 browsers. | Create another invitation. |
 | Signed out after a hub restart | The hub could not save the members' sessions. The log says "could not save the members' sessions". | Free space. The hub logs "saved the members' sessions again" when it can; wait for that line before you restart it. |
 
@@ -96,15 +97,16 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 
 | What you see | Why | What to do |
 | --- | --- | --- |
-| "This link is no longer available. Open Devices and choose the device again." | The page was opened without what it needs to open a device under a hub: a pairing, credentials or a saved code. | Open Devices and choose the device again. |
-| "This Mac is too busy to take another device now: its processor is over 80% in use. Try again later, or pick another Mac." | The Mac is above the load limit (80 percent unless changed). | Try later, choose another Mac, or change `--load-limit`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
+| "This link is no longer available. Open Devices and choose the device again." | The page could not pair with the Mac. The usual cause on a new set-up is a proxy that does not pass WebSocket upgrades: the hub then logs "refused a request from … with HTTP 426 for /h/…: it was not a WebSocket upgrade". It also appears when the page was opened without a pairing or saved code, or when the Mac refused or did not answer the pairing. | Check the hub's log for HTTP 426 and pass the `Upgrade` and `Connection` headers ([What to send](fleet-proxy.md#what-to-send)); otherwise open Devices and choose the device again. |
+| "The connection to Tether was lost." (repeating) | A browser that has paired with this Mac before could not keep its connection, and keeps trying. Behind a new proxy the cause is the same: it does not pass WebSocket upgrades. | Check the hub's log for HTTP 426 and pass the `Upgrade` and `Connection` headers ([What to send](fleet-proxy.md#what-to-send)). |
+| "This Mac is too busy to take another device now: …. Try again later, or pick another Mac." | The Mac's processor or memory use is above the load limit (80 percent unless changed); the reason names which, as "its processor is over 80% in use" or "over 80% of its memory is in use". | Try later, choose another Mac, or change `--load-limit`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
 | "Another device is starting on this Mac; yours is next." | Only one device starts at a time. | Wait. |
 | "This Mac is short of memory; your device starts as soon as some is free, within a minute." | The Mac is short of memory. | Wait. |
 | "Another device is still starting on this Mac, and only one starts at a time. Nothing was started. Try again in about 30 seconds." | The Mac gave up waiting for the other device. | Try again. |
 | "Agents already keep … devices started on this Mac, and it allows them …" | The limit for agents on this Mac is reached. | Wait for an agent to finish, or raise `--agent-devices`. |
 | "… is in use by …. Try again later, or use another device." | One person holds a device at a time. | Choose another. See [One person per device](fleet-sessions.md#one-person-per-device). |
-| "… is shutting down after the previous session. Try again shortly." / "… is being cleaned up after the previous session. Try again shortly." | The device is being reset for the next person. | Wait a moment. |
-| "The Mac could not shut down …" / "The Mac could not finish cleaning up …" | A device did not reset. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown). |
+| "… is shutting down after the previous session. Try again shortly." / "… is being cleaned up after the previous session. Try again shortly." | The Mac is shutting the device down, or stopping what the last session started on it. | Wait a moment. |
+| "The Mac could not shut down …" / "The Mac could not finish cleaning up …" | The Mac could not stop what the last session started, or could not shut the device down. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown). |
 | "An agent is driving …" | An agent holds the device. | Wait, or choose another device. |
 | "You have no session on …" | The session ended or belongs to another person. | Open the device again. |
 | "The fleet is busy. Try again." / "The Mac is busy." (HTTP 503) | The hub or the Mac has too many requests at once. | Try again in a moment. |
@@ -119,7 +121,7 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "This upload exceeds the hub’s size limit." (HTTP 413) | The file is larger than `TETHER_MAX_BUILD_BYTES` (500 MiB), `TETHER_MAX_COMMENT_BYTES` (5 MiB) or `TETHER_MAX_RECORDING_BYTES` (2048 MiB). | Make the file smaller, or raise the variable on the hub. See [Fleet configuration](fleet-configuration.md#the-hub). |
 | "The upload took too long." (HTTP 408) / "The upload is too slow." | An upload lasts at most 20 minutes and must keep a minimum speed. | Upload over a faster link. |
 | "The upload is incomplete or malformed." (HTTP 400) | The file arrived incomplete or in a form the hub does not accept. | Upload it again. See [Uploading from CI](fleet-builds.md#uploading-from-ci). |
-| "The hub needs more free space for this upload." (HTTP 507) | The hub's disk is full. | Free space; the hub removes builds after 7 days unless `TETHER_BUILD_TTL_DAYS` says otherwise. |
+| "The hub needs more free space for this upload." (HTTP 507) | The hub's disk is full. | Free space: delete builds you no longer need, or schedule their deletion. |
 | "This item is no longer available." (HTTP 404) | The build or recording was removed or has expired. | Upload it again. |
 | "the token is not allowed to do this (HTTP 403). …" | The token is not a Build write token. | Create one. See [Create a token](fleet-agents.md#2-create-a-token). |
 
@@ -146,7 +148,7 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "… may not record runs. Use a Build write token …" | The token is of another kind. | Use a Build write token. |
 | "--share-video requires fleet reporting with TETHER_HUB_RUN_TOKEN" | Sharing video needs the recording token. | Set the variable. |
 | The run waits in a queue | A device is held by someone else. `--queue-seconds` (1 to 300) and `--admission-timeout` (600 seconds unless changed) decide how long the run waits. | Raise the waits, add devices, or run fewer in parallel. See [Hold a device from an agent](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release). |
-| A run shows as aborted | A run that is unfinished after 24 hours is ended by the hub; a run reports to the hub at least every 180 seconds. | Run it again. See [Flow runs](fleet-runs.md). |
+| A run shows as aborted | The runner did not report for 180 seconds ("Runner heartbeat expired. Device cleanup is unconfirmed.") or for 24 hours ("The runner stopped reporting."). | Run it again. Cleanup is unconfirmed, so also check the device: see the row below. See [Flow runs](fleet-runs.md). |
 | A device is left in a bad state after an interrupted run | The worker did not clean up. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) and `tether-fleet doctor worker`. |
 
 ## Collect diagnostics
