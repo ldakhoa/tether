@@ -692,8 +692,9 @@ const STEP_KEYS: [&str; 6] = [
 const STEP_SHAPE: &str = r#"A step looks like {"tool": "tap", "arguments": {"ref": "@e2"}}."#;
 
 /// Refuses an argument that is not one of the tool's but is spelled like one: `bundleId` or
-/// `BUNDLE_ID` for `bundle_id`, `deviceId`, `device_id` or `udid` for `device`. Unknown arguments are
-/// otherwise ignored, and ignoring one of these would act on the wrong device or app.
+/// `BUNDLE_ID` for `bundle_id`, `deviceId`, `device_id` or `udid` for `device`, `id` for
+/// `identifier`. Unknown arguments are otherwise ignored, and ignoring one of these would act on the
+/// wrong device, app or element.
 fn misspelled_argument(tool: Tool, values: &Map<String, Value>) -> Result<(), ToolFailure> {
     fn squashed(key: &str) -> String {
         key.chars()
@@ -714,9 +715,12 @@ fn misspelled_argument(tool: Tool, values: &Map<String, Value>) -> Result<(), To
             .keys()
             .find(|name| squashed(name) == near)
             .or_else(|| {
-                matches!(near.as_str(), "deviceid" | "udid")
-                    .then(|| properties.get_key_value("device").map(|(name, _)| name))
-                    .flatten()
+                let name = match near.as_str() {
+                    "deviceid" | "udid" => "device",
+                    "id" => "identifier",
+                    _ => return None,
+                };
+                properties.get_key_value(name).map(|(name, _)| name)
             });
         if let Some(meant) = meant {
             return Err(ToolFailure::Invalid(format!(
@@ -1290,6 +1294,11 @@ impl ToolCall {
                         (None, None, Some(reference)) => {
                             return Err(invalid(format!(
                                 "fill: field {number} has ref {reference:?}; a ref looks like @e2, from describe_ui with refs=true."
+                            )));
+                        }
+                        (None, None, None) if object.contains_key("id") => {
+                            return Err(invalid(format!(
+                                "fill: field {number} has \"id\"; the key is \"identifier\". Nothing was done."
                             )));
                         }
                         _ => {
@@ -2122,6 +2131,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(step.contains("unknown argument \"Return_UI\""), "{step}");
+        assert_eq!(
+            parse("tap", json!({"id": "sign_in"})).unwrap_err(),
+            "tap: unknown argument \"id\"; the argument is \"identifier\". Nothing was done."
+        );
         assert!(parse("tap", json!({"x": 1, "y": 1, "why": "test"})).is_ok());
         // A tool without a device argument does not refuse one it would not have used.
         assert!(parse("list_devices", json!({"device_id": "A"})).is_ok());
@@ -2457,6 +2470,10 @@ mod tests {
                 "fill: field 1 needs exactly one of label, identifier or ref."
             );
         }
+        assert_eq!(
+            parse("fill", json!({"fields": [{"id": "email", "text": "x"}]})).unwrap_err(),
+            "fill: field 1 has \"id\"; the key is \"identifier\". Nothing was done."
+        );
         assert_eq!(
             parse("fill", json!({"fields": [{"ref": "e2", "text": "x"}]})).unwrap_err(),
             "fill: field 1 has ref \"e2\"; a ref looks like @e2, from describe_ui with refs=true."
