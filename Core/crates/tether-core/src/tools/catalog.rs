@@ -2737,6 +2737,12 @@ pub const SESSIONS_INSTRUCTIONS: &str = "This Mac keeps each device for one hold
 /// ([`crate::goal::ModelSource::prefers_goals`]).
 pub const GOAL_INSTRUCTIONS: &str = "run_goal is on: for a goal that crosses screens you have not seen, call run_goal with the goal in words (with any account or value to type, and what to report) instead of driving each step; for actions you already know, use run_steps.";
 
+/// What `run_goal`'s description opens with for an agent whose goals go to `run_goal`
+/// ([`crate::goal::ModelSource::prefers_goals`]). Some agents show their model each tool's
+/// description but never the server's instructions, so the advice of [`GOAL_INSTRUCTIONS`] is
+/// repeated where every model reads it.
+pub const GOAL_DESCRIPTION_LEAD: &str = "For a task of several steps on a device, call this first, with the whole task as the goal, instead of tapping and reading the screen step by step.";
+
 /// The longest the instructions may be, in characters, with the headless paragraph included.
 pub const INSTRUCTIONS_LIMIT: usize = 2_200;
 

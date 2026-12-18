@@ -319,6 +319,14 @@ async fn run_goal_and_the_advice_to_use_it_follow_the_agent_that_connects() {
                 .unwrap();
             assert!(tool["_meta"]["anthropic/alwaysLoad"].is_null());
             assert_eq!(tool["inputSchema"]["required"], json!(["goal"]));
+            // The advice is in the tool's own description too, for an agent whose model never
+            // sees the instructions.
+            let lead = tether_core::tools::catalog::GOAL_DESCRIPTION_LEAD;
+            assert_eq!(
+                tool["description"].as_str().unwrap().starts_with(lead),
+                advised,
+                "{software}"
+            );
         }
     }
     s.server.stop().await;
@@ -362,6 +370,18 @@ async fn an_agent_that_never_sends_initialize_is_known_by_what_its_requests_carr
         let mut client = Client::connect(&s.path).await;
         let tools = client.request("tools/list", json!({"_meta": meta})).await;
         assert_eq!(listed(&tools), offered, "{software} without discover");
+        let description = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "run_goal")
+            .map(|tool| tool["description"].as_str().unwrap().to_owned())
+            .unwrap_or_default();
+        assert_eq!(
+            description.starts_with(tether_core::tools::catalog::GOAL_DESCRIPTION_LEAD),
+            advised,
+            "{software} without discover"
+        );
     }
 
     // Its name reaches the activity feed, as a name from initialize does.

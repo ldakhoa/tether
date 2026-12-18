@@ -278,7 +278,9 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   remembers the client's name from `initialize`, or from the `_meta` of the first request of a
   client that opens with `server/discover` instead (or the agent the `tether` command names in the
   `dev.tether/agent` capability), lists the tool only when the setting is on and that agent's
-  program is found, and adds a line to the instructions for Codex and Antigravity. `tether-ffi`
+  program is found, and for Codex and Antigravity adds a line to the instructions and opens the
+  tool's description with the same advice, because not every agent shows its model the
+  instructions. `tether-ffi`
   turns it on and off (`FfiServerConfig.run_goal`, `set_run_goal_enabled`) and reports each
   agent's program and model (`run_goal_sources`).
 - **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an

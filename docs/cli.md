@@ -309,8 +309,9 @@ and is read again for every goal:
 
 The keys are `claude_code`, `codex` and `antigravity`, each with any of `program` (an absolute
 path), `model` and `effort` (an empty effort sends none). Codex and Gemini agents are told to
-prefer `run_goal` for a goal across screens they have not seen and `tether steps` for actions they
-already know; Claude Code drives the tools itself.
+prefer `run_goal` for a task of several steps and `tether steps` for actions they already know,
+in the server's instructions and at the start of the tool's description; Claude Code drives the
+tools itself.
 
 ## Device and simulator controls
 

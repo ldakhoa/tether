@@ -132,11 +132,14 @@ impl Connection {
     /// The instructions for the agent that connected: it is pointed at run_goal when that is
     /// its better tool.
     fn instructions(&self) -> String {
-        let goals = self
-            .session
+        catalog::instructions_for_agent(self.headless, self.sessions, self.prefers_goals())
+    }
+
+    /// Whether run_goal is on for the agent that connected and is its better tool.
+    fn prefers_goals(&self) -> bool {
+        self.session
             .goal_source()
-            .is_ok_and(|status| status.source.prefers_goals());
-        catalog::instructions_for_agent(self.headless, self.sessions, goals)
+            .is_ok_and(|status| status.source.prefers_goals())
     }
 }
 
@@ -244,12 +247,23 @@ impl ServerHandler for Connection {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         self.meet_in_request(&context);
+        let goals = self.prefers_goals();
         Ok(ListToolsResult::with_all_items(
             self.session
                 .offered_tools()
                 .await
                 .into_iter()
-                .map(mcp_tool)
+                .map(|tool| {
+                    let mut definition = mcp_tool(tool);
+                    // Not every agent shows its model the instructions, so the tool says it too.
+                    if goals && tool == Tool::RunGoal {
+                        definition.description = Some(
+                            format!("{} {}", catalog::GOAL_DESCRIPTION_LEAD, tool.description())
+                                .into(),
+                        );
+                    }
+                    definition
+                })
                 .collect(),
         ))
     }
