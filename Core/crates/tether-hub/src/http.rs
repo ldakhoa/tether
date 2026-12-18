@@ -1106,7 +1106,7 @@ async fn mac_address(
     peer: &proxy::Peer<'_>,
 ) -> Response<Body> {
     let Some(member) = member(shared, request.headers()) else {
-        return secure(shared, page::not_member());
+        return secure(shared, page::not_member(shared.fleet().has_accounts()));
     };
     if !shared.knows_host(id) {
         return missing(
