@@ -304,58 +304,63 @@ struct SimulatorReadinessTests {
         userInfo: [NSLocalizedDescriptionKey: TSBNoFrontmostApplication])
     static let screen = CGSize(width: 402, height: 874)
 
-    /// Asks once with `answers`, one per question in order, and records the sizes asked about
-    /// and the time given to answer.
+    /// Asks once with `answer`, and records the size asked about and the time given to answer.
     func homeScreen(
-        _ answers: [Result<SimulatorBackend.HomeScreenAnswer, NSError>], screen: CGSize? = screen,
+        _ answer: Result<SimulatorBackend.HomeScreenAnswer, NSError>?, hitTesting screen: CGSize? = nil,
         until deadline: ContinuousClock.Instant = .now + .seconds(60)
-    ) async -> (ready: Bool, asked: [CGSize], waits: [Duration]) {
+    ) async -> (state: SimulatorBackend.HomeScreen, asked: [CGSize], waits: [Duration]) {
         var asked: [CGSize] = []
         var waits: [Duration] = []
-        let ready = await SimulatorBackend.homeScreenAnswers(screen: screen, until: deadline) { size, wait in
+        let state = await SimulatorBackend.homeScreen(hitTesting: screen, until: deadline) { size, wait in
             asked.append(size)
             waits.append(wait)
-            guard asked.count <= answers.count else {
+            guard let answer, asked.count == 1 else {
                 Issue.record("Asked more often than expected")
                 throw Self.noApp
             }
-            return try answers[asked.count - 1].get()
+            return try answer.get()
         }
-        return (ready, asked, waits)
+        return (state, asked, waits)
     }
 
-    @Test func homeScreenIsReadyWhenAnAppIsInFront() async {
-        let answer = await homeScreen([.success(.init(frontmost: 42, hitTested: []))])
-        #expect(answer.ready && answer.asked == [.zero] && answer.waits == [.seconds(2)])
+    @Test func homeScreenIsUpWhenAnAppIsInFront() async {
+        var answer = await homeScreen(.success(.init(frontmost: 42, hitTested: [])))
+        #expect(answer.state == .up && answer.asked == [.zero] && answer.waits == [.seconds(2)])
+        answer = await homeScreen(.success(.init(frontmost: 42, hitTested: [])), hitTesting: Self.screen)
+        #expect(answer.state == .up && answer.asked == [Self.screen] && answer.waits == [.seconds(4)])
     }
 
     // A booted iOS 27.0 simulator can name no application in front for the whole boot while its
     // home screen is up and answers hit tests. Before, the boot waited out its 120 seconds and
     // failed.
-    @Test func homeScreenAnsweringHitTestsIsReadyWithNoAppInFront() async {
-        let answer = await homeScreen([.failure(Self.noApp), .success(.init(frontmost: 0, hitTested: [7, 9]))])
-        #expect(answer.ready && answer.asked == [.zero, Self.screen] && answer.waits == [.seconds(2), .seconds(4)])
+    @Test func homeScreenAnsweringHitTestsIsUpWithNoAppInFront() async {
+        var answer = await homeScreen(.failure(Self.noApp))
+        #expect(answer.state == .namesNoApp && answer.asked == [.zero] && answer.waits == [.seconds(2)])
+        answer = await homeScreen(.success(.init(frontmost: 0, hitTested: [7, 9])), hitTesting: Self.screen)
+        #expect(answer.state == .up && answer.asked == [Self.screen] && answer.waits == [.seconds(4)])
     }
 
-    @Test func homeScreenIsNotReadyWhileNothingAnswers() async {
-        var answer = await homeScreen([.failure(Self.noApp), .failure(Self.noApp)])
-        #expect(!answer.ready && answer.asked == [.zero, Self.screen])
+    @Test func homeScreenIsNotUpWhileNothingAnswers() async {
+        var answer = await homeScreen(.failure(Self.noApp), hitTesting: Self.screen)
+        #expect(answer.state == .namesNoApp && answer.asked == [Self.screen])
         // A timeout means the service is not up yet: no hit tests until it says no app is in front.
         let timedOut = NSError(domain: TSBErrorDomain, code: TSBError.Code.timedOut.rawValue,
                                userInfo: [NSLocalizedDescriptionKey: "the simulator's accessibility service"])
-        answer = await homeScreen([.failure(timedOut)])
-        #expect(!answer.ready && answer.asked == [.zero])
-        answer = await homeScreen([.failure(Self.noApp)], screen: nil)
-        #expect(!answer.ready && answer.asked == [.zero])
+        answer = await homeScreen(.failure(timedOut))
+        #expect(answer.state == .notYet && answer.asked == [.zero])
+        // A screen whose size could not be read is not hit-tested.
+        answer = await homeScreen(.failure(Self.noApp), hitTesting: .zero)
+        #expect(answer.state == .namesNoApp && answer.asked == [.zero] && answer.waits == [.seconds(2)])
     }
 
     @Test func homeScreenQuestionsStayWithinTheDeadline() async {
-        let answer = await homeScreen([.failure(Self.noApp), .success(.init(frontmost: 0, hitTested: [7]))],
+        let answer = await homeScreen(.success(.init(frontmost: 0, hitTested: [7])), hitTesting: Self.screen,
                                       until: .now + .seconds(1))
-        #expect(answer.ready && answer.waits.count == 2 && answer.waits.allSatisfy { $0 <= .seconds(1) })
-        #expect(await homeScreen([], until: .now - .seconds(1)).asked.isEmpty)
+        #expect(answer.state == .up && answer.waits.count == 1 && answer.waits.allSatisfy { $0 <= .seconds(1) })
+        let late = await homeScreen(nil, until: .now - .seconds(1))
+        #expect(late.state == .notYet && late.asked.isEmpty)
         let unusable = NSError(domain: TSBErrorDomain, code: TSBError.Code.apiMismatch.rawValue, userInfo: nil)
-        #expect(await homeScreen([.failure(unusable)]).ready)
+        #expect(await homeScreen(.failure(unusable)).state == .up)
     }
 
     @Test func retriesWhileBudgetRemains() async throws {
