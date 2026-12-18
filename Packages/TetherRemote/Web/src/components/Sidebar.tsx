@@ -282,6 +282,8 @@ function ConnectionBanner({ connectionState, onRetryNow, onOpenPairing }: {
 
 interface SidebarProps {
   hostName: string;
+  /** Whether a fleet hub serves the page: the Mac's own prompts to connect a device do not apply. */
+  fleet?: boolean;
   devices: Device[];
   selectedId: string | null;
   liveId: string | null;
@@ -306,6 +308,7 @@ interface SidebarProps {
 
 export function Sidebar({
   hostName,
+  fleet = false,
   devices,
   selectedId,
   liveId,
@@ -351,9 +354,9 @@ export function Sidebar({
 
   const sections = useMemo(
     () => (devices.length
-      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder })
+      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder, fleet })
       : []),
-    [devices, filter, groupFilter, sortOrder],
+    [devices, filter, groupFilter, sortOrder, fleet],
   );
 
   function updateSortOrder(next: DeviceSortOrder) {

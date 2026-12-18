@@ -49,7 +49,7 @@ import { addRefusal, canvasSubtitle, selectionAfterRemoval, selectionOnEntering 
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
 import { FleetDeviceDialog } from './components/FleetDeviceDialog.tsx';
 import { linkedManagement } from './lib/deviceLink.ts';
-import { DEVICES_LINK, FLEET_DEVICES_URL, SHORT_WINDOW, SMALL_WINDOW, fleetConnectionCover, resumeFailedCover, sessionEndedCover, toolsOpenByDefault } from './lib/fleetPage.ts';
+import { DEVICES_LINK, FLEET_CHOOSE_DEVICE, FLEET_DEVICES_URL, FLEET_NO_DEVICES, SHORT_WINDOW, SMALL_WINDOW, fleetConnectionCover, resumeFailedCover, sessionEndedCover, toolsOpenByDefault } from './lib/fleetPage.ts';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
 import {
   BOOT_TOOL,
@@ -1672,12 +1672,20 @@ function RemoteApp() {
       text = 'The linked device is no longer listed on this Mac. Choose another device in the sidebar or wait for it to return.';
       if (fleet) button = { label: 'Open Sessions', action: () => location.assign('/#sessions') };
     } else if (showsConnectDevice(devices.length, Boolean(selectedDevice))) {
-      title = CONNECT_DEVICE.title;
-      text = CONNECT_DEVICE.text;
-      style = 'connect';
+      if (fleet) {
+        ({ title, text } = FLEET_CHOOSE_DEVICE);
+      } else {
+        title = CONNECT_DEVICE.title;
+        text = CONNECT_DEVICE.text;
+        style = 'connect';
+      }
     } else if (!selectedDevice) {
-      title = 'No Devices';
-      text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+      if (fleet) {
+        ({ title, text } = FLEET_NO_DEVICES);
+      } else {
+        title = 'No Devices';
+        text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+      }
     } else if (cover) {
       device = selectedDevice;
       title = cover.title;
@@ -2783,6 +2791,7 @@ function RemoteApp() {
       >
         <Sidebar
           hostName={hostName}
+          fleet={fleet}
           devices={devices}
           selectedId={selectedId}
           liveId={mirrorView.status === 'live' ? mirrorView.deviceId : null}

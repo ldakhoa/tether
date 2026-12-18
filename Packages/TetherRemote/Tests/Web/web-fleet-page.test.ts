@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import { Connection } from '../../Web/src/lib/connection.ts';
 import {
   DEVICES_LINK,
+  FLEET_CHOOSE_DEVICE,
+  FLEET_NO_DEVICES,
   SESSION_ENDED_LABEL,
   SHORT_WINDOW,
   SIGN_IN_LINK,
@@ -18,6 +20,9 @@ import {
   signInLinkFrom,
   toolsOpenByDefault,
 } from '../../Web/src/lib/fleetPage.ts';
+import { arrangeDeviceSections } from '../../Web/src/lib/devices.ts';
+import { CONNECT_DEVICE } from '../../Web/src/lib/selection.ts';
+import type { Device } from '../../Web/src/types.ts';
 import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import { SignedOut, loadConfig } from '../../Web/src/lib/transport.ts';
 
@@ -245,4 +250,31 @@ test('Sign In from a device page asks the hub to return to that page, and the pl
   assert.deepEqual(out?.link, { label: 'Sign In', href: '/account?next=%2Fh%2Fstudio-mac%2F%3Fdevice%3DA' });
   assert.deepEqual(signInLinkFrom('/h/a b/'), { label: 'Sign In', href: '/account?next=%2Fh%2Fa%20b%2F' });
   assert.deepEqual(fleetConnectionCover({ name: 'signedOut', message: '' })?.link, SIGN_IN_LINK);
+});
+
+const device = (id: string, kind: Device['kind']) => ({ id, name: id, kind, platform: 'ios', state: 'shutdown', canBoot: true }) as Device;
+
+test('a fleet’s sidebar lists no empty Devices section, which the Mac’s own page keeps to say how to connect one', () => {
+  const simulators = [device('sim-a', 'simulator'), device('sim-b', 'simulator')];
+  assert.deepEqual(arrangeDeviceSections(simulators).map(section => section.id), ['physical', 'simulator']);
+  assert.deepEqual(arrangeDeviceSections(simulators, { fleet: true }).map(section => section.id), ['simulator']);
+  // A connected device is listed in both, and nothing changes while the person filters.
+  const mixed = [device('phone', 'physical'), ...simulators];
+  for (const fleet of [false, true]) {
+    assert.deepEqual(arrangeDeviceSections(mixed, { fleet }).map(section => section.id), ['physical', 'simulator']);
+    assert.deepEqual(arrangeDeviceSections(simulators, { fleet, query: 'sim-a' }).map(section => section.id), ['simulator']);
+  }
+  // Choosing Devices on a Mac with none: the Mac lists the empty section, a fleet says nothing matches.
+  assert.deepEqual(arrangeDeviceSections(simulators, { group: 'physical' }).map(section => section.id), ['physical']);
+  assert.deepEqual(arrangeDeviceSections(simulators, { group: 'physical', fleet: true }), []);
+});
+
+test('under a fleet, no device chosen asks to choose one, never to connect one', () => {
+  assert.equal(FLEET_CHOOSE_DEVICE.title, 'Choose a Device');
+  assert.equal(FLEET_NO_DEVICES.title, 'No Devices');
+  for (const message of [FLEET_CHOOSE_DEVICE, FLEET_NO_DEVICES]) {
+    assert.doesNotMatch(`${message.title} ${message.text}`, /connect|plug|trust|\+ button/i);
+  }
+  // The Mac's own page keeps asking.
+  assert.equal(CONNECT_DEVICE.title, 'Connect a Device');
 });
