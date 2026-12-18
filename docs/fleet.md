@@ -515,7 +515,9 @@ second, 240 KiB a minute, or the rest of the file if that is less, so a file und
 arrives within a minute. An upload on a slow connection finishes as long as it keeps up that
 pace. Sending a library build to a device with `install_app` does not use an upload turn:
 the hub sends up to eight stored builds at once, at most four for one person, and one waits up
-to five seconds for its turn.
+to five seconds for its turn. The first download of a build takes one of those turns while the
+hub works out the build's checksum. If none comes within five seconds, the download gets the
+same `503` with `Retry-After` and `X-Tether-Hub: busy`, and can be asked for again.
 
 ### Uploading from CI
 

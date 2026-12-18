@@ -169,8 +169,9 @@ fn unavailable() -> Error {
 /// How many seconds a request the hub had no turn for is told to wait before it is sent again.
 const RETRY_AFTER: u32 = 2;
 
-/// The answer to an upload that got no turn. The hub has done nothing with it, so a client may
-/// send it again as it is, after `Retry-After`. The hub's own mark tells this answer from the
+/// The answer to a request that got no turn: an upload, or the first download of a build, which
+/// waits for a turn to read builds. The hub has done nothing with it, so a client may send it
+/// again as it is, after `Retry-After`. The hub's own mark tells this answer from the
 /// 503 of a reverse proxy, which may have passed the request on; no other answer carries it.
 fn busy(shared: &Shared) -> Response<Body> {
     use tether_hub_link::health::{HUB_BUSY, HUB_HEADER};
@@ -269,7 +270,7 @@ async fn execute(
     };
     let worker = shared.clone();
     let route = route.to_owned();
-    let reply = tokio::task::spawn_blocking(move || {
+    let (reply, unhashed) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let prepared = input
             .upload
@@ -306,6 +307,8 @@ async fn execute(
             }
             return Err(error.into());
         }
+        // The first download of a build also works out its checksum, in one of its reader's
+        // turns to read builds. The turn is waited for outside this blocking task, below.
         if let Reply::File(asset) = &reply
             && request.route.starts_with("builds/")
             && database.query_row(
@@ -314,19 +317,7 @@ async fn execute(
                 |row| row.get::<_, bool>(0),
             )?
         {
-            drop(database);
-            let wait = worker
-                .build_reads
-                .take(&request.actor.id, crate::fleet::BUILD_READ_WAIT);
-            let _turn = tokio::runtime::Handle::current()
-                .block_on(wait)
-                .ok_or_else(unavailable)?;
-            let digest = package_digest(&folder.join(&asset.file))?;
-            worker.history.database().execute(
-                "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
-                rusqlite::params![digest, asset.file],
-            )?;
-            return Ok(reply);
+            return Ok((reply, Some(request.actor.id)));
         }
         if let Some(run) = request.route.strip_prefix("runs/") {
             if request.method == Method::GET
@@ -365,10 +356,34 @@ async fn execute(
         {
             library::discard(&database, &folder)?;
         }
-        Ok::<_, Error>(reply)
+        Ok::<_, Error>((reply, None))
     })
     .await
     .map_err(|_| unavailable())??;
+    if let (Reply::File(asset), Some(reader)) = (&reply, unhashed) {
+        // Waiting here holds no thread of the blocking pool, and an answer of `busy` means the
+        // hub has stored nothing and sent nothing for this request.
+        let Some(turn) = shared
+            .build_reads
+            .take(&reader, crate::fleet::BUILD_READ_WAIT)
+            .await
+        else {
+            return Ok(busy(&shared));
+        };
+        let worker = shared.clone();
+        let file = asset.file.clone();
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let digest = package_digest(&library::folder(&worker.history).join(&file))?;
+            worker.history.database().execute(
+                "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
+                rusqlite::params![digest, file],
+            )?;
+            Ok::<_, Error>(())
+        })
+        .await
+        .map_err(|_| unavailable())??;
+    }
     match reply {
         Reply::Json(status, value) => Ok(json_response(&shared, status, value)),
         Reply::File(asset) => stream(&shared, asset, revoked.ok_or_else(missing)?).await,
@@ -887,5 +902,139 @@ mod tests {
                 .is_ok(),
             "a download went on after its token left hub.json"
         );
+    }
+
+    /// Sends `GET` for `route` with `token` through the hub's own handler, over a real HTTP/1
+    /// connection, and returns the answer and its body.
+    async fn get(shared: &Arc<Shared>, route: &str, token: &str) -> (Response<()>, Bytes) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let shared = shared.clone();
+        let route = route.to_owned();
+        let service = hyper::service::service_fn(move |request| {
+            let shared = shared.clone();
+            let route = route.clone();
+            async move { Ok::<_, std::convert::Infallible>(handle(shared, request, &route).await) }
+        });
+        tokio::spawn(
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(server), service),
+        );
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(client))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let request = Request::get("/")
+            .header(header::HOST, "hub.example.com")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(http_body_util::Empty::<Bytes>::new())
+            .unwrap();
+        let (head, body) = sender.send_request(request).await.unwrap().into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        (Response::from_parts(head, ()), body)
+    }
+
+    /// The first download of a build waits for a turn to read builds without holding a thread
+    /// of the blocking pool, so other requests go on meanwhile; if no turn comes it gets the
+    /// hub's own `busy` answer with nothing done, and the same request works once a turn is free.
+    #[test]
+    fn a_download_waiting_for_a_turn_holds_no_thread_and_is_answered_busy() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let folder = tempfile::tempdir().unwrap();
+            let state = StateDir::open(folder.path()).unwrap();
+            let key = accounts::initialize(
+                &state,
+                "Test Admin",
+                "admin@example.com",
+                "correct horse battery staple",
+            )
+            .unwrap();
+            let shared = hub(folder.path());
+            let cookie = shared.open_session(key, accounts::LIFETIME, 4);
+            let action = Action::Token {
+                name: "Downloads".into(),
+                days: None,
+                host: false,
+                write: false,
+                devices: false,
+            };
+            let token = change(&shared, &cookie, action)["token"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let package = b"a stored build".repeat(1000);
+            let library = library::folder(&shared.history);
+            std::fs::create_dir_all(&library).unwrap();
+            // Stored files are named like the hub's own secrets: 43 URL-safe characters.
+            let name = "B".repeat(43);
+            std::fs::write(library.join(&name), &package).unwrap();
+            shared
+                .history
+                .database()
+                .execute_batch(&format!(
+                    "INSERT INTO apps(name, created_at) VALUES ('Lakeside', 0);
+                     INSERT INTO builds(app_id, platform, uploader, uploaded_at, file, bytes)
+                     VALUES (1, 'android', 'Test Admin', 0, '{name}', {});",
+                    package.len()
+                ))
+                .unwrap();
+            let digest = || {
+                shared
+                    .history
+                    .database()
+                    .query_row("SELECT package_sha256 FROM builds WHERE id=1", [], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })
+                    .unwrap()
+            };
+
+            // Two other people hold every turn the hub has to read builds.
+            let held = (0..crate::fleet::BUILD_READS_EACH)
+                .flat_map(|_| ["someone-1", "someone-2"])
+                .map(|person| shared.build_reads.try_take(person).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(held.len(), crate::fleet::BUILD_READS);
+            let waiting = tokio::spawn({
+                let shared = shared.clone();
+                let token = token.clone();
+                async move { get(&shared, "builds/1/file", &token).await }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let started = std::time::Instant::now();
+            let (listing, _) = get(&shared, "builds", &token).await;
+            assert_eq!(listing.status(), StatusCode::OK);
+            assert!(
+                started.elapsed() < Duration::from_millis(2500),
+                "a listing waited {:?} behind a download that waited for a turn",
+                started.elapsed()
+            );
+
+            let (refused, _) = waiting.await.unwrap();
+            assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(refused.headers()[header::RETRY_AFTER], "2");
+            assert_eq!(
+                refused.headers()[tether_hub_link::health::HUB_HEADER],
+                tether_hub_link::health::HUB_BUSY
+            );
+            assert_eq!(digest(), None, "a busy answer stored a checksum");
+
+            drop(held);
+            let (answer, body) = get(&shared, "builds/1/file", &token).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            assert_eq!(body, package);
+            let expected = ring::digest::digest(&ring::digest::SHA256, &package);
+            let expected = expected
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(digest(), Some(expected));
+        });
     }
 }
