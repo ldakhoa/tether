@@ -153,3 +153,11 @@ test('a short window counts as a phone only on a touch screen', () => {
   assert.match(SHORT_WINDOW, /max-height: 500px\) and \(pointer: coarse\)/);
   assert.ok(SMALL_WINDOW.endsWith(SHORT_WINDOW));
 });
+
+test('a signed-out device page offers Sign In once, in the message over the device, not again beside the status', async () => {
+  const { readFileSync } = await import('node:fs');
+  const sidebar = readFileSync(new URL('../../Web/src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(sidebar, /fleetConnectionCover|status-link/, 'the sidebar status carries no link of its own');
+  const app = readFileSync(new URL('../../Web/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /\{ title, text, link \} = fleetCover/, 'the message over the device carries it');
+});
