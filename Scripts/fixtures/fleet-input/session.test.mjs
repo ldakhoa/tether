@@ -40,6 +40,15 @@ test('frame failures expose fixed categories only', () => {
         ['Cancelled.', 'cancelled'],
         ['The device operation failed. Check the device state and refresh the UI tree.', 'device operation failed'],
         ['This UI tree exceeds 2 MiB.', 'tree too large'],
+        ['The device did not answer in time. Read the UI tree before repeating any input.', 'no answer from the device in time'],
+        ['The device has no app in front yet. It may still be starting: wait a moment, then read the UI tree again.', 'no app in front yet'],
+        ['The device is not running. Boot it first.', 'device not running'],
+        ['This device does not support that operation.', 'unsupported on this device'],
+        ['Another device call is still running.', 'another call still running'],
+        ['Unsupported device operation or arguments.', 'unsupported operation or arguments'],
+        ['occluded: the target is covered. No touch was sent.', 'target covered'],
+        ['unstable: could not confirm the target. No touch was sent.', 'target not confirmed'],
+        ['disabled: the target is disabled. No touch was sent.', 'target disabled'],
     ]) {
         assert.equal(frameRefusal(message), reason)
         for (const bad of [message + ' private', 'extra ' + message, message + '\n', [message]]) {

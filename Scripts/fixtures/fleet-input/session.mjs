@@ -31,6 +31,17 @@ export function frameRefusal(text) {
     case 'Cancelled.': return 'cancelled'
     case 'The device operation failed. Check the device state and refresh the UI tree.': return 'device operation failed'
     case 'This UI tree exceeds 2 MiB.': return 'tree too large'
+    case 'The device did not answer in time. Read the UI tree before repeating any input.':
+        return 'no answer from the device in time'
+    case 'The device has no app in front yet. It may still be starting: wait a moment, then read the UI tree again.':
+        return 'no app in front yet'
+    case 'The device is not running. Boot it first.': return 'device not running'
+    case 'This device does not support that operation.': return 'unsupported on this device'
+    case 'Another device call is still running.': return 'another call still running'
+    case 'Unsupported device operation or arguments.': return 'unsupported operation or arguments'
+    case 'occluded: the target is covered. No touch was sent.': return 'target covered'
+    case 'unstable: could not confirm the target. No touch was sent.': return 'target not confirmed'
+    case 'disabled: the target is disabled. No touch was sent.': return 'target disabled'
     default: return 'operation refused'
     }
 }
