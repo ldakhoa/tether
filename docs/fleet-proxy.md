@@ -1,6 +1,6 @@
 # Trusted reverse proxies for a fleet hub
 
-By default the [fleet hub](fleet.md#over-https) uses the IP address of the machine that connected
+By default the [fleet hub](fleet-hub.md#over-https) uses the IP address of the machine that connected
 to it. Behind a reverse proxy, everyone can therefore share the same sign-in delay for an account,
 and the same limits on sign-ins from one address.
 Keep the default if you don't control the proxy. No address, not even loopback, is trusted to set
@@ -139,13 +139,13 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
   nothing. nginx does it by default: `proxy_pass` forwards the client's header unchanged unless
   you set `proxy_set_header X-Forwarded-For $remote_addr;`, as the second point of
   [What to send](#what-to-send) asks.
-- For [browser video](fleet.md#live-picture-quality), the hub uses the same first unlisted IP
+- For [browser video](fleet-sessions.md#live-picture-quality), the hub uses the same first unlisted IP
   and the configured public origin, not a forwarded scheme. A trusted peer with a missing or
   invalid chain gets the external limit. The page receives the connection category, not the IP.
 - For a trusted peer with a non-loopback HTTPS public origin, the hub requires one valid `Host`.
   `X-Forwarded-Host`, if present, must be a single authority matching the configured public host
   and port; otherwise `Host` itself must match. A mismatch returns HTTP 421, whose answer names
   the header and the host it held, and the hub logs it (see
-  [When the hub refuses a request](fleet.md#when-the-hub-refuses-a-request)). Other peers still
+  [When the hub refuses a request](fleet-hub.md#when-the-hub-refuses-a-request)). Other peers still
   face the normal `Host` check and cannot override it. Forwarding cannot set the public origin,
   change cookie security or satisfy the `Origin` checks for browser changes and WebSockets.

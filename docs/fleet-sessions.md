@@ -1,0 +1,326 @@
+# Using a device in the browser
+
+How a person opens a device of a [fleet](fleet.md) in the browser, and how the Mac keeps each
+device for one person at a time.
+
+## Opening a device
+
+On desktop, **Settings** sits above your account at the bottom of the sidebar. On mobile,
+open the account menu. Under **Settings → Profile → Theme**, choose **System** (the default),
+**Light** or **Dark**. System follows your operating system. The choice applies to Fleet
+and Watch in this browser, including other tabs on the same origin. The device browser
+page keeps its own appearance. If storage is blocked, the change lasts for this page only.
+
+Choose **Devices** in
+the sidebar, or in the navigation bar on a narrow screen. Use the sidebar button or ⌘B (Ctrl+B)
+to switch between icons and full labels. The browser remembers your choice. On an older web root
+without `dashboard/ui.js` and `dashboard/ui.css`, the hub uses its built-in page with tabs instead.
+
+The fleet page lists the devices of every connected Mac above the Macs themselves, grouped by
+system version (the newest version of each system first, devices whose Mac reports no version
+last). To find one:
+
+- **Find** keeps the devices whose name, model, system, version or Mac's name holds every word
+  typed, in any case: `lab ipad`, `iphone 17`, `android 16`.
+- **System** keeps one version, "Any version" by default.
+- Both are kept in the page's address (`?find=lab&version=iOS+26.0`), so a reload or a link shows
+  the same list. The device count says how many devices are shown, and is read out when it
+  changes; the list follows the Macs every five seconds without a reload.
+
+On a Mac that keeps one person per device, each device says one of: on and free; off and free
+(open it to start it); in use by a named member, by someone at that Mac (never named) or by an
+agent, and for how long; waiting for a named member, with the time left; your session waiting for
+you; cannot be started now (the Mac is over its load limit on memory), or cannot be taken now (it
+is over the limit on its processor); or unavailable, with the Mac's reason. A device waiting for its
+turn to start also says why. Elsewhere a device says only its state.
+
+Open goes to the page at `/h/<id>/?device=<id>`. When the browser has not paired with that Mac yet, the fleet page
+first asks the Mac for a pairing code through the hub and adds it to the address
+(`#pair=<code>`), and the page pairs as it does when Tether opens it. A browser keeps a separate
+pairing for each Mac.
+
+## One person per device
+
+A Mac joined to a hub keeps each of its devices for one holder at a time, so two people never
+drive one phone by accident. A Mac that is not joined does the same with `tether serve
+--device-sessions`.
+
+- **Holders.** A person is one holder however many browsers or tabs they use: a member of the hub
+  is known by their membership, and a pairing made at the Mac itself is a person of its own. Every
+  local agent on the Mac, through its MCP server or the `tether` command, shares one holder, "an
+  agent". Each remote fleet agent has its own hold. Nobody is told an agent's name.
+- **A session starts** when a holder opens a free device: a person by showing it (its picture, or
+  one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
+- **Hub confirmation.** On a shared Mac with a current hub, opening a device reserves it locally
+  while the hub confirms the member, device and session on the Mac's control connection. The
+  Mac waits for that confirmation before sending the holder a picture or accepting input.
+  An unconfirmed hold expires after ten seconds, even across a browser reconnect. Check the
+  Mac's connection and reopen the device from Fleet. A link to an ended session cannot claim
+  its replacement. Older peers without `confirm_sessions_v1` use Mac-only admission.
+  Direct Mac pairings and watching an agent without taking control do not need this exchange.
+- **It ends** at once when the person chooses End Session, or when the agents call
+  `release_device` (`tether release <device>`). When the person's last browser showing the device
+  closes, the session waits for them for the grace period, five minutes by default. Coming back
+  within it, from any of their browsers, resumes it; when it runs out, the session ends. Look
+  under **Waiting for you** in **Devices** or **Builds** to resume a device or end its session.
+  To return to the build too, use the original review link. An agent session expires after the grace
+  period without a call or renewal. Even if the expiry timer is delayed, the Mac refuses
+  late renewals, starts and attempts to reopen or take over the expired session.
+  If a boot is in progress, cleanup must finish before another lease can start.
+- **Someone else's device** is not shown: no picture, no screenshots and no tool calls; the page
+  says who has it and since when. A device that waits for its person can be taken over after
+  confirming, and the person who lost it is told who took it and when as soon as they come back.
+  A person who is still connected cannot lose their device. A device an agent drives can be
+  watched by anyone paired, without sending input, and taken over with Take Control; the agents'
+  calls on it are then refused until that person's session ends.
+  Taking control through Web Remote needs protocol 14 on both ends. Each
+  confirmation applies to one agent session or one period of absence. It
+  cannot claim a free device or displace a replacement. Older Macs and pages
+  that both predate this check can still accept device-only confirmations.
+  Upgrade the Mac and reload the page.
+- **At the end of a session**, a simulator or emulator the session started is shut down; one that
+  was already running is left running, and a real device is never turned off. Removing a pairing,
+  or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
+  stops, every session ends and what the sessions started is shut down; a daemon killed outright
+  cannot, so what its sessions started keeps running.
+- **Before the next person gets a device**, what the last session started on it ends: its live
+  pictures stop, its tool calls, flow steps, app installs and media imports still waiting never
+  run, a recording it started on the Mac stops if it still runs (the movie stays on the Mac,
+  offered to no one), and a network capture it started stops if it still runs, with the device's
+  network settings put back. A recording or capture that already stopped another way needs
+  nothing, and one someone else started since goes on. A call that already reached the device is
+  waited for, up to its own time limit and ten seconds more. Until then the device is refused as
+  being cleaned up. A call that outlives that wait keeps the device refused until it returns. If
+  stopping a recording or capture fails, the Mac keeps refusing the device for the lifetime of its
+  session manager, as after a failed shutdown. When the daemon stops, calls still under way are
+  waited for at most ten seconds.
+- **Captured requests** are read per session: a member's Network tab shows only the requests
+  that started after their session began and the cleanup after the last one was done, also from
+  a capture started at the Mac. The person at the Mac and agents see every request.
+- **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
+  device. Fleet reports it as unavailable. Other devices continue working. If shutdown
+  fails, the Mac keeps refusing requests for that device for the lifetime of its session
+  manager. Fleet also records outstanding shutdowns on disk for shared virtual devices.
+
+#### Recover a shared device after interrupted shutdown
+
+Before a browser, Fleet agent or local MCP or CLI agent can boot or restart
+a shared virtual device through Fleet session admission, the joined Mac
+creates an empty directory in
+`FleetShutdown` under its state folder. A failed write prevents the
+start. For a device taken cold, this marker stays in place through the
+session and any handoff until shutdown completes. For a device already
+running when taken, the matching restart callback clears it without
+powering off the device. A named Fleet agent's boot callback has a
+360-second window from admission. Other starts keep their 180-second
+window. These limits do not extend the lease. Releasing during boot leaves
+only the remaining time for the matching callback. An expired start remains
+quarantined.
+
+Local agents still share one holder on a Mac. A local callback cannot
+complete a browser start, which requires the original connection. Named
+agents must match their owner. A local tool that starts a guest outside
+Tether bypasses these checks. This mechanism never shuts down physical
+hardware.
+
+A new session manager using the same state refuses a marked device even
+if inventory lists it as stopped. The daemon uses its Mac state folder
+(default `~/Library/Application Support/Tether/standalone`). The release Mac
+app uses `~/Library/Application Support/dev.tether.Tether`. Different state
+folders do not share these markers. Disposable workers have separate
+provider and pool checks.
+
+On a dedicated Android automation host that reuses existing AVDs, you
+can limit how long a guest runs after daemon loss. Use an SDK supporting
+`-idle-grpc-timeout` and start the daemon with authenticated gRPC enabled.
+
+```sh
+tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-only \
+  --android-only --fleet-avd-idle-exit
+```
+
+Only newly launched headless emulators get the SDK's 120-second gRPC
+idle timeout. The daemon checks the child process, announcement and
+listeners before refreshing it every 30 seconds. A failed start stops
+refreshes. An extended daemon stall or repeated verification failure
+can end a running session. Other gRPC clients can delay exit, and SDK
+timers are approximate. In one local Android 15 test the process exited
+about 230 seconds after daemon loss with the 120-second setting.
+Already running guests keep their own settings.
+Omit `--boot-avd`, private worker flags and forced ADB transport.
+
+Exit preserves AVD data and the recovery marker. Check quarantine even
+after the emulator exits. For clean sessions use disposable workers.
+
+Run [`tether-fleet doctor worker --state-dir "$STATE" --json`](fleet-cli.md#check-a-host-locally)
+as the host account against its original private state folder. A failing
+`shared_cleanup` check can mean an active session, an interrupted shutdown
+or an unsafe directory. It leaves every marker in place. A clear check
+alone does not establish ownership or confirm shutdown.
+
+For manual recovery, stop Fleet access and any daemons using that state.
+Confirm the exact simulator or emulator and that its start and shutdown
+operations have finished. Resolve the failure and confirm the guest is
+stopped. The marker name is the lowercase SHA-256 digest of the native
+device ID in NFC-normalized UTF-8 without a trailing newline. Use the
+simulator UDID or emulator AVD name, never a hub session ID. Only after
+confirming ownership and cleanup, use `rmdir` on that exact empty marker
+and restart Fleet. Leave unknown, linked or nonempty entries untouched.
+Never remove the parent folder to reset all devices.
+
+Keep `FleetShutdown` and each marker owned by the account running the
+Mac host with permissions `0700`. A running host checks the directory
+against its open handle. If the directory moves, becomes a link or loses
+its private permissions, new shared virtual device claims are blocked.
+Restarts under an existing hold also require the original marker. A
+replacement process cannot discover markers moved out of its state
+folder. Preserve the original state and investigate before restarting.
+
+A crash before the marker is written, unavailable storage, a changed
+state folder or a device rename can leave cleanup untracked. Check the
+native inventory after an unexpected exit. Fleet does not automatically
+stop a previously running device on restart.
+
+**Shared devices retain state.** Resuming a session continues the same hold. A new
+hold changes who can control the device. Neither ending a session nor reinstalling
+a build guarantees a signed-out app. A shutdown can preserve files, permissions and
+credentials. An approved app reset only targets app data.
+For tests requiring a clean environment, provision a fresh disposable virtual device
+per job on an isolated Mac account, disable clipboard sync and retire it afterwards.
+Fleet does not currently guarantee this isolation on a shared Mac. Never erase a
+developer device as part of automatic cleanup.
+
+Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
+fleet's holders apart, not the Mac's own user.
+
+### Simulators and the Mac's clipboard
+
+Simulator's **Edit ▸ Automatically Sync Pasteboard** gives every simulator the Mac's clipboard.
+With it on, whoever holds a simulator on a shared Mac can paste in it what was last copied on that
+Mac, by anyone, and what they copy there reaches the Mac and the other simulators. `tether serve`
+says so once as it starts, in its output and in the daemon's log, when it keeps sessions and the
+setting is on. Turn it off in Simulator, or with
+`defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false`; Tether reads the
+setting and never changes it.
+
+### Live picture quality
+
+Beside the frame rate, **Smooth** means the browser decodes H.264 through WebCodecs. **Standard**
+uses Tether's software H.264 decoder on the viewing computer. Click **Standard** or **JPEG** to
+see why the browser switched and how to [change the codec](remote.md#browsers-and-the-stream).
+
+The browser requests a picture sized to its window, zoom and display density. The hub also
+suggests a limit on the longer side of the picture, based on the browser's connection:
+
+| Connection to the hub | Additional limit |
+| --- | --- |
+| Loopback, or a private or link-local address over HTTPS | None |
+| Private or link-local address over HTTP | 1,280 pixels |
+| Other addresses, including `100.64.0.0/10` | 1,000 pixels |
+
+Use HTTPS or localhost for the browser. The HTTP classification does not enable remote access
+over plain HTTP. Behind a proxy, [configure trusted proxies](fleet-proxy.md) for the hub to
+see the original address. Each browser gets its own stream, so watching from another network
+doesn't change the holder's picture. These suggestions are not access controls.
+
+Fleet browser streams default to at most 30 fps on Android and an adaptive H.264 target up to
+8 Mbit/s on Android, iOS and iPadOS. See [stream settings on the Mac](remote.md#browsers-and-the-stream)
+to adjust these values or set a resolution limit for every browser.
+
+### Device sound
+
+A Mac started with `tether serve --hub … --device-sound` lets the person holding a device hear it
+in the page; someone watching another person's device gets the picture and no sound, and the page
+says why. While someone holds a simulator on such a Mac, Tether records it and so keeps it silent
+on the Mac, whether or not they listen, so an office Mac does not play the devices people use from
+afar. The sound travels inside the same end-to-end encrypted connection as the picture, at most
+about 100 kbit/s per listener, and the hub forwards it as it forwards everything else, without
+reading it. The first simulator recorded makes macOS ask the Mac's user for System Audio Recording
+([Sound](remote.md#sound)); answer it once at the Mac before leaving it to the fleet. `tether hub
+serve --join` starts its own Mac without sound unless given `--device-sound`.
+
+For voice tests, separately enable `--browser-microphone` on `tether serve --hub …` or
+`tether hub serve --join`. Only the holder of a supported device can send audio from a browser.
+Each session starts with the microphone off. See [Browser microphone](remote.md#browser-microphone)
+for browser permissions and the additional simulator setup.
+
+### Members and the hub
+
+- **Who a member is.** When the browser needs a pairing, the hub asks the Mac for one on the
+  member's behalf. The Mac keeps an opaque member identifier and display name with the pairing.
+  An individual account has its own browser keys, separate from other accounts on the same
+  browser. Without accounts, everyone using one shared invitation is the same person to the Mac.
+- **The Mac trusts the hub** about who its members are: it cannot check that the browser behind
+  a pairing is the member the hub names. That is the same trust a Mac gives a hub when it joins
+  it, since the hub already decides who may reach the Mac at all.
+- **Removing an invite** ends the sessions of everyone who joined with it at once: the hub tells
+  each Mac which members it still has whenever the fleet changes, and a Mac ends the sessions of
+  members no longer listed.
+- **One grace period per fleet.** The hub sends its grace period (`--session-grace`) to each Mac
+  when the Mac connects, and the Mac uses it instead of its own option. A Mac that is not joined
+  uses `tether serve --session-grace`.
+- **What the hub is told.** Each Mac reports, with each device, whether it is free, held or
+  waiting for its person, who holds it (a member by the hub's id, someone at that Mac, or an
+  agent), since when and, for a waiting session, until when. A person who paired at the Mac
+  itself is never named to the hub, only "someone at that Mac", and agents are never named.
+  With sessions, the hub counts a device as free when nobody holds it and it is not unavailable,
+  whether it is running or not.
+
+## When a Mac is full
+
+A Mac that keeps one person per device also says no when it is full, so a busy Mac stays usable
+for the people already on it. Nothing here applies to a Mac that keeps no sessions.
+
+- **The load limit.** While the Mac's processor or memory use is over the limit, 80% unless the
+  hub says otherwise (`--load-limit`, or `off` for none), nobody gets a free device on it: the
+  page and the agent are told "This Mac is too busy to take another device now: its processor is
+  over 80% in use. Try again later, or pick another Mac." Whoever holds a device keeps it.
+  Processor use does not count while a device on the Mac is starting, since a boot fills the
+  processor for a minute. Over the limit on memory alone, a person may still take a device that is
+  already running, which needs no more memory; an agent may not. The Mac decides by the same
+  readings it reports to the hub; with no reading in the last 15 seconds, it refuses nothing.
+- **One device starts at a time.** A second start waits for the first to finish, at most a
+  minute, then goes ahead anyway; the person sees "Another device is starting on this Mac; yours is
+  next." in the device's place and on the fleet page. A person's start goes ahead of an agent's.
+  An agent's boot, restart or erase waits the same way, at most 30 seconds: its answer then says
+  how long it waited, or, if the Mac is still busy, that nothing was started and to try again in
+  about 30 seconds. A start also waits, with a sentence of its own, while the Mac's memory is at
+  least 95% in use, for at most the same time.
+- **Fleet flow runs.** Instead of keeping a stopped device in the Mac's queue, the CLI releases
+  it and waits between attempts. `--admission-timeout` sets the budget per
+  worker (600 seconds by default). See [Run on a fleet](flows.md#run-on-a-fleet) for the limits
+  and how parallel runs handle timeouts.
+- **The agents' cap.** Devices the agents started and still hold count against a cap: half the
+  Mac's memory in gigabytes, at least 1 and at most 8, an Android emulator counting as two (the
+  hub's `--agent-devices`, or the Mac's own `tether serve --agent-devices`, sets another). Devices a
+  person started, and devices that were already running when the agents took them, never count.
+  A cold start still counts while the Mac waits for running inventory. A failed
+  start can look the same during this interval. Release the device to return
+  capacity, or wait for expiry or eligible idle cleanup.
+  A named Fleet lease keeps its place until release or expiry, even when
+  the most recent renewal was more than a minute ago. To make room, the Mac
+  can free devices held by its local agent for more than a minute without a
+  tool call, longest idle first. A device still shown in any connected
+  browser is ineligible for this eviction. If that cannot free enough capacity, the Mac
+  refuses the start. A refused queued start returns a still-stopped device
+  to the pool when no boot is pending. An already-running device remains held.
+  Release devices you have finished using.
+- **One limit per fleet.** The hub sends its load limit and cap to each Mac when the Mac connects,
+  and the Mac uses them instead of its own options; a Mac's own `--agent-devices` still wins over
+  the hub's cap. A Mac that is not joined uses `tether serve --load-limit` and `--agent-devices`.
+
+The fleet page shows a Mac over the limit with the reason, in words as well as colour, and a
+shut-down device on a Mac over the limit on memory as one that cannot be started now.
+
+### Ending a session from the hub
+
+Above the list of devices, the fleet page shows a member the sessions that wait for them on every
+Mac: the device, its Mac and the time left, the one that ends soonest first. **Resume** opens the
+device on its Mac's page, from any browser the member joined with, and **End** ends the session
+without opening the device:
+`POST /api/hosts/<id>/end-session` with `{"device": "<device id>"}`, from the hub's page (a
+member's cookie, same origin). The hub asks the Mac, which ends the session only if the member the
+hub names holds it, frees the device and shuts it down if the session started it; any browser of
+that member still showing it is told so. The hub answers 200 with `{"ended": true}` when it is done, and 409 with the
+Mac's sentence when it is not (no such session, or someone else's), or when the Mac cannot be
+asked (not connected, or a Tether from before this, which cannot end a session from the hub).

@@ -201,9 +201,9 @@ iPadOS 18.5 or later, choose which background services a simulator starts for a 
 that choice restarts the simulator. With approval, a flow can
 [clear one app's data](docs/flows.md#clearing-one-app) on a simulator or emulator.
 Share reports and a read-only live view through a [self-hosted fleet](docs/fleet.md),
-or [record silent flow videos and replay them by step](docs/fleet.md#play-a-flow-video). You can also let
-[fleet agents](docs/fleet.md#control-a-virtual-device-from-an-agent) control simulators and emulators.
-For manual testing, [share individual USB devices](docs/fleet.md#real-devices) from the Mac app.
+or [record silent flow videos and replay them by step](docs/fleet-runs.md#play-a-flow-video). You can also let
+[fleet agents](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent) control simulators and emulators.
+For manual testing, [share individual USB devices](docs/fleet-macs.md#real-devices) from the Mac app.
 [Capture an agent's actions](docs/flows.md#capture-a-fleet-agents-steps), follow verification
 live and optionally share the verified YAML with watchers.
 For CI on Linux or macOS, [install `tether-fleet`](docs/fleet-cli.md) to upload builds, run flows

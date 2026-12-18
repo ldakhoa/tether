@@ -179,9 +179,9 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 可以[离线导入现有测试](docs/flows.md#import-a-mobile-yaml-suite)，也可以在测试设备上运行 [YAML 流程](docs/flows.md)。获得批准后，流程可以在模拟器上[清除单个应用的数据](docs/flows.md#clearing-one-app)。
 可以[在集群中并行测试同一个构建](docs/flows.md#run-on-a-fleet)，将流程分配给多台模拟器，并在 Mac 繁忙时等待可用资源。
 在 iOS 和 iPadOS 18.5 或更高版本上，可以为每次运行选择模拟器启动的后台服务。更改选择会重启模拟器。
-还可以通过[自托管的设备集群](docs/fleet.md)与团队共享报告和只读实时画面，或[录制无声的流程视频并按步骤回放](docs/fleet.md#play-a-flow-video)。
-你也可以允许[集群中的智能体](docs/fleet.md#control-a-virtual-device-from-an-agent)控制 iOS 模拟器和 Android 模拟器。
-手动测试时，可以从 Mac 应用中[逐台共享通过 USB 连接的真机](docs/fleet.md#real-devices)。
+还可以通过[自托管的设备集群](docs/fleet.md)与团队共享报告和只读实时画面，或[录制无声的流程视频并按步骤回放](docs/fleet-runs.md#play-a-flow-video)。
+你也可以允许[集群中的智能体](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent)控制 iOS 模拟器和 Android 模拟器。
+手动测试时，可以从 Mac 应用中[逐台共享通过 USB 连接的真机](docs/fleet-macs.md#real-devices)。
 还可以[记录智能体的操作](docs/flows.md#capture-a-fleet-agents-steps)，实时查看验证过程，并选择是否与观看者共享已通过验证的 YAML 文件。
 在 Linux 或 macOS 的 CI 环境中，[安装 `tether-fleet`](docs/fleet-cli.md) 即可上传构建、运行流程并提供集群 MCP 服务，无需安装 Mac 主机程序。
 

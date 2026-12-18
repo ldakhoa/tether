@@ -246,7 +246,7 @@ fn started_text(
     }
     text += &format!("More invites: {PROGRAM} invite add <name>{state}\n");
     if hints.loopback_only {
-        text += "The hub listens on loopback, so only this Mac can reach it. For other Macs and people, serve it through an HTTPS proxy with --listen and --public-origin (docs/fleet.md).\n";
+        text += "The hub listens on loopback, so only this Mac can reach it. For other Macs and people, serve it through an HTTPS proxy with --listen and --public-origin (docs/fleet-hub.md).\n";
     } else {
         text += &format!(
             "Other Macs: {PROGRAM} host add <name>{state}, then on that Mac:\n  tether serve --hub {origin} --hub-token-file <file>\n"

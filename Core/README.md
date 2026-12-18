@@ -22,7 +22,7 @@ Core/
   crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
   crates/tether-reach           touch inspection records shared by the tools and the portable hub
   crates/tether-hub             the self-hosted fleet hub: `tether-hub`, its server program, and
-                                the commands `tether hub` shares (docs/fleet.md), with each Mac's
+                                the commands `tether hub` shares (docs/fleet-hub.md), with each Mac's
                                 load history in SQLite; builds for Linux
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector,
                                 the Mac's load sampler, and the limits of the session grace

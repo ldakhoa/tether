@@ -60,7 +60,7 @@ make standalone
 build/standalone/bin/tether serve --demo --no-real-devices
 ```
 
-Check the demo in the browser before [joining the fleet](fleet.md#adding-macs). Use simulator
+Check the demo in the browser before [joining the fleet](fleet-macs.md#adding-macs). Use simulator
 apps with an `x86_64` simulator slice and Android system images for `x86_64`, not `arm64-v8a`.
 Which runtimes can start depends on the host's Xcode and Android SDK. This build does not
 change the architecture of the published Mac app or Homebrew and npm packages.
@@ -149,7 +149,7 @@ while it is joined it does not sleep when idle, nor does its display unless you 
 connected to it unless you add `--real-devices`, so a phone plugged in to charge is not shown to
 the team. [A fleet](fleet.md) says how the hub works.
 
-To let [fleet agents](fleet.md#control-a-virtual-device-from-an-agent) read screens and control
+To let [fleet agents](fleet-device-control.md#control-a-virtual-device-from-an-agent) read screens and control
 virtual devices, explicitly add `--fleet-agent-access` to `tether serve --hub …` or
 `tether hub serve --join`. This includes requests to install library builds, subject to
 the Mac's install approval policy. Leave it off for browser-only access through the hub.
@@ -159,7 +159,7 @@ hub and joins this Mac to it, makes the Mac's token the first time and keeps it 
 state folder, and prints the hub's address and a first join link. `tether hub invite add` and
 `tether hub host add` add people and other Macs, the same commands as the hub's server program,
 `tether-hub`, and `tether hub status` shows the Macs, their load and their devices.
-[One Mac, one command](fleet.md#one-mac-one-command) has the details.
+[One Mac, one command](fleet-hub.md#one-mac-one-command) has the details.
 
 To serve the static files from a separate web server, run `tether serve --web-api-only` and proxy
 `/config.json` and the `/ws` WebSocket upgrade from the web server to Tether. Pass
@@ -256,7 +256,7 @@ device holds it, the others see who has it, and every agent together counts as o
 person leaves, the device waits for them for the grace period, five minutes unless
 `--session-grace` says otherwise (`90s`, `10m`, from 10 seconds to 24 hours); someone else can
 take it over meanwhile after confirming. A pairing made at this Mac is a person of its own.
-[A fleet](fleet.md#one-person-per-device) says what each holder sees.
+[One person per device](fleet-sessions.md#one-person-per-device) says what each holder sees.
 
 With sessions on, a browser start or restart of an Android emulator checks and turns off
 airplane mode when the holder has permission to change it. Leaving the session doesn't change
@@ -268,7 +268,7 @@ iPhone or iPad simulator before launch, even without a network filter. A separat
 A Mac that keeps sessions also says no when it is full: past its load limit (`--load-limit`, 80%
 processor or memory use by default, or `off`) it hands out no free device, it starts one device at
 a time, and agents may keep only so many devices started (`--agent-devices`, by default half the
-Mac's memory in gigabytes, 1 to 8). [When a Mac is full](fleet.md#when-a-mac-is-full) says how.
+Mac's memory in gigabytes, 1 to 8). [When a Mac is full](fleet-sessions.md#when-a-mac-is-full) says how.
 
 When the daemon stops, every session ends, and a simulator or emulator a session started is shut
 down; one that was already running is left running. A daemon that is killed outright cannot do

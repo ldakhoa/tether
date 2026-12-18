@@ -1,0 +1,118 @@
+# Flow runs
+
+Where the hub of a [fleet](fleet.md) keeps flow runs and their reports, and how an agent or the
+`tether` command reads and starts them.
+
+**Runs** lists reports from [automated flows](flows.md). Filter by source, status, failure cause
+or flow name. Choose **Environment problems** with **All statuses** to include runs that stopped
+before a check could finish. The failure cause is for the whole run; individual flows may differ.
+Open a result to see the failure category, device, timings, checks and any suggested selector
+changes. A product failure means a check failed; an environment problem means the runner couldn't
+perform the test. **Failures only** hides other flows. Expand a flow to see each step. When the
+runner opts in with `--share-selectors`, **Copy Selector** copies a proposed change; the page
+never applies it or runs it for you.
+
+When both ends support heartbeats, the CLI requests `"heartbeat": true`
+on `POST /api/v1/runs`. After the hub echoes the flag, the CLI sends
+`{}` to `POST /api/v1/runs/<id>/heartbeat` using its reporting credential
+every 30 seconds, plus request time. The hub gives the runner 180 seconds
+from creation or the last successful heartbeat. Late results and heartbeats
+receive HTTP 409. The hub checks deadlines at startup and every ten
+maintenance ticks (normally about ten seconds). It marks expired runs
+**Aborted** with an environment failure and retires their Watch feeds.
+Runs created without negotiation retain the older 24-hour inactivity
+threshold checked during pruning.
+
+A reporting outage can leave local tests running after the report expires.
+Check the runner, Mac ownership and cleanup logs before retrying. A
+heartbeat does not extend a command timeout or grant control of a device.
+A live but stalled reporter can continue sending heartbeats.
+
+For a running report with [live sharing](flows.md#sharing-a-live-run), choose **Watch** beside
+the device. Each device accepts up to four signed-in browser tabs, at most two of one person,
+including Viewers. A watch link alone is not a sign-in. The view is silent and cannot send input,
+claim a device or take over a session. Blue marks show delivered touches and swipes, not proof
+of their effect.
+Expand a flow under **Agent Activity** to see its steps. Each tab keeps the latest 100 steps
+received since opening. It keeps the last screen during a browser reconnect and after sharing
+ends. Close the tab to clear it. The hub does not save this live feed; the usual run report
+and any separately shared screenshots remain.
+
+Reverse proxies must allow WebSocket upgrades at `/api/v1/runs/<id>/watch/<slot>` for the
+publishing CLI, `/api/v1/watch` for [one-use replay links](flows.md#watching-one-agent-replay),
+and `/api/watch/<id>` for the viewer. Watch links use the configured HTTPS
+public origin, falling back to the CLI's hub address. The publishing routes require a write
+token, which must also be authorized for the running report if one exists. Ending the run,
+revoking the token or closing the publisher ends the feed. Starting another creates a new link.
+The hub carries up to 32 live feeds at once, at most 12 from one person's tokens together, so one
+CI job cannot take them all.
+
+With `--share-screenshots`, a passed flow can show its final screen and a failed flow can show
+the screen at failure. Select the image to open it at full size. All signed-in teammates,
+including Viewers, and tokens with view access can see these images. They expire with the run.
+
+The runner posts its result first, then the raw PNG or JPEG (up to 5 MiB) to
+`/api/v1/runs/<run-id>/flows/<index>/screenshot`. GET on the same path returns the image.
+Only the original write token can update a token-created run. A browser-created run accepts
+updates from its creator or that person's write tokens. Finishing a run closes the report to
+updates, with a two-minute grace period for [video uploads](run-videos.md).
+Replacing a result clears its old image. A failed image replacement leaves a good image intact.
+
+Open the CI job or related build from the report when available. Running reports update every
+five seconds. An unfinished report with no update for a day is marked cancelled at cleanup.
+Reports without a build are kept for seven days after finishing. Others last until build deletion.
+
+## Play a flow video
+
+Use `--share-video` on a [fleet flow run](run-videos.md#record-a-fleet-flow) to attach silent
+recordings. Anyone with report access can see the entire screen. Recording is off by default.
+
+Choose **Play Video** on a recorded flow in **Runs**. The browser
+downloads that clip only when you open it. Select a step to jump to it, or drag the slider
+near a marker to snap to that step. Red marks indicate failed steps. Gray bars estimate missing
+footage. Adjust playback from 0.5× to 4×. If the recording includes touch coordinates, blue
+marks replay the gestures even after seeking back.
+
+Admins can check usage and change retention in **Settings → Defaults → Flow run videos**.
+The [video API and storage guide](run-videos.md) explains who can upload or view clips,
+what the hub removes first and why a recording might end early.
+
+## Read reports from an agent
+
+For the steps and a client configuration to copy, see
+[Connect agents and CI to a fleet](fleet-agents.md).
+
+Configure a separate stdio MCP server with command `tether` and arguments
+`["mcp", "fleet", "https://hub.example.com"]`, substituting your hub's origin. Give this process
+a **view-only** `TETHER_HUB_API_TOKEN` through the client's secret environment, not a device
+token or a token in the command. HTTPS is required except on loopback. In this mode the server cannot
+control a device, install builds, write records or change the Mac's MCP settings.
+
+- `get_testing_guide` gives a short checklist for testing and reporting.
+- `list_builds` accepts `platform`, `appId`, `limit` and a zero-based `page`.
+- `list_runs` returns ten reports by default. Filter by `status`, `failureKind` (`product` or
+  `environment`), `buildId`, `flow` (part of a
+  name) or `ci` (true or false). Use `nextCursor` as `before`, or `prevCursor` as `after`.
+- `get_run` takes `id`, the run UUID. It returns the dashboard URL, failure details, reported
+  filenames, failed steps and counts for the other flows. It never includes video.
+
+An agent can send report contents to its model provider. Keep screenshots disabled unless the
+team accepts this for failure images too. Adding `--allow-screenshots` to the server arguments
+lets `get_run` return up to four failed-flow images, at most 4 MiB combined. `imageIndex` is
+zero-based among the attached images. Passed screens are never returned to the agent.
+
+## Run a suite from the CLI
+
+Use `tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 4` to
+install one library build and distribute files across up to four compatible virtual devices.
+Enable device control on the Mac and create a device control token as
+[Control a virtual device from an agent](fleet-device-control.md#control-a-virtual-device-from-an-agent)
+describes. Set it
+in `TETHER_HUB_API_TOKEN`. To record results in **Runs**, supply a separate build-write token in
+`TETHER_HUB_RUN_TOKEN`. Use tokens belonging to the same member to link an explicitly shared
+live view. See [Run on a fleet](flows.md#run-on-a-fleet) for selection, permissions and privacy.
+
+On iOS and iPadOS 18.5 or later, `--service-tier lean` or `--service-tier slim` reduces the
+simulator's background work. Use `--keep push,photos` for features a suite needs or choose
+`--service-tier stock` for a normal boot. Changing the selection restarts a running simulator.
+The device list marks reduced services until the next restart; **Runs** shows what was requested.

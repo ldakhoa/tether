@@ -1,7 +1,7 @@
 # Connect agents and CI to a fleet
 
 A short path from a working [fleet](team-simulators.md) to an agent or a CI job that uses its
-devices. [A fleet](fleet.md#flow-runs) and [Flows](flows.md) have the details and the security
+devices. [Flow runs](fleet-runs.md#flow-runs) and [Flows](flows.md) have the details and the security
 limits behind each step.
 
 ## 1. Let agents use a Mac
@@ -20,7 +20,7 @@ approval on the Mac, and nobody there could give it", followed by the option to 
 the Mac can also approve the install in Tether and choose **Always**.
 
 On all three, a device keeps its apps, accounts and data after a session. For CI that must start
-clean every time, use [disposable workers](fleet.md#disposable-workers).
+clean every time, use [disposable workers](fleet-disposable-workers.md#disposable-workers).
 
 ## 2. Create a token
 
@@ -106,7 +106,7 @@ Treat 2 as a problem with the fleet, not the app.
 | --- | --- |
 | "the hub did not accept the token (HTTP 401)" | The token was revoked or has expired, or it is a Mac's token. Create a new one in **Settings ▸ Tokens**. |
 | "the token is not allowed to do this (HTTP 403)" | A read-only or build-write token was used to control devices, or a device control token to upload builds or record runs. A device request with a device control token that was revoked or has expired gets this answer too: create a new one. |
-| No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet.md#restrict-device-control-by-pool) leaves this token out. |
+| No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet-device-control.md#restrict-device-control-by-pool) leaves this token out. |
 | "Build installation needs approval on the Mac" | Start the Mac's host with `--allow install_app`, or approve the install at the Mac and choose **Always**. |
 | "The Mac declined the build installation" | Someone at the Mac declined it, or the device hold ended. |
 | "Build installation failed on the Mac" | The build has to match the device's platform, architecture and minimum OS. An approval that nobody at the Mac answered in time ends this way too. |

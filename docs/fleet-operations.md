@@ -5,7 +5,7 @@ services, HTTPS, backups, upgrades and removal. To set up a first hub and invite
 with [Share simulators with your team](team-simulators.md).
 
 The examples use `tether hub`, from the standalone package. `tether-hub` takes the same commands
-and options where you built the hub alone or run the [container](fleet.md#in-a-container).
+and options where you built the hub alone or run the [container](fleet-hub.md#in-a-container).
 
 ## Addresses and folders
 
@@ -255,7 +255,7 @@ version pair and backup medium separately.
    backup. When it did not, the old version starts on the same folder.
 3. Upgrade the hub (`brew upgrade tether`, or the way you installed it) and start it.
    `tether hub status` shows each Mac as it reconnects.
-4. Upgrade the other Macs one at a time. [Different versions](fleet.md#macs-and-hubs-of-different-versions)
+4. Upgrade the other Macs one at a time. [Different versions](fleet-macs.md#macs-and-hubs-of-different-versions)
    work together in the meantime.
 
 ## Remove a Mac or the hub

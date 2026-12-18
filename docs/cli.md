@@ -54,7 +54,7 @@ tether serve --device-sound                   # let paired browsers hear simulat
 tether release "iPhone 17"                    # the agents are done with a device
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
-                                              # join a team's fleet hub (docs/fleet.md)
+                                              # join a team's fleet hub (docs/fleet-macs.md)
 tether hub serve --join                       # run a fleet hub with this Mac joined
 tether hub admin init                         # set up individual accounts on the hub machine
 tether hub invite add "Design team"           # shared access on a hub without accounts
@@ -81,15 +81,15 @@ Mac's boot preference. `--keep push,photos` retains features under `lean` or `sl
 tier or feature list restarts the simulator before the run.
 See [Running a flow](flows.md) for the file format, private inputs, reports, [live sharing](flows.md#sharing-a-live-run) and flow exit codes,
 and [A fleet](fleet.md) for team access, builds, reviews and the separate
-[fleet MCP server](fleet.md#read-reports-from-an-agent). The latter uses
+[fleet MCP server](fleet-runs.md#read-reports-from-an-agent). The latter uses
 `TETHER_HUB_API_TOKEN`, never the saved remote device connection. It reads reports by default.
-Only with permission, [enable remote device control](fleet.md#control-a-virtual-device-from-an-agent)
+Only with permission, [enable remote device control](fleet-device-control.md#control-a-virtual-device-from-an-agent)
 with `--allow-devices` and a separate device control token. This includes [fleet replay](flows.md#replaying-on-a-fleet-device)
 from inline YAML; `--allow-flow-files` also permits reading local flow files. To let a trusted
-agent [request library installs](fleet.md#installing-from-an-agent), add `--allow-installs`.
+agent [request library installs](fleet-device-control.md#installing-from-an-agent), add `--allow-installs`.
 For [in-memory flow capture](flows.md#capture-a-fleet-agents-steps), use `capture: true` when
 connecting. Verification requires `--allow-clear-state` and Mac approval for each reset.
-To [watch the held device](fleet.md#watch-a-fleet-agent), add `--share-live` only with permission
+To [watch the held device](fleet-device-control.md#watch-a-fleet-agent), add `--share-live` only with permission
 to show the unredacted screen to signed-in teammates with the link. Watch shows capture and
 verification progress. Adding `--share-verified-flows` with `--allow-clear-state` and
 `--share-live` also shares capture names and verified YAML, including non-secret input.
@@ -673,7 +673,7 @@ grace period is released by itself. Such a Mac also refuses a free device while 
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
 long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
 <percent|off>` and `--agent-devices <count|auto>` set both
-([When a Mac is full](fleet.md#when-a-mac-is-full)). [A fleet](fleet.md#one-person-per-device) says how sessions
+([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)). [One person per device](fleet-sessions.md#one-person-per-device) says how sessions
 work.
 
 ## Device sound

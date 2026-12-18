@@ -1,6 +1,6 @@
 # Videos on flow reports
 
-A runner can attach one video to each flow in a [fleet report](fleet.md#play-a-flow-video).
+A runner can attach one video to each flow in a [fleet report](fleet-runs.md#play-a-flow-video).
 This is separate from live viewing and recordings attached to a build. Recording is off by
 default.
 
@@ -12,7 +12,7 @@ edit the recording or remove audio. The dashboard plays it muted.
 ## Record a device over MCP
 
 To keep video on the computer running your MCP server rather than attach it to a team
-report, use a [device control token and an opted-in Mac](fleet.md#control-a-virtual-device-from-an-agent).
+report, use a [device control token and an opted-in Mac](fleet-device-control.md#control-a-virtual-device-from-an-agent).
 Run `tether-fleet mcp --hub https://fleet.example.com --allow-devices --allow-recordings`
 or `tether mcp fleet https://fleet.example.com --allow-devices --allow-recordings`.
 Recording is off by default. The hub relays the bytes but doesn't save a report or a clip.
@@ -171,7 +171,7 @@ not remove the steps, screenshot or outcome.
 | `413` · `chunk-too-large` | Split the chunk and resume at `nextSeq`. |
 | `413` · `size-limit` | The video reached 100 MiB. Stop uploading it. |
 | `507` · `storage-full` | The hub could not make room. The clip has ended. Check the disk reserve and team limit. |
-| `503` | The hub, or this token's person, is at its [upload limit](fleet.md#finding-and-testing-builds). With `Retry-After` and `X-Tether-Hub: busy`, the hub stored nothing: send the same chunk again after that many seconds. The `tether` command does so itself, up to five times. |
+| `503` | The hub, or this token's person, is at its [upload limit](fleet-builds.md#finding-and-testing-builds). With `Retry-After` and `X-Tether-Hub: busy`, the hub stored nothing: send the same chunk again after that many seconds. The `tether` command does so itself, up to five times. |
 
 With a signed-in session, `GET /api/v1/settings` returns the team name, retention settings,
 `video_usage_bytes` and `video_effective_cap_bytes`. An Admin can `PATCH` the same path

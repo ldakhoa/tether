@@ -43,7 +43,7 @@ Rust notices. It does not include the standalone Mac host, hub, browser or WebAs
 ## The fleet hub's image
 
 `hub/Dockerfile` builds a container image of the fleet hub, `tether-hub`, with the browser page
-it serves, for Linux servers. [docs/fleet.md](../../docs/fleet.md#in-a-container) says how to
+it serves, for Linux servers. [docs/fleet-hub.md](../../docs/fleet-hub.md#in-a-container) says how to
 build and run it. There is no published image yet.
 
 ## Prepare a release

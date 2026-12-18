@@ -199,11 +199,11 @@ Tether が起動していない、人が承認を拒否した、承認する人�
 [既存のテストをオフラインでインポート](docs/flows.md#import-a-mobile-yaml-suite)したり、テスト用デバイスで
 [YAML フロー](docs/flows.md) を実行したりできます。承認すると、フローからシミュレータやエミュレータ上の
 [特定のアプリのデータを消去](docs/flows.md#clearing-one-app)できます。必要に応じて、[自前のフリート](docs/fleet.md)
-でレポートと閲覧専用のライブ画面をチームに共有したり、[フローを音声なしで録画してステップごとに再生](docs/fleet.md#play-a-flow-video)したりできます。
+でレポートと閲覧専用のライブ画面をチームに共有したり、[フローを音声なしで録画してステップごとに再生](docs/fleet-runs.md#play-a-flow-video)したりできます。
 [フリートで同じビルドを並列テスト](docs/flows.md#run-on-a-fleet)し、フローを複数の仮想デバイスに振り分けられます。Mac の負荷が高いときは、空きができるまで待機します。
 iOS および iPadOS 18.5 以降では、シミュレータで起動するバックグラウンドサービスを実行ごとに選べます。設定を変更するとシミュレータが再起動します。
-[フリートのエージェント](docs/fleet.md#control-a-virtual-device-from-an-agent)にシミュレータやエミュレータの操作を許可することもできます。
-手動テストでは、Mac アプリから [USB 接続の実機を個別に共有](docs/fleet.md#real-devices)できます。
+[フリートのエージェント](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent)にシミュレータやエミュレータの操作を許可することもできます。
+手動テストでは、Mac アプリから [USB 接続の実機を個別に共有](docs/fleet-macs.md#real-devices)できます。
 [エージェントの操作を記録](docs/flows.md#capture-a-fleet-agents-steps)して検証の経過をライブで確認し、必要に応じて検証済みの YAML を閲覧者と共有できます。
 Linux や macOS の CI では、[`tether-fleet` をインストール](docs/fleet-cli.md)すると、Mac のホストアプリを入れずにビルドのアップロード、フローの実行、フリート用 MCP サーバーの起動ができます。
 

@@ -93,7 +93,7 @@ Use only data you can share with the team and the [hub operator](fleet.md#what-t
 ### Give your team access
 
 1. Choose a hostname your team can reach. In this example, replace `fleet.example.com` with
-   that hostname. On the Mac, configure an [HTTPS reverse proxy](fleet.md#over-https) to forward
+   that hostname. On the Mac, configure an [HTTPS reverse proxy](fleet-hub.md#over-https) to forward
    requests to `http://127.0.0.1:48640`. Preserve the `Host` and `Origin` headers and support
    WebSocket upgrades. The proxy provides the TLS certificate, not Tether.
 2. Restart the hub in the same terminal and leave it running:
@@ -133,9 +133,9 @@ Administrators, developers, and QA members can upload builds. Use a build from a
 | --- | --- |
 | The invitation no longer works. | If you already joined, sign in at `/account`. Otherwise, ask the administrator for a new link. |
 | Sign-in works, but the device won't connect. | Check that the Mac is online and the proxy forwards WebSocket upgrades. If the hub reports a missing browser page, rebuild with `make standalone` and restart the hub. |
-| All matching devices are busy. | Choose another OS version or wait for a teammate to end their session. If the Mac is at capacity, check its [load limits](fleet.md#when-a-mac-is-full). |
+| All matching devices are busy. | Choose another OS version or wait for a teammate to end their session. If the Mac is at capacity, check its [load limits](fleet-sessions.md#when-a-mac-is-full). |
 | You can't install a build. | Check that the device has started and matches the build's platform. If the review is **Done**, ask a developer or QA member to reopen it. |
 
 To keep the hub running after you close the terminal, [start it at login](fleet-operations.md#start-at-login).
-To expand the fleet, [connect another Mac](fleet.md#adding-macs) or
+To expand the fleet, [connect another Mac](fleet-macs.md#adding-macs) or
 [connect agents and CI](fleet-agents.md).

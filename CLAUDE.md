@@ -34,7 +34,7 @@ the current state, open work and the rules for this machine.
   `Core/README.md` says how the pieces fit.
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
 - `docs/`: the guides `README.md` links to, one per area (`cli.md`, `devices.md`,
-  `inspecting.md`, `remote.md`, `standalone.md`), and `fleet.md` for the fleet hub.
+  `inspecting.md`, `remote.md`, `standalone.md`), and `fleet.md` with its `fleet-*.md` pages for the fleet hub.
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
