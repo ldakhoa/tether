@@ -34,9 +34,14 @@ const REMEMBERED: usize = 4096;
 /// How many of those one address may have. An address that tries more accounts pushes out its
 /// own records, never another address's, so it cannot fill the table for everyone.
 const REMEMBERED_PER_ADDRESS: usize = 64;
-/// Cells in the summary of records pushed out of the table, 16 bytes each per generation: two
-/// megabytes in all.
-const FORGOTTEN_CELLS: usize = 1 << 16;
+/// Records pushed out of the table that the hub still keeps, for all addresses together: a map of
+/// under 9 MB when full. A record waits only after five failed password checks, and each further
+/// failure buys at most a 15-minute wait, after 30 seconds, then one, two, four and eight minutes;
+/// a record that waits 15 minutes is forgotten when the wait ends. Keeping this many waiting at
+/// once takes some 800 checks a second, where the hub runs eight at a time.
+const FORGOTTEN: usize = 200_000;
+/// How often, in seconds, the hub drops kept records whose time has passed.
+const FORGOTTEN_SWEEP: i64 = 60;
 /// Password hashes that run at once for people who are not signed in yet. Each takes a blocking
 /// thread and a core for a fraction of a second, and little memory.
 const STRANGER_WORK: usize = 4;
@@ -369,28 +374,35 @@ struct Table {
     serial: u64,
 }
 
-/// What the hub still knows of records it pushed out of its table: their failures and their
-/// waits, in a fixed number of cells. A record that comes back starts from its cell, so pushing
-/// one's own records out by trying other accounts buys no more tries, and no earlier one.
+/// What the hub still knows of records it pushed out of its table: their failures, their waits
+/// and when they expire, each under a keyed hash of its address and account. A record that comes
+/// back starts from what was kept, so pushing one's own records out by trying other accounts buys
+/// no more tries, and no earlier one.
 ///
-/// A cell keeps a tag of the record it holds, and gives back only to that record: one that falls
-/// into a cell held by another starts afresh, so a cell never makes anyone else wait. When two
-/// records fall into one cell, the one with the later wait keeps it, so a stranger cannot easily
-/// replace a wait with nothing: it needs a record that waits longer, in a cell it cannot choose
-/// among 65,536. Two generations, each started at least [`BLOCK`] after the one before, keep a
-/// cell at least as long as the record and its wait would have lasted.
+/// A record that still waits is never dropped. At [`FORGOTTEN`] records, the ones that no longer
+/// wait go first; when every record kept still waits, there is no room for one more that waits,
+/// and the attempt that needed the room is refused until the first of those waits ends.
+///
+/// The hash is 64 bits from a key chosen at random when the hub starts, so a stranger cannot make
+/// two records share one, and the chance that any two do among a full summary is below one in a
+/// billion.
 struct Forgotten {
     hasher: RandomState,
-    generations: [Vec<Cell>; 2],
-    started: i64,
+    records: HashMap<u64, Kept>,
+    /// The most records kept: [`FORGOTTEN`], less in tests.
+    capacity: usize,
+    /// When records whose time had passed were last dropped.
+    swept: i64,
+    /// Until then every record kept still waits, so one more that waits has no room.
+    full_until: i64,
 }
 
-/// One record pushed out of the table; empty when its count is zero.
-#[derive(Clone, Copy, Default)]
-struct Cell {
-    tag: u32,
+/// One record pushed out of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Kept {
     count: u32,
     retry: i64,
+    expires: i64,
 }
 
 impl Default for SignIns {
@@ -403,11 +415,10 @@ impl Default for SignIns {
                 records: HashMap::new(),
                 forgotten: Forgotten {
                     hasher: RandomState::new(),
-                    generations: [
-                        vec![Cell::default(); FORGOTTEN_CELLS],
-                        vec![Cell::default(); FORGOTTEN_CELLS],
-                    ],
-                    started: now(),
+                    records: HashMap::new(),
+                    capacity: FORGOTTEN,
+                    swept: now(),
+                    full_until: 0,
                 },
                 serial: 0,
             }),
@@ -478,16 +489,23 @@ impl SignIns {
             .collect();
         let mut table = lock(&self.attempts);
         table.records.retain(|_, record| record.expires > time);
-        table.forgotten.turn(time);
+        table.forgotten.sweep(time);
         for key in &keys {
             if !table.records.contains_key(key) {
-                table.make_room(key.0, &keys);
-                let (count, retry) = table.forgotten.recall(key);
-                let record = Attempts {
-                    count,
-                    retry,
-                    expires: time + BLOCK,
-                    serial: 0,
+                if let Err(until) = table.make_room(key.0, &keys, time) {
+                    return Err(Error::Busy((until - time).max(1) as u32));
+                }
+                let record = match table.forgotten.take(key, time) {
+                    Some(kept) => Attempts {
+                        count: kept.count,
+                        retry: kept.retry,
+                        expires: kept.expires,
+                        serial: 0,
+                    },
+                    None => Attempts {
+                        expires: time + BLOCK,
+                        ..Attempts::default()
+                    },
                 };
                 table.records.insert(key.clone(), record);
             }
@@ -542,8 +560,9 @@ impl Table {
     /// them wait, the one whose wait ends soonest, so that a stranger at an address that others
     /// share cannot keep them out. At the limit of the table, the record with the fewest failures
     /// goes, the oldest first, whatever its address, and records that wait go last. What goes is
-    /// kept in [`Forgotten`] with its failures and its wait.
-    fn make_room(&mut self, client: Client, keep: &[Key]) {
+    /// kept in [`Forgotten`] with its failures and its wait. When it has no room for a record that
+    /// still waits, that record stays, and the answer is when to try again.
+    fn make_room(&mut self, client: Client, keep: &[Key], time: i64) -> Result<(), i64> {
         let kept = |key: &Key| !keep.contains(key);
         if client != Client::Unknown {
             let own = self
@@ -560,7 +579,7 @@ impl Table {
                     })
                     .map(|(key, _)| key.clone())
             {
-                self.forget(&key);
+                self.forget(&key, time)?;
             }
         }
         if self.records.len() >= REMEMBERED
@@ -573,74 +592,81 @@ impl Table {
                 })
                 .map(|(key, _)| key.clone())
         {
-            self.forget(&key);
+            self.forget(&key, time)?;
         }
+        Ok(())
     }
 
-    fn forget(&mut self, key: &Key) {
-        if let Some(record) = self.records.remove(key) {
-            self.forgotten.remember(key, &record);
+    /// Moves the record of `key` to [`Forgotten`], unless it has no room for it.
+    fn forget(&mut self, key: &Key, time: i64) -> Result<(), i64> {
+        if let Some(record) = self.records.get(key) {
+            self.forgotten.remember(key, record, time)?;
+            self.records.remove(key);
         }
+        Ok(())
     }
 }
 
 impl Forgotten {
-    fn turn(&mut self, time: i64) {
-        if time - self.started < BLOCK {
-            return;
+    /// Drops, once a minute, the records whose time has passed.
+    fn sweep(&mut self, time: i64) {
+        if time - self.swept >= FORGOTTEN_SWEEP {
+            self.records.retain(|_, kept| kept.expires > time);
+            self.swept = time;
         }
-        if time - self.started >= 2 * BLOCK {
-            self.generations[1].fill(Cell::default());
-        } else {
-            self.generations.swap(0, 1);
-        }
-        self.generations[0].fill(Cell::default());
-        self.started = time;
     }
 
-    /// The cell `key` falls into, and its tag there.
-    fn place(&self, key: &Key) -> (usize, u32) {
-        let hash = self.hasher.hash_one(key);
-        (
-            (hash % FORGOTTEN_CELLS as u64) as usize,
-            (hash >> 32) as u32,
-        )
+    fn id(&self, key: &Key) -> u64 {
+        self.hasher.hash_one(key)
     }
 
-    fn remember(&mut self, key: &Key, record: &Attempts) {
-        let (index, tag) = self.place(key);
-        let cell = &mut self.generations[0][index];
-        if cell.count > 0 && cell.tag == tag {
-            cell.count = cell.count.max(record.count);
-            cell.retry = cell.retry.max(record.retry);
-        } else if (record.retry, record.count) > (cell.retry, cell.count) {
-            *cell = Cell {
-                tag,
+    /// Keeps `record` of `key`. Says until when there is no room, which happens only for a record
+    /// that still waits when every record kept still waits too; a record that no longer waits is
+    /// dropped instead.
+    fn remember(&mut self, key: &Key, record: &Attempts, time: i64) -> Result<(), i64> {
+        if record.count == 0 || record.expires <= time {
+            return Ok(());
+        }
+        let id = self.id(key);
+        if let Some(kept) = self.records.get_mut(&id) {
+            kept.count = kept.count.max(record.count);
+            kept.retry = kept.retry.max(record.retry);
+            kept.expires = kept.expires.max(record.expires);
+            return Ok(());
+        }
+        if self.records.len() >= self.capacity && time >= self.full_until {
+            // Make room: drop what has expired and what no longer waits, all at once, so that
+            // this happens rarely even while the summary stays full.
+            self.records
+                .retain(|_, kept| kept.expires > time && kept.retry > time);
+            self.swept = time;
+            if self.records.len() >= self.capacity {
+                let first = self.records.values().map(|kept| kept.retry).min();
+                self.full_until = first.unwrap_or(time + 1);
+            }
+        }
+        if self.records.len() < self.capacity {
+            let kept = Kept {
                 count: record.count,
                 retry: record.retry,
+                expires: record.expires,
             };
+            self.records.insert(id, kept);
+        } else if record.retry > time {
+            return Err(self.full_until);
         }
+        Ok(())
     }
 
-    /// The failures and the end of the wait kept for `key`, or nothing.
-    fn recall(&self, key: &Key) -> (u32, i64) {
-        let (index, tag) = self.place(key);
-        self.generations
-            .iter()
-            .map(|cells| cells[index])
-            .filter(|cell| cell.count > 0 && cell.tag == tag)
-            .fold((0, 0), |(count, retry), cell| {
-                (count.max(cell.count), retry.max(cell.retry))
-            })
+    /// Takes back what was kept of `key`, unless its time has passed.
+    fn take(&mut self, key: &Key, time: i64) -> Option<Kept> {
+        let id = self.id(key);
+        self.records.remove(&id).filter(|kept| kept.expires > time)
     }
 
     fn clear(&mut self, key: &Key) {
-        let (index, tag) = self.place(key);
-        for cells in &mut self.generations {
-            if cells[index].tag == tag {
-                cells[index] = Cell::default();
-            }
-        }
+        let id = self.id(key);
+        self.records.remove(&id);
     }
 }
 
@@ -1578,10 +1604,8 @@ mod tests {
         assert!(record.retry > now() + 20);
     }
 
-    /// An address that has pushed many of its own waiting records out has filled many cells of
-    /// the summary. A waiting record it pushes out after that often lands in a cell another of
-    /// its records holds, and is then dropped: trying other accounts must still not end the wait
-    /// of the account it is after.
+    /// An address that has pushed tens of thousands of its own waiting records out of the table
+    /// must still find, when it comes back to the account it is after, that account's wait.
     #[test]
     fn filling_the_summary_does_not_end_a_wait() {
         let sign_ins = SignIns::default();
@@ -1616,46 +1640,86 @@ mod tests {
     }
 
     /// A forgotten record gives its failures and its wait back to itself only, never to another
-    /// account or address that falls into the same cell, and a shorter wait cannot take the cell.
+    /// account or address, and keeps them until its time has passed.
     #[test]
     fn a_forgotten_wait_stays_with_its_own_record() {
         let sign_ins = SignIns::default();
         let mut table = lock(&sign_ins.attempts);
-        let stranger = Client::from(IpAddr::from([192, 0, 2, 4]));
-        let mut cells = HashMap::new();
-        let (first, second) = (0..)
-            .find_map(|number| {
-                let key = (
-                    stranger,
-                    secrets::hash(&format!("nobody-{number}@example.com")),
-                );
-                let (index, _) = table.forgotten.place(&key);
-                cells.insert(index, key.clone()).map(|other| (other, key))
-            })
-            .unwrap();
+        let time = now();
+        let key = |address: [u8; 4], email: &str| {
+            (Client::from(IpAddr::from(address)), secrets::hash(email))
+        };
+        let first = key([192, 0, 2, 4], "member@example.com");
         let waiting = Attempts {
             count: FREE_ATTEMPTS + 2,
-            retry: now() + 600,
-            ..Attempts::default()
+            retry: time + 600,
+            expires: time + BLOCK,
+            serial: 0,
         };
-        table.forgotten.remember(&first, &waiting);
-        assert_eq!(
-            table.forgotten.recall(&first),
-            (waiting.count, waiting.retry)
-        );
-        assert_eq!(table.forgotten.recall(&second), (0, 0));
+        table.forgotten.remember(&first, &waiting, time).unwrap();
+        for other in [
+            key([192, 0, 2, 4], "nobody@example.com"),
+            key([192, 0, 2, 5], "member@example.com"),
+        ] {
+            assert_eq!(table.forgotten.take(&other, time), None);
+        }
+        let kept = table.forgotten.take(&first, time).unwrap();
+        assert_eq!((kept.count, kept.retry), (waiting.count, waiting.retry));
 
-        let failing = Attempts {
-            count: FREE_ATTEMPTS - 1,
-            ..Attempts::default()
-        };
-        table.forgotten.remember(&second, &failing);
-        assert_eq!(
-            table.forgotten.recall(&first),
-            (waiting.count, waiting.retry)
-        );
+        table.forgotten.remember(&first, &waiting, time).unwrap();
+        assert_eq!(table.forgotten.take(&first, time + BLOCK), None);
+        table.forgotten.remember(&first, &waiting, time).unwrap();
         table.forgotten.clear(&first);
-        assert_eq!(table.forgotten.recall(&first), (0, 0));
+        assert_eq!(table.forgotten.take(&first, time), None);
+    }
+
+    /// When every record the summary keeps still waits, a record that waits is not pushed out to
+    /// make room for one more: the address that tries yet another account is refused instead, and
+    /// the account it is after keeps its wait. Another address still signs in, and records that no
+    /// longer wait make room again.
+    #[test]
+    fn a_full_summary_refuses_rather_than_forgets_a_wait() {
+        let sign_ins = SignIns::default();
+        let capacity = 2 * REMEMBERED_PER_ADDRESS;
+        lock(&sign_ins.attempts).forgotten.capacity = capacity;
+        let stranger = IpAddr::from([192, 0, 2, 4]);
+        fail(&sign_ins, stranger, "member@example.com", FREE_ATTEMPTS);
+        // With the target, these fill the address's places in the table and every place in the
+        // summary, and all of them wait.
+        for number in 0..REMEMBERED_PER_ADDRESS + capacity - 1 {
+            let email = format!("nobody-{number}@example.com");
+            fail(&sign_ins, stranger, &email, FREE_ATTEMPTS);
+        }
+        let target = (Client::from(stranger), secrets::hash("member@example.com"));
+        {
+            let table = lock(&sign_ins.attempts);
+            assert_eq!(table.forgotten.records.len(), capacity);
+            let kept = table.forgotten.records[&table.forgotten.id(&target)];
+            assert!(kept.retry > now());
+        }
+        assert!(matches!(
+            sign_ins.attempt(stranger, "another@example.com"),
+            Err(Error::Busy(seconds)) if seconds > 0
+        ));
+        assert!(matches!(
+            sign_ins.attempt(stranger, "member@example.com"),
+            Err(Error::Busy(_))
+        ));
+        let elsewhere = IpAddr::from([198, 51, 100, 7]);
+        fail(&sign_ins, elsewhere, "member@example.com", 1);
+
+        let mut table = lock(&sign_ins.attempts);
+        let later = table.forgotten.records.values().map(|kept| kept.retry).max();
+        let later = later.unwrap();
+        let next = Attempts {
+            count: FREE_ATTEMPTS,
+            retry: later + 30,
+            expires: later + BLOCK,
+            serial: 0,
+        };
+        let another = (Client::from(stranger), secrets::hash("another@example.com"));
+        assert_eq!(table.forgotten.remember(&another, &next, later), Ok(()));
+        assert!(table.forgotten.take(&another, later).is_some());
     }
 
     /// The /64 networks of one IPv6 /48 share its turns at password work, and other addresses
