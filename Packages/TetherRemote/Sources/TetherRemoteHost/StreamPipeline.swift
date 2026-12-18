@@ -585,6 +585,7 @@ actor StreamPipeline {
                     statistics.update { $0.encoderDropped += 1 }
                     videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")
                 case .failed(let status):
+                    statistics.update { $0.encoderFailed += 1 }
                     videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderFailed \(status)")
                 }
                 Task { await self?.encoderLost(loss) }
@@ -624,13 +625,14 @@ actor StreamPipeline {
                 do {
                     encoder = try makeH264Encoder(for: sourceSize)
                     encoderFirstTag = pictureTag &+ 1
+                    statisticsLog?("stream \(streamID): replaced the encoder: \(Self.describe(ending))")
                 } catch {
                     ending = error
                 }
             }
             if encoder == nil {
                 guard allowsMjpeg else {
-                    link.send(.streamEnded(streamId: streamID, reason: (ending as? LocalizedError)?.errorDescription ?? "\(ending)"))
+                    link.send(.streamEnded(streamId: streamID, reason: Self.describe(ending)))
                     stop()
                     return
                 }
@@ -639,6 +641,7 @@ actor StreamPipeline {
                 codec = .mjpeg
                 mjpegEncoder = MjpegEncoder(size: sourceSize, maxLongSide: maxLongSide, quality: jpegQuality ?? 0.72)
                 link.send(.streamFormat(info()))
+                statisticsLog?("stream \(streamID): moved to JPEG: \(Self.describe(ending))")
             }
             forceKeyframe = true
         } else if !loss.needsKeyframe, loss.tag != pictureTag {
@@ -651,6 +654,10 @@ actor StreamPipeline {
             guard !Task.isCancelled else { return }
             await self?.resendLatest()
         }
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? "\(error)"
     }
 
     private func resendLatest() {
@@ -799,6 +806,7 @@ actor StreamPipeline {
             }
         } catch let failure as VideoEncoder.EncodeFailure {
             // The encoder refused the picture: recover as from a failure its callback reports.
+            statistics.update { $0.encoderFailed += 1 }
             encoderLost(EncoderLoss(kind: .failed(failure.status), tag: pictureTag, needsKeyframe: force))
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))

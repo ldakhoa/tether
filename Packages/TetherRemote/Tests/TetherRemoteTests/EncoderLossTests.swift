@@ -276,5 +276,28 @@ struct EncoderLossTests {
         let formats = watched.events.withLock { $0.compactMap { if case .format(let format) = $0 { format } else { nil } } }
         #expect(formats.map(\.codec) == [.mjpeg])
     }
+
+    @Test func theStatisticsLogCountsEncoderFailuresAndSaysWhatTookTheEncodersPlace() async throws {
+        Self.simulateRefusal { _ in -12903 }
+        defer { Self.stopSimulating() }
+        let lines = Mutex<[String]>([])
+        let loop = try await Loopback(log: { line in lines.withLock { $0.append(line) } }, logsStreamStatistics: true)
+        defer { loop.server.stop() }
+        let (client, stream, info) = try await Self.start(loop, codecs: [.h264, .mjpeg])
+        defer { client.close(.closedByClient) }
+        let watched = Watched(stream)
+        let display = try loop.session().fakeDisplay
+        display.startAnimating(framesPerSecond: 30)
+        defer { display.stopAnimating() }
+        _ = try await watched.frames(1)
+
+        let prefix = "stream \(info.streamId): "
+        try await eventually("a statistics line that counts both failures") {
+            lines.withLock { $0.contains { $0.hasPrefix(prefix + "source ") && $0.contains(" failed 2 sent ") } }
+        }
+        let logged = lines.withLock { $0 }
+        #expect(logged.contains(prefix + "replaced the encoder: The video encoder failed (-12903)."))
+        #expect(logged.contains(prefix + "moved to JPEG: The video encoder failed (-12903)."))
+    }
 }
 #endif

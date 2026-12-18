@@ -378,10 +378,11 @@ export interface HostSecond {
 
 /**
  * Reads "stream 3: source 60/s encoded 60/s (paced 12, replaced 0, congested 0) encoder dropped 0
- * sent 60/s 1.20 Mb/s (largest 41 KB, 1 key) ...": see StreamStatistics.describe in the host.
+ * failed 0 sent 60/s 1.20 Mb/s (largest 41 KB, 1 key) ...": see StreamStatistics.describe in the
+ * host. A line without "failed", from an older host, parses too.
  */
 export function parseStatisticsLine(line: string, arrivedMs: number): HostSecond | null {
-  const match = /stream (\d+): source (\d+)\/s encoded (\d+)\/s \(paced (\d+), replaced (\d+), congested (\d+)\) encoder dropped (\d+) sent (\d+)\/s ([\d.]+) Mb\/s \(largest \d+ KB, (\d+) key\)/.exec(line);
+  const match = /stream (\d+): source (\d+)\/s encoded (\d+)\/s \(paced (\d+), replaced (\d+), congested (\d+)\) encoder dropped (\d+)(?: failed \d+)? sent (\d+)\/s ([\d.]+) Mb\/s \(largest \d+ KB, (\d+) key\)/.exec(line);
   if (!match) return null;
   const [, stream, source, encoded, paced, replaced, congested, encoderDropped, sent, mbps, keyframes] = match;
   const rest = /arrival→encoded ([\d.]+)\/([\d.]+) ms gaps (-|[\d.]+)\/(-|[\d.]+)\/(-|[\d.]+) ms queued ≤\d+ KB; (\d+×\d+) at ([\d.]+) Mb\/s/.exec(line);
