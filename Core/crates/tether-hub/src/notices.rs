@@ -183,6 +183,44 @@ mod tests {
         assert!(notices.flush(start + WINDOW * 2).is_empty());
     }
 
+    /// A stranger who sends one refused request every few seconds must not keep every later
+    /// line of that kind out of the log: the operator should still see, once a window, what one
+    /// of the requests was, and not only how many there were.
+    #[test]
+    #[ignore = "shows a review finding: the flush takes the window, so a trickle starves full lines"]
+    fn a_steady_trickle_of_refusals_still_shows_one_of_them_each_window() {
+        let notices = Notices::default();
+        let start = Instant::now();
+        let mut shown_in_full = 0;
+        // Events every 7 s for 10 minutes; the hub's tick flushes every second, between them.
+        for second in 0..600u64 {
+            let at = start + Duration::from_secs(second);
+            notices.flush(at);
+            if second % 7 == 1 {
+                let at = at + Duration::from_millis(500);
+                if notices
+                    .admit(Kind::Host, at, || "refused".to_owned())
+                    .is_some()
+                {
+                    shown_in_full += 1;
+                }
+            }
+        }
+        assert!(
+            shown_in_full >= 9,
+            "{shown_in_full} lines in full in 10 minutes"
+        );
+    }
+
+    /// A path or host that carries spaces other than U+0020 must not read as part of the line,
+    /// for example as a second "from <address>" before the real peer.
+    #[test]
+    #[ignore = "shows a review finding: Unicode spaces pass through, so a path can name another peer"]
+    fn a_clients_value_cannot_name_another_peer() {
+        let path = shown("/api/x\u{A0}from\u{A0}198.51.100.7\u{2003}with".as_bytes());
+        assert!(!path.contains(char::is_whitespace), "{path}");
+    }
+
     #[test]
     fn a_clients_value_cannot_break_or_bloat_a_line() {
         assert_eq!(shown(b"fleet.example.com:8443"), "fleet.example.com:8443");
