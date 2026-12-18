@@ -991,8 +991,10 @@ actor HostClientSession {
     private func watchAccess(_ grant: SessionAccessGrant, of streamID: UInt32) {
         let handler = UUID()
         streamAccess[streamID] = (grant, handler)
-        grant.whenRevoked(handler) { [weak self] in
-            Task { await self?.accessEnded(of: streamID) }
+        grant.whenRevoked(handler) { [weak self, weak grant] in
+            // Read now: a revocation stores its sentence before it runs this.
+            let reason = grant?.revocationReason
+            Task { await self?.accessEnded(of: streamID, reason: reason) }
         }
     }
 
@@ -1001,14 +1003,17 @@ actor HostClientSession {
         access.grant.removeHandler(access.handler)
     }
 
-    private func accessEnded(of streamID: UInt32) async {
+    /// The stream's access was revoked. `reason` is the sentence the revocation gave, the one
+    /// `DeviceSessions` also tells the client through `endStreams` when it tells one: whichever
+    /// of the two reaches the stream first, the client reads the same sentence.
+    private func accessEnded(of streamID: UInt32, reason: String?) async {
         streamAccess[streamID] = nil
         guard let stream = streams.removeValue(forKey: streamID) else { return }
         if microphone?.streamID == streamID { stopMicrophone() }
         await stream.stop()
         if !closed {
             let name = sessions[stream.deviceID]?.device.name ?? "this device"
-            link.send(.streamEnded(streamId: streamID, reason: "You no longer have access to \(name)."))
+            link.send(.streamEnded(streamId: streamID, reason: reason ?? "You no longer have access to \(name)."))
         }
     }
 

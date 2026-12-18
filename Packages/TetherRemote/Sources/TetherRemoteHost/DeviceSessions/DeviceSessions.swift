@@ -7,9 +7,20 @@ public enum SessionDeviceScope: Sendable {
     case unavailable
 }
 
+/// The access a session lets a stream, an input or a tool call in with. Revoking it ends that
+/// access at once, for everything let in with it.
+///
+/// A revocation can carry the sentence the person is told: the handlers run after it is stored,
+/// so whatever ends a stream when the grant is revoked reads the same sentence as the message
+/// that tells the person why, whichever of the two reaches the stream first.
 final class SessionAccessGrant: Sendable {
     private typealias Handler = @Sendable () -> Void
-    private let handlers = Mutex<[UUID: Handler]?>([:])
+    private struct State {
+        /// Nil once revoked.
+        var handlers: [UUID: Handler]? = [:]
+        var reason: String?
+    }
+    private let state = Mutex(State())
 
     private let current: @Sendable () -> Bool
 
@@ -17,30 +28,37 @@ final class SessionAccessGrant: Sendable {
         self.current = current
     }
 
-    var isValid: Bool { current() && handlers.withLock { $0 != nil } }
+    var isValid: Bool { current() && state.withLock { $0.handlers != nil } }
 
-    func revoke() {
-        let callbacks = handlers.withLock { handlers in
-            defer { handlers = nil }
-            return handlers ?? [:]
+    /// Why the grant was revoked, as the person is told: nil while it is valid, and after a
+    /// revocation that gave no sentence of its own.
+    var revocationReason: String? { state.withLock { $0.reason } }
+
+    /// Ends the access. The first revocation's `reason` is kept; a later one changes nothing.
+    func revoke(reason: String? = nil) {
+        let callbacks = state.withLock { state in
+            guard let handlers = state.handlers else { return [UUID: Handler]() }
+            state.handlers = nil
+            state.reason = reason
+            return handlers
         }
         for callback in callbacks.values { callback() }
     }
 
     func whenRevoked(_ id: UUID, perform: @escaping @Sendable () -> Void) {
-        let registered = handlers.withLock { handlers in
-            guard handlers != nil, current() else { return false }
-            handlers?[id] = perform
+        let registered = state.withLock { state in
+            guard state.handlers != nil, current() else { return false }
+            state.handlers?[id] = perform
             return true
         }
         if !registered { perform() }
     }
 
-    func removeHandler(_ id: UUID) { handlers.withLock { $0?[id] = nil } }
+    func removeHandler(_ id: UUID) { state.withLock { $0.handlers?[id] = nil } }
 
     func whileValid(_ send: () -> Void) {
-        handlers.withLock { handlers in
-            if handlers != nil, current() { send() }
+        state.withLock { state in
+            if state.handlers != nil, current() { send() }
         }
     }
 }
@@ -416,10 +434,11 @@ public actor DeviceSessions {
             connections[id]?.touched.remove(deviceID)
         }
         devices[deviceID] = nil
-        end(deviceID, reason: nil)
-        dropFormerWatchers(of: deviceID)
+        let sentence = "The Mac stopped sharing this device."
+        end(deviceID, reason: nil, telling: sentence)
+        dropFormerWatchers(of: deviceID, telling: sentence)
         settle()
-        await tellLost(deviceID, to: showing, reason: "The Mac stopped sharing this device.")
+        await tellLost(deviceID, to: showing, reason: sentence)
     }
 
     /// Follows the devices the Mac serves (see `update(devices:)`) until the stream ends.
@@ -458,12 +477,14 @@ public actor DeviceSessions {
         settle()
     }
 
-    private func revokeObservation(_ connection: UUID) {
+    /// Ends the connection's pictures of agents' devices. `telling` gives, per device, the
+    /// sentence the connection is told after this, when it is told one.
+    private func revokeObservation(_ connection: UUID, telling sentence: ((String) -> String)? = nil) {
         for id in holds.keys where holds[id]?.observers[connection] != nil {
-            holds[id]?.observers.removeValue(forKey: connection)?.revoke()
+            holds[id]?.observers.removeValue(forKey: connection)?.revoke(reason: sentence?(id))
         }
         for id in formerWatchers.keys where formerWatchers[id]?[connection] != nil {
-            formerWatchers[id]?.removeValue(forKey: connection)?.grant.revoke()
+            formerWatchers[id]?.removeValue(forKey: connection)?.grant.revoke(reason: sentence?(id))
         }
     }
 
@@ -549,8 +570,9 @@ public actor DeviceSessions {
             other.touched.remove(deviceID)
             connections[id] = other
         }
-        end(deviceID, reason: nil)
-        await tellLost(deviceID, to: showing, reason: "You ended your session on \(name(of: deviceID)).")
+        let sentence = "You ended your session on \(name(of: deviceID))."
+        end(deviceID, reason: nil, telling: sentence)
+        await tellLost(deviceID, to: showing, reason: sentence)
         settle()
         return nil
     }
@@ -591,9 +613,13 @@ public actor DeviceSessions {
                 guard hold.waitingUntil != nil, !hold.awaitingHandoff else { return .holderPresent(hold.state(for: deviceID)) }
                 tell(previous, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: .takenOver(by: me), at: now))
             }
-            hold.accessGrant.revoke()
+            let sentence = tookControl(entry.person, of: deviceID)
+            hold.accessGrant.revoke(reason: sentence)
             hold.accessGrant = accessGrant(for: entry.person, on: deviceID)
-            for grant in hold.observers.values { grant.revoke() }
+            for (watcher, grant) in hold.observers {
+                // The person taking over may have watched the agent: they are not told they did.
+                grant.revoke(reason: connections[watcher]?.person.key == me.key ? nil : sentence)
+            }
             hold.observers.removeAll()
             drain(deviceID, after: hold)
             hold.work = SessionWork()
@@ -615,7 +641,7 @@ public actor DeviceSessions {
         settle()
         guard holds[deviceID] != nil else { return .notHeld }
         if !displaced.isEmpty {
-            await tellLost(deviceID, to: displaced, reason: "\(entry.person.name) took control of \(name(of: deviceID)).")
+            await tellLost(deviceID, to: displaced, reason: tookControl(entry.person, of: deviceID))
         }
         return nil
     }
@@ -645,7 +671,8 @@ public actor DeviceSessions {
             connections[id]?.shown.remove(deviceID)
             connections[id]?.touched.remove(deviceID)
         }
-        hold.accessGrant.revoke()
+        let sentence = tookControl(administrator, of: deviceID)
+        hold.accessGrant.revoke(reason: sentence)
         hold.accessGrant = accessGrant(for: administrator, on: deviceID)
         drain(deviceID, after: hold)
         hold.work = SessionWork()
@@ -658,10 +685,9 @@ public actor DeviceSessions {
         hold.awaitingHandoff = true
         hold.waitingUntil = hold.since.addingTimeInterval(disconnectGrace ?? grace)
         holds[deviceID] = hold
-        let device = name(of: deviceID)
-        tell(previous, SessionNotice(deviceID: deviceID, deviceName: device, reason: .takenOver(by: hold.holder), at: hold.since))
+        tell(previous, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: .takenOver(by: hold.holder), at: hold.since))
         settle()
-        await tellLost(deviceID, to: showing, reason: "\(administrator.name) took control of \(device).")
+        await tellLost(deviceID, to: showing, reason: sentence)
         await finishCleanup(deviceID)
         return nil
     }
@@ -782,10 +808,10 @@ public actor DeviceSessions {
             other.shown.remove(deviceID)
             connections[id] = other
         }
-        end(deviceID, reason: nil)
         let reason = owner == memberID
             ? "You ended your session on \(name(of: deviceID)) from the fleet page."
             : "A fleet administrator ended your session on \(name(of: deviceID))."
+        end(deviceID, reason: nil, telling: reason)
         await tellLost(deviceID, to: showing, reason: reason)
         settle()
         await finishCleanup(deviceID)
@@ -895,19 +921,21 @@ public actor DeviceSessions {
         // Revoke the entire snapshot in one actor turn. A callback can
         // otherwise acquire a new hold on the next device in the batch.
         var notifications: [(String, [Connection])] = []
+        let sentence = { (deviceID: String) in "Your session on \(self.name(of: deviceID)) ended." }
         for (deviceID, hold) in holds where matches(hold.holder) {
             if reason != .revoked {
                 let shows = connections.values.filter { $0.person.key == hold.holder.key && $0.shows(deviceID) }
                 notifications.append((deviceID, shows))
             }
-            end(deviceID, reason: reason)
+            // An agent's watchers are not told this sentence: it is not their session.
+            end(deviceID, reason: reason, telling: hold.holder.isAgent ? nil : sentence(deviceID))
         }
         if reason == .revoked {
             // Remove idle and observing connections too. A spectator shares
             // the agent's picture but must never revoke the agent's grant.
             for (id, entry) in connections where matches(.person(entry.person)) {
                 connections[id] = nil
-                revokeObservation(id)
+                revokeObservation(id, telling: sentence)
                 for device in entry.shown.union(entry.touched) {
                     notifications.append((device, [entry]))
                 }
@@ -915,7 +943,7 @@ public actor DeviceSessions {
         }
         settle()
         for (deviceID, shows) in notifications {
-            await tellLost(deviceID, to: shows, reason: "Your session on \(name(of: deviceID)) ended.")
+            await tellLost(deviceID, to: shows, reason: sentence(deviceID))
         }
     }
 
@@ -944,7 +972,9 @@ public actor DeviceSessions {
                 hold.observers[connection] = watcher.grant
             } else if holder.key == watcher.person {
                 let grant = watcher.grant
-                hold.accessGrant.whenRevoked(UUID()) { grant.revoke() }
+                // The picture ends with the session, and with the sentence it ends with.
+                let session = hold.accessGrant
+                session.whenRevoked(UUID()) { [weak session] in grant.revoke(reason: session?.revocationReason) }
             } else {
                 watcher.grant.revoke()
             }
@@ -954,8 +984,8 @@ public actor DeviceSessions {
 
     /// Ends the pictures of an agent's former session on the device: the device is gone or
     /// changed, or remote access stops.
-    private func dropFormerWatchers(of deviceID: String) {
-        for watcher in (formerWatchers.removeValue(forKey: deviceID) ?? [:]).values { watcher.grant.revoke() }
+    private func dropFormerWatchers(of deviceID: String, telling sentence: String? = nil) {
+        for watcher in (formerWatchers.removeValue(forKey: deviceID) ?? [:]).values { watcher.grant.revoke(reason: sentence) }
     }
 
     /// Persist before granting a Fleet start. A cold hold retains its marker across
@@ -990,7 +1020,10 @@ public actor DeviceSessions {
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
     /// `watchersStay` when an agent let the device go or stopped calling: whoever watched it
     /// watches on until someone else takes the device. Otherwise their picture ends now.
-    func end(_ deviceID: String, reason: SessionNotice.Reason?, watchersStay: Bool = false) {
+    /// `telling` is the sentence the caller tells the connections that showed the device, once
+    /// this returns: the streams that end with the session's access end with it too
+    /// (`SessionAccessGrant.revoke(reason:)`), so the two never disagree.
+    func end(_ deviceID: String, reason: SessionNotice.Reason?, watchersStay: Bool = false, telling sentence: String? = nil) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
         // Seal admission before signalling teardown. A stale inventory or a second
         // call from the same owner cannot acquire another lease on this host.
@@ -998,12 +1031,12 @@ public actor DeviceSessions {
             spent = true
             afterSingleUse()
         }
-        hold.accessGrant.revoke()
+        hold.accessGrant.revoke(reason: sentence)
         for (connection, grant) in hold.observers {
             if watchersStay, let person = connections[connection]?.person.key {
                 formerWatchers[deviceID, default: [:]][connection] = (person, grant)
             } else {
-                grant.revoke()
+                grant.revoke(reason: sentence)
             }
         }
         drain(deviceID, after: hold)
@@ -1120,6 +1153,10 @@ public actor DeviceSessions {
         } else {
             for connection in theirs { connection.listener.notice(notice) }
         }
+    }
+
+    func tookControl(_ person: SessionPerson, of deviceID: String) -> String {
+        "\(person.name) took control of \(name(of: deviceID))."
     }
 
     func tellLost(_ deviceID: String, to targets: [Connection], reason: String) async {
