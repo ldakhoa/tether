@@ -28,6 +28,7 @@ const groups = [
   ]],
   ['Reference', [
     ['fleet.md', 'How a fleet works'],
+    ['fleet-configuration.md', 'Configuration reference'],
     ['remote.md', 'Remote control'],
   ]],
 ]

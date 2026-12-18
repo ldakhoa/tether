@@ -72,6 +72,8 @@ For anything else, such as a tunnel, run the hub with `tether hub serve` and joi
 ## Settings
 
 Every setting has one option and one environment variable; an option wins over its variable.
+This table is the short form: [Fleet configuration](fleet-configuration.md) lists every setting,
+the files in the state folder and the fixed limits.
 `serve` reads all of them, the other commands the state folder (and `health` the address).
 
 | Setting | Option | Variable | Default |

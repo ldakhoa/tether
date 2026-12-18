@@ -39,6 +39,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 - [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
   agent or a CI job.
 - [Operating a fleet](fleet-operations.md): services, backups, upgrades and removal.
+- [Fleet configuration reference](fleet-configuration.md): every option, variable, state file and
+  fixed limit of the hub, a Mac and the `tether-fleet` client.
 - [Trusted reverse proxies](fleet-proxy.md): what the hub trusts when it runs behind a proxy.
 - [The `tether-fleet` client](fleet-cli.md): use a fleet from Linux or macOS without the host.
 - [Running a flow](flows.md): write and run automated flows, on one device or across a fleet.
