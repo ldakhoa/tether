@@ -27,6 +27,16 @@ public struct RunGoalSource: Sendable, Equatable, Identifiable {
     /// Why this agent's goals cannot run, for the person. Nil when they can.
     public let problem: String?
 
+    /// A status made up for a demo or a test; the server's own come from ``TetherAgentServer/runGoalSources()``.
+    public init(id: String, title: String, program: String?, model: String, effort: String?, problem: String?) {
+        self.id = id
+        self.title = title
+        self.program = program
+        self.model = model
+        self.effort = effort
+        self.problem = problem
+    }
+
     package init(_ source: FfiRunGoalSource) {
         id = source.key
         title = source.title

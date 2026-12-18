@@ -273,7 +273,8 @@ Tether may offer more tools than this file lists.
   sheet).
 - `run_goal`: `goal`* (what to do, in words; say what to report back), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `device`. Listed only
-  when the person turned it on (Settings ▸ Agents, or `tether serve --run-goal`) and only for
+  when the person turned it on (Settings ▸ Agents in the app or on the browser page of
+  `tether serve`, or `tether serve --run-goal`) and only for
   Claude Code, Codex and Gemini in Antigravity. Tether reads the screen and asks a small, fast
   model of the same agent, run through the agent's own command-line program and the subscription
   it is signed in with, to write `run_steps` commands toward the goal; it runs each reply as
@@ -876,7 +877,8 @@ one holder, and `release_device` gives a device back), `--load-limit <percent|of
 past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many
 devices agents may keep started; an Android emulator counts as two). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
-apps send. `--run-goal` offers `run_goal` (not with `--demo`); the daemon reads model overrides from
+apps send. `--run-goal` offers `run_goal` (not with `--demo`), and the paired browser page turns it
+on and off; agents cannot. The daemon reads model overrides from
 `run-goal.json` in its state folder, or the file `TETHER_RUN_GOAL_CONFIG` names.
 `tether goal` uses the model of the agent that runs it: Claude Code is recognised by itself;
 Codex and Antigravity pass `--agent codex` or `--agent antigravity`, or set `TETHER_AGENT`.

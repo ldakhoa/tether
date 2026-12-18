@@ -298,7 +298,8 @@ public enum Daemon {
                 jevAPIKey: { try await jevKeys.apiKey() }, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json"),
                 reviews: reviewHost,
-                runGoal: options.runGoal,
+                // `--run-goal`, or the paired browser's last choice; never in the demo.
+                runGoal: settings.runGoalAtStart(options),
                 runGoalConfig: state.appending(path: "run-goal.json")
             )
         )

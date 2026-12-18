@@ -383,7 +383,7 @@ impl Goals {
     pub fn source_for(&self, client_name: Option<&str>) -> Result<SourceStatus, String> {
         if !self.is_enabled() {
             return Err(format!(
-                "run_goal is off. The person turns it on in Tether's Settings ▸ Agents (\"{SETTING_TITLE}\"), or with `tether serve --run-goal`."
+                "run_goal is off. The person turns it on in Tether's Settings ▸ Agents (\"{SETTING_TITLE}\"), in the Settings of the browser page of `tether serve`, or with `tether serve --run-goal`."
             ));
         }
         let Some(source) = client_name.and_then(ModelSource::for_client) else {

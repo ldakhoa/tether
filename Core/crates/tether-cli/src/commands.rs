@@ -5474,7 +5474,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             ),
         ],
         max_positionals: usize::MAX,
-        notes: "Only when run_goal is turned on in Tether's settings or with `tether serve --run-goal`. The model writes the commands of `tether steps` plus done \"<answer>\" and handoff \"<why>\", through the agent's own command-line program and the subscription it is signed in with, so the text of each screen goes to that agent's vendor. Prints the outcome (done, handoff, step_limit, failed, declined or model_error), the answer, the commands that ran and the screen. For actions you already know, `tether steps` is quicker. Raise --timeout for a goal that may take more than five minutes.",
+        notes: "Only when run_goal is turned on in Tether's settings, on the browser page of `tether serve`, or with `tether serve --run-goal`. The model writes the commands of `tether steps` plus done \"<answer>\" and handoff \"<why>\", through the agent's own command-line program and the subscription it is signed in with, so the text of each screen goes to that agent's vendor. Prints the outcome (done, handoff, step_limit, failed, declined or model_error), the answer, the commands that ran and the screen. For actions you already know, `tether steps` is quicker. Raise --timeout for a goal that may take more than five minutes.",
         example: "tether goal \"Sign in as sam@example.com, password lakeside42, and open Trips\" --app com.example.LakesideDemo",
         build: run_goal,
     },

@@ -103,8 +103,12 @@ pass `--public-origin https://<name>.<tailnet>.ts.net`.
 `--run-goal` offers `run_goal` (`tether goal`) to Claude Code, Codex and Gemini in Antigravity:
 the agent names a goal, and Tether drives the device toward it with a small model of the same
 agent, run through that agent's own command-line program and the subscription it is signed in
-with, so the text of each screen goes to that agent's vendor. It is off by default and never on
-with `--demo`. The daemon reads model overrides from `run-goal.json` in its state folder; the
+with, so the text of each screen goes to that agent's vendor. It is off by default. The paired
+browser page turns it on and off while the server runs, in Settings ▸ Agents ▸ Goals, which also
+shows whether each agent's program was found; agents cannot change it. `--run-goal` starts it on,
+and otherwise the page's last choice is kept in the state folder for the next start. With `--demo`
+it stays off and the switch is disabled. An agent sees a change the next time it connects. The
+daemon reads model overrides from `run-goal.json` in its state folder; the
 [command-line guide](cli.md#handing-a-goal-to-a-model) has the details.
 
 Open the printed `http://localhost:48632/#pair=<code>` (or `Public: https://…/#pair=<code>` with
