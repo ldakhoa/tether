@@ -2418,6 +2418,61 @@ mod skill {
         }
     }
 
+    /// The plugin's `device-driver` agent names its tools twice: as the plugin's server offers
+    /// them and as a server added by hand does. Both lists must hold the same real tools, and
+    /// what the prompt tells the agent to call must be among them.
+    #[test]
+    fn the_device_driver_agent_names_tools_that_exist() {
+        const AGENT: &str = include_str!("../agents/device-driver.md");
+        const PREFIXES: [&str; 2] = ["mcp__plugin_tether_tether__", "mcp__tether__"];
+        let manifest: Value =
+            serde_json::from_str(include_str!("../../../../.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(
+            manifest["agents"],
+            json!(["./Core/crates/tether-cli/agents/device-driver.md"])
+        );
+        let rest = AGENT
+            .strip_prefix("---\n")
+            .expect("starts with front matter");
+        let (front, prompt) = rest.split_once("\n---\n").expect("front matter ends");
+        let fields: BTreeMap<&str, &str> = front
+            .lines()
+            .map(|line| line.split_once(": ").expect("key: value"))
+            .collect();
+        assert_eq!(
+            fields.keys().copied().collect::<Vec<_>>(),
+            ["description", "model", "name", "tools"]
+        );
+        assert_eq!(fields["name"], "device-driver");
+        assert_eq!(fields["model"], "haiku");
+        let offered = offered_tools();
+        let [plugin, by_hand] = PREFIXES.map(|prefix| {
+            fields["tools"]
+                .split(", ")
+                .filter_map(|tool| tool.strip_prefix(prefix))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(plugin, by_hand);
+        assert_eq!(
+            plugin.len() * 2,
+            fields["tools"].split(", ").count(),
+            "a tool with another prefix"
+        );
+        for tool in &plugin {
+            assert!(offered.contains_key(*tool), "no tool {tool}");
+        }
+        for span in code_spans(prompt) {
+            if let Some(name) = name_of(span).filter(|name| offered.contains_key(*name)) {
+                assert!(
+                    plugin.contains(&name),
+                    "the prompt names {name}, the agent may not call it"
+                );
+            }
+        }
+        let problems = check_names(prompt, &offered);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
     #[test]
     fn the_skill_reads_as_a_skill() {
         // Front matter: `---`, `name: …` and `description: …` lines, `---`.

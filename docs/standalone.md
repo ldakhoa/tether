@@ -401,11 +401,32 @@ the like). Start `tether serve` in a terminal before the agent to answer them th
 From version 0.4.2, the npm package is listed as `io.github.ldakhoa/tether` in the
 [MCP Registry](https://registry.modelcontextprotocol.io), from which MCP clients install it and
 run `npx @tether-cli/tether tether-mcp`. The repository is also a Claude Code plugin with the MCP
-server and the agent skill:
+server, the agent skill and a device-driving agent:
 
 ```sh
 claude plugin install tether --marketplace ldakhoa/tether
 ```
+
+The plugin's agent, `tether:device-driver`, drives one device toward a goal on Claude Code's small,
+fast model, with only the tools that read and touch a screen. It runs on the Claude Code
+subscription or key already in use; Tether asks for no model key. Use it in one of two ways:
+
+- **As the whole session**, for device work that needs no other tool. It takes about as long as a
+  larger model would and costs a small fraction of it:
+
+  ```sh
+  claude --agent tether:device-driver -p "On the booted iPhone simulator, turn on Reduce Motion in Settings."
+  ```
+
+- **From a session on a larger model**, which hands it the goal, the device and whatever it must
+  type, and gets one line back. The larger model spends less, much less on long device work or in a
+  long conversation, and its conversation stays free of screens. Starting the agent and reading its
+  answer take several seconds, so when time matters more than cost the larger model is quicker
+  calling the tools itself.
+
+The agent is defined in
+[`Core/crates/tether-cli/agents/device-driver.md`](../Core/crates/tether-cli/agents/device-driver.md).
+Other clients have no such agent yet; their models call the same tools directly.
 
 These entries run the npm package, so they need Node.js. With the Mac app installed they reach
 `Tether.app` when it is running, since both use the same socket; to have the agent start the app

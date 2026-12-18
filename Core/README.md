@@ -11,7 +11,8 @@ Core/
   crates/tether-ffi             UniFFI bindings (staticlib) used by Packages/TetherAgent
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
   crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
-                                and the agent skill it installs
+                                the agent skill it installs and the Claude Code plugin's
+                                device-driving agent
   crates/tether-fleet           `tether-fleet`, remote client and local host checks (docs/fleet-cli.md)
   crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
                                 both commands; only `tether` supplies a local device connector

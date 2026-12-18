@@ -1,6 +1,6 @@
 {
   "name": "tether",
-  "description": "The all-in-one device app for coding agents: drive iOS simulators, Android emulators and real iPhones, iPads and Android devices through Tether's MCP server, with the skill that teaches the tools.",
+  "description": "The all-in-one device app for coding agents: drive iOS simulators, Android emulators and real iPhones, iPads and Android devices through Tether's MCP server, with the skill that teaches the tools and an agent that drives a device on a small, fast model.",
   "author": {
     "name": "Tether contributors",
     "url": "https://github.com/ldakhoa/tether"
@@ -11,6 +11,7 @@
   "icon": "./App/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png",
   "keywords": ["ios", "android", "simulator", "emulator", "mobile", "testing", "mcp"],
   "skills": "./Core/crates/tether-cli/skill/",
+  "agents": ["./Core/crates/tether-cli/agents/device-driver.md"],
   "mcpServers": {
     "tether": {
       "command": "npx",
