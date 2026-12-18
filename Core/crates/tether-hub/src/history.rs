@@ -197,6 +197,9 @@ pub struct History {
     connection: Mutex<Connection>,
     pending: Mutex<Pending>,
     last_prune: Mutex<i64>,
+    /// Whether changes wait in a write-ahead file this reader could not read (see
+    /// [`Self::open_to_read`]).
+    unread_changes: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -232,6 +235,7 @@ impl History {
             connection: Mutex::new(connection),
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MIN),
+            unread_changes: false,
         };
         history.prune(now)?;
         Ok(history)
@@ -259,16 +263,23 @@ impl History {
             };
             Ok((connection, last_seen))
         };
+        let mut unread_changes = false;
         let (connection, last_seen) = match Connection::open_with_flags(&path, flags).and_then(read)
         {
             // A database in write-ahead mode needs its shared-memory file, which SQLite cannot
             // create in a folder it may not write to, such as a read-only copy. Such a database
-            // is read as it is on disk: a hub that stopped has written everything to it.
-            Err(error) if needs_writable_folder(&error) => Connection::open_with_flags(
-                immutable_uri(&path),
-                flags | OpenFlags::SQLITE_OPEN_URI,
-            )
-            .and_then(read)?,
+            // is read as it is on disk: a hub that stopped has written everything to it. One
+            // that did not stop cleanly, or a copy taken while it ran, may have left changes in
+            // the write-ahead file, which this way of reading leaves out.
+            Err(error) if needs_writable_folder(&error) => {
+                unread_changes =
+                    std::fs::metadata(write_ahead_file(&path)).is_ok_and(|file| file.len() > 0);
+                Connection::open_with_flags(
+                    immutable_uri(&path),
+                    flags | OpenFlags::SQLITE_OPEN_URI,
+                )
+                .and_then(read)?
+            }
             other => other?,
         };
         Ok(Some(Self {
@@ -276,7 +287,14 @@ impl History {
             connection: Mutex::new(connection),
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MAX),
+            unread_changes,
         }))
+    }
+
+    /// Whether the database was read without its latest changes: they wait in the write-ahead
+    /// file beside it, which SQLite reads only in a folder it may write to.
+    pub fn unread_changes(&self) -> bool {
+        self.unread_changes
     }
 
     pub fn path(&self) -> &Path {
@@ -539,6 +557,13 @@ fn needs_writable_folder(error: &rusqlite::Error) -> bool {
     )
 }
 
+/// The file beside the database at `path` that holds changes not yet written into it.
+fn write_ahead_file(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push("-wal");
+    PathBuf::from(name)
+}
+
 /// `path` as a URI that opens the database without its write-ahead files.
 fn immutable_uri(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
@@ -624,7 +649,40 @@ mod tests {
         std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o500)).unwrap();
         let read = History::open_to_read(&inner);
         std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(read.unwrap().is_some());
+        // The hub stopped cleanly: everything is in the database itself.
+        assert!(!read.unwrap().unwrap().unread_changes());
+    }
+
+    #[test]
+    fn says_when_a_folder_it_may_not_write_to_holds_changes_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let inner = folder.path().join("copy");
+        std::fs::create_dir(&inner).unwrap();
+        let history = History::open(&inner, T0).unwrap();
+        history.record("studio", reading(10.0, 50.0, false), T0);
+        history.flush(T0 + 60).unwrap();
+        // A copy taken while the hub runs: the database and its write-ahead file, in which the
+        // minute just written still waits, but not the shared-memory file.
+        let copy = folder.path().join("backup");
+        std::fs::create_dir(&copy).unwrap();
+        for name in [DATABASE_FILE.to_owned(), format!("{DATABASE_FILE}-wal")] {
+            std::fs::copy(inner.join(&name), copy.join(&name)).unwrap();
+        }
+        assert!(
+            std::fs::metadata(copy.join(format!("{DATABASE_FILE}-wal")))
+                .unwrap()
+                .len()
+                > 0
+        );
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let read = History::open_to_read(&copy);
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read.unwrap().unwrap().unread_changes());
+        // In a folder it may write to, the same copy is read whole.
+        let read = History::open_to_read(&copy).unwrap().unwrap();
+        assert!(!read.unread_changes());
+        assert_eq!(read.latest("studio").unwrap().unwrap().at, T0);
     }
 
     #[test]

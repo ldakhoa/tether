@@ -493,6 +493,9 @@ pub(crate) const MAC_REMOVED: &str = "This Mac was removed from the fleet. You c
 pub(crate) const MAC_TOKEN_EXPIRED: &str = "This Mac's token expired. You can stop its link to the hub; to rejoin, it needs a new token from the hub.";
 pub(crate) const MAC_TOKEN_REFUSED: &str = "The hub no longer accepts this token. You can stop this Mac's link to the hub; to rejoin, it needs a new token.";
 
+/// How long the hub waits before it tries again to save sessions it could not save.
+const SESSIONS_RETRY_SECONDS: i64 = 15;
+
 #[cfg(test)]
 mod circuit_tests;
 #[cfg(test)]
@@ -589,6 +592,8 @@ pub struct Shared {
     pub(crate) notices: crate::notices::Notices,
     /// Whether the last save of the members' sessions failed.
     sessions_unsaved: std::sync::atomic::AtomicBool,
+    /// When to try saving the sessions again after a failure, in seconds since 1970.
+    sessions_retry_at: std::sync::atomic::AtomicI64,
     pub state: StateDir,
     /// The database: load history and when each Mac was last seen.
     pub history: History,
@@ -724,6 +729,7 @@ impl Shared {
             sign_ins: crate::accounts::SignIns::default(),
             notices: crate::notices::Notices::default(),
             sessions_unsaved: Default::default(),
+            sessions_retry_at: Default::default(),
             uploads: crate::uploads::Uploads::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: tokio::sync::Semaphore::new(4),
@@ -1889,7 +1895,11 @@ impl Shared {
             });
             before != sessions.len()
         };
-        if expired {
+        // Sessions that could not be saved are saved as soon as the folder takes writes again,
+        // not only at the next sign-in: the hub may be restarted before one comes.
+        let retry = self.sessions_unsaved.load(Ordering::Relaxed)
+            && now() >= self.sessions_retry_at.load(Ordering::Relaxed);
+        if expired || retry {
             self.save_sessions();
         }
     }
@@ -2100,6 +2110,8 @@ impl Shared {
                 }
             }
             Err(error) => {
+                self.sessions_retry_at
+                    .store(now() + SESSIONS_RETRY_SECONDS, Ordering::Relaxed);
                 self.sessions_unsaved.store(true, Ordering::Relaxed);
                 self.notices.log(crate::notices::Kind::Sessions, || {
                     format!(

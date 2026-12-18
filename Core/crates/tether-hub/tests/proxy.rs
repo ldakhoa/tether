@@ -138,12 +138,16 @@ async fn a_proxy_must_pass_one_matching_public_authority() {
             StatusCode::MISDIRECTED_REQUEST,
             "{headers:?}"
         );
-        // The answer names the public host and the header that did not match it.
+        // The answer names the public host and the header that did not match it, and not the
+        // loopback names, which the hub does not take from its proxy.
         let said = answer.json()["error"].as_str().unwrap().to_owned();
         assert!(
-            said.starts_with("This hub answers to fleet.example.com:8443"),
+            said.starts_with(
+                "This hub answers requests that come through its proxy only to fleet.example.com:8443, not to "
+            ),
             "{said}"
         );
+        assert!(!said.contains("[::1]"), "{said}");
         let header = if headers.iter().any(|(name, _)| *name == "x-forwarded-host") {
             "X-Forwarded-Host"
         } else {

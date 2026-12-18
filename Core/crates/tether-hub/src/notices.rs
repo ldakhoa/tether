@@ -1,13 +1,15 @@
 //! Log lines about requests anyone can send: a request the hub refused for its host, its origin
 //! or a missing WebSocket upgrade, and an answer the hub could not give (HTTP 500 or 507).
 //!
-//! Each kind is logged at most once a [`WINDOW`]; the next line of that kind, or the line
-//! [`Notices::flush`] writes once the window is over, says how many were left out. So a
-//! stranger cannot fill the log, and an operator still sees that something keeps happening.
+//! Each kind is logged in full at most once a [`WINDOW`]; the next line of that kind, or the
+//! line [`Notices::flush`] writes once the window is over, says how many were left out. So a
+//! stranger cannot fill the log, and an operator still sees that something keeps happening and
+//! what the latest of it looked like: the line that counts does not take the next window, so
+//! the event after it is logged in full however steadily others arrive.
 //!
 //! What a client sent goes into a line only through [`shown`]: cut to a bounded length, with
-//! control and formatting characters taken out, so that it can neither forge log lines nor
-//! bloat them.
+//! every byte that is not a visible ASCII character written as `%XX`, so that it can neither
+//! forge log lines, nor read as words of the hub's own, nor bloat them.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -87,7 +89,8 @@ impl Notices {
     }
 
     /// The lines that say how many were left out, for each kind whose window is over; called
-    /// every second, so that a count is not held back until the next event of its kind.
+    /// every second, so that a count is not held back until the next event of its kind. Such a
+    /// line starts no window: the next event is logged in full.
     pub fn flush(&self, now: Instant) -> Vec<String> {
         let mut slots = self
             .slots
@@ -107,7 +110,6 @@ impl Notices {
                     kind.about()
                 ));
                 slot.left_out = 0;
-                slot.last = Some(now);
             }
         }
         lines
@@ -122,26 +124,26 @@ impl Notices {
 }
 
 /// A value a client sent, as it may appear in an answer or a log line: at most [`MAX_SHOWN`]
-/// characters, without control or formatting characters, which are dropped. Bytes that are not
-/// UTF-8 become U+FFFD.
+/// characters, in which every byte that is not a visible ASCII character (a space, a control,
+/// anything outside ASCII) is written as `%XX`. So the value cannot break a line, close the
+/// quotation marks around it, or put words between the hub's own with spaces of any kind.
 pub fn shown(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut kept = text.chars().filter(|character| !hidden(*character));
-    let mut shown: String = kept.by_ref().take(MAX_SHOWN).collect();
-    if kept.next().is_some() {
-        shown.push('…');
+    let mut shown = String::new();
+    let mut length = 0;
+    for &byte in bytes {
+        let width = if byte.is_ascii_graphic() { 1 } else { 3 };
+        if length + width > MAX_SHOWN {
+            shown.push('…');
+            break;
+        }
+        if byte.is_ascii_graphic() {
+            shown.push(char::from(byte));
+        } else {
+            shown.push_str(&format!("%{byte:02X}"));
+        }
+        length += width;
     }
     shown
-}
-
-/// Characters that would change how a line reads rather than appear in it: controls (line
-/// breaks among them), and the marks that reorder or hide text.
-fn hidden(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
-        )
 }
 
 #[cfg(test)]
@@ -178,8 +180,13 @@ mod tests {
             flushed,
             ["1 more requests refused for their host name in the last minute were not logged"]
         );
-        // The flushed line took the window: the next event waits for it.
-        assert_eq!(notices.admit(Kind::Host, start + WINDOW * 2, line), None);
+        // The line that counts starts no window: the next event is logged in full.
+        assert_eq!(
+            notices
+                .admit(Kind::Host, start + WINDOW * 2, line)
+                .as_deref(),
+            Some("refused")
+        );
         assert!(notices.flush(start + WINDOW * 2).is_empty());
     }
 
@@ -187,7 +194,6 @@ mod tests {
     /// line of that kind out of the log: the operator should still see, once a window, what one
     /// of the requests was, and not only how many there were.
     #[test]
-    #[ignore = "shows a review finding: the flush takes the window, so a trickle starves full lines"]
     fn a_steady_trickle_of_refusals_still_shows_one_of_them_each_window() {
         let notices = Notices::default();
         let start = Instant::now();
@@ -215,7 +221,6 @@ mod tests {
     /// A path or host that carries spaces other than U+0020 must not read as part of the line,
     /// for example as a second "from <address>" before the real peer.
     #[test]
-    #[ignore = "shows a review finding: Unicode spaces pass through, so a path can name another peer"]
     fn a_clients_value_cannot_name_another_peer() {
         let path = shown("/api/x\u{A0}from\u{A0}198.51.100.7\u{2003}with".as_bytes());
         assert!(!path.contains(char::is_whitespace), "{path}");
@@ -226,13 +231,20 @@ mod tests {
         assert_eq!(shown(b"fleet.example.com:8443"), "fleet.example.com:8443");
         assert_eq!(
             shown(b"evil\r\n2026-12-18T00:00:00Z the hub stopped"),
-            "evil2026-12-18T00:00:00Z the hub stopped"
+            "evil%0D%0A2026-12-18T00:00:00Z%20the%20hub%20stopped"
         );
-        assert_eq!(shown("a\u{202E}b\u{2028}c\u{0}".as_bytes()), "abc");
-        assert_eq!(shown(b"\xff\xfeok"), "\u{FFFD}\u{FFFD}ok");
+        // A closing quotation mark, a direction mark and a line separator of the client's own.
+        assert_eq!(
+            shown("a\u{201D}b\u{61C}\u{2028}\u{0}".as_bytes()),
+            "a%E2%80%9Db%D8%9C%E2%80%A8%00"
+        );
+        assert_eq!(shown(b"\xff\xfeok"), "%FF%FEok");
         let long = shown("x".repeat(5000).as_bytes());
         assert_eq!(long.chars().count(), MAX_SHOWN + 1);
         assert!(long.ends_with('…'));
         assert_eq!(shown(&[b'y'; MAX_SHOWN]), "y".repeat(MAX_SHOWN));
+        // An escape is never cut in two.
+        let escaped = shown(&[b' '; MAX_SHOWN]);
+        assert_eq!(escaped, format!("{}…", "%20".repeat(MAX_SHOWN / 3)));
     }
 }

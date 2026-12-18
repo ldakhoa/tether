@@ -199,12 +199,16 @@ the hub answers to fleet.example.com and to localhost, 127.0.0.1 and [::1]; peop
 
 A request the hub refuses for its host, its origin or a missing WebSocket upgrade gets an answer
 that says what the hub received and what it expected, and the hub logs one line about it, with
-the address it came from. Of each kind it logs at most one line a minute, then says how many it
-left out. An answer of HTTP 500 or 507 is logged the same way, with the address and the cause.
+the address it came from. Of each kind it logs at most one such line a minute, then says how many
+it left out. An answer of HTTP 500 or 507 is logged the same way, with the address and the cause.
+What a request carried (its path, its `Host`, its `Origin`) appears in a line and in an answer
+with `%XX` for every byte that is not a visible ASCII character, a space included, and cut after
+100 characters: a request cannot make a line read as something else.
 
 | What you see | What to check |
 | --- | --- |
 | "This hub answers to …, not to “…”" (HTTP 421) | The address people open is not the public origin (a wrong port, say): correct `--public-origin`. Or the proxy changes `Host`: make it pass the public host name on, or [send `X-Forwarded-Host`](fleet-proxy.md#what-to-send). |
+| "This hub answers requests that come through its proxy only to …, not to “…”" (HTTP 421) | A [trusted proxy](fleet-proxy.md) sent the hub's own address, or another name, as the host. Make it pass the public host name on in `Host`, or send it in `X-Forwarded-Host`. |
 | "… must come from the hub's own page, …" (HTTP 403) | The proxy drops or rewrites the browser's `Origin` header. Pass it on unchanged. |
 | "… was not a WebSocket upgrade" (HTTP 426) | The proxy does not pass WebSocket upgrades on. Pass the `Upgrade` and `Connection` headers. |
 
@@ -213,16 +217,17 @@ left out. An answer of HTTP 500 or 507 is logged the same way, with the address 
 The hub and its `host` and `invite` commands write to the state folder; when they cannot, they
 name the file and the folder and say why. A person whose change to an account could not be saved
 is told only that, or that the hub's disk is full; the file and the cause go to the hub's log. A
-sign-in that works but cannot be saved is logged too: until the hub can save again, people who
-sign in must sign in again after a restart. `status` only reads the folder, so it works on a
-read-only folder or on a copy of one.
+sign-in that works but cannot be saved is logged too: the hub tries again every few seconds, and
+until it can save, people who sign in must sign in again after a restart. `status` reads the
+folder without changing the hub's records, so it works on a read-only folder or on a copy of one.
 
 | What you see | What to check |
 | --- | --- |
 | "Cannot use the state folder …" or "Could not write … in the state folder …: Permission denied" | Run the hub as the user that owns the folder, or choose another with `--state-dir`. |
 | "… Read-only file system" | The folder is on a read-only disk. Choose a folder on another disk. |
 | "… No space left on device", "The hub's disk is full; free some space on it and try again." | Free space on the disk that holds the state folder. |
-| "could not save the members' sessions: …" in the log | The same: once the hub saves again, it logs "saved the members' sessions again". |
+| "could not save the members' sessions: …" in the log | The same. The hub tries again by itself and logs "saved the members' sessions again" once it can; wait for that line before you restart the hub. |
+| "Its latest changes are not shown: …" from `status` | The folder cannot be written to and holds a `hub.sqlite3-wal` file with changes not yet in the database, as a copy taken while the hub ran does. Run `status` on a copy it may write to. |
 | "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub has used this folder. Run that version or a later one, or give this one another folder. |
 
 ### In a container
@@ -1733,8 +1738,11 @@ It asks the hub running with the same state folder (`--state-dir`, or `TETHER_HU
 over `hub.sock` in that folder: a Unix socket only the hub's user can open, which the hub answers
 only for that user. A web page in a browser on the same machine cannot reach it, and the hub's own
 address has no status. With no hub running, it says so and prints what the state folder knows:
-the Macs, when each was last seen and its last sample. It changes nothing in the folder, so it
-can read a read-only folder or a copy of one, such as a backup.
+the Macs, when each was last seen and its last sample. It changes none of the hub's records, so it
+can read a read-only folder or a copy of one, such as a backup. In a folder it may write to,
+SQLite may leave its two working files beside the database (`hub.sqlite3-shm` and
+`hub.sqlite3-wal`); in one it may not, `status` reads the database without them and says so when
+`hub.sqlite3-wal` holds changes it therefore does not show.
 
 The same socket also stops a second hub from starting with a folder that a running hub uses.
 

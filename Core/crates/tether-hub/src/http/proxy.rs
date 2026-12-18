@@ -5,7 +5,7 @@ use http::header::{self, HeaderMap, HeaderName};
 
 use super::header_text;
 use crate::accounts::Client;
-use crate::origin::{OriginPolicy, authority, is_loopback_name};
+use crate::origin::{Origin, OriginPolicy, authority, is_loopback_name};
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
@@ -98,6 +98,15 @@ impl<'a> Peer<'a> {
         None
     }
 
+    /// The public origin whose host is the only one this peer may ask for: a trusted proxy in
+    /// front of a hub that people open over HTTPS. Any other peer may also ask for a loopback
+    /// name.
+    pub(super) fn only_host<'p>(&self, policy: &'p OriginPolicy) -> Option<&'p Origin> {
+        policy.public().filter(|public| {
+            self.proxies.is_some() && public.secure && !is_loopback_name(&public.host)
+        })
+    }
+
     /// Checks the request's host (see `crate::origin`), and with a trusted proxy in front of a
     /// public hub takes `X-Forwarded-Host` as the host. On refusal, the header whose value did not
     /// match: `X-Forwarded-Host` when a trusted proxy sent one, `Host` otherwise.
@@ -109,9 +118,7 @@ impl<'a> Peer<'a> {
         let Some(host) = header_text(headers, &header::HOST) else {
             return Err(header::HOST);
         };
-        let Some(public) = policy.public().filter(|public| {
-            self.proxies.is_some() && public.secure && !is_loopback_name(&public.host)
-        }) else {
+        let Some(public) = self.only_host(policy) else {
             return if policy.host_allowed(host) {
                 Ok(())
             } else {

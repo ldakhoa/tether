@@ -3,13 +3,15 @@
 //!
 //! These usually mean that the hub or a proxy in front of it is set up wrong, so the answer says
 //! what the hub received, what it expected and what to change. It names only what the request
-//! carried and the hub's public origin, which anyone can know; the log line adds who sent it.
+//! carried and the hub's public origin, which anyone can know; the log line adds who sent it,
+//! ahead of anything the request carried.
 
 use std::net::IpAddr;
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Response, StatusCode};
 
+use super::proxy::Peer;
 use super::{Body, Shared, error};
 use crate::notices::{Kind, shown};
 
@@ -32,12 +34,12 @@ impl Received {
 }
 
 /// HTTP 421 for a request whose `header` (`Host`, or `X-Forwarded-Host` from a trusted proxy)
-/// names a host the hub does not answer to.
+/// names a host the hub does not answer `peer` to.
 pub(super) fn host(
     shared: &Shared,
     headers: &HeaderMap,
     header: &HeaderName,
-    peer: IpAddr,
+    peer: &Peer,
     path: &str,
 ) -> Response<Body> {
     let name = if *header == header::HOST {
@@ -50,22 +52,37 @@ pub(super) fn host(
         Received::Missing => format!("a request without a {name} header"),
         Received::Several => format!("a request with several {name} headers"),
     };
-    let answers = shared.policy.answers_to();
-    let sentence = match shared.policy.public() {
-        Some(public) => format!(
-            "This hub answers to {answers}, not to {what}. If people open the hub at another address, start it with that address as its public origin (--public-origin); if a proxy is in front of the hub, make it pass {} on in the {name} header.",
-            public.authority()
-        ),
-        None => format!(
-            "This hub answers to {answers}, not to {what}. To open it at another address, put a proxy that serves HTTPS in front of it and start it with that address as its public origin (--public-origin)."
-        ),
-    };
     let path = shown(path.as_bytes());
-    shared.notices.log(Kind::Host, || {
+    let address = peer.address();
+    // A trusted proxy is answered only for the public host: naming the loopback names as well
+    // would tell its operator that the address it just sent is one the hub takes.
+    let sentence = if let Some(public) = peer.only_host(&shared.policy) {
+        let public = public.authority();
+        shared.notices.log(Kind::Host, || {
+            format!(
+                "refused a request from the trusted proxy {address} with HTTP 421 for {path}: its {name} header was {what}, but the hub answers its trusted proxies only to {public}; make the proxy pass that name on in Host or send it in X-Forwarded-Host, and check --public-origin"
+            )
+        });
         format!(
-            "refused a request for {path} from {peer} with HTTP 421: its {name} header was {what}, but the hub answers to {answers}; check --public-origin, and that a proxy in front of the hub passes the public host name on"
+            "This hub answers requests that come through its proxy only to {public}, not to {what}. Make the proxy pass {public} on in the {name} header; if people open the hub at another address, start it with that address as its public origin (--public-origin)."
         )
-    });
+    } else {
+        let answers = shared.policy.answers_to();
+        shared.notices.log(Kind::Host, || {
+            format!(
+                "refused a request from {address} with HTTP 421 for {path}: its {name} header was {what}, but the hub answers to {answers}; check --public-origin, and that a proxy in front of the hub passes the public host name on"
+            )
+        });
+        match shared.policy.public() {
+            Some(public) => format!(
+                "This hub answers to {answers}, not to {what}. If people open the hub at another address, start it with that address as its public origin (--public-origin); if a proxy is in front of the hub, make it pass {} on in the {name} header.",
+                public.authority()
+            ),
+            None => format!(
+                "This hub answers to {answers}, not to {what}. To open it at another address, put a proxy that serves HTTPS in front of it and start it with that address as its public origin (--public-origin)."
+            ),
+        }
+    };
     error(shared, StatusCode::MISDIRECTED_REQUEST, &sentence)
 }
 
@@ -96,7 +113,7 @@ pub(super) fn origin(
     let path = shown(path.as_bytes());
     shared.notices.log(Kind::Origin, || {
         format!(
-            "refused a request for {path} from {peer} with HTTP 403: it {what}, but the hub takes changes and WebSockets only from {expected}; check --public-origin, and that a proxy in front of the hub passes Origin on unchanged"
+            "refused a request from {peer} with HTTP 403 for {path}: it {what}, but the hub takes changes and WebSockets only from {expected}; check --public-origin, and that a proxy in front of the hub passes Origin on unchanged"
         )
     });
     error(shared, StatusCode::FORBIDDEN, &sentence)
@@ -113,7 +130,7 @@ pub(super) fn upgrade(
     let path = shown(path.as_bytes());
     shared.notices.log(Kind::Upgrade, || {
         format!(
-            "refused a request for {path} from {peer} with HTTP {}: it was not a WebSocket upgrade; a proxy in front of the hub must pass the Upgrade and Connection headers on",
+            "refused a request from {peer} with HTTP {} for {path}: it was not a WebSocket upgrade; a proxy in front of the hub must pass the Upgrade and Connection headers on",
             status.as_u16()
         )
     });

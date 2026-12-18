@@ -157,7 +157,7 @@ fn server_error_line(
         (None, None) => "no cause was recorded".to_owned(),
     };
     Some(format!(
-        "answered HTTP {} to {method} {} from {peer}: {cause}",
+        "answered HTTP {} to {peer} for {method} {}: {cause}",
         status.as_u16(),
         crate::notices::shown(path.as_bytes())
     ))
@@ -316,7 +316,7 @@ async fn route(
             &shared,
             request.headers(),
             &header,
-            peer.address(),
+            &peer,
             &path,
         ));
     }
@@ -1794,14 +1794,14 @@ mod tests {
         let mut failed = answer(StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             server_error_line(&Method::POST, "/api/account", peer, &failed).unwrap(),
-            "answered HTTP 500 to POST /api/account from 192.0.2.4: no cause was recorded"
+            "answered HTTP 500 to 192.0.2.4 for POST /api/account: no cause was recorded"
         );
         failed.extensions_mut().insert(Answered(
             "The hub could not save the account change.".into(),
         ));
         assert_eq!(
             server_error_line(&Method::POST, "/api/account", peer, &failed).unwrap(),
-            "answered HTTP 500 to POST /api/account from 192.0.2.4: answered “The hub could not save the account change.”"
+            "answered HTTP 500 to 192.0.2.4 for POST /api/account: answered “The hub could not save the account change.”"
         );
         let failed = caused(
             failed,
@@ -1809,10 +1809,13 @@ mod tests {
         );
         assert_eq!(
             server_error_line(&Method::POST, "/api/account", peer, &failed).unwrap(),
-            "answered HTTP 500 to POST /api/account from 192.0.2.4: could not save hub.json in /Users/someone/hub: Disk full"
+            "answered HTTP 500 to 192.0.2.4 for POST /api/account: could not save hub.json in /Users/someone/hub: Disk full"
         );
         let full = answer(StatusCode::INSUFFICIENT_STORAGE);
         let line = server_error_line(&Method::POST, "/api/v1/builds\r\nforged", peer, &full);
-        assert!(line.unwrap().contains("POST /api/v1/builds"));
+        assert_eq!(
+            line.unwrap(),
+            "answered HTTP 507 to 192.0.2.4 for POST /api/v1/builds%0D%0Aforged: no cause was recorded"
+        );
     }
 }
