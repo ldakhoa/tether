@@ -264,7 +264,7 @@ Tether may offer more tools than this file lists.
   stays outside the scrolled list). A `wait <target>` (without gone) names something the next
   page shows: it runs even after a command that left the page, and the commands after it run on
   the page it ends on. Use it only for a page you have seen before. With `value "<text>"` it
-  waits for the element to hold that value (a field's text, a switch's state). After a launch or such a
+  waits for the element to hold that value (a field's text, a switch's state). After a launch, a back or such a
   wait, the next command runs only if its element is on that screen; after the first command, a
   tap or fill whose element is missing or disabled stops the run before it. A failed command
   (a wait that times out is one) stops the run with an error, and nothing is sent again. The

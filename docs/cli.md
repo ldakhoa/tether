@@ -242,10 +242,10 @@ fails stops the run with an error, and nothing is sent again. The result has one
 command that ran, the line where it stopped, and the screen as text with refs, so the next
 commands can be written from it.
 
-Two commands say themselves that another page follows: `launch`, and `wait <target>` without
-`gone`, which names something the next page shows (with `value "<text>"`, an element that holds
+Three commands say themselves that another page follows: `launch`, `back`, and `wait <target>`
+without `gone`, which names something the next page shows (with `value "<text>"`, an element that holds
 that value). A `wait` runs even after a command that left
-the page, and the commands after either of them run on the screen it ends on, each tap or fill
+the page, and the commands after any of them run on the screen it ends on, each tap or fill
 only if its element is there:
 
 ```sh

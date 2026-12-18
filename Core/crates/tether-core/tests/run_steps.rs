@@ -309,6 +309,43 @@ async fn after_a_launch_the_next_command_needs_its_element_on_the_launched_scree
 }
 
 #[tokio::test(start_paused = true)]
+async fn after_a_back_the_next_command_needs_its_element_on_the_page_it_returned_to() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let mut payment = second_page();
+    payment.children.push(
+        UiElement::new("Button", Rect::new(16., 62., 44., 44.))
+            .label("Welcome")
+            .identifier("BackButton"),
+    );
+    phone.set_ui_tree(payment);
+    phone.set_tree_after_tap(first_page());
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "back\ntap \"Monthly\"\ntap \"Cancel\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(
+        all.starts_with("1. back: Tapped the navigation bar's back button"),
+        "{all}"
+    );
+    // The page the back button opened is the one the next command was written for.
+    assert!(all.contains("\n2. tap \"Monthly\": Tapped"), "{all}");
+    // A command for the page that was left stops the run before it.
+    assert!(
+        all.contains(
+            "Stopped before line 3 (tap \"Cancel\"): \"Cancel\" is not on the current screen."
+        ),
+        "{all}"
+    );
+    assert_eq!(taps(&h), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_wait_for_the_next_page_carries_the_run_onto_it() {
     let h = Harness::new(vec![]);
     let phone = h.phone();

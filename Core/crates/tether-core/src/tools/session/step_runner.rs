@@ -8,10 +8,10 @@
 //! as a normal result rather than an error:
 //!
 //! - before any command that follows one that left the device on a different page (see
-//!   [`page_change`]). Two commands say themselves that a new page follows, so the one after
-//!   them instead runs only when its element is on the screen they returned: `launch`, and
-//!   `wait <target>`, which names what the next page must show and so also runs right after a
-//!   command that left the page;
+//!   [`page_change`]). Three commands say themselves that a new page follows, so the one after
+//!   them instead runs only when its element is on the screen they returned: `launch`, `back`,
+//!   and `wait <target>`, which names what the next page must show and so also runs right
+//!   after a command that left the page;
 //! - before a `tap` or `fill` (other than the first command) whose element is not on the
 //!   current screen, or is disabled.
 //!
@@ -223,7 +223,7 @@ impl<'a> StepRun<'a> {
         };
         let last = group.last().expect("a group has a line").number;
         if let Some(before) = &self.screen
-            && !matches!(first.command, Command::Launch(_))
+            && !matches!(first.command, Command::Launch(_) | Command::Back)
             && !names_the_next_page(&first.command)
         {
             let scrolled = matches!(first.command, Command::Scroll { .. });
