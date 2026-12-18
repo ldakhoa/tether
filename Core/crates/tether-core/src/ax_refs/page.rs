@@ -33,7 +33,10 @@ impl<'a> From<&'a UiElement> for Page<'a> {
 /// labels, identifiers, frames and the scroll containers), and on doubt it calls the page
 /// changed. `after` is a different page when any of these holds:
 ///
-/// 1. **Another app**: the root's identifier or label differs.
+/// 1. **Another app**: both roots name their app and the names differ: the identifiers when
+///    both have one, otherwise the labels. A root that names nothing says nothing: a read that
+///    could not ask the device which app is in front still lists the screen's elements, and
+///    the rules below judge those.
 /// 2. **Another title**: the named headings on screen outside every scroll container (a
 ///    navigation bar's title, a screen's heading) are not the same set. A title that appears
 ///    where there was none, or disappears, counts.
@@ -66,7 +69,7 @@ pub(crate) fn page_change<'a>(
     }
     let old = Nodes::new(before.tree);
     let new = Nodes::new(after.tree);
-    if old.app != new.app {
+    if another_app(old.app, new.app) {
         return Some("a different app is in front".into());
     }
     let titles = old.titles();
@@ -107,6 +110,15 @@ pub(crate) fn page_change<'a>(
         ));
     }
     None
+}
+
+/// Whether two roots, each an identifier and a label, name different apps.
+fn another_app(old: (Option<&str>, Option<&str>), new: (Option<&str>, Option<&str>)) -> bool {
+    match (old, new) {
+        ((Some(old), _), (Some(new), _)) => old != new,
+        ((_, Some(old)), (_, Some(new))) => old != new,
+        _ => false,
+    }
 }
 
 impl Nodes<'_> {
@@ -284,6 +296,17 @@ mod tests {
         );
         let change = page_change(&screen(form()), &screen(covered), false).unwrap();
         assert!(change.contains("are new"), "{change}");
+    }
+
+    #[test]
+    fn a_root_that_names_no_app_is_judged_by_its_elements() {
+        let unnamed = |elements| {
+            UiElement::new("Application", Rect::new(0.0, 0.0, 400.0, 800.0)).children(elements)
+        };
+        assert_eq!(page_change(&screen(form()), &unnamed(form()), false), None);
+        assert_eq!(page_change(&unnamed(form()), &screen(form()), false), None);
+        let elsewhere = vec![navigation("Elsewhere"), at("Button", "Open", 200.0)];
+        assert!(page_change(&screen(form()), &unnamed(elsewhere), false).is_some());
     }
 
     #[test]
