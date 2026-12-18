@@ -271,7 +271,8 @@ Tether may offer more tools than this file lists.
   result has one line per command that ran, the line it stopped at, and the screen with refs as
   text, static text included. Use gone only for something known to disappear (a spinner, a
   sheet).
-- `run_goal`: `goal`* (what to do, in words; say what to report back), `app` (launched first),
+- `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
+  ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `device`. Listed only
   when the person turned it on (Settings ▸ Agents in the app or on the browser page of
   `tether serve`, or `tether serve --run-goal`) and only for

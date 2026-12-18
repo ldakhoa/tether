@@ -362,6 +362,80 @@ async fn a_page_change_stops_the_reply_and_the_model_writes_the_next_from_the_ne
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_wait_for_what_the_model_was_never_shown_does_not_run() {
+    let (h, script) = harness(vec![
+        Reply::Pieces(vec!["tap \"Next\"\nwait #order_total\ntap \"Pay\"\n"]),
+        // The same guess again, first in the reply, then a value no screen had.
+        Reply::Pieces(vec!["wait #order_total\n"]),
+        Reply::Pieces(vec!["wait \"Next\" value \"Paid\"\n"]),
+        Reply::Pieces(vec!["done \"LK-1001\""]),
+    ]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_tree_after_tap(second_page());
+    let output = goal(&h, json!({"goal": "Go on and report the order"})).await;
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    // No wait reached the device, so none spent its timeout; the model was told why and given
+    // the page the tap opened.
+    assert_eq!(feed_tools(&h), ["run_goal", "tap"]);
+    let sent = script.sent();
+    assert!(
+        sent[1].contains("Stopped before line 2 (wait #order_total): neither the goal nor a screen you were given has an element with the identifier \"order_total\", so the wait could only run out of time."),
+        "{}",
+        sent[1]
+    );
+    assert!(
+        sent[1].contains("The remaining 2 commands, from line 2, did not run."),
+        "{}",
+        sent[1]
+    );
+    assert!(
+        sent[1].contains("\"Order LK-1001 confirmed.\""),
+        "{}",
+        sent[1]
+    );
+    // Being told does not make the guess something the model was shown.
+    assert!(
+        sent[2].starts_with("Stopped before line 1 (wait #order_total): "),
+        "{}",
+        sent[2]
+    );
+    assert!(
+        sent[3].contains("has the text \"Paid\", so the wait"),
+        "{}",
+        sent[3]
+    );
+    // Replies stopped this way are not replies with nothing to run: the goal went on.
+    assert!(all.starts_with("Status: done\nAnswer: LK-1001"), "{all}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_what_a_screen_or_the_goal_named_runs() {
+    let (h, script) = harness(vec![
+        // "Monthly" was on the first screen; "Payment" is only in the goal.
+        Reply::Pieces(vec!["wait \"monthly\"\ntap \"Next\"\nwait \"Payment\"\n"]),
+        Reply::Pieces(vec!["done \"LK-1001\""]),
+    ]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_tree_after_tap(second_page());
+    let output = goal(
+        &h,
+        json!({"goal": "Go on to the Payment page and report the order"}),
+    )
+    .await;
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert_eq!(feed_tools(&h), ["run_goal", "wait_for", "tap", "wait_for"]);
+    assert!(
+        !script.sent()[1].contains("Stopped"),
+        "{}",
+        script.sent()[1]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_command_is_reported_to_the_model_and_never_sent_again() {
     let (h, script) = harness(vec![
         Reply::Pieces(vec!["alert accept\ntap \"Monthly\"\n"]),

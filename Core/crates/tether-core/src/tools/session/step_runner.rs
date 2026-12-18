@@ -279,6 +279,12 @@ impl<'a> StepRun<'a> {
         Ok(Flow::Continue)
     }
 
+    /// Stops the run before `line` for a reason of the caller's: nothing after it runs, and the
+    /// result says why.
+    pub(crate) fn hold(&mut self, line: &Line, why: String) {
+        self.stop_before(line, why);
+    }
+
     /// How many of the lines handed over ran, the failed one included; they come first.
     pub(crate) fn lines_run(&self) -> usize {
         self.lines_run

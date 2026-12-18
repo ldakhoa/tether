@@ -272,7 +272,8 @@ tether goal "Sign in as someone@example.com with password example-password, open
 The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined` or
 `model_error`), then the answer, every command that ran by reply, and the screen with refs.
 `--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
-take more than five minutes.
+take more than five minutes. The model's `wait` commands run only for something the goal names or
+a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
 
 It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ Goals ▸ "Let Agents
 Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸

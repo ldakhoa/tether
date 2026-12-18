@@ -274,7 +274,10 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   recorded lines. `tools/session/goal_runner.rs` keeps one conversation per goal: it sends the goal
   and the screen, runs each reply line by line through `StepRun` (so the page guard, approvals and
   the never-twice rule are `run_steps`' own), sends back what ran and the screen, and ends on
-  `done`, `handoff`, the step limit, a failure, the person declining, or cancellation. The session
+  `done`, `handoff`, the step limit, a failure, the person declining, or cancellation. A `wait`
+  for an element to appear runs only when the goal or a screen the model was given has what it
+  names: a small model tends to wait for what it guesses the next page holds, which would spend
+  the whole timeout, so the reply stops there and the model gets the screen instead. The session
   remembers the client's name from `initialize`, or from the `_meta` of the first request of a
   client that opens with `server/discover` instead (or the agent the `tether` command names in the
   `dev.tether/agent` capability), lists the tool only when the setting is on and that agent's

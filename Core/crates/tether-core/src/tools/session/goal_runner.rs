@@ -8,6 +8,10 @@
 //! is sent twice are exactly those of `run_steps`. A `fill` waits for the next line, so
 //! consecutive fills go out as one call.
 //!
+//! A `wait` for an element to appear runs only when the goal or a screen the model was given has
+//! what it names: a model that waits for what it guesses the next screen holds would spend the
+//! whole timeout on it, so the reply stops there and the model gets the screen instead.
+//!
 //! A reply that stops being commands stops running there; the model is told which line was not
 //! one. `done` is taken only alone in a reply, so the answer always rests on a screen the model
 //! has seen; `handoff` is taken anywhere. The goal ends on `done`, `handoff`, the reply limit, a
@@ -17,13 +21,14 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::super::step_text::{self, Command, Line};
+use super::super::step_text::{self, Command, Line, Target};
 use super::super::{Content, ToolFailure, ToolOutput};
 use super::step_runner::{Finished, Flow, StepRun};
 use super::{ToolSession, unless_cancelled};
 use crate::goal::model::ProgramStarter;
 use crate::goal::{Conversation, ModelSetup, ModelStarter, Piece, prompt};
 use crate::model::{DeviceDescriptor, UiElement};
+use crate::ui::{fold, format};
 
 /// How a goal ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,13 +68,94 @@ struct Turn {
     note: Option<String>,
     /// How many commands ran.
     ran: usize,
+    /// The reply stopped at a `wait` for what the model was never shown.
+    guessed: bool,
     /// The model failed partway; what ran is in `finished`.
     model_error: Option<String>,
+}
+
+/// What the model has been given to read: the goal and every screen, folded as `wait_for`
+/// compares text. A `wait` may name only what is here. What the commands reported is left out:
+/// it repeats the model's own words, guesses included.
+struct Shown {
+    goal: String,
+    screens: String,
+}
+
+impl Shown {
+    fn new(goal: &str) -> Self {
+        Self {
+            goal: fold(goal),
+            screens: String::new(),
+        }
+    }
+
+    fn add_screen(&mut self, screen: &str) {
+        self.screens.push_str(&fold(screen));
+        self.screens.push('\n');
+    }
+
+    /// `text` as a screen writes it: folded, on one line, quotes escaped, cut where a screen
+    /// cuts a long string.
+    fn as_on_a_screen(text: &str) -> String {
+        let quoted = format::q(&fold(text));
+        quoted
+            .trim_start_matches('"')
+            .trim_end_matches('"')
+            .trim_end_matches('…')
+            .to_owned()
+    }
+
+    /// Whether `text` is anywhere in the goal or on a screen.
+    fn has(&self, text: &str) -> bool {
+        self.goal.contains(&fold(text)) || self.screens.contains(&Self::as_on_a_screen(text))
+    }
+
+    /// Whether a screen had an element with this identifier, or the goal names it.
+    fn has_identifier(&self, identifier: &str) -> bool {
+        self.goal.contains(&fold(identifier))
+            || self
+                .screens
+                .contains(&format!("id=\"{}", Self::as_on_a_screen(identifier)))
+    }
+
+    /// What a `wait` for an element to appear names that the model was never shown, in the words
+    /// the model is told. A ref can only come from a screen, and a wait for an element to go
+    /// costs nothing when the element was never there.
+    fn guess_in(&self, command: &Command) -> Option<String> {
+        let Command::Wait {
+            target,
+            value,
+            gone: false,
+        } = command
+        else {
+            return None;
+        };
+        match target {
+            Target::Identifier(identifier) if !self.has_identifier(identifier) => {
+                return Some(format!(
+                    "an element with the identifier {}",
+                    step_text::quote(identifier)
+                ));
+            }
+            Target::Label(label) if !self.has(label) => {
+                return Some(format!("the text {}", step_text::quote(label)));
+            }
+            _ => {}
+        }
+        match value {
+            Some(value) if !self.has(value) => {
+                Some(format!("the text {}", step_text::quote(value)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The state of one reply while it is written and run.
 struct ReplyRun<'a> {
     run: StepRun<'a>,
+    shown: &'a Shown,
     /// Lines of the reply read so far.
     number: usize,
     /// Commands read so far.
@@ -79,19 +165,23 @@ struct ReplyRun<'a> {
     not_run: Vec<Line>,
     /// Nothing more of this reply runs.
     stopped: bool,
+    /// The reply stopped at a `wait` for what the model was never shown.
+    guessed: bool,
     ending: Option<Ending>,
     note: Option<String>,
 }
 
 impl<'a> ReplyRun<'a> {
-    fn new(run: StepRun<'a>) -> Self {
+    fn new(run: StepRun<'a>, shown: &'a Shown) -> Self {
         Self {
             run,
+            shown,
             number: 0,
             commands: 0,
             held: Vec::new(),
             not_run: Vec::new(),
             stopped: false,
+            guessed: false,
             ending: None,
             note: None,
         }
@@ -148,6 +238,11 @@ impl<'a> ReplyRun<'a> {
                     return Ok(());
                 }
                 self.flush().await?;
+                if !self.stopped
+                    && let Some(unseen) = self.shown.guess_in(&line.command)
+                {
+                    return self.refuse_guess(line, &unseen).await;
+                }
                 self.group(vec![line]).await
             }
         }
@@ -174,6 +269,24 @@ impl<'a> ReplyRun<'a> {
                 self.not_run.extend(group);
             }
         }
+        Ok(())
+    }
+
+    /// Stops the reply before a `wait` for `unseen`, which the model was never shown, and leaves
+    /// the model the screen at rest.
+    async fn refuse_guess(&mut self, line: Line, unseen: &str) -> Result<(), ToolFailure> {
+        if self.run.lines_run() == 0 {
+            self.run.look().await?;
+        }
+        self.run.hold(
+            &line,
+            format!(
+                "neither the goal nor a screen you were given has {unseen}, so the wait could only run out of time. Wait only for what you have seen; the screen below is the device now"
+            ),
+        );
+        self.stopped = true;
+        self.guessed = true;
+        self.not_run.push(line);
         Ok(())
     }
 
@@ -268,6 +381,8 @@ impl ToolSession {
             None => "This is the screen the device shows.".to_owned(),
         };
         let mut message = prompt::first_turn(goal, &opening_words, &opening.screen_text);
+        let mut shown = Shown::new(goal);
+        shown.add_screen(&opening.screen_text);
         let mut screen = opening.screen.clone();
         let mut last = opening;
         let mut idle = 0;
@@ -280,7 +395,7 @@ impl ToolSession {
                 break Status::ModelError(error.to_string());
             }
             let turn = self
-                .goal_turn(conversation.as_mut(), device, screen.take())
+                .goal_turn(conversation.as_mut(), device, screen.take(), &shown)
                 .await?;
             log.add(&format!("Reply {}", log.replies), &turn.finished.report);
             log.commands += turn.ran;
@@ -289,9 +404,11 @@ impl ToolSession {
                 ending,
                 note,
                 ran,
+                guessed,
                 model_error,
             } = turn;
             let declined = finished.declined;
+            shown.add_screen(&finished.screen_text);
             message = prompt::next_turn(note.as_deref(), &finished.text);
             screen = finished.screen.clone();
             last = finished;
@@ -306,7 +423,8 @@ impl ToolSession {
                 Some(Ending::Handoff(why)) => break Status::Handoff(why),
                 None => {}
             }
-            idle = if ran == 0 { idle + 1 } else { 0 };
+            // A reply stopped at a guessed wait gave the model a screen to go on from.
+            idle = if ran == 0 && !guessed { idle + 1 } else { 0 };
             if idle == 2 {
                 break Status::Failed(
                     "The model wrote nothing that could run twice in a row.".into(),
@@ -323,8 +441,9 @@ impl ToolSession {
         conversation: &mut dyn Conversation,
         device: &DeviceDescriptor,
         screen: Option<UiElement>,
+        shown: &Shown,
     ) -> Result<Turn, ToolFailure> {
-        let mut reply = ReplyRun::new(StepRun::from_screen(self, device, screen));
+        let mut reply = ReplyRun::new(StepRun::from_screen(self, device, screen), shown);
         let mut buffer = String::new();
         let mut model_error = None;
         loop {
@@ -363,6 +482,7 @@ impl ToolSession {
             );
         }
         let ran = reply.run.lines_run();
+        let guessed = reply.guessed;
         let ReplyRun {
             run,
             not_run,
@@ -376,6 +496,7 @@ impl ToolSession {
             ending,
             note,
             ran,
+            guessed,
             model_error,
         })
     }
