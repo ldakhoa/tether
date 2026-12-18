@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname } from 'node:path'
 import { existsSync, rmdirSync } from 'node:fs'
+import { simulatorBootStages } from './fleet-diagnostics.mjs'
 
 function simulatorState({ deviceSet, liveName }) {
     const inventory = JSON.parse(execFileSync('xcrun', [
@@ -22,16 +23,27 @@ export function confirmNativeShutdown(native) {
     assert.ok(stopped(native), 'native device still running')
 }
 
-export async function waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until }) {
+// Whether an interruption now lands inside the Mac's boot of a shared simulator.
+// CoreSimulator reports Booted long before the Mac's boot ends: the Mac still waits for
+// bootstatus, the first frame and SpringBoard. A simulator that has booted before can pass
+// through Booting faster than one inventory read, so Booted counts while the daemon's last
+// boot has not reported ready. Returns undefined while the native boot has not started.
+export function simulatorBootWindow(state, stages) {
+    if (state === 'Booting') return 'Booting'
+    if (state !== 'Booted') return
+    const started = stages.lastIndexOf('starting')
+    assert.ok(started >= 0 && !stages.slice(started).includes('ready'), 'missed simulator boot window')
+    return 'Booted, Mac at ' + stages.at(-1)
+}
+
+export async function waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress }) {
     if (android) {
         const { guestPID } = await import('./fleet-host-loss.mjs')
         return until('native emulator launch', () => guestPID(daemon.pid, target.name, { launching: true }))
     } else {
-        await until('native simulator boot', () => {
-            const state = simulatorState({ deviceSet, liveName })
-            assert.notEqual(state, 'Booted', 'missed simulator boot window')
-            return state === 'Booting'
-        })
+        const window = await until('native simulator boot', () =>
+            simulatorBootWindow(simulatorState({ deviceSet, liveName }), simulatorBootStages(daemon.output)))
+        progress?.('Native simulator boot window: ' + window)
     }
 }
 

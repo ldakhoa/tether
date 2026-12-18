@@ -1194,7 +1194,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 if (child) assert.equal(child.exitCode, null, 'local CLI exited before boot admission')
                 return existsSync(marker)
             })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress })
             if (child) assert.equal(child.exitCode, null)
             await verifyQuarantine({
                 start, daemon, marker, pending: target, challenger, inventoryRows, until, progress,
@@ -1291,7 +1291,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         if (fault === 'shared-hub') {
             const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
-            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress })
             assert.ok(existsSync(pending))
             assert.equal(child.exitCode, null)
             assert.ok(!existsSync(marker))
@@ -1310,7 +1310,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             progress('Hub restarted during native boot and Mac confirmed shutdown before reuse')
         } else if (fault === 'shared-loss') {
             const challenger = await captureAgent({ newToken: true })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress })
             assert.equal(child.exitCode, null)
             assert.equal((await detail()).flows[0].status, 'pending')
             assert.ok(!existsSync(marker))
