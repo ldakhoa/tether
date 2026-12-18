@@ -559,7 +559,7 @@ above the flows, even when filtering to failures. A report with only skipped tes
 #### Test the external runner on a Mac
 
 From a source checkout, build both CLIs and the daemon with
-`make standalone-cli fleet-cli DEBUG=1`. With Node 26 and the relevant device tools installed,
+`make standalone-cli fleet-cli DEBUG=1`. With Node 24 or newer and the relevant device tools installed,
 run either check from the repository root.
 
 ```sh
