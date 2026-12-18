@@ -57,6 +57,12 @@ export interface HubScope {
   location: { origin: string };
   setTimeout: (handler: () => void, delay: number) => unknown;
   clearTimeout: (timer: never) => void;
+  /** The page, when there is one: a tab that is not visible does not ask the hub anything. */
+  document?: {
+    hidden: boolean;
+    addEventListener: (type: 'visibilitychange', listener: () => void) => void;
+    removeEventListener: (type: 'visibilitychange', listener: () => void) => void;
+  };
 }
 
 function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
@@ -90,6 +96,9 @@ function sameOrigin(input: RequestInfo | URL, scope: HubScope): boolean {
  * wait. One that waits for `SILENCE_MS` makes the page ask `/healthz`, which a working hub answers
  * at once however long the request itself takes. With no answer to that either, the hub is down and
  * the reads that waited are given up. A change is never cut short: it may have arrived.
+ *
+ * A tab that is not visible does not ask. When it becomes visible it asks once at once, so that
+ * what it says about the hub is not as old as the time it was away.
  */
 export function installHubLink(scope: HubScope = globalThis as unknown as HubScope): () => void {
   const original = scope.fetch.bind(scope);
@@ -112,9 +121,15 @@ export function installHubLink(scope: HubScope = globalThis as unknown as HubSco
       scope.clearTimeout(timer as never);
     }
   };
+  const hidden = () => scope.document?.hidden === true;
   const check = () => {
+    if (hidden()) return;
     checking = scope.setTimeout(async () => {
       const turn = checking;
+      if (hidden()) {
+        checking = undefined;
+        return;
+      }
       const answered = await answers();
       if (checking !== turn) return;
       checking = undefined;
@@ -127,13 +142,21 @@ export function installHubLink(scope: HubScope = globalThis as unknown as HubSco
     if (checking === undefined) check();
   };
   let asking: Promise<boolean> | undefined;
+  const ask = () => asking ??= answers().finally(() => { asking = undefined; });
   const silent = async () => {
     if (!hubReachable.getSnapshot()) return true;
-    asking ??= answers().finally(() => { asking = undefined; });
-    if (await asking) return false;
+    if (await ask()) return false;
     down();
     return true;
   };
+  const shown = async () => {
+    if (hidden()) return;
+    if (checking !== undefined) scope.clearTimeout(checking as never);
+    checking = undefined;
+    if (await ask()) up();
+    else down();
+  };
+  scope.document?.addEventListener('visibilitychange', shown);
   const wrapped: typeof fetch = async (input, init) => {
     if (!sameOrigin(input, scope)) return original(input, init);
     const method = requestMethod(input, init);
@@ -165,6 +188,7 @@ export function installHubLink(scope: HubScope = globalThis as unknown as HubSco
   };
   scope.fetch = wrapped;
   return () => {
+    scope.document?.removeEventListener('visibilitychange', shown);
     if (checking !== undefined) scope.clearTimeout(checking as never);
     checking = undefined;
     if (scope.fetch === wrapped) scope.fetch = original;
