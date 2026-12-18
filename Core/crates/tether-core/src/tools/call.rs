@@ -543,6 +543,12 @@ pub enum ToolCall {
     RunSteps {
         lines: Vec<super::step_text::Line>,
     },
+    /// `run_goal`: a goal for a model to drive the device toward (`crate::goal`).
+    RunGoal {
+        goal: String,
+        app: Option<String>,
+        max_steps: usize,
+    },
     /// The `lookin_*` tools.
     Lookin(LookinCall),
     /// The `network_*` tools.
@@ -1740,6 +1746,7 @@ impl ToolCall {
                         step_tool,
                         Tool::Batch
                             | Tool::RunSteps
+                            | Tool::RunGoal
                             | Tool::RequestUser
                             | Tool::RequestReview
                             | Tool::WatchFrame
@@ -1903,6 +1910,21 @@ impl ToolCall {
                 }
                 Self::RunSteps { lines }
             }
+            Tool::RunGoal => {
+                let Some(goal) = args.non_empty("goal")? else {
+                    return Err(args.required_error("goal"));
+                };
+                let app = args.non_empty("app")?;
+                let most = crate::goal::MOST_STEPS as i64;
+                let max_steps = args
+                    .int("max_steps", 1, most)?
+                    .map_or(crate::goal::DEFAULT_STEPS, |steps| steps as usize);
+                Self::RunGoal {
+                    goal,
+                    app,
+                    max_steps,
+                }
+            }
         })
     }
 
@@ -1917,6 +1939,8 @@ impl ToolCall {
                     super::step_text::Command::Fill(..) | super::step_text::Command::Type(_)
                 )
             }),
+            // A goal names the accounts and values the model types.
+            Self::RunGoal { .. } => true,
             Self::UserDefaults(call) => call.carries_secret(),
             Self::Clipboard(super::clipboard::Call::Set { .. }) => true,
             _ => false,
@@ -2105,6 +2129,9 @@ impl ToolCall {
                     format!("Run {} commands", lines.len())
                 }
             }
+            // Not the goal itself: it may hold a password.
+            Self::RunGoal { app: Some(app), .. } => format!("Run a goal in {app}"),
+            Self::RunGoal { app: None, .. } => "Run a goal".into(),
         }
     }
 }

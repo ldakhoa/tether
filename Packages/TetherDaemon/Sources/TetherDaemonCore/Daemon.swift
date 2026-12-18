@@ -297,7 +297,9 @@ public enum Daemon {
                 jevScope: { options.demo || options.hub != nil ? .off : settings.jevScope },
                 jevAPIKey: { try await jevKeys.apiKey() }, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json"),
-                reviews: reviewHost
+                reviews: reviewHost,
+                runGoal: options.runGoal,
+                runGoalConfig: state.appending(path: "run-goal.json")
             )
         )
 

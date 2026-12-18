@@ -38,6 +38,7 @@ pub mod build_history;
 pub mod camera;
 pub mod crash;
 pub mod device_holds;
+pub mod goal;
 pub mod hosts;
 pub mod hub_link;
 pub mod locale_files;

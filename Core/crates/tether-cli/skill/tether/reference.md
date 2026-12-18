@@ -271,6 +271,21 @@ Tether may offer more tools than this file lists.
   result has one line per command that ran, the line it stopped at, and the screen with refs as
   text, static text included. Use gone only for something known to disappear (a spinner, a
   sheet).
+- `run_goal`: `goal`* (what to do, in words; say what to report back), `app` (launched first),
+  `max_steps` (the most replies the model may write, 1 to 40, default 15), `device`. Listed only
+  when the person turned it on (Settings ▸ Agents, or `tether serve --run-goal`) and only for
+  Claude Code, Codex and Gemini in Antigravity. Tether reads the screen and asks a small, fast
+  model of the same agent, run through the agent's own command-line program and the subscription
+  it is signed in with, to write `run_steps` commands toward the goal; it runs each reply as
+  `run_steps` does, with the same page guard, shows the model the result and the screen, and
+  repeats. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
+  result begins `Status:` with done, handoff, step_limit (out of replies), failed (a command
+  failed or the model wrote nothing that could run twice), declined (the person declined an
+  action) or model_error (the model's program failed or went quiet; nothing is sent again),
+  then the answer, every command that ran by reply, and the screen with refs. Only done and handoff
+  are successes. Codex and Gemini should use it for a goal across screens they have not seen and
+  `run_steps` for actions they know; Claude Code drives the tools itself. The text of every screen
+  the model works on goes to that agent's vendor.
 
 ## Alerts on Apple devices and Android system permission dialogs
 
@@ -580,6 +595,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |
 | `tether batch <file.json \| ->` | `batch` |
 | `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps` |
+| `tether goal <goal> [--app a] [--max-steps n] [--agent claude-code\|codex\|antigravity]` | `run_goal` |
 | `tether ask <message> [--reason r]` | `request_user` |
 | `tether review request <message>`, `tether review [list] [--open-only] [--limit n]`, `tether review show [<id>] [--no-images]`, `tether review resolve <review-id> <note> <summary> [--needs-user] [--no-capture]`, `tether review save [--request-id id] [--outcome o] [--prompt p] [--title t] [--notes json]` | `request_review`, `list_reviews`, `get_review`, `resolve_note`, `save_review` |
 | `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |
@@ -860,7 +876,10 @@ one holder, and `release_device` gives a device back), `--load-limit <percent|of
 past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many
 devices agents may keep started; an Android emulator counts as two). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
-apps send.
+apps send. `--run-goal` offers `run_goal` (not with `--demo`); the daemon reads model overrides from
+`run-goal.json` in its state folder, or the file `TETHER_RUN_GOAL_CONFIG` names.
+`tether goal` uses the model of the agent that runs it: Claude Code is recognised by itself;
+Codex and Antigravity pass `--agent codex` or `--agent antigravity`, or set `TETHER_AGENT`.
 
 `tether hub` runs a team's fleet hub with the same commands as the `tether-hub` server program:
 `tether hub serve`, `tether hub health`, `tether hub status [--json]` (the Macs: connected or

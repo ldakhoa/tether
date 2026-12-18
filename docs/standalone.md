@@ -87,6 +87,7 @@ tether serve --browser-network-capture                # let paired browsers capt
 tether serve --no-real-devices                        # simulators and emulators only
 tether serve --device-sessions --session-grace 2m     # keep each device for one person at a time
 tether serve --device-sessions --load-limit 70        # ...and hand out no device past 70% processor or memory use
+tether serve --run-goal                               # offer run_goal to Claude Code, Codex and Gemini (docs/cli.md)
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -98,6 +99,13 @@ with the same certificate and fingerprint as `--network`. `tether serve --tailsc
 error when Tailscale is not connected on the Mac, since the page would be reachable nowhere it was
 asked for. For a certificate browsers trust, put Tailscale Serve in front of the page instead and
 pass `--public-origin https://<name>.<tailnet>.ts.net`.
+
+`--run-goal` offers `run_goal` (`tether goal`) to Claude Code, Codex and Gemini in Antigravity:
+the agent names a goal, and Tether drives the device toward it with a small model of the same
+agent, run through that agent's own command-line program and the subscription it is signed in
+with, so the text of each screen goes to that agent's vendor. It is off by default and never on
+with `--demo`. The daemon reads model overrides from `run-goal.json` in its state folder; the
+[command-line guide](cli.md#handing-a-goal-to-a-model) has the details.
 
 Open the printed `http://localhost:48632/#pair=<code>` (or `Public: https://…/#pair=<code>` with
 `--tunnel`) in your browser to mirror and control devices while running `tether` commands in another

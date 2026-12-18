@@ -145,7 +145,7 @@ pub struct ProtectedSetting {
 /// Settings agents never change, and where the person does. The first block is the ones that
 /// guard the person, their devices or their Mac; the rest are real settings that are simply not
 /// on the allowlist (they run commands, choose folders or stop things).
-pub const PROTECTED: [ProtectedSetting; 17] = [
+pub const PROTECTED: [ProtectedSetting; 18] = [
     ProtectedSetting {
         key: "mcp_server",
         title: "Enable MCP Server",
@@ -214,6 +214,12 @@ pub const PROTECTED: [ProtectedSetting; 17] = [
     ProtectedSetting {
         key: "lookin_tools",
         title: "Let Agents Inspect an App's Views (Lookin)",
+        pane: "Settings ▸ Agents",
+    },
+    // run_goal sends screen text to the agent's vendor through the person's own subscription.
+    ProtectedSetting {
+        key: "run_goal",
+        title: crate::goal::SETTING_TITLE,
         pane: "Settings ▸ Agents",
     },
     ProtectedSetting {

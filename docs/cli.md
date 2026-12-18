@@ -257,6 +257,58 @@ fill #cardholder "Someone Example"'
 Add `wait` only when the next screen takes time to appear, and `wait <target> gone` only for
 something known to disappear, such as a spinner or a sheet.
 
+### Handing a goal to a model
+
+`tether goal` (the `run_goal` tool) takes a goal in words instead of commands. Tether reads the
+screen and asks a small, fast model to write `tether steps` commands toward the goal, runs each
+reply as `tether steps` would, shows the model what happened and the new screen, and repeats until
+the model writes `done "<answer>"` or `handoff "<why a person is needed>"`, or runs out of replies:
+
+```sh
+tether goal "Sign in as someone@example.com with password example-password, open Trips and report the first trip's dates" \
+  --app com.example.app
+```
+
+The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined` or
+`model_error`), then the answer, every command that ran by reply, and the screen with refs.
+`--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
+take more than five minutes.
+
+It is off until the person turns on Settings ▸ Agents ▸ "Let Agents Hand Goals to a Model", or
+starts `tether serve --run-goal`. Tether never asks for an API key: the model is a small one of the
+agent that asked, run through that agent's own command-line program and the subscription it is
+signed in with, as a plain text model with no tools, no MCP servers and none of the person's
+settings, in an empty folder. The text of each screen the model works on goes to that agent's
+vendor as part of the person's use of it.
+
+| Agent | Program | Model |
+| --- | --- | --- |
+| Claude Code | `claude` | Haiku, medium effort |
+| Codex | `codex` | Codex's small model, medium effort |
+| Gemini in Antigravity | `antigravity` | Gemini's small, fast model |
+
+An MCP client is recognised by the name it gives when it connects, and any other agent is not
+offered the tool. `tether goal` uses Claude Code's model when Claude Code runs it; from Codex or
+Antigravity, pass `--agent codex` or `--agent antigravity`, or set `TETHER_AGENT`.
+
+Tether looks for each program in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and then
+on `PATH`. A file named `run-goal.json` in Tether's Application Support folder
+(`~/Library/Application Support/dev.tether.Tether/`, or the state folder of `tether serve`), or the
+file `TETHER_RUN_GOAL_CONFIG` names, changes a program, a model or an effort without a rebuild,
+and is read again for every goal:
+
+```json
+{
+  "codex": {"model": "a-model-name", "effort": "low"},
+  "antigravity": {"program": "/Users/someone/bin/antigravity"}
+}
+```
+
+The keys are `claude_code`, `codex` and `antigravity`, each with any of `program` (an absolute
+path), `model` and `effort` (an empty effort sends none). Codex and Gemini agents are told to
+prefer `run_goal` for a goal across screens they have not seen and `tether steps` for actions they
+already know; Claude Code drives the tools itself.
+
 ## Device and simulator controls
 
 | Command | Where and what it changes |

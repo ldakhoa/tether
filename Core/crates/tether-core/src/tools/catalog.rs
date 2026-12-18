@@ -72,6 +72,7 @@ pub enum Tool {
     RequestUser,
     Batch,
     RunSteps,
+    RunGoal,
     LookinStatus,
     LookinHierarchy,
     LookinViewAttributes,
@@ -178,7 +179,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 157] = [
+    pub const ALL: [Self; 158] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -244,6 +245,7 @@ impl Tool {
         Self::RequestUser,
         Self::Batch,
         Self::RunSteps,
+        Self::RunGoal,
         Self::LookinStatus,
         Self::LookinHierarchy,
         Self::LookinViewAttributes,
@@ -454,6 +456,7 @@ impl Tool {
             Self::RequestUser => "request_user",
             Self::Batch => "batch",
             Self::RunSteps => "run_steps",
+            Self::RunGoal => "run_goal",
             Self::LookinStatus => "lookin_status",
             Self::LookinHierarchy => "lookin_hierarchy",
             Self::LookinViewAttributes => "lookin_view_attributes",
@@ -826,6 +829,7 @@ impl Tool {
             Self::RequestUser => "Ask the user",
             Self::Batch => "Batch",
             Self::RunSteps => "Run steps",
+            Self::RunGoal => "Run goal",
             Self::LookinStatus => "View inspection status",
             Self::LookinHierarchy => "View hierarchy",
             Self::LookinViewAttributes => "View attributes",
@@ -1077,6 +1081,9 @@ impl Tool {
             }
             Self::RunSteps => {
                 "Run short text commands, one per line, on one device, each as a call of its tool: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"button label\">, launch \"<bundle id or app name>\". A target is #identifier, @eN or a \"label\". Write the commands for the screen you see: the run stops when a command other than back or launch leaves that page, or when the next tap or fill finds its element missing or disabled, and a failed command stops it. wait <target> names something the next page shows: it also runs after a command that left the page, and the commands after it run on the page it ends on. Wait only for what you have seen on this device, because a wait that times out fails the run; the result shows every value, so no wait is needed to check one. Use wait … gone only for something known to disappear, such as a spinner. Returns a line per command and the screen with refs."
+            }
+            Self::RunGoal => {
+                "Hand a goal in words to a small, fast model that drives one device with the commands of run_steps, and get back the outcome: a status (done, handoff, step_limit, failed, declined or model_error), the answer, every command that ran, and the final screen with refs. With app, launches it first. Each command is a call of its tool, with the same approvals, activity and page checks as run_steps. Use it for a goal across screens you have not seen (sign in, find a setting, finish a form flow); for actions you already know, use run_steps. Put in the goal every account or value to type and what to report. The model runs in your own command-line program on your subscription, so the text of each screen goes to its vendor. Read the result: on handoff or failure, carry on yourself from the screen it returns."
             }
             Self::LookinStatus => {
                 "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
@@ -2527,6 +2534,31 @@ impl Tool {
                 )])),
                 &["commands"],
             ),
+            Self::RunGoal => object(
+                with_device(props(&[
+                    (
+                        "goal",
+                        string(
+                            "What to get done, in words, with every account, code or value the model must type and what to report back, such as: Sign in as someone@example.com with password secret, open Settings and report the app version.",
+                        ),
+                    ),
+                    (
+                        "app",
+                        string(
+                            "The bundle id or name of an app to launch before the model starts.",
+                        ),
+                    ),
+                    (
+                        "max_steps",
+                        integer(&format!(
+                            "The most replies the model may write, each a group of commands; {} by default, at most {}.",
+                            crate::goal::DEFAULT_STEPS,
+                            crate::goal::MOST_STEPS
+                        )),
+                    ),
+                ])),
+                &["goal"],
+            ),
             Self::RequestReview
             | Self::ListReviews
             | Self::GetReview
@@ -2700,6 +2732,11 @@ pub const SESSIONS_INSTRUCTIONS: &str = "This Mac keeps each device for one hold
      A call on a free device keeps it for the agents; a call on a device a person holds is refused with a sentence saying so: try again later or use another device, and do not retry in a loop. \
      When your work on a device is finished, call release_device so a person can use it at once; a device nobody calls for a few minutes is released on its own.";
 
+/// What the instructions add for an agent that should hand multi-step goals to `run_goal`: one
+/// that `run_goal` runs for, when the agent is not one that keeps driving the device itself
+/// ([`crate::goal::ModelSource::prefers_goals`]).
+pub const GOAL_INSTRUCTIONS: &str = "run_goal is on: for a goal that crosses screens you have not seen, call run_goal with the goal in words (with any account or value to type, and what to report) instead of driving each step; for actions you already know, use run_steps.";
+
 /// The longest the instructions may be, in characters, with the headless paragraph included.
 pub const INSTRUCTIONS_LIMIT: usize = 2_200;
 
@@ -2714,6 +2751,17 @@ pub fn instructions_for(headless: bool, sessions: bool) -> String {
         text = format!("{text}\n\n{SESSIONS_INSTRUCTIONS}");
     }
     text
+}
+
+/// [`instructions_for`], with the `run_goal` paragraph after the main text when `goals` (see
+/// [`GOAL_INSTRUCTIONS`]).
+pub fn instructions_for_agent(headless: bool, sessions: bool, goals: bool) -> String {
+    let text = instructions_for(headless, sessions);
+    if goals {
+        format!("{text}\n\n{GOAL_INSTRUCTIONS}")
+    } else {
+        text
+    }
 }
 
 /// The key `write_app_file` with `source` is remembered by (`Tool::action_key`).

@@ -156,6 +156,14 @@ impl ServerHandler for Connection {
             self.session.release_on_close();
         }
         let info = &request.client_info;
+        // The `tether` command names the agent that runs it (see `goal::AGENT_CAPABILITY`), so
+        // `run_goal` follows that agent rather than the command itself.
+        match crate::goal::ModelSource::declared(&request.capabilities) {
+            Some(source) => self
+                .session
+                .identify_software(source.defaults().client_name),
+            None => self.session.identify_software(&info.name),
+        }
         let name = info
             .title
             .as_deref()
@@ -173,7 +181,18 @@ impl ServerHandler for Connection {
             self.session
                 .attach_terminal(crate::terminal::PeerTerminal::new(context.peer.clone()));
         }
-        self.negotiate_initialize(&request)
+        let mut result = self.negotiate_initialize(&request)?;
+        // The agent is known now: point it at run_goal when that is its better tool.
+        let goals = self
+            .session
+            .goal_source()
+            .is_ok_and(|status| status.source.prefers_goals());
+        result.instructions = Some(catalog::instructions_for_agent(
+            self.headless,
+            self.sessions,
+            goals,
+        ));
+        Ok(result)
     }
 
     async fn list_tools(

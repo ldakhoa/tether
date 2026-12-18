@@ -264,6 +264,22 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   `back`, or the next one is a `wait` for an element, which names the page the commands after
   it are for. The parser and the runner are kept apart
   from the tool so that other callers can drive the same commands.
+- **Goals.** `run_goal` drives the same commands from a model. `tether_core::goal` holds the
+  setting (`Goals`, off by default, shared by the server's connections), the table of the three
+  agents it runs for (`SOURCES`: the client name each sends in `initialize`, its program, model
+  and effort; `ModelSource::for_client`), the overrides file (`run-goal.json`, or
+  `TETHER_RUN_GOAL_CONFIG`), finding the programs (`locate.rs`), the model process (`process.rs`:
+  an empty folder, a bare environment, its own process group, killed with the goal) and one small
+  driver per program's protocol (`claude.rs`, `codex.rs`, `antigravity.rs`), each tested against
+  recorded lines. `tools/session/goal_runner.rs` keeps one conversation per goal: it sends the goal
+  and the screen, runs each reply line by line through `StepRun` (so the page guard, approvals and
+  the never-twice rule are `run_steps`' own), sends back what ran and the screen, and ends on
+  `done`, `handoff`, the step limit, a failure, the person declining, or cancellation. The session
+  remembers the client's name from `initialize` (or the agent the `tether` command names in the
+  `dev.tether/agent` capability), lists the tool only when the setting is on and that agent's
+  program is found, and adds a line to the instructions for Codex and Antigravity. `tether-ffi`
+  turns it on and off (`FfiServerConfig.run_goal`, `set_run_goal_enabled`) and reports each
+  agent's program and model (`run_goal_sources`).
 - **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an
   image, a video played in a loop, or one of this Mac's cameras, and with `bundle_id` launches the
   app with the camera; only apps launched that way see it. Only a Mac camera asks the user first.

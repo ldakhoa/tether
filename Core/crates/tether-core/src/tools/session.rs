@@ -17,6 +17,7 @@ use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, steps};
 
+mod goal_runner;
 mod step_runner;
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
@@ -75,6 +76,8 @@ pub struct ToolSession {
     release_on_close: AtomicBool,
     virtual_device: Option<(String, Arc<dyn DeviceHolds>)>,
     service_start: Option<(String, bool)>,
+    /// The software name the agent sent (`clientInfo.name`), which picks a goal's model.
+    software: Mutex<Option<String>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -150,7 +153,8 @@ impl ToolSession {
     }
 
     /// The tools `tools/list` shows now: what the host offers, less the tools no known device
-    /// can use (see [`Tool::is_offered_for`]).
+    /// can use (see [`Tool::is_offered_for`]), and `run_goal` unless it can run for this agent
+    /// (see [`crate::goal::Goals::source_for`]).
     pub async fn offered_tools(&self) -> Vec<Tool> {
         // As `resolve` does: an empty cache means nobody has asked yet, not that there is nothing.
         let mut devices = self.host.registry.devices(false).await;
@@ -160,6 +164,7 @@ impl ToolSession {
         Tool::ALL
             .into_iter()
             .filter(|tool| self.offers(*tool) && tool.is_offered_for(&devices))
+            .filter(|tool| *tool != Tool::RunGoal || self.goal_source().is_ok())
             .collect()
     }
 
@@ -181,6 +186,7 @@ impl ToolSession {
             release_on_close: AtomicBool::new(false),
             virtual_device: None,
             service_start: None,
+            software: Mutex::new(None),
         }
     }
 
@@ -453,6 +459,23 @@ impl ToolSession {
         client.version = version.map(str::to_owned);
     }
 
+    /// Records the software name the agent sent in `initialize` (`clientInfo.name`, which
+    /// `identify` does not keep when there is a display title).
+    pub fn identify_software(&self, name: &str) {
+        *locked(&self.software) = Some(name.to_owned());
+    }
+
+    pub fn client_software(&self) -> Option<String> {
+        locked(&self.software).clone()
+    }
+
+    /// The model source `run_goal` uses for this agent, or why it cannot run.
+    pub fn goal_source(&self) -> Result<crate::goal::SourceStatus, String> {
+        self.host
+            .goals
+            .source_for(self.client_software().as_deref())
+    }
+
     /// Runs one `tools/call`. Run it inside [`crate::device::with_cancellation`] so that
     /// cancelling the request stops gestures and withdraws questions to the user.
     pub async fn call(
@@ -593,6 +616,14 @@ impl ToolSession {
                 self.batch(steps, device.as_ref(), *return_ui).await
             }
             ToolCall::RunSteps { lines } => self.run_steps(lines, device.as_ref()).await,
+            ToolCall::RunGoal {
+                goal,
+                app,
+                max_steps,
+            } => {
+                self.run_goal(goal, app.as_deref(), *max_steps, device.as_ref())
+                    .await
+            }
             _ => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);

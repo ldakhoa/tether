@@ -83,6 +83,26 @@ pub(crate) struct StepRun<'a> {
     report: Vec<String>,
     /// Set when the run stopped: the stop line, and whether a command failed.
     stop: Option<Stop>,
+    /// Set when the person declined a command's approval.
+    declined: bool,
+}
+
+/// A finished run, in parts, for a caller that reports it in its own words (`run_goal`).
+pub(crate) struct Finished {
+    /// What `run_steps` returns: a line per command, the stop line, the screen.
+    pub text: String,
+    pub summary: String,
+    /// A command failed.
+    pub failed: bool,
+    /// The person declined a command's approval.
+    pub declined: bool,
+    /// A line per command that ran.
+    pub report: Vec<String>,
+    /// Why the run stopped, when it did.
+    pub stop: Option<String>,
+    /// The screen now, as a tree and as text with refs.
+    pub screen: Option<UiElement>,
+    pub screen_text: String,
 }
 
 impl<'a> StepRun<'a> {
@@ -113,7 +133,18 @@ impl<'a> StepRun<'a> {
         } else {
             None
         };
-        Ok(Self {
+        Ok(Self::from_screen(tools, device, screen))
+    }
+
+    /// Starts a run on `screen`, the screen whoever wrote the commands was shown, read while
+    /// the caller held the device's turn: `run_goal` shows its model the screen a run left and
+    /// runs the model's next commands from it.
+    pub(crate) fn from_screen(
+        tools: &'a ToolSession,
+        device: &'a DeviceDescriptor,
+        screen: Option<UiElement>,
+    ) -> Self {
+        Self {
             tools,
             device,
             screen,
@@ -123,7 +154,16 @@ impl<'a> StepRun<'a> {
             moved: None,
             report: Vec::new(),
             stop: None,
-        })
+            declined: false,
+        }
+    }
+
+    /// Reads the screen at rest now, for a run that starts on what the device shows.
+    pub(crate) async fn look(&mut self) -> Result<(), ToolFailure> {
+        let (tree, text) = self.read_screen(true).await?;
+        self.screen = Some(tree);
+        self.screen_text = Some(text);
+        Ok(())
     }
 
     /// Runs one group from [`groups`], unless the run has stopped or the group no longer fits
@@ -189,6 +229,7 @@ impl<'a> StepRun<'a> {
             }
             Err(failure) => {
                 let message = failure.to_string();
+                self.declined |= matches!(failure, ToolFailure::Denied(_));
                 ToolSession::finish_failure(
                     &mut recorder,
                     failure,
@@ -246,23 +287,36 @@ impl<'a> StepRun<'a> {
     /// The result of the run: a line per command that ran, the stop line if it stopped, and the
     /// screen now. `not_run` are the commands the caller did not hand over because the run
     /// stopped.
-    pub(crate) async fn finish(mut self, not_run: &[Line]) -> Result<ToolOutput, ToolFailure> {
+    pub(crate) async fn finish(self, not_run: &[Line]) -> Result<ToolOutput, ToolFailure> {
+        let finished = self.conclude(not_run).await?;
+        Ok(ToolOutput {
+            content: vec![Content::Text(finished.text)],
+            summary: Some(finished.summary),
+            is_error: finished.failed,
+        })
+    }
+
+    /// The run's result in parts: see [`StepRun::finish`].
+    pub(crate) async fn conclude(mut self, not_run: &[Line]) -> Result<Finished, ToolFailure> {
         let mut text = self.report.join("\n");
+        let mut stop_line = None;
         let (summary, is_error) = match &self.stop {
             Some(Stop {
                 line,
                 summary,
                 failed,
             }) => {
-                text.push_str(&format!("\n{line}"));
+                let mut line = line.clone();
                 if let Some(first) = not_run.first() {
                     let count = not_run.len();
                     let commands = if count == 1 { "command" } else { "commands" };
-                    text.push_str(&format!(
+                    line.push_str(&format!(
                         " The remaining {count} {commands}, from line {}, did not run.",
                         first.number
                     ));
                 }
+                text.push_str(&format!("\n{line}"));
+                stop_line = Some(line);
                 (summary.clone(), *failed)
             }
             None => {
@@ -271,16 +325,25 @@ impl<'a> StepRun<'a> {
                 (format!("Ran {count} {noun}"), false)
             }
         };
-        let screen = match self.screen_text.take() {
+        let screen_text = match self.screen_text.take() {
             Some(screen) => screen,
-            None => self.read_screen(false).await?.1,
+            None => {
+                let (tree, text) = self.read_screen(false).await?;
+                self.screen = Some(tree);
+                text
+            }
         };
         text.push_str("\n\n");
-        text.push_str(&screen);
-        Ok(ToolOutput {
-            content: vec![Content::Text(text.trim_start().to_owned())],
-            summary: Some(summary),
-            is_error,
+        text.push_str(&screen_text);
+        Ok(Finished {
+            text: text.trim_start().to_owned(),
+            summary,
+            failed: is_error,
+            declined: self.declined,
+            report: self.report,
+            stop: stop_line,
+            screen: self.screen,
+            screen_text,
         })
     }
 

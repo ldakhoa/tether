@@ -144,6 +144,7 @@ impl Executor<'_> {
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
+            | ToolCall::RunGoal { .. }
             | ToolCall::RestartDevice
             | ToolCall::EraseDevice => {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
@@ -983,6 +984,7 @@ impl Executor<'_> {
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
+            | ToolCall::RunGoal { .. }
             | ToolCall::Lookin(_)
             | ToolCall::Buffer(_)
             | ToolCall::Network(_)

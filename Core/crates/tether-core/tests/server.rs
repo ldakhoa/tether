@@ -71,14 +71,23 @@ impl Client {
     }
 
     async fn handshake(path: &std::path::Path) -> (Self, Value) {
+        Self::handshake_as(path, "test-agent", json!({})).await
+    }
+
+    /// A handshake from an agent whose software is called `software` (`clientInfo.name`).
+    async fn handshake_as(
+        path: &std::path::Path,
+        software: &str,
+        capabilities: Value,
+    ) -> (Self, Value) {
         let mut client = Self::connect(path).await;
         let response = client
             .request(
                 "initialize",
                 json!({
                     "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "test-agent", "title": "Test Agent", "version": "9.9"}
+                    "capabilities": capabilities,
+                    "clientInfo": {"name": software, "title": "Test Agent", "version": "9.9"}
                 }),
             )
             .await;
@@ -225,6 +234,82 @@ async fn handshake_tools_and_calls() {
     let feed = s.feed.finished();
     assert_eq!(feed[0].client.name, "Test Agent");
     assert_eq!(feed[0].client.version.as_deref(), Some("9.9"));
+    s.server.stop().await;
+}
+
+/// A model that is never asked anything: these tests only list `run_goal`.
+struct NoModel;
+
+#[async_trait::async_trait]
+impl tether_core::goal::ModelStarter for NoModel {
+    async fn start(
+        &self,
+        _setup: &tether_core::goal::ModelSetup,
+    ) -> Result<Box<dyn tether_core::goal::Conversation>, tether_core::goal::ModelError> {
+        Err(tether_core::goal::ModelError::Start(
+            "not in this test".into(),
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_goal_and_the_advice_to_use_it_follow_the_agent_that_connects() {
+    let s = setup(vec![]);
+    let goals = s.server.host().goals.clone();
+    goals.set_starter(Some(Arc::new(NoModel)));
+    s.server.start().await.unwrap();
+    let listed = |tools: &Value| {
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "run_goal")
+    };
+    // Off by default: nobody is offered it or told about it.
+    let (mut client, init) = Client::handshake_as(&s.path, "codex-mcp-client", json!({})).await;
+    assert!(!listed(&client.request("tools/list", json!({})).await));
+    assert!(
+        !init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("run_goal")
+    );
+
+    goals.set_enabled(true);
+    // A connection made before sees the tool at its next list.
+    assert!(listed(&client.request("tools/list", json!({})).await));
+    let naming = |source: &str| json!({"experimental": {tether_core::goal::AGENT_CAPABILITY: {"source": source}}});
+    for (software, capabilities, offered, advised) in [
+        ("claude-code", json!({}), true, false),
+        ("codex-mcp-client", json!({}), true, true),
+        ("antigravity-client", json!({}), true, true),
+        ("test-agent", json!({}), false, false),
+        // The `tether` command names the agent that runs it.
+        ("tether-cli", json!({}), false, false),
+        ("tether-cli", naming("antigravity"), true, true),
+        ("tether-cli", naming("someone-else"), false, false),
+    ] {
+        let (mut client, init) = Client::handshake_as(&s.path, software, capabilities).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert_eq!(
+            instructions.contains("call run_goal"),
+            advised,
+            "{software}"
+        );
+        assert!(instructions.len() <= tether_core::tools::catalog::INSTRUCTIONS_LIMIT);
+        let tools = client.request("tools/list", json!({})).await;
+        assert_eq!(listed(&tools), offered, "{software}");
+        if offered {
+            let tool = tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "run_goal")
+                .unwrap();
+            assert!(tool["_meta"]["anthropic/alwaysLoad"].is_null());
+            assert_eq!(tool["inputSchema"]["required"], json!(["goal"]));
+        }
+    }
     s.server.stop().await;
 }
 

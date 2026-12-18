@@ -171,7 +171,7 @@ struct AgentAppRelayTests {
             "mcp_server", "ask_before_risky_actions", "always_allowed_actions", "automation_mode",
             "saved_passcodes", "remote_control", "paired_devices", "open_at_login", "command_line_tool",
             "agent_skill", "check_for_updates_automatically", "download_updates_automatically",
-            "stop_simulators_on_quit", "lookin_tools", "alert_when_device_needs_me", "screenshot_folder",
+            "stop_simulators_on_quit", "lookin_tools", "run_goal", "alert_when_device_needs_me", "screenshot_folder",
             "recording_folder", "not_a_setting",
         ]
         for key in refused {
