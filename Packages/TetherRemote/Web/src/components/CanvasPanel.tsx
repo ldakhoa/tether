@@ -579,7 +579,7 @@ export function CanvasPanel(props: CanvasPanelProps) {
           <div className="capsule">
             <MacTooltip label="Add Device" side="top">{addMenu}</MacTooltip>
           </div>
-          {toolbar}
+          <div className="canvas-bar-controls">{toolbar}</div>
           <div className="capsule">
             <MacTooltip label="Arrange in a Row" side="top">
               <button

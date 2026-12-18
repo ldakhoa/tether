@@ -1405,7 +1405,19 @@
     overflow: hidden;
   }
 
-  .canvas-bar > #toolbar {
+  /* The selected device's controls. On a window narrower than they are they wrap into rows, as the
+     bar does on a page with one device, instead of running past both edges of the window. */
+  .canvas-bar-controls {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .canvas-bar-controls:has(> #toolbar[hidden]) {
+    display: none;
+  }
+
+  .canvas-bar-controls > #toolbar {
     padding: 0;
     overflow: visible;
     container-type: normal;
