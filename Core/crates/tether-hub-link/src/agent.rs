@@ -391,12 +391,14 @@ const RENEWAL_LIMIT: Duration = Duration::from_secs(20);
 /// limit, so it still reaches the hub within [`Request::host_reply_limit`].
 const READ_FENCE_AFTER_LIMIT: Duration = Duration::from_secs(4);
 
-/// How long a live frame may take to capture, and then to confirm the hold before it leaves the
-/// Mac. The hub waits five seconds for a whole frame, and a person's next request waits behind
-/// it, so both stay short. A frame whose check is only slow is sent empty and the hold stays:
-/// the periodic check above decides whether a silent provider has lost it.
+/// How long a live frame may take to capture, and how long the whole frame may take: the capture
+/// and then the check that confirms the hold before the picture leaves the Mac. The hub waits
+/// five seconds for a whole frame, and ends the hold when none comes, so the answer leaves with
+/// two seconds to spare for a Mac that is slow to run this task again. A frame whose check is
+/// only slow is sent empty and the hold stays: the periodic check above decides whether a silent
+/// provider has lost it.
 const FRAME_CAPTURE_LIMIT: Duration = Duration::from_secs(2);
-const FRAME_CHECK_LIMIT: Duration = Duration::from_secs(2);
+const FRAME_LIMIT: Duration = Duration::from_secs(3);
 
 /// Stop polling a stalled exchange at its deadline, even if input or output
 /// is already buffered. Reject a result from a poll that crossed the deadline.
@@ -522,6 +524,7 @@ async fn run_claimed(
                 continue;
             }
             if request.tool == FRAME && request.arguments.is_empty() && sharing {
+                let frame_by = Instant::now() + FRAME_LIMIT;
                 let capture = async {
                     let data = with_deadline(FRAME_CAPTURE_LIMIT, agent.frame())
                         .await
@@ -529,7 +532,7 @@ async fn run_claimed(
                         .flatten();
                     // Only a refusal ends the hold. A check that has not answered in
                     // time withholds this picture; the next frame asks again.
-                    match with_deadline(FRAME_CHECK_LIMIT, agent.renew()).await {
+                    match provider_until(frame_by, agent.renew()).await {
                         Ok(true) => Some(data),
                         Ok(false) => None,
                         Err(_) => Some(None),
@@ -603,8 +606,16 @@ async fn run_claimed(
             // delays the reply; only a denial or a provider that never answers
             // ends the hold.
             let fence = (Instant::now() + RENEWAL_LIMIT).min(fence_by);
-            if reading && !provider_until(fence, agent.renew()).await? {
-                return Ok(SessionEnd::ReadDenied);
+            if reading {
+                // The hub closing the relay ends the hold here too, without waiting for the check.
+                let held = tokio::select! {
+                    biased;
+                    _ = stream.read_u8() => return Ok(SessionEnd::PeerDuringCall),
+                    result = provider_until(fence, agent.renew()) => result?,
+                };
+                if !held {
+                    return Ok(SessionEnd::ReadDenied);
+                }
             }
             timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;
             timer.mark("replied");

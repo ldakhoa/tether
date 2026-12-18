@@ -1088,7 +1088,7 @@ Always call `disconnect_device` when done. The Mac also releases the hold on con
 token revocation or five minutes without a request. While it holds the device, the Mac checks
 every three seconds that the hold is still the agent's. A busy Mac, compiling while it serves
 devices, keeps the hold while those checks are slow: it ends the hold when a check refuses it,
-or when one goes unanswered for 20 seconds. A read waits for its check before the screen's
+or when one goes unanswered for up to 20 seconds. A read waits for its check before the screen's
 contents leave the Mac. A browser user can take control from an
 agent, but agents cannot take over a person's or another agent's device. Normal load, start
 and cleanup rules apply: a device started during the session may shut down on release. After

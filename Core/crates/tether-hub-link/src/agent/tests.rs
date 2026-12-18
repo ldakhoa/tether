@@ -937,6 +937,24 @@ async fn a_slow_ownership_check_after_a_read_delays_the_reply_but_keeps_the_hold
     released(&mac).await;
 }
 
+/// The hub ends a hold by closing the relay. A read waiting for a slow ownership check must see
+/// that at once, or the Mac keeps the device from its next holder for as long as the check takes.
+#[tokio::test(start_paused = true)]
+async fn the_hub_ending_the_hold_during_a_reads_check_releases_the_device_at_once() {
+    let (mut client, mac) = connect().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    request(&mut client, "query_ui_tree").await;
+    mac.reading.notified().await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    drop(client);
+    released(&mac).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_read_near_its_limit_still_settles_inside_the_hubs_reply_window() {
     let tree = Request {
@@ -974,8 +992,10 @@ async fn a_slow_frame_check_withholds_the_picture_but_keeps_the_hold() {
         0,
         "unconfirmed picture sent"
     );
-    assert_eq!(start.elapsed(), FRAME_CHECK_LIMIT);
-    assert!(FRAME_CAPTURE_LIMIT + FRAME_CHECK_LIMIT < Duration::from_secs(5));
+    assert_eq!(start.elapsed(), FRAME_LIMIT);
+    // The hub waits five seconds for a frame and ends the hold when none comes.
+    assert!(FRAME_CAPTURE_LIMIT < FRAME_LIMIT);
+    assert!(FRAME_LIMIT + Duration::from_secs(2) <= Duration::from_secs(5));
     assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
     // The provider catches up: the next frame is confirmed and sent.
     mac.slow_renew.store(false, Ordering::SeqCst);
