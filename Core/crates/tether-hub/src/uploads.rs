@@ -30,6 +30,12 @@ pub const UPLOAD_TIME: Duration = Duration::from_secs(20 * 60);
 /// sending a byte now and then cannot hold a turn for all of [`UPLOAD_TIME`]. About 256 kbit/s, a
 /// poor mobile connection.
 pub const UPLOAD_RATE: u64 = 32 * 1024;
+/// The least any upload must send, in bytes a second over each [`RATE_WINDOW`], or all that is
+/// left of it if that is less, however small it is: about 32 kbit/s, slower than any connection
+/// that works. Without it, a client could declare a body of a few bytes, send one now and then,
+/// and hold a turn for all of [`UPLOAD_TIME`]; with it, a body under one window's worth arrives
+/// within a window, and holding a turn longer costs a steady stream of data.
+pub const LEAST_RATE: u64 = 4 * 1024;
 /// How long the hub averages an upload's rate over. Long enough for a poor mobile or VPN
 /// connection to stall and recover.
 pub const RATE_WINDOW: Duration = Duration::from_secs(60);
@@ -56,16 +62,20 @@ impl Uploads {
     }
 }
 
-/// The least an upload of `length` bytes must send in each [`RATE_WINDOW`] spent waiting for it:
-/// [`UPLOAD_RATE`], or less for a body small enough to finish within [`UPLOAD_TIME`] at a lower
-/// steady rate. Every size the hub accepts is covered, so a body sent at a steady rate that fits
-/// [`UPLOAD_TIME`] is never ended by this floor: it sends `length` × window ÷ [`UPLOAD_TIME`] or
-/// more in every window, and this asks for no more than that. For the default limits (a 500 MiB
-/// build, a 2 GiB recording) that fit takes 427 KiB/s and 1.7 MiB/s, above the floor; a 5 MiB
-/// image fits at 4.3 KiB/s, below it.
-fn least_per_window(length: u64) -> u64 {
-    let windows = (UPLOAD_TIME.as_secs() / RATE_WINDOW.as_secs()).max(1);
-    (UPLOAD_RATE * RATE_WINDOW.as_secs()).min(length / windows)
+/// The least an upload of `length` bytes, with `left` of them still to come, must send in the
+/// next [`RATE_WINDOW`] spent waiting for it: [`UPLOAD_RATE`], or less for a body small enough to
+/// finish within [`UPLOAD_TIME`] at a lower steady rate, but never less than [`LEAST_RATE`], and
+/// never more than is left. A body sent at a steady rate that fits [`UPLOAD_TIME`], and at
+/// [`LEAST_RATE`] or more, is never ended by this floor: it sends `length` × window ÷
+/// [`UPLOAD_TIME`] or more in every window, and [`LEAST_RATE`] × window or the rest, and this
+/// asks for no more than the larger. For the default limits (a 500 MiB build, a 2 GiB recording)
+/// that fit takes 427 KiB/s and 1.7 MiB/s, above [`UPLOAD_RATE`]; a 5 MiB image fits at
+/// 4.3 KiB/s, just above [`LEAST_RATE`].
+fn least_per_window(length: u64, left: u64) -> u64 {
+    let window = RATE_WINDOW.as_secs();
+    let windows = (UPLOAD_TIME.as_secs() / window).max(1);
+    let fits = (UPLOAD_RATE * window).min(length / windows);
+    fits.max(LEAST_RATE * window).min(left)
 }
 
 /// An upload's body of `length` bytes that fails with [`ErrorKind::TimedOut`] when it sends less
@@ -76,11 +86,11 @@ where
     S: Stream<Item = Result<Bytes, E>> + Send + Unpin,
     E: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let least = least_per_window(length);
     futures_util::stream::unfold(
-        Some((body, Duration::ZERO, 0u64)),
+        Some((body, Duration::ZERO, 0u64, length)),
         move |state| async move {
-            let (mut body, mut waited, mut received) = state?;
+            // Time spent waiting in this window, bytes received in it, and bytes left before it.
+            let (mut body, mut waited, mut received, mut left) = state?;
             loop {
                 let started = Instant::now();
                 let next = timeout(RATE_WINDOW.saturating_sub(waited), body.next()).await;
@@ -89,10 +99,11 @@ where
                     received += chunk.len() as u64;
                 }
                 if waited >= RATE_WINDOW {
-                    if received < least {
+                    if received < least_per_window(length, left) {
                         let slow = Error::new(ErrorKind::TimedOut, "the upload is too slow");
                         return Some((Err(slow), None));
                     }
+                    left = left.saturating_sub(received);
                     (waited, received) = (Duration::ZERO, 0);
                 }
                 match next {
@@ -100,7 +111,7 @@ where
                     Ok(None) => return None,
                     Ok(Some(chunk)) => {
                         let chunk = chunk.map_err(Error::other);
-                        return Some((chunk, Some((body, waited, received))));
+                        return Some((chunk, Some((body, waited, received, left))));
                     }
                 }
             }
@@ -225,12 +236,13 @@ mod tests {
         assert_eq!(receive(rate_limited(steady, length)).await, None);
     }
 
-    /// Any body that would finish within the upload time limit at a steady rate is never ended
-    /// by the floor, however small and slow.
+    /// Any body that would finish within the upload time limit at a steady rate of at least
+    /// [`LEAST_RATE`] is never ended by the floor, and a small one may take up to a window.
     #[tokio::test(start_paused = true)]
     async fn a_body_that_fits_the_time_limit_is_never_too_slow() {
         let seconds = UPLOAD_TIME.as_secs() as usize;
-        for size in [1, 100, 5 * 1024] {
+        let least = LEAST_RATE as usize;
+        for size in [least, least + 1024, 5 * least] {
             // `size` bytes a little faster than once a second, ending just within the limit.
             let length = (size * seconds) as u64;
             let body = pieces(seconds, size, Duration::from_millis(999));
@@ -240,9 +252,40 @@ mod tests {
                 "{size} B/s"
             );
         }
+        // Bodies under a window's worth at the least rate, sent within a window however slowly.
+        let window = RATE_WINDOW.as_secs() as usize;
+        for size in [1, 100, least, (least * window) / 59] {
+            let length = (size * 59) as u64;
+            let body = pieces(59, size, Duration::from_millis(999));
+            assert_eq!(
+                receive(rate_limited(body, length)).await,
+                None,
+                "{length} B"
+            );
+        }
         // A small body sent in one piece after nearly a window.
         let late = pieces(1, 10, RATE_WINDOW - Duration::from_secs(1));
         assert_eq!(receive(rate_limited(late, 10)).await, None);
+    }
+
+    /// A small body cannot hold a turn by sending a byte now and then: whatever its size, an
+    /// upload sends [`LEAST_RATE`] or the rest of it in each window, so one of a few bytes arrives
+    /// within a window or ends there.
+    #[tokio::test(start_paused = true)]
+    async fn a_small_body_cannot_trickle() {
+        let started = Instant::now();
+        let trickle = pieces(20, 1, RATE_WINDOW / 2);
+        assert_eq!(
+            receive(rate_limited(trickle, 20)).await,
+            Some(ErrorKind::TimedOut)
+        );
+        assert_eq!(started.elapsed(), RATE_WINDOW);
+        // A mebibyte at half the least rate would fit the time limit, but not the least rate.
+        let half = pieces(512, LEAST_RATE as usize / 2, Duration::from_millis(999));
+        assert_eq!(
+            receive(rate_limited(half, 1024 * 1024)).await,
+            Some(ErrorKind::TimedOut)
+        );
     }
 
     /// One person may make any number of tokens; together they must not take every upload turn

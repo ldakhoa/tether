@@ -510,8 +510,10 @@ itself. A `503` without that header comes from the reverse proxy, which may have
 request on: check what the hub has before sending it again. A build, image or
 recording upload may take up to 20 minutes. It ends with `408` if, over a minute, it sends less
 than 32 KiB a second, or for a file under 37.5 MiB, less than a twentieth of the file, the pace
-that finishes it within 20 minutes. An upload on a slow connection finishes as long as it keeps
-up that pace. Sending a library build to a device with `install_app` does not use an upload turn:
+that finishes it within 20 minutes. Whatever the file's size, it must also send at least 4 KiB a
+second, 240 KiB a minute, or the rest of the file if that is less, so a file under 240 KiB
+arrives within a minute. An upload on a slow connection finishes as long as it keeps up that
+pace. Sending a library build to a device with `install_app` does not use an upload turn:
 the hub sends up to eight stored builds at once, at most four for one person, and one waits up
 to five seconds for its turn.
 

@@ -733,24 +733,27 @@ async fn status_line(stream: &mut TcpStream) -> String {
         .to_owned()
 }
 
-/// An upload that stops sending ends after a minute and frees its turn, while a small one sent
-/// slowly, but fast enough to finish within the time limit, runs on past that minute and finishes.
+/// An upload that stops sending ends after a minute and frees its turn, while one sent slowly,
+/// but at the least pace and fast enough to finish within the time limit, runs on past that
+/// minute and finishes.
 #[tokio::test]
 async fn a_stalled_upload_ends_and_a_slow_one_finishes() {
     let fleet = Fleet::start("idle-uploads").await;
     let admin = admin(&fleet).await;
     let token = writer(&fleet, &admin, "Slow runner").await;
     let body = form("sample.apk", &apk(16));
+    let large = form("sample.apk", &apk(300 * 1024));
     let mut stalled = start_upload(&fleet, &token, &body, 0).await;
-    let mut slow = start_upload(&fleet, &token, &body, 200).await;
+    let mut slow = start_upload(&fleet, &token, &large, 200).await;
     let started = Instant::now();
 
-    // A piece every 25 seconds keeps the slow upload going for 75 seconds in all.
-    let pieces = [200, 300, 400, body.len()];
-    assert!(body.len() > 400);
+    // A piece every 25 seconds keeps the slow upload going for 75 seconds in all, with the
+    // 240 KiB the first minute asks for sent within it.
+    let pieces = [200, 120 * 1024, 250 * 1024, large.len()];
+    assert!(large.len() > 250 * 1024);
     for window in pieces.windows(2) {
         tokio::time::sleep(Duration::from_secs(25)).await;
-        slow.write_all(&body[window[0]..window[1]]).await.unwrap();
+        slow.write_all(&large[window[0]..window[1]]).await.unwrap();
     }
     assert!(started.elapsed() > Duration::from_secs(70));
     assert_eq!(
