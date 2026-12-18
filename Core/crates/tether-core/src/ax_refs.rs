@@ -11,7 +11,7 @@ use crate::ui::{checked_state, format, is_interactive, role_key};
 
 mod page;
 
-pub(crate) use page::{Page, page_change};
+pub(crate) use page::{Page, new_titles, page_change};
 
 pub(crate) type RefStore = Mutex<HashMap<String, RefState>>;
 

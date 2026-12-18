@@ -112,6 +112,23 @@ pub(crate) fn page_change<'a>(
     None
 }
 
+/// The titles `after` shows that `before` did not (rule 2 of [`page_change`]), in alphabetical
+/// order: what names the page `after` is to someone who was on `before`.
+pub(crate) fn new_titles(before: &UiElement, after: &UiElement) -> Vec<String> {
+    let old = Nodes::new(before);
+    let new = Nodes::new(after);
+    let had = old.titles();
+    let mut names: Vec<String> = new
+        .titles()
+        .difference(&had)
+        .filter_map(|(_, label, _)| *label)
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Whether two roots, each an identifier and a label, name different apps.
 fn another_app(old: (Option<&str>, Option<&str>), new: (Option<&str>, Option<&str>)) -> bool {
     match (old, new) {

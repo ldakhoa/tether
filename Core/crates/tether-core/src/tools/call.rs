@@ -548,6 +548,8 @@ pub enum ToolCall {
         goal: String,
         app: Option<String>,
         max_steps: usize,
+        /// The file to write the commands that ran to, for `run_steps` to run again.
+        save: Option<PathBuf>,
     },
     /// The `lookin_*` tools.
     Lookin(LookinCall),
@@ -1923,6 +1925,7 @@ impl ToolCall {
                     goal,
                     app,
                     max_steps,
+                    save: path_arg("save")?,
                 }
             }
         })

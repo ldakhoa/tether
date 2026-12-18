@@ -12,12 +12,17 @@
 //! what it names: a model that waits for what it guesses the next screen holds would spend the
 //! whole timeout on it, so the reply stops there and the model gets the screen instead.
 //!
+//! A goal that ends with `done` also returns the commands that ran as one text for `run_steps`
+//! (see [`Script`]), so the same steps can be done again without the model; `save` writes that
+//! text to a file.
+//!
 //! A reply that stops being commands stops running there; the model is told which line was not
 //! one. `done` is taken only alone in a reply, so the answer always rests on a screen the model
 //! has seen; `handoff` is taken anywhere. The goal ends on `done`, `handoff`, the reply limit, a
 //! declined approval, two replies in a row with nothing to run, a model that fails, or a cancelled
 //! call (which stops the model's program at once).
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -168,6 +173,62 @@ impl Shown {
             }
             _ => None,
         }
+    }
+}
+
+/// The commands a goal ran, gathered run by run into one text `run_steps` can be given. A run of
+/// `run_steps` stops before a command that follows one that left its page, unless that command
+/// is a `wait` for something of the new page; the model's replies were separate runs, each
+/// written for the page before it, so where a reply began on a page the reply before had just
+/// opened, a `wait` is written first: for an element only the new page has, or failing that for
+/// the element the reply's first command acts on.
+struct Script {
+    /// `None` once a command cannot be written for another run: it named an element by a ref
+    /// that no identifier or label stands for, or began a page with nothing to wait for.
+    lines: Option<Vec<String>>,
+    /// Set while the last command that ran left its page: what to wait for on the new one.
+    arrival: Option<Option<Target>>,
+}
+
+impl Script {
+    fn new() -> Self {
+        Self {
+            lines: Some(Vec::new()),
+            arrival: None,
+        }
+    }
+
+    /// Adds what one run did.
+    fn add(&mut self, finished: &Finished) {
+        let Some(ran) = &finished.replay else {
+            self.lines = None;
+            return;
+        };
+        let Some(first) = ran.first() else {
+            return;
+        };
+        let carries_on = matches!(
+            first,
+            Command::Launch(_) | Command::Back | Command::Wait { gone: false, .. }
+        );
+        let mut wait = None;
+        if let Some(landmark) = self.arrival.take()
+            && !carries_on
+        {
+            let Some(target) = landmark.or_else(|| first.acts_on().cloned()) else {
+                self.lines = None;
+                return;
+            };
+            wait = Some(Command::Wait {
+                target,
+                value: None,
+                gone: false,
+            });
+        }
+        if let Some(lines) = &mut self.lines {
+            lines.extend(wait.iter().chain(ran).map(Command::to_string));
+        }
+        self.arrival = finished.left_page.clone();
     }
 }
 
@@ -324,6 +385,7 @@ impl ToolSession {
         goal: &str,
         app: Option<&str>,
         max_steps: usize,
+        save: Option<&Path>,
         device: Option<&DeviceDescriptor>,
     ) -> Result<ToolOutput, ToolFailure> {
         let device =
@@ -402,6 +464,8 @@ impl ToolSession {
         let mut message = prompt::first_turn(goal, &opening_words, &opening.screen_text);
         let mut shown = Shown::new(goal);
         shown.add_screen(&opening.screen_text);
+        let mut script = Script::new();
+        script.add(&opening);
         let mut screen = opening.screen.clone();
         let mut last = opening;
         let mut idle = 0;
@@ -428,6 +492,7 @@ impl ToolSession {
             } = turn;
             let declined = finished.declined;
             shown.add_screen(&finished.screen_text);
+            script.add(&finished);
             message = prompt::next_turn(note.as_deref(), &finished.text);
             screen = finished.screen.clone();
             last = finished;
@@ -451,6 +516,7 @@ impl ToolSession {
             }
         };
         drop(conversation);
+        log.repeat(matches!(status, Status::Done(_)).then_some(script), save);
         Ok(log.output(status, &last, &model_name, started))
     }
 
@@ -536,6 +602,55 @@ impl GoalLog {
         }
         self.lines.push(format!("{heading}:"));
         self.lines.extend(report.iter().cloned());
+    }
+
+    /// Adds the commands to do the goal again with, and writes them to `save` when it is given.
+    /// `script` is `None` for a goal that did not end with `done`: what it ran reached nothing
+    /// worth repeating.
+    fn repeat(&mut self, script: Option<Script>, save: Option<&Path>) {
+        let unsaved =
+            |why: &str| save.map(|path| format!("Nothing was saved to {}: {why}.", path.display()));
+        let lines = match script.map(|script| script.lines) {
+            None => {
+                self.lines.extend(unsaved("the goal did not end with done"));
+                return;
+            }
+            Some(None) => {
+                self.lines.push(
+                    "These commands cannot be given to run_steps to do the goal again: one named its element only by a ref, or began a page that has nothing to wait for by name.".into(),
+                );
+                self.lines
+                    .extend(unsaved("the commands cannot be run again as they are"));
+                return;
+            }
+            Some(Some(lines)) => lines,
+        };
+        if lines.is_empty() {
+            self.lines.extend(unsaved("no command ran"));
+            return;
+        }
+        let text = lines.join("\n");
+        if !self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        if let Some(path) = save {
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(path, format!("{text}\n")));
+            self.lines.push(match written {
+                Ok(()) => format!("Saved the commands below to {}.", path.display()),
+                Err(error) => format!(
+                    "Could not save the commands below to {}: {error}.",
+                    path.display()
+                ),
+            });
+        }
+        // Last, so the commands end where the log does.
+        self.lines.push(
+            "To do this again without the model, give run_steps these commands (the run stops where a screen differs from this time):".into(),
+        );
+        self.lines.push(text);
     }
 
     fn output(&self, status: Status, last: &Finished, model: &str, started: Instant) -> ToolOutput {

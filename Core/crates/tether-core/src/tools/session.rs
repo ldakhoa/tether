@@ -631,9 +631,16 @@ impl ToolSession {
                 goal,
                 app,
                 max_steps,
+                save,
             } => {
-                self.run_goal(goal, app.as_deref(), *max_steps, device.as_ref())
-                    .await
+                self.run_goal(
+                    goal,
+                    app.as_deref(),
+                    *max_steps,
+                    save.as_deref(),
+                    device.as_ref(),
+                )
+                .await
             }
             _ => {
                 let recorder = Mutex::new(&mut recorder);

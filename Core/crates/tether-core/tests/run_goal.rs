@@ -270,6 +270,8 @@ async fn with_an_app_it_is_launched_first_and_the_model_sees_what_launch_said() 
     );
     assert_eq!(h.phone().launches()[0].0, "com.example.Notes");
     assert_eq!(output.summary.as_deref(), Some("Goal done in 1 reply"));
+    // The launch is the first of the commands to do the goal again with.
+    assert_eq!(script_of(&all), "launch \"com.example.Notes\"", "{all}");
     // An app that cannot launch ends the goal before the model is asked anything.
     let (h, script) = harness(vec![]);
     h.phone().set_ui_tree(first_page());
@@ -440,6 +442,153 @@ async fn a_wait_for_what_a_screen_or_the_goal_named_runs() {
         "{}",
         script.sent()[1]
     );
+}
+
+fn script_of(text: &str) -> &str {
+    let after = text
+        .split_once("give run_steps these commands (the run stops where a screen differs from this time):\n")
+        .expect("the result has the commands to repeat")
+        .1;
+    after.split_once("\n\n").map_or(after, |(script, _)| script)
+}
+
+/// An empty folder of this test's own; the test removes it.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let folder =
+        std::env::temp_dir().join(format!("tether-run-goal-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_goal_returns_its_commands_for_run_steps_to_repeat() {
+    let (h, _) = harness(vec![
+        // The first reply ends on the page its second tap opened; the second begins there.
+        Reply::Pieces(vec!["tap \"Monthly\"\ntap \"Next\"\n"]),
+        Reply::Pieces(vec!["tap \"Next\"\n"]),
+        Reply::Pieces(vec!["done \"LK-1001\""]),
+    ]);
+    let phone = h.phone();
+    let pages = || vec![first_page(), second_page(), second_page()];
+    phone.set_ui_tree(first_page());
+    phone.set_trees_after_touches(pages());
+    let folder = scratch("repeat");
+    let file = folder.join("flows/pay.steps");
+    let output = goal(
+        &h,
+        json!({"goal": "Pay and report the order", "save": file.to_str().unwrap()}),
+    )
+    .await;
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert_eq!(taps(&h), 3, "{all}");
+    // A wait stands where the model's second reply began: it names the title of the page the
+    // tap before it opened, so run_steps carries on there instead of stopping.
+    let script = script_of(&all);
+    assert_eq!(
+        script, "tap \"Monthly\"\ntap \"Next\"\nwait \"Payment\"\ntap \"Next\"",
+        "{all}"
+    );
+    assert!(
+        all.contains(&format!("Saved the commands below to {}.", file.display())),
+        "{all}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{script}\n")
+    );
+
+    // run_steps takes them as they are, and runs every line.
+    phone.set_ui_tree(first_page());
+    phone.set_trees_after_touches(pages());
+    let again = h
+        .call("run_steps", json!({"commands": script}))
+        .await
+        .unwrap();
+    let text = again.joined_text();
+    assert!(!again.is_error, "{text}");
+    assert!(!text.contains("Stopped"), "{text}");
+    assert_eq!(taps(&h), 6, "{text}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ref_is_returned_as_the_name_of_its_element_or_not_at_all() {
+    // One of the two buttons labelled "Next" has an identifier; the switch has neither an
+    // identifier nor a label.
+    let page = || {
+        screen(vec![
+            navigation("Welcome"),
+            button("Monthly", 200.),
+            button("Next", 320.),
+            button("Next", 400.).identifier("next-plan"),
+            UiElement::new("Switch", Rect::new(25., 480., 60., 30.)).value("0"),
+        ])
+    };
+    // @e3 is Monthly, the only element with that label; @e5 has an identifier of its own.
+    let (h, _) = harness(vec![
+        Reply::Pieces(vec!["tap @e3\ntap @e5\n"]),
+        Reply::Pieces(vec!["done \"Chosen\""]),
+    ]);
+    h.phone().set_ui_tree(page());
+    let output = goal(&h, json!({"goal": "Choose monthly and go on"})).await;
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert_eq!(script_of(&all), "tap \"Monthly\"\ntap #next-plan", "{all}");
+
+    // @e6 is the switch: no command another run can be given names it.
+    let (h, told) = harness(vec![
+        Reply::Pieces(vec!["tap @e3\ntap @e6\n"]),
+        Reply::Pieces(vec!["done \"Chosen\""]),
+    ]);
+    h.phone().set_ui_tree(page());
+    let file = scratch("ref").join("plan.steps");
+    let output = goal(
+        &h,
+        json!({"goal": "Choose monthly and go on", "save": file.to_str().unwrap()}),
+    )
+    .await;
+    let all = output.joined_text();
+    assert!(all.starts_with("Status: done"), "{all}");
+    assert_eq!(taps(&h), 2, "{}", told.sent()[1]);
+    assert!(!all.contains("give run_steps these commands"), "{all}");
+    assert!(
+        all.contains("These commands cannot be given to run_steps to do the goal again"),
+        "{all}"
+    );
+    assert!(
+        all.contains(&format!(
+            "Nothing was saved to {}: the commands cannot be run again as they are.",
+            file.display()
+        )),
+        "{all}"
+    );
+    assert!(!file.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_goal_that_does_not_finish_returns_and_saves_no_commands() {
+    let (h, _) = harness(vec![Reply::Pieces(vec![
+        "tap \"Monthly\"\nhandoff \"A person must choose\"\n",
+    ])]);
+    h.phone().set_ui_tree(first_page());
+    let file = scratch("unfinished").join("pay.steps");
+    let output = goal(
+        &h,
+        json!({"goal": "Choose monthly", "save": file.to_str().unwrap()}),
+    )
+    .await;
+    let all = output.joined_text();
+    assert!(all.starts_with("Status: handoff"), "{all}");
+    assert!(!all.contains("give run_steps these commands"), "{all}");
+    assert!(
+        all.contains(&format!(
+            "Nothing was saved to {}: the goal did not end with done.",
+            file.display()
+        )),
+        "{all}"
+    );
+    assert!(!file.exists());
 }
 
 #[tokio::test(start_paused = true)]

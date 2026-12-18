@@ -1083,7 +1083,7 @@ impl Tool {
                 "Run short text commands, one per line, on one device, each as a call of its tool: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"button label\">, launch \"<bundle id or app name>\". A target is #identifier, @eN or a \"label\". Write the commands for the screen you see: the run stops when a command other than back or launch leaves that page, or when the next tap or fill finds its element missing or disabled, and a failed command stops it. wait <target> names something the next page shows: it also runs after a command that left the page, and the commands after it run on the page it ends on. Wait only for what you have seen on this device, because a wait that times out fails the run; the result shows every value, so no wait is needed to check one. Use wait … gone only for something known to disappear, such as a spinner. Returns a line per command and the screen with refs."
             }
             Self::RunGoal => {
-                "Hand a goal in words to a small, fast model that drives one device with the commands of run_steps, and get back the outcome: a status (done, handoff, step_limit, failed, declined or model_error), the answer, every command that ran, and the final screen with refs. With app, launches it first. Each command is a call of its tool, with the same approvals, activity and page checks as run_steps. Use it for a goal across screens you have not seen (sign in, find a setting, finish a form flow); for actions you already know, use run_steps. Put in the goal every account or value to type and what to report. The model runs in your own command-line program on your subscription, so the text of each screen goes to its vendor. Read the result: on handoff or failure, carry on yourself from the screen it returns."
+                "Hand a goal in words to a small, fast model that drives one device with the commands of run_steps, and get back the outcome: a status (done, handoff, step_limit, failed, declined or model_error), the answer, every command that ran (after done, also as text that run_steps repeats without a model), and the final screen with refs. With app, launches it first. Each command is a call of its tool, with the same approvals, activity and page checks as run_steps. Use it for a goal across screens you have not seen (sign in, find a setting, finish a form flow); for actions you already know, use run_steps. Put in the goal every account or value to type and what to report. The model runs in your own command-line program on your subscription, so the text of each screen goes to its vendor. On handoff or failure, carry on yourself from the screen it returns."
             }
             Self::LookinStatus => {
                 "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
@@ -2556,6 +2556,12 @@ impl Tool {
                             crate::goal::MOST_STEPS
                         )),
                     ),
+                    (
+                        "save",
+                        string(
+                            "An absolute path of a file to write the commands of a goal that ends done to, one per line, for run_steps to run again.",
+                        ),
+                    ),
                 ])),
                 &["goal"],
             ),
@@ -3258,6 +3264,13 @@ mod tests {
             let length = tool.description().chars().count();
             assert!(length <= 1024, "{name}: {length} characters");
         }
+        // run_goal's description is lengthened for the agents advised to use it.
+        let advised =
+            GOAL_DESCRIPTION_LEAD.chars().count() + 1 + Tool::RunGoal.description().chars().count();
+        assert!(
+            advised <= 1024,
+            "run_goal with its lead: {advised} characters"
+        );
     }
 
     #[test]

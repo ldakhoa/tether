@@ -277,7 +277,13 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   `done`, `handoff`, the step limit, a failure, the person declining, or cancellation. A `wait`
   for an element to appear runs only when the goal or a screen the model was given has what it
   names: a small model tends to wait for what it guesses the next page holds, which would spend
-  the whole timeout, so the reply stops there and the model gets the screen instead. The session
+  the whole timeout, so the reply stops there and the model gets the screen instead. A goal that
+  ends `done` returns the commands that ran as one text for `run_steps`, and writes it to the
+  file `save` names: `StepRun` hands back each run's commands with refs written as the
+  identifier or label that names the same element alone, and whether its last command left the
+  page; the goal runner joins the replies and, where one began on a page the reply before had
+  just opened, writes a `wait` for that page's new title (`new_titles`), or failing that for
+  another element only it has, so that the page guard lets a single run carry on. The session
   remembers the client's name from `initialize`, or from the `_meta` of the first request of a
   client that opens with `server/discover` instead (or the agent the `tether` command names in the
   `dev.tether/agent` capability), lists the tool only when the setting is on and that agent's

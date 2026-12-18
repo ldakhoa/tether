@@ -1866,9 +1866,17 @@ done
     assert_ne!(refused.code, 0);
     assert!(refused.stderr.contains("run_goal"), "{}", refused.stderr);
 
+    let saved = programs.join("list.steps");
     let ran = run(
         &world.socket,
-        &["goal", "Open the list", "--max-steps", "3"],
+        &[
+            "goal",
+            "Open the list",
+            "--max-steps",
+            "3",
+            "--save",
+            saved.to_str().unwrap(),
+        ],
         &[
             ("TETHER_AGENT", "claude-code"),
             ("SECRET_OF_THE_PERSON", "1"),
@@ -1877,6 +1885,15 @@ done
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stdout.contains("Status: done"), "{}", ran.stdout);
     assert!(ran.stdout.contains("The list is open"), "{}", ran.stdout);
+    // The model was done at once, so there is nothing for --save to write.
+    assert!(
+        ran.stdout.contains(&format!(
+            "Nothing was saved to {}: no command ran.",
+            saved.display()
+        )),
+        "{}",
+        ran.stdout
+    );
     // The model ran as a plain text model, with none of the person's environment, in an empty
     // folder of its own that is gone afterwards.
     let arguments = std::fs::read_to_string(seen.join("arguments")).unwrap();

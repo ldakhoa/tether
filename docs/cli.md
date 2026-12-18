@@ -275,6 +275,25 @@ The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `dec
 take more than five minutes. The model's `wait` commands run only for something the goal names or
 a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
 
+A goal that ends `done` also returns the commands that reached it as one text for `tether steps`,
+and `--save <file>` writes that text to a file, so the same steps can be done again without a
+model:
+
+```sh
+tether goal "Sign in as someone@example.com with password example-password and open Trips" \
+  --app com.example.app --save flows/sign-in.steps
+tether steps flows/sign-in.steps
+```
+
+The file holds the commands as they ran, whatever they typed included, with the app's launch
+first and a `wait` for the new page's title (or another element only it has) wherever the model
+went on from a page a command had just opened. A ref is written as its element's identifier or
+label. `tether steps` stops, without an error, where a screen is not what it was that time;
+hand the goal to the model again from there. It repeats the actions only: what the model
+reported is read from the screen `tether steps` returns. Nothing is written for a goal that
+ended another way, or when a command named its element by a ref that no identifier or label
+stands for.
+
 It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ Goals ▸ "Let Agents
 Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸
 Agents, or `tether serve --run-goal` to start with it on. Both list Claude Code, Codex and
