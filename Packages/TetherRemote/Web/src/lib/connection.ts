@@ -69,6 +69,18 @@ export function unreachableMessage(error: unknown, fleetHub: boolean): string {
     : `The fleet’s hub cannot be reached. ${sentence(errorMessage(error))} ${reconnects}`;
 }
 
+/**
+ * What the page says when the host will not resume the session its address names. After the
+ * connection had been up and dropped, the session ended while the page was away, which a Mac that
+ * restarted does too; the page cannot tell the reasons apart. Opened on a link to a session that
+ * is over, it says what it always has.
+ */
+export function sessionEndedMessage(connectedBefore: boolean): string {
+  return connectedBefore
+    ? 'This session ended while the page was disconnected, for example because the Mac restarted. Open the device to start a new one.'
+    : 'This session has ended or is not yours. Open the device to start a new one.';
+}
+
 type ConnectionMode =
   | { kind: 'pair'; code: string }
   | { kind: 'connect'; host: PairedHost };
@@ -120,6 +132,7 @@ export class Connection {
   #silentVideoProbes = 0;
   #receivedPongs = 0;
   #established = false;
+  #connectedBefore = false;
   resumeTarget: SessionTarget | 'invalid' | null = null;
   #resuming: { ready: () => void; reports: Map<string, unknown> } | null = null;
   #counters: ConnectionCounters = { messages: 0, bytes: 0, receiveUs: 0, receiveMaxUs: 0 };
@@ -385,6 +398,7 @@ export class Connection {
           this.protocolVersion = event.version ?? 1;
           this.#receivedPongs = 0;
           this.#missedPongs = 0;
+          this.#connectedBefore = true;
           this.#setState('connected', { message: `Connected to ${event.hostName}`, hostName: event.hostName });
           this.send({ type: 'subscribeDevices' });
           this.#startTicking();
@@ -412,7 +426,7 @@ export class Connection {
           if (event.result?.type !== 'done') {
             this.#teardown();
             this.#setState('failed', {
-              message: 'This session has ended or is not yours. Open the device to start a new one.', sessionEnded: true,
+              message: sessionEndedMessage(this.#connectedBefore), sessionEnded: true,
             });
             break;
           }

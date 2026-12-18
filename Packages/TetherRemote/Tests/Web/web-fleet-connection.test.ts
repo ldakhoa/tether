@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { Connection, unreachableMessage, versionsMessage } from '../../Web/src/lib/connection.ts';
+import { Connection, sessionEndedMessage, unreachableMessage, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
@@ -462,4 +462,43 @@ test('what the page says by the cause when it cannot read its settings', () => {
     assert.equal(unreachableMessage(new HostUnreachable('this Mac is not connected to the hub right now'), fleetHub),
       'This Mac is not connected to the hub right now.');
   }
+});
+
+const resumed = { deviceId: 'A', sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' };
+
+test('a session link that cannot be resumed after the connection had been up says it ended while the page was away', async (context) => {
+  const page = pageWithHost(context, { address: 'https://hub.test/h/studio/', config: { hostId: 'studio', fleetHub: true, versions: { min: 1, max: 13 } } });
+  page.connection.resumeTarget = resumed;
+  page.connection.start();
+  await page.settle();
+  page.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  page.deliver({ type: 'reply', requestId: 0, result: { type: 'done' } });
+  assert.equal(page.connection.state.name, 'connected');
+  // The Mac restarts: the connection drops and the page reopens it by itself.
+  page.drop();
+  await page.settle();
+  page.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  page.deliver({ type: 'reply', requestId: 0, result: { type: 'failed' } });
+  assert.equal(page.connection.state.name, 'failed');
+  assert.equal(page.connection.state.sessionEnded, true);
+  assert.equal(page.connection.state.message,
+    'This session ended while the page was disconnected, for example because the Mac restarted. Open the device to start a new one.');
+});
+
+test('a session link that is over when the page opens keeps its wording, and a Mac’s own address never resumes', async (context) => {
+  const fresh = pageWithHost(context, { address: 'https://hub.test/h/studio/', config: { hostId: 'studio', fleetHub: true, versions: { min: 1, max: 13 } } });
+  fresh.connection.resumeTarget = resumed;
+  fresh.connection.start();
+  await fresh.settle();
+  fresh.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  fresh.deliver({ type: 'reply', requestId: 0, result: { type: 'failed' } });
+  assert.equal(fresh.connection.state.message, 'This session has ended or is not yours. Open the device to start a new one.');
+  assert.equal(sessionEndedMessage(false), fresh.connection.state.message);
+
+  const own = pageWithHost(context, { address: 'http://localhost:52800/', config: { hostId: 'studio', versions: { min: 1, max: 13 } } });
+  own.connection.resumeTarget = resumed;
+  own.connection.start();
+  await own.settle();
+  assert.equal(own.connection.state.name, 'failed');
+  assert.equal(own.connection.state.message, 'Update the Mac and Fleet to resume this session safely.');
 });

@@ -109,6 +109,7 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "… is shutting down after the previous session. Try again shortly." / "… is being cleaned up after the previous session. Try again shortly." | The Mac is shutting the device down, or stopping what the last session started on it. | Wait a moment. |
 | "The Mac could not shut down …" / "The Mac could not finish cleaning up …" | The Mac could not stop what the last session started, or could not shut the device down. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown). |
 | "An agent is driving …" | An agent holds the device. | Wait, or choose another device. |
+| "This session ended while the page was disconnected, for example because the Mac restarted. Open the device to start a new one." | An open device page lost its connection, and when it was back the Mac no longer held that session: the Mac restarted, the session ran past its limit while the page was away, or an administrator ended it. The page cannot tell which. | Choose Open Device, or open the device again from Devices. |
 | "You have no session on …" | The session ended or belongs to another person. | Open the device again. |
 | "The fleet is busy. Try again." / "The Mac is busy." (HTTP 503) | The hub or the Mac has too many requests at once. | Try again in a moment. |
 | "The hub is busy. Try again in a moment." (HTTP 503, with `Retry-After: 2`) | The hub has too many uploads or downloads at once. | Try again. |
