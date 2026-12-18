@@ -169,7 +169,7 @@ public final class SimulatorBackend: DeviceBackend {
         reportBootStage(.bootstatus)
         try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
         reportBootStage(.display)
-        let screen = SimulatorScreenDeadlines(start: .now, dedicated: dedicatedSet != nil)
+        let screen = SimulatorScreenDeadlines(start: .now)
         try await waitForDisplay(of: device, until: screen.display)
         // bootstatus also ends on terminal failures such as DataMigrationFailed while the boot
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
@@ -517,19 +517,17 @@ extension SimulatorBackend {
     }
 }
 
-/// A cold Fleet worker can spend much of its startup waiting for the
-/// first framebuffer. Share the original 30 + 120 seconds across both
-/// checks, reserving at least 30 seconds for SpringBoard. Shared devices
-/// keep their independent deadlines.
+/// How long a booted simulator has to show its first frame and then to answer from its home
+/// screen. On a busy Mac the first frame can take most of the time, so the two waits share
+/// 150 seconds: up to 120 for the frame, and whatever is left, at least 30 seconds, for
+/// SpringBoard.
 struct SimulatorScreenDeadlines {
     let start: ContinuousClock.Instant
-    let dedicated: Bool
 
-    var display: ContinuousClock.Instant { start + .seconds(dedicated ? 120 : 30) }
+    var display: ContinuousClock.Instant { start + .seconds(120) }
 
     func interface(at now: ContinuousClock.Instant) -> ContinuousClock.Instant {
-        let limit = now + .seconds(120)
-        return dedicated ? min(limit, start + .seconds(150)) : limit
+        min(now + .seconds(120), start + .seconds(150))
     }
 }
 

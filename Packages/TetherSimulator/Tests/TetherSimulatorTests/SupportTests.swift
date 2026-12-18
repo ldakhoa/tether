@@ -200,9 +200,9 @@ struct XcodeLocatorTests {
 }
 
 struct SimulatorReadinessTests {
-    @Test func dedicatedDisplayCanUseSpareInterfaceTime() async throws {
+    @Test func displayCanUseSpareInterfaceTime() async throws {
         let start = ContinuousClock.now - .seconds(50)
-        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        let screen = SimulatorScreenDeadlines(start: start)
         try await waitForSimulator(until: screen.display, operation: "display") { _ in true }
         for (elapsed, remaining) in [(5, 120), (30, 120), (31, 119), (50, 100), (119, 31)] {
             let now = start + .seconds(elapsed)
@@ -210,9 +210,9 @@ struct SimulatorReadinessTests {
         }
     }
 
-    @Test func dedicatedScreenCannotRestartTheBudget() async {
+    @Test func screenCannotRestartTheBudget() async {
         let start = ContinuousClock.now - .seconds(150)
-        let screen = SimulatorScreenDeadlines(start: start, dedicated: true)
+        let screen = SimulatorScreenDeadlines(start: start)
         #expect(screen.display == start + .seconds(120))
         let deadline = screen.interface(at: .now)
         await #expect(throws: DeviceError.timedOut("interface")) {
@@ -223,10 +223,9 @@ struct SimulatorReadinessTests {
         }
     }
 
-    @Test func sharedDisplayKeepsItsOwnDeadline() {
+    @Test func aQuickDisplayLeavesTheInterfaceItsFullTime() {
         let start = ContinuousClock.now
-        let screen = SimulatorScreenDeadlines(start: start, dedicated: false)
-        #expect(screen.display == start + .seconds(30))
+        let screen = SimulatorScreenDeadlines(start: start)
         #expect(screen.interface(at: start + .seconds(25)) == start + .seconds(145))
     }
 
