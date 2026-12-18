@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { HUB_DOWN_HINT, hubControlHints } from '../Web/src/hubHooks.ts';
 import {
   CHECK_TIMEOUT_MS, HubUnreachable, RECOVERY_CHECK_MS, SILENCE_MS, hubReachable, installHubLink, isNoAnswerMessage, noAnswerMessage, onHubRecovered,
   type HubScope,
@@ -243,4 +244,12 @@ test('a tab shown again after the hub went away says so at once, and goes on che
   assert.equal(timers.size, 1, 'and it checks again on its own while it is visible');
   await advance(RECOVERY_CHECK_MS);
   assert.deepEqual(requests, ['GET /healthz', 'GET /healthz']);
+});
+
+test('a button that needs the hub shows one explanation while the hub is down: why it is off, not its own tooltip too', () => {
+  const down = hubControlHints(true, false, 'Mark as favorite');
+  assert.deepEqual(down, { off: true, title: HUB_DOWN_HINT, tooltip: false });
+  assert.deepEqual(hubControlHints(true, true, 'Mark as favorite'), { off: false, title: 'Mark as favorite', tooltip: true });
+  assert.deepEqual(hubControlHints(false, false, 'Mark as favorite'), { off: false, title: 'Mark as favorite', tooltip: true }, 'a button that does not need the hub is not off');
+  assert.deepEqual(hubControlHints(undefined, false), { off: false, title: undefined, tooltip: true });
 });
