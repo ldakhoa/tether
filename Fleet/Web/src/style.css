@@ -57,7 +57,7 @@
   --text: var(--foreground);
   --secondary: var(--muted-foreground);
   --separator: var(--border);
-  --accent: light-dark(#0066d6, #4da3ff);
+  --accent: light-dark(#0062cc, #4da3ff);
   --grid: var(--border);
   --cpu: var(--ring);
   --memory: light-dark(#0a8d88, #54c5be);
