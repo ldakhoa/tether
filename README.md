@@ -137,26 +137,21 @@ to **402.5 ms**. The ID test checks just the new label. The other tests request 
 
 That revision lifted the finger at once, which a button notices but a switch does not. A tap now
 holds it for 60 ms. It also asks the device what lies under the point before it touches an
-element, so expect a tap to take longer than in the table. The current version has not been timed
+element, so expect a tap to take longer than in the chart. The current version has not been timed
 against the other clients.
 
-| Client | ID + new label | Ref + updated screen | Coordinates + updated screen |
-| --- | ---: | ---: | ---: |
-| Tether MCP (49ed3e1a) | **109.1** | **264.2** | **174.3** |
-| Tether MCP (dfe8d93d) | — | 533.3 (2.02×) | — |
-| WebDriverAgent 17.3.2 | 359.9 (3.30×) | 402.2 (1.52×) | 417.8 (2.40×) |
-| Appium 4.1.0 | 366.5 (3.36×) | 405.8 (1.54×) | 425.3 (2.44×) |
-| Tether MCP 0.6.1 † | 1,151.6 (10.55×) | 876.0 (3.32×) | 827.3 (4.75×) |
-| Appium MCP 1.99.5 † | 372.4 (3.41×) | — | — |
-| Mobile MCP 1.0.22 † | — | 777.9 (2.94×) | 782.1 (4.49×) |
-| XcodeBuildMCP 2.7.0 † | — | 2,418.1 (9.15×) | — |
-| iOS Simulator MCP 2.2.1 † | — | — | 342.4 (1.96×) |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="Tools/TapTiming/tap-times-light.svg">
+    <img src="Tools/TapTiming/tap-times-dark.svg" width="900" alt="Median time of a confirmed tap, by test. ID + new label: Tether MCP (49ed3e1a) 109.1 ms, WebDriverAgent 17.3.2 359.9 ms, Appium 4.1.0 366.5 ms, Appium MCP 1.99.5 † 372.4 ms, Tether MCP 0.6.1 † 1,151.6 ms. Ref + updated screen: Tether MCP (49ed3e1a) 264.2 ms, WebDriverAgent 17.3.2 402.2 ms, Appium 4.1.0 405.8 ms, Tether MCP (dfe8d93d) 533.3 ms, Mobile MCP 1.0.22 † 777.9 ms, Tether MCP 0.6.1 † 876.0 ms, XcodeBuildMCP 2.7.0 † 2,418.1 ms. Coordinates + updated screen: Tether MCP (49ed3e1a) 174.3 ms, iOS Simulator MCP 2.2.1 † 342.4 ms, WebDriverAgent 17.3.2 417.8 ms, Appium 4.1.0 425.3 ms, Mobile MCP 1.0.22 † 782.1 ms, Tether MCP 0.6.1 † 827.3 ms.">
+  </picture>
+</p>
 
-Each cell shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator,
-iOS 27.0, M5 Pro. Ratios divide each median by that of `49ed3e1a` in the same column.
-A dash means untested. † marks earlier runs on the same fixture. Both drivers used zero
-idle and animation waits. Screen formats vary. XcodeBuildMCP used `touch` with a 40 ms
-hold. iOS Simulator MCP used idb 1.8.0. Timings exclude session setup and model inference.
+Each bar shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator, iOS 27.0,
+M5 Pro, and a client appears under each test it was measured in. † marks earlier runs on the
+same fixture. Both drivers used zero idle and animation waits. Screen formats vary.
+XcodeBuildMCP used `touch` with a 40 ms hold. iOS Simulator MCP used idb 1.8.0. Timings exclude
+session setup and model inference.
 
 A six-tap sequence checking each new label and reading the whole screen at the end took
 **1.11 s** in a batch of the same Tether revision, **1.27 s** with streaming CLI replay, **2.20 s** in

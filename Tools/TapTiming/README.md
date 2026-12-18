@@ -40,6 +40,15 @@ Each run warms up once. For two blocks, use
 `--count 10` for each client, then reverse client order with `--count 10 --second-block`.
 Pool both sets of samples before computing the median and p95. Avoid other input during a run.
 
+The chart in the repository's README is drawn from the medians listed at the top of `chart.py`.
+Each test has its own group of bars, holding the clients measured in it, so a client that has no
+such action leaves no gap. After changing the numbers, draw both appearances again and copy the
+printed line into the image's `alt` text:
+
+```sh
+python3 Tools/TapTiming/chart.py
+```
+
 ## Six actions with one final screen
 
 Run the same fixture with six taps per sample. Each tap targets an identifier and
