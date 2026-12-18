@@ -5,8 +5,8 @@ Usage: Scripts/report-stuck.py [--after SECONDS] COMMAND [ARGUMENT...]
 
 A test run that deadlocks prints nothing until its job runs out of time, and leaves no reason. When
 the command has printed nothing for SECONDS (300 unless given), this prints the stacks of the test
-process, or of every process the command started when there is none, ends them all and exits with
-124. Otherwise it exits as the command did.
+process and of every process the tests started, or of every process the command started when
+there is no test process, ends them all and exits with 124. Otherwise it exits as the command did.
 """
 
 import argparse
@@ -20,7 +20,7 @@ TEST_PROCESSES = ("swiftpm-testing", "xctest")
 
 
 def started(leader):
-    """The processes the command started, as (pid, command), oldest first.
+    """The processes the command started, as (pid, parent, command), oldest first.
 
     That is the command's process group and everything descended from it: `swift test` runs the
     tests in a process group of their own, so the group alone would leave the test process out.
@@ -38,12 +38,12 @@ def started(leader):
         children = {pid for pid, parent, _, _ in processes if parent in found}
         grown = not children <= found
         found |= children
-    return [(pid, command) for pid, _, _, command in processes if pid in found]
+    return [(pid, parent, command) for pid, parent, _, command in processes if pid in found]
 
 
 def end(leader):
     """Ends everything the command started, in whatever process group it runs."""
-    for pid, _ in started(leader):
+    for pid, _, _ in started(leader):
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -52,8 +52,15 @@ def end(leader):
 
 def report(leader):
     processes = started(leader)
-    tests = [entry for entry in processes if any(name in entry[1] for name in TEST_PROCESSES)]
-    for pid, command in tests or processes:
+    # A test often waits for a process it started, a daemon that will not stop for one: the test's
+    # stacks then show only the wait, and the reason is in the stacks of that process.
+    tests = {pid for pid, _, command in processes if any(name in command for name in TEST_PROCESSES)}
+    grown = bool(tests)
+    while grown:
+        children = {pid for pid, parent, _ in processes if parent in tests}
+        grown = not children <= tests
+        tests |= children
+    for pid, _, command in [entry for entry in processes if entry[0] in tests] or processes:
         print(f"==> {os.path.basename(command)} ({pid})", flush=True)
         stacks = subprocess.run(["sample", str(pid), "2", "-mayDie"], capture_output=True, text=True)
         # The list of loaded libraries that follows the stacks says nothing about where it stopped.

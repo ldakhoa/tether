@@ -4,6 +4,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "report-stuck.py")
@@ -48,6 +49,25 @@ class ReportStuck(unittest.TestCase):
         self.assertIn(f"==> sleep ({apart})", ended.stdout)
         with self.assertRaises(ProcessLookupError):
             os.kill(apart, 0)
+
+    def test_what_a_stuck_test_process_started_is_described_too(self):
+        # A test process is known by its name; what stands in for it here is a shell under one.
+        with tempfile.TemporaryDirectory() as folder:
+            tests = os.path.join(folder, "xctest-stand-in")
+            os.symlink("/bin/bash", tests)
+            # The command, the test process it starts, and the daemon the test waits for.
+            start = f"{tests} -c 'sleep 300 & echo daemon $!; wait' & echo tests $!; wait"
+            ended = run("--after", "1", "/bin/bash", "-c", start)
+        self.assertEqual(ended.returncode, 124)
+        lines = ended.stdout.split("\n")
+        started = dict(line.split() for line in lines[:2])
+        described = [line for line in lines if line.startswith("==> ") and line.endswith(")")]
+        self.assertCountEqual(
+            described, [f"==> xctest-stand-in ({started['tests']})", f"==> sleep ({started['daemon']})"]
+        )
+        for pid in started.values():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid), 0)
 
 
 if __name__ == "__main__":
