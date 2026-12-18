@@ -117,10 +117,12 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
 ## What the hub checks
 
 - Only a listed **direct TCP peer** can supply either value. For sign-in and password-change
-  delays, the hub uses the first unlisted IP from the right. Addresses farther left cannot
-  override it. A repeated or malformed field, more than 16 addresses or 1,024 bytes, or an
-  all-trusted chain falls back to the direct peer. `Forwarded` and `X-Real-IP` are not
-  alternatives. A reported address never grants local access.
+  delays, the hub uses the first unlisted IP from the right, and never reads what is farther
+  left: if a proxy adds to an `X-Forwarded-For` the client sent, whatever the client put there,
+  malformed or long, changes nothing. Repeated fields are read as one list, in order. If,
+  reading from the right, an entry before the first unlisted IP is not a bare IP, more than 15
+  listed proxies come first, or every address is listed, the hub uses the direct peer.
+  `Forwarded` and `X-Real-IP` are not alternatives. A reported address never grants local access.
 - A listed peer that sends no `X-Forwarded-For` at all leaves the client unknown. The hub logs a
   warning the first time, and limits those sign-ins only per account, for all of them together,
   so that one client behind the proxy cannot lock the others out. Fix the proxy rather than rely

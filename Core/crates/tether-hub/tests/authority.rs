@@ -180,6 +180,41 @@ async fn wrong_sign_ins_do_not_keep_a_member_out() {
     eprintln!("the slowest right sign-in took {slowest:?}");
 }
 
+/// A client behind a proxy that adds to the client's own `X-Forwarded-For` must not get a second
+/// address by sending one: its wrong passwords count against its own address whatever it puts in
+/// front of it.
+#[tokio::test]
+async fn a_forwarded_field_of_the_clients_own_does_not_give_it_another_address() {
+    let mut fleet = Fleet::start("forwarded-prefix").await;
+    let _admin = admin(&fleet).await;
+    fleet
+        .restart_with(|config| config.trusted_proxies = ["127.0.0.1".parse().unwrap()].into())
+        .await;
+    let origin = fleet.origin();
+    let wrong = json!({"action":"sign_in","email":"admin@example.com","password":"wrong password"});
+    let sign_in = async |forwarded: &str| {
+        let headers = [
+            ("origin", origin.as_str()),
+            ("content-type", "application/json"),
+            ("x-forwarded-for", forwarded),
+        ];
+        let answer = fleet
+            .send("POST", "/api/account", &headers, wrong.to_string())
+            .await;
+        answer.status
+    };
+    for prefix in ["unknown", "garbage", "", "203.0.113.9:80", "x"] {
+        let status = sign_in(&format!("{prefix}, 198.51.100.7")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{prefix}");
+    }
+    assert_eq!(sign_in("198.51.100.7").await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        sign_in("unknown, 198.51.100.7").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(sign_in("198.51.100.8").await, StatusCode::UNAUTHORIZED);
+}
+
 /// Every browser session is kept in memory and in one file that is written again for each new one,
 /// so the number one invite or one account can hold has to stop somewhere.
 #[tokio::test]

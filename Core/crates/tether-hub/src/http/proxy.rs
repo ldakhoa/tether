@@ -9,7 +9,8 @@ use crate::origin::{OriginPolicy, authority, is_loopback_name};
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
-const MAX_CHAIN_BYTES: usize = 1024;
+/// The most `X-Forwarded-For` entries the hub reads, from the right: the client's and those of the
+/// trusted proxies after it.
 const MAX_CHAIN_ADDRESSES: usize = 16;
 
 pub(super) struct Peer<'a> {
@@ -39,8 +40,8 @@ impl<'a> Peer<'a> {
 
     /// Who sent a request, for the limits the hub keeps per address. A trusted proxy that sends
     /// no `X-Forwarded-For` at all leaves the client unknown, rather than putting everyone behind
-    /// it under one address's limits. A chain that is there but cannot be read still counts as
-    /// the proxy's own address, so a client cannot escape its limits by sending a bad one.
+    /// it under one address's limits. A chain whose trusted part cannot be read counts as the
+    /// proxy's own address; what a client sends itself is never read (see `forwarded_client`).
     pub(super) fn client(&self, headers: &HeaderMap) -> Client {
         if self.proxies.is_some() && !headers.contains_key(&FORWARDED_FOR) {
             return Client::Unknown;
@@ -72,23 +73,29 @@ impl<'a> Peer<'a> {
         }
     }
 
+    /// The client a trusted proxy reports: the first address in `X-Forwarded-For`, from the
+    /// right, that is not a trusted proxy. Each proxy adds the address it was connected from at
+    /// the right end, so that address and those to its right were written by proxies the hub
+    /// trusts. Whatever is further left came from the client, and is never read: a client cannot
+    /// change the address it counts as by sending a field of its own, however malformed or long.
+    /// Several fields are one list, in order. An entry the trusted proxies wrote that is not a
+    /// bare IP, or more than [`MAX_CHAIN_ADDRESSES`] entries before the client, or a chain of
+    /// trusted proxies only, reports no client.
     fn forwarded_client(&self, headers: &HeaderMap) -> Option<IpAddr> {
         let proxies = self.proxies?;
-        let chain = header_text(headers, &FORWARDED_FOR)?;
-        if chain.len() > MAX_CHAIN_BYTES {
-            return None;
-        }
-        let mut client = None;
-        for (index, entry) in chain.rsplit(',').enumerate() {
-            if index >= MAX_CHAIN_ADDRESSES {
-                return None;
-            }
+        let entries = headers
+            .get_all(&FORWARDED_FOR)
+            .iter()
+            .rev()
+            .flat_map(|field| field.as_bytes().rsplit(|byte| *byte == b','));
+        for entry in entries.take(MAX_CHAIN_ADDRESSES) {
+            let entry = std::str::from_utf8(entry).ok()?;
             let address = entry.trim_matches([' ', '\t']).parse::<IpAddr>().ok()?;
-            if client.is_none() && !proxies.contains(&address) {
-                client = Some(address);
+            if !proxies.contains(&address) {
+                return Some(address);
             }
         }
-        client
+        None
     }
 
     pub(super) fn validate_host(&self, policy: &OriginPolicy, headers: &mut HeaderMap) -> bool {
@@ -207,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_malformed_or_oversized_chains_use_the_peer() {
+    fn malformed_or_overlong_proxy_chains_use_the_peer() {
         let address = ip("192.0.2.4");
         let proxies = HashSet::from([address, ip("2001:db8::1")]);
         let peer = Peer::new(address, &proxies);
@@ -221,17 +228,51 @@ mod tests {
             "192.0.2.10:3456",
             "[2001:db8::2]",
             "192.0.2.10, unknown",
-            "unknown, 192.0.2.10",
+            "192.0.2.10, 192.0.2.4:443",
             "2001:db8::1, 192.0.2.4",
-            &format!("{}192.0.2.10", "192.0.2.4,".repeat(MAX_CHAIN_ADDRESSES)),
-            &format!("192.0.2.10,{}192.0.2.4", " ".repeat(MAX_CHAIN_BYTES)),
+            &format!("192.0.2.10{}", ", 192.0.2.4".repeat(MAX_CHAIN_ADDRESSES)),
         ] {
             headers.insert(FORWARDED_FOR, invalid.parse().unwrap());
             assert_eq!(peer.client_ip(&headers), address, "{invalid}");
         }
         headers.insert(FORWARDED_FOR, "192.0.2.10".parse().unwrap());
-        headers.append(FORWARDED_FOR, "192.0.2.11".parse().unwrap());
+        headers.append(FORWARDED_FOR, "unknown".parse().unwrap());
         assert_eq!(peer.client_ip(&headers), address);
+    }
+
+    /// Whatever a client sends in its own `X-Forwarded-For`, a proxy that adds the client's
+    /// address to it makes the hub count that address: what the client sent is never read.
+    #[test]
+    fn a_client_cannot_change_its_address_with_a_field_of_its_own() {
+        let address = ip("192.0.2.4");
+        let proxies = HashSet::from([address, ip("2001:db8::1")]);
+        let peer = Peer::new(address, &proxies);
+        let client = ip("198.51.100.7");
+        let mut headers = HeaderMap::new();
+        for sent in [
+            "unknown, 198.51.100.7",
+            ", 198.51.100.7",
+            "203.0.113.9:80, 198.51.100.7",
+            "garbage, 198.51.100.7, 2001:db8::1",
+            &format!(
+                "{}198.51.100.7",
+                "192.0.2.4, ".repeat(4 * MAX_CHAIN_ADDRESSES)
+            ),
+            &format!("{}, 198.51.100.7", "x".repeat(4096)),
+        ] {
+            headers.insert(FORWARDED_FOR, sent.parse().unwrap());
+            assert_eq!(peer.client_ip(&headers), client, "{sent}");
+            assert_eq!(peer.client(&headers), Client::from(client), "{sent}");
+        }
+        headers.insert(
+            FORWARDED_FOR,
+            http::HeaderValue::from_bytes(b"\xff\xfe, 198.51.100.7").unwrap(),
+        );
+        assert_eq!(peer.client_ip(&headers), client);
+        // A proxy that adds a field of its own rather than adding to the client's.
+        headers.insert(FORWARDED_FOR, "unknown, 203.0.113.9".parse().unwrap());
+        headers.append(FORWARDED_FOR, "198.51.100.7".parse().unwrap());
+        assert_eq!(peer.client_ip(&headers), client);
     }
 
     #[test]
