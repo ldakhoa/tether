@@ -464,3 +464,86 @@ async fn an_alert_command_answers_the_prompt_on_screen() {
     assert!(all.starts_with("1. alert accept: failed. "), "{all}");
     assert_eq!(taps(&h), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_keyboard_coming_up_is_not_another_page() {
+    let form = |keyboard: bool| {
+        let mut nodes = vec![
+            navigation("Sign In"),
+            field("email", 200.),
+            field("password", 260.),
+            button("Sign In", 400.),
+        ];
+        if keyboard {
+            // An iPhone's tree lists the keys as plain buttons, under no element of their own.
+            let key = |label: &str, x: f64, y: f64| {
+                UiElement::new("Button", Rect::new(x, y, 36., 50.)).label(label)
+            };
+            nodes.extend(
+                "qwertyuiopasdfghjklzxcvbnm"
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        key(
+                            &c.to_string(),
+                            4. + 39. * (i % 10) as f64,
+                            600. + 54. * (i / 10) as f64,
+                        )
+                    }),
+            );
+            nodes.extend([
+                key("shift", 4., 708.),
+                key("delete", 350., 708.),
+                key("space", 100., 762.),
+            ]);
+        }
+        screen(nodes)
+    };
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(form(false));
+    phone.set_tree_after_tap(form(true));
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "tap #email\ntap \"Sign In\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(!all.contains("Stopped"), "{all}");
+    assert!(all.contains("\n2. tap \"Sign In\": Tapped"), "{all}");
+    assert_eq!(taps(&h), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_can_ask_for_the_value_an_element_holds() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(vec![
+        navigation("Cabin"),
+        button("Save", 200.).identifier("save").value("Saved"),
+        button("Reserve", 300.),
+    ]));
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "wait #save value \"Saved\"\ntap \"Reserve\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(all.starts_with("1. wait #save value \"Saved\": "), "{all}");
+    assert!(all.contains("\n2. tap \"Reserve\": Tapped"), "{all}");
+    // A value it does not hold times out, which fails the run.
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "wait #save value \"Removed\"\ntap \"Reserve\""}),
+        )
+        .await
+        .unwrap();
+    assert!(output.is_error, "{}", output.joined_text());
+    assert_eq!(taps(&h), 1);
+}

@@ -17,9 +17,11 @@
 //! | `back`                                       | `go_back`      |
 //! | `hide_keyboard`                              | `hide_keyboard`|
 //! | `scroll <down\|up\|left\|right> [until <target>]` | `scroll`  |
-//! | `wait <target> [gone]`                       | `wait_for`     |
+//! | `wait <target> [value "<text>"] [gone]`      | `wait_for`     |
 //! | `alert <accept\|dismiss\|"button label">`    | `handle_alert` |
 //! | `launch "<bundle id or app name>"`           | `launch_app`   |
+//!
+//! `wait … value` waits for the element to hold that value (a field's text, a switch's state).
 //!
 //! A `<target>` is `#identifier`, a ref `@eN` from the latest screen, or a label in double
 //! quotes. Quoted text takes `\"`, `\\` and `\n`. There is deliberately no command that
@@ -103,6 +105,8 @@ pub enum Command {
     },
     Wait {
         target: Target,
+        /// What the element must hold, as `wait_for` compares it.
+        value: Option<String>,
         gone: bool,
     },
     Alert(AlertAnswer),
@@ -159,8 +163,16 @@ impl fmt::Display for Command {
                     None => Ok(()),
                 }
             }
-            Self::Wait { target, gone } => {
-                write!(f, "wait {target}{}", if *gone { " gone" } else { "" })
+            Self::Wait {
+                target,
+                value,
+                gone,
+            } => {
+                write!(f, "wait {target}")?;
+                if let Some(value) = value {
+                    write!(f, " value {}", quote(value))?;
+                }
+                f.write_str(if *gone { " gone" } else { "" })
             }
             Self::Alert(AlertAnswer::Accept) => f.write_str("alert accept"),
             Self::Alert(AlertAnswer::Dismiss) => f.write_str("alert dismiss"),
@@ -181,7 +193,7 @@ pub struct Line {
 }
 
 /// The commands as `run_steps` and its schema list them.
-pub const GRAMMAR: &str = "tap <target>; fill <target> \"<text>\"; type \"<text>\"; back; hide_keyboard; scroll <down|up|left|right> [until <target>]; wait <target> [gone]; alert <accept|dismiss|\"button label\">; launch \"<bundle id or app name>\". A <target> is #identifier, a ref @eN, or a \"label\" in double quotes";
+pub const GRAMMAR: &str = "tap <target>; fill <target> \"<text>\"; type \"<text>\"; back; hide_keyboard; scroll <down|up|left|right> [until <target>]; wait <target> [value \"<text>\"] [gone]; alert <accept|dismiss|\"button label\">; launch \"<bundle id or app name>\". A <target> is #identifier, a ref @eN, or a \"label\" in double quotes";
 
 /// Reads every line of `text`. Returns the commands in order, or, when any line is not a
 /// command, a refusal that names each such line (up to five) and the valid commands; nothing in
@@ -293,17 +305,30 @@ pub fn parse_line(raw: &str) -> Result<Option<Command>, String> {
                 _ => return usage(form),
             }
         }
-        "wait" => match rest {
-            [target] => Command::Wait {
+        "wait" => {
+            let form = "wait <target> [value \"<text>\"] [gone]";
+            let Some((target, rest)) = rest.split_first() else {
+                return usage(form);
+            };
+            let (value, rest) = match rest {
+                [Token::Word(word), Token::Quoted(value), rest @ ..]
+                    if word.eq_ignore_ascii_case("value") =>
+                {
+                    (Some(value.clone()), rest)
+                }
+                _ => (None, rest),
+            };
+            let gone = match rest {
+                [] => false,
+                [Token::Word(gone)] if gone.eq_ignore_ascii_case("gone") => true,
+                _ => return usage(form),
+            };
+            Command::Wait {
                 target: target_of(target)?,
-                gone: false,
-            },
-            [target, Token::Word(gone)] if gone.eq_ignore_ascii_case("gone") => Command::Wait {
-                target: target_of(target)?,
-                gone: true,
-            },
-            _ => return usage("wait <target> [gone]"),
-        },
+                value,
+                gone,
+            }
+        }
         "alert" => match rest {
             [Token::Word(word)] if word.eq_ignore_ascii_case("accept") => {
                 Command::Alert(AlertAnswer::Accept)
@@ -517,13 +542,25 @@ mod tests {
             one("wait \"Welcome\""),
             Command::Wait {
                 target: label("Welcome"),
+                value: None,
                 gone: false
             }
         );
         assert_eq!(
+            one("wait #save value \"Saved\""),
+            Command::Wait {
+                target: Target::Identifier("save".into()),
+                value: Some("Saved".into()),
+                gone: false
+            }
+        );
+        assert!(parse_line("wait #save state \"checked\"").is_err());
+        assert!(parse_line("wait #save value Saved").is_err());
+        assert_eq!(
             one("wait #spinner gone"),
             Command::Wait {
                 target: Target::Identifier("spinner".into()),
+                value: None,
                 gone: true
             }
         );
@@ -679,7 +716,7 @@ mod tests {
         assert!(
             parse_line("wait #x soon")
                 .unwrap_err()
-                .contains("wait <target> [gone]")
+                .contains("wait <target> [value \"<text>\"] [gone]")
         );
         assert!(
             parse_line("\"tap\" #x")

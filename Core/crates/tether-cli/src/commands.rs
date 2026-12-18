@@ -5413,7 +5413,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             "The commands themselves, one per line, instead of a file.",
         )],
         max_positionals: 1,
-        notes: "Commands: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [gone], alert <accept|dismiss|\"label\">, launch \"<app>\". A target is #identifier, @eN or a \"label\". Every line is read before any runs. The run stops when a command leaves the page, or the next tap or fill finds its element missing or disabled; a failed command stops it. Prints a line per command and the screen with refs.",
+        notes: "Commands: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"label\">, launch \"<app>\". A target is #identifier, @eN or a \"label\". Every line is read before any runs. The run stops when a command leaves the page, or the next tap or fill finds its element missing or disabled; a failed command stops it. Prints a line per command and the screen with refs.",
         example: "tether steps --text 'fill #email \"someone@example.com\"\ntap \"Sign In\"'\n  tether steps login.txt",
         build: run_steps,
     },

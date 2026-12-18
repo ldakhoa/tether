@@ -225,7 +225,7 @@ tap "Sign In"'
 ```
 
 The commands are `tap <target>`, `fill <target> "<text>"`, `type "<text>"`, `back`,
-`hide_keyboard`, `scroll <down|up|left|right> [until <target>]`, `wait <target> [gone]`,
+`hide_keyboard`, `scroll <down|up|left|right> [until <target>]`, `wait <target> [value "<text>"] [gone]`,
 `alert <accept|dismiss|"button label">` and `launch "<bundle id or app name>"`. A target is
 `#identifier`, a ref such as `@e3` from the last screen read, or a `"quoted label"`; quoted text
 takes `\"`, `\\` and `\n`. Blank lines, Markdown fences and leading bullets or numbers are
@@ -243,7 +243,8 @@ command that ran, the line where it stopped, and the screen as text with refs, s
 commands can be written from it.
 
 Two commands say themselves that another page follows: `launch`, and `wait <target>` without
-`gone`, which names something the next page shows. A `wait` runs even after a command that left
+`gone`, which names something the next page shows (with `value "<text>"`, an element that holds
+that value). A `wait` runs even after a command that left
 the page, and the commands after either of them run on the screen it ends on, each tap or fill
 only if its element is there:
 

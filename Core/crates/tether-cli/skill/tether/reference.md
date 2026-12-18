@@ -254,7 +254,7 @@ Tether may offer more tools than this file lists.
 - `run_steps`: `commands`* (text, one command per line), `device`. Runs short commands on one
   device, each as the tool it stands for: `tap <target>`, `fill <target> "<text>"`,
   `type "<text>"`, back, hide_keyboard, `scroll <down|up|left|right> [until <target>]`,
-  `wait <target> [gone]`, `alert <accept|dismiss|"button label">`, `launch "<bundle id or app
+  `wait <target> [value "<text>"] [gone]`, `alert <accept|dismiss|"button label">`, `launch "<bundle id or app
   name>"`. A target is `#identifier`, `@e3` or a `"quoted label"`; quoted text takes `\"`, `\\`
   and `\n`. Blank lines, Markdown fences and leading bullets or numbers are ignored; any other
   line that is not a command refuses the whole call, naming the line, and nothing is done.
@@ -263,7 +263,8 @@ Tether may offer more tools than this file lists.
   or most of the elements it identified by name left or were replaced (a scroll is judged by what
   stays outside the scrolled list). A `wait <target>` (without gone) names something the next
   page shows: it runs even after a command that left the page, and the commands after it run on
-  the page it ends on. Use it only for a page you have seen before. After a launch or such a
+  the page it ends on. Use it only for a page you have seen before. With `value "<text>"` it
+  waits for the element to hold that value (a field's text, a switch's state). After a launch or such a
   wait, the next command runs only if its element is on that screen; after the first command, a
   tap or fill whose element is missing or disabled stops the run before it. A failed command
   (a wait that times out is one) stops the run with an error, and nothing is sent again. The

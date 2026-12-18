@@ -23,10 +23,10 @@ use serde_json::{Map, Value, json};
 
 use super::super::call::ParsedCall;
 use super::super::step_text::{AlertAnswer, Command, Line, Target};
-use super::super::{Content, Tool, ToolFailure, ToolOutput, look, steps};
+use super::super::{Content, Tool, ToolFailure, ToolOutput, look, navigation, steps};
 use super::{ToolSession, locked};
 use crate::activity::ActivityRecorder;
-use crate::ax_refs::{self, SnapshotFilter, page_change};
+use crate::ax_refs::{self, Page, SnapshotFilter, page_change};
 use crate::model::{DeviceDescriptor, UiElement};
 use crate::ui::{self, ElementQuery};
 
@@ -210,7 +210,12 @@ impl<'a> StepRun<'a> {
         let last = group.last().expect("a group has a line").number;
         if !matches!(first.command, Command::Launch(_)) && !names_the_next_page(&first.command) {
             let scrolled = matches!(first.command, Command::Scroll { .. });
-            self.moved = page_change(&self.screen, &tree, scrolled).map(|why| (last, why));
+            let page = |tree| Page {
+                tree,
+                keyboard_top: navigation::keyboard_top(tree),
+            };
+            self.moved =
+                page_change(page(&self.screen), page(&tree), scrolled).map(|why| (last, why));
         }
         self.screen = tree;
         self.screen_text = Some(text);
@@ -387,7 +392,11 @@ impl<'a> StepRun<'a> {
                 }
                 Tool::Scroll
             }
-            Command::Wait { target, gone } => {
+            Command::Wait {
+                target,
+                value: holds,
+                gone,
+            } => {
                 let (key, value) = match target {
                     Target::Ref(reference) => self.ref_as_query(reference)?,
                     other => {
@@ -396,6 +405,9 @@ impl<'a> StepRun<'a> {
                     }
                 };
                 set(key, json!(value));
+                if let Some(holds) = holds {
+                    set("value", json!(holds));
+                }
                 set("gone", json!(gone));
                 Tool::WaitFor
             }
@@ -490,10 +502,40 @@ fn what_it_said(output: &ToolOutput) -> String {
         let said: Vec<&str> = ["action", "wait_for", "stopped"]
             .iter()
             .filter_map(|key| result.get(*key).and_then(Value::as_str))
+            .map(without_receipt)
             .collect();
         if !said.is_empty() {
             return said.join(" ").replace('\n', " ");
         }
     }
-    text.replace('\n', " ")
+    without_receipt(&text).replace('\n', " ")
+}
+
+/// A touch's text without the first line a verified touch puts there for programs to read
+/// (where it landed): the sentence after it says the same.
+fn without_receipt(text: &str) -> &str {
+    match text.split_once('\n') {
+        Some((first, rest)) if super::super::reach::receipt(first).is_some() => rest,
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_line_leaves_out_the_receipt_of_a_verified_touch() {
+        let tapped =
+            "{\"point\":[201.0,469.3],\"reach\":\"verified\"}\nTapped \"Next\" at (201, 469.3).";
+        let said = "Tapped \"Next\" at (201, 469.3).";
+        assert_eq!(what_it_said(&ToolOutput::text(tapped)), said);
+        let with_screen = json!({"action": tapped, "ui": {"elements": []}}).to_string();
+        assert_eq!(what_it_said(&ToolOutput::text(with_screen)), said);
+        // Text that only looks like one stays.
+        assert_eq!(
+            what_it_said(&ToolOutput::text("{\"point\":[1,2]}\nTapped.")),
+            "{\"point\":[1,2]} Tapped."
+        );
+    }
 }
