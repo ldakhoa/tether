@@ -748,8 +748,10 @@ the time is up. The run then makes three rounds of faults. Each ends clients wit
 with a waiter queued, once with none, once in the middle of input), stops the hub while a client
 holds the device and restarts it, kills the hub and restarts it, and kills the Mac's daemon and
 starts it again. After each, a client that never held the device must take it, and the run records
-how long that took from the fault. It passes only if every one of those takes succeeds and the hub
-then shows the device free.
+how long that took from the fault. It passes only if no turn, queued request or input failed
+during the shared use, every one of those takes succeeds and the hub then shows the device free.
+Like the other live cases it keeps the device slot and the build lock for its whole length, so on
+a Mac that others share keep it to half an hour.
 
 The ledger folder holds what a sampler outside the run needs: `pids.txt` (a role and a process
 id per line, rewritten when the hub or the daemon restarts), `phase.txt` (`sustained`,

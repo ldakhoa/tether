@@ -1973,7 +1973,10 @@ if (process.env.TETHER_LIVE_FRAME) {
         if (sustained) {
             const result = await sustainedDrill(sustained, process.env.TETHER_SUSTAINED_DIR)
             context.diagnostic('Fleet sustained run ' + JSON.stringify(result))
-            assert.ok(result.summary.turns > 0 && result.device_free && result.busy === 0, 'the device did not come back free')
+            const { turns, errors, refused, inputErrors } = result.summary
+            assert.ok(turns > 0, 'no client finished a turn')
+            assert.deepEqual({ errors, refused, inputErrors }, { errors: 0, refused: 0, inputErrors: 0 }, 'a turn, a queued request or an input failed')
+            assert.ok(result.device_free && result.busy === 0, 'the device did not come back free')
             return
         }
         if (transfers) return handoffs(target, transfers, platform)
