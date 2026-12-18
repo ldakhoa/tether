@@ -1,9 +1,10 @@
 # Install the standalone Tether host
 
 The package runs on Apple silicon with macOS 26 or later. It includes the CLI, daemon, MCP helper,
-the simulator camera library and browser assets, so the host can run without `Tether.app`. iOS
-simulators still use Xcode on the host. Network capture is built in; paired browsers are offered it
-only when the host is started with `tether serve --browser-network-capture`.
+the remote Fleet client (`tether-fleet`), the simulator camera library and browser assets, so the
+host can run without `Tether.app`. iOS simulators still use Xcode on the host. Network capture is
+built in; paired browsers are offered it only when the host is started with
+`tether serve --browser-network-capture`.
 
 Install it from the `ldakhoa/tether` Homebrew tap and start the host:
 
@@ -16,12 +17,14 @@ tether serve
 If Homebrew asks for tap trust, run `brew trust --formula ldakhoa/tether/tether` after tapping.
 
 With Node.js, `npx @tether-cli/tether` starts the same server. Pass a command to use the CLI or
-customize the server, or `tether-mcp` to run the stdio MCP server an agent starts.
+customize the server, `tether-mcp` to run the stdio MCP server an agent starts, or `tether-fleet`
+to run the [remote Fleet client](../../docs/fleet-cli.md).
 
 ```sh
 npx @tether-cli/tether
 npx @tether-cli/tether serve --demo
 npx @tether-cli/tether tether-mcp
+npx @tether-cli/tether tether-fleet --version
 ```
 
 Open the pairing link printed by the server. To connect from another computer or phone on the
@@ -31,9 +34,11 @@ and open the printed HTTPS link there. See the
 
 ## Fleet client only
 
-From the repository root, `make package-fleet-cli` builds a native archive for Linux or macOS.
-It contains only `bin/tether-fleet`, the license and Rust notices. It does not include the
-standalone Mac host, hub, browser or WebAssembly. See [the client guide](../../docs/fleet-cli.md).
+The Apple silicon package above already includes `tether-fleet`. For a Linux runner, an Intel
+Mac, or a machine that needs only the client, `make package-fleet-cli` from the repository root
+builds a native archive for Linux or macOS. It contains only `bin/tether-fleet`, the license and
+Rust notices. It does not include the standalone Mac host, hub, browser or WebAssembly. See
+[the client guide](../../docs/fleet-cli.md).
 
 ## The fleet hub's image
 

@@ -24,6 +24,7 @@ npx @tether-cli/tether serve             # the browser page, the CLI and the MCP
 npx @tether-cli/tether serve --network   # also over HTTPS for other computers and phones
 npx @tether-cli/tether devices           # any other tether command
 npx @tether-cli/tether tether-mcp        # the stdio MCP server a coding agent starts
+npx @tether-cli/tether tether-fleet ...  # the client for a Tether fleet hub
 ```
 
 Open the pairing link the host prints. To give the devices to a coding agent, add the MCP server

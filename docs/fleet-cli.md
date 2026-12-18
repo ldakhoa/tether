@@ -7,7 +7,14 @@ The Macs in the fleet still host the devices. Use `tether` for local work and `t
 
 ## Install
 
-With a Rust toolchain and a C compiler, run one of these from the repository root:
+On an Apple silicon Mac, the standalone package of releases after 0.6.1 includes `tether-fleet`
+next to `tether`, so `brew install tether` from the `ldakhoa/tether` tap puts it on `PATH`, and
+`npx @tether-cli/tether tether-fleet <command>` runs it without installing anything. See
+[standalone setup](../Tools/tether-distribution/README.md). If `tether-fleet --version` is not
+found after installing, the package is 0.6.1 or older: build the client as below.
+
+For a Linux runner, an Intel Mac, or a machine that has nothing else of Tether, build the client
+alone. With a Rust toolchain and a C compiler, run one of these from the repository root:
 
 ```sh
 make install-fleet-cli                    # ~/.local/bin/tether-fleet (override PREFIX if needed)
