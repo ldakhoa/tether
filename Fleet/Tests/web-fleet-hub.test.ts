@@ -3542,4 +3542,9 @@ test('the sign-in link on a signed-out dashboard returns to the page that was as
   const link = page.element('account-link');
   assert.equal(link.hidden, false);
   assert.equal((link as unknown as { href: string }).href, '/account?next=%2F%23builds');
+
+  // Someone who only opened the hub asked for no page, and gets the hub's first one.
+  const front = fleetPage();
+  for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal((front.element('account-link') as unknown as { href: string }).href, '/account');
 });

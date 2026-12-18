@@ -362,9 +362,10 @@ proxy, you can instead open `/setup` directly on the hub machine. For a new cont
 then remove them. They don't change an existing administrator's password.
 
 **Creating the first administrator disables shared join links and signs out their members.**
-Open `/account` to sign in. The browser returns to the page that sent you there, when it is a
-page of the hub, and otherwise opens **Devices**; an address that leads anywhere else is ignored. An account session lasts seven days. Repeated failed sign-ins for an
-address from the same network peer cause a progressively longer wait. The hub answers with HTTP
+Open `/account` to sign in. The browser opens **Builds** after sign-in; choose **Devices** to go
+straight to a device. A page of the hub that sent you to sign in, such as a device's page, opens
+again instead. An account session lasts seven days. Repeated failed sign-ins for an address from
+the same network peer cause a progressively longer wait. The hub answers with HTTP
 429 and a `Retry-After` value in seconds. Behind a proxy, the peer is the proxy unless you
 [configure trusted proxies](fleet-proxy.md).
 

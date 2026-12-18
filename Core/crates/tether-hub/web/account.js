@@ -140,21 +140,24 @@ async function saveProfile(fields) {
   } finally { busy = false; }
 }
 
+/** Where a person goes once they are signed in, when no page sent them here. */
+const FIRST_PAGE = '/#builds';
+
 /**
  * Where a person goes once they are signed in: the page they were sent from (`?next=`) when it is
- * a page of this hub, else the Devices page. Anything that leaves the hub is ignored: an address
+ * a page of this hub, else Builds. Anything that leaves the hub is ignored: an address
  * with another host, a protocol-relative `//host` or `/\host` (which browsers read as one), or a
  * path that normalizes into one. The browser's own parser decides, not a pattern.
  */
 function returnPath() {
   const wanted = new URLSearchParams(location.search).get('next');
-  if (!wanted || !wanted.startsWith('/')) return '/';
+  if (!wanted || !wanted.startsWith('/')) return FIRST_PAGE;
   let target;
-  try { target = new URL(wanted, location.origin); } catch { return '/'; }
-  if (target.origin !== location.origin) return '/';
-  if (['/account', '/accept', '/reset', '/setup', '/join'].includes(target.pathname)) return '/';
+  try { target = new URL(wanted, location.origin); } catch { return FIRST_PAGE; }
+  if (target.origin !== location.origin) return FIRST_PAGE;
+  if (['/account', '/accept', '/reset', '/setup', '/join'].includes(target.pathname)) return FIRST_PAGE;
   const path = target.pathname + target.search + target.hash;
-  return path.startsWith('//') ? '/' : path;
+  return path.startsWith('//') ? FIRST_PAGE : path;
 }
 
 async function submit(control, action, fields, redirect = false) {

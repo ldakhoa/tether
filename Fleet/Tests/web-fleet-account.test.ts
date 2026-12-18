@@ -167,9 +167,9 @@ async function signInAt(search: string, path = '/account') {
   return page.replaced[0];
 }
 
-test('signing in returns to the page the person was sent from, and to Devices when there is none', async () => {
-  assert.equal(await signInAt(''), '/', 'the Devices page, not Builds');
-  assert.equal(await signInAt('?next=%2F%23builds'), '/#builds');
+test('signing in returns to the page the person was sent from, and to Builds when there is none', async () => {
+  assert.equal(await signInAt(''), '/#builds');
+  assert.equal(await signInAt('?next=%2F'), '/', 'the Devices page, when that is what was asked for');
   assert.equal(await signInAt('?next=%2Fh%2Fstudio-mac%2F%3Fdevice%3DA'), '/h/studio-mac/?device=A');
   assert.equal(await signInAt('?next=%2F%23sessions%2Fid-1'), '/#sessions/id-1');
 });
@@ -179,10 +179,10 @@ test('signing in never leaves the hub, whatever address it was asked to return t
     '//example.com', '//example.com/path', 'https://example.com', 'https://example.com/', 'example.com', '/\\example.com', '\\\\example.com',
     '/\\/example.com', '/\t/example.com', '/.//example.com', 'javascript:alert(1)', 'data:text/html,x', '', '/\n/example.com',
   ]) {
-    assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/', JSON.stringify(next));
+    assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/#builds', JSON.stringify(next));
   }
   // The sign-in pages themselves are no place to come back to.
   for (const next of ['/account', '/accept#secret', '/reset', '/setup', '/join']) {
-    assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/', next);
+    assert.equal(await signInAt(`?next=${encodeURIComponent(next)}`), '/#builds', next);
   }
 });

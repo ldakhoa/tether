@@ -1402,7 +1402,9 @@ async function signedOut(response) {
   resources = null;
   readings.clear();
   const signIn = document.getElementById('account-link');
-  signIn.href = `/account?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+  // A person who asked for a page comes back to it; one who only opened the hub gets its first page.
+  const here = location.pathname + location.search + location.hash;
+  signIn.href = here === '/' ? '/account' : `/account?next=${encodeURIComponent(here)}`;
   signIn.hidden = false;
   document.getElementById('workspace').textContent = 'Tether fleet';
   lastFleet = null;
