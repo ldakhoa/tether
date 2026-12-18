@@ -678,6 +678,60 @@ async fn one_members_stalled_uploads_do_not_stop_another_member() {
     panic!("four idle uploads of one viewer refused every build upload ({refusals} tries in 10 s)");
 }
 
+/// A build upload answered with the hub's `busy` mark has left nothing behind, neither a build
+/// nor a file, and the same upload sent again once a turn is free is stored exactly once.
+#[tokio::test]
+async fn an_upload_answered_busy_has_stored_nothing() {
+    let fleet = Fleet::start("busy-stores-nothing").await;
+    let admin = admin(&fleet).await;
+    let files = || match fleet.state_dir.join("library").read_dir() {
+        Ok(entries) => entries.count(),
+        Err(_) => 0,
+    };
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut stream = TcpStream::connect(fleet.address).await.unwrap();
+        let start = format!(
+            "POST /api/v1/builds HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {admin}\r\nContent-Type: {FORM}\r\nContent-Length: 1000000\r\n\r\n--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.apk\"\r\n\r\n",
+            fleet.host(),
+            fleet.origin()
+        );
+        stream.write_all(start.as_bytes()).await.unwrap();
+        stalled.push(stream);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = files();
+
+    let build = apk(16);
+    let refused = upload_build(&fleet, &admin, &build).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.header("x-tether-hub").as_deref(), Some("busy"));
+    let builds = ok(fleet.get("/api/v1/builds", &admin).await);
+    assert_eq!(builds["total"], 0, "a busy answer stored a build: {builds}");
+    assert_eq!(files(), before, "a busy answer left a file in the library");
+
+    drop(stalled);
+    let started = Instant::now();
+    loop {
+        let answer = upload_build(&fleet, &admin, &build).await;
+        if answer.status.is_success() {
+            break;
+        }
+        assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer.header("x-tether-hub").as_deref(), Some("busy"));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the hub kept the turns of closed uploads"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let builds = ok(fleet.get("/api/v1/builds", &admin).await);
+    assert_eq!(
+        builds["total"], 1,
+        "the upload sent again was not stored once: {builds}"
+    );
+}
+
 /// One person's CI tokens must not be able to take every live view the hub has.
 #[tokio::test]
 async fn one_persons_tokens_cannot_take_every_live_view() {
