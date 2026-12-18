@@ -112,6 +112,7 @@ Treat 2 as a problem with the fleet, not the app.
 | "Build installation failed on the Mac" | The build has to match the device's platform, architecture and minimum OS. An approval that nobody at the Mac answered in time ends this way too. |
 | "signed by a certificate authority … does not trust" | The hub uses a private certificate authority, or does not send its intermediate certificates. Trust the root certificate on this machine, or serve the full chain: see [Operating a fleet](fleet-operations.md#a-private-certificate-authority). |
 | "has expired" or "is not issued for" | Renew the hub's certificate, or use the host name it names. |
+| "the token is not allowed to do this (HTTP 403)" in the MCP server's log, at its start | `--allow-devices` was given with a read-only or build-write token. The hub is asked once when the server starts; use a Device control token. |
 | "Cannot reach" | Check the address, the port and the network, then run `tether-fleet doctor hub --hub https://fleet.example.com`. |
 | "this run is not recorded on the hub because TETHER_HUB_RUN_TOKEN is not set" | The run went ahead without a run token, so `runs list` will not show it. Set `TETHER_HUB_RUN_TOKEN` to a Build write token to record it, or pass `--no-record` if you do not want that. |
 | "The hub did not record this run" | `TETHER_HUB_RUN_TOKEN` was refused or may not record runs, or the hub could not be reached. The sentence says which; the result of the flows still counts. |

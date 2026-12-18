@@ -1167,6 +1167,55 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
     }
 }
 
+/// Starts `mcp --allow-devices` against a hub that answers the device list with `status`, waits
+/// until the hub has been asked, then closes the client's input. Returns what was written to
+/// standard error.
+fn mcp_start(status: &str, body: &str) -> String {
+    let home = tempdir().unwrap();
+    let (origin, hub) = hub(status, body);
+    let mut child = cli(home.path())
+        .args(["mcp", "--hub", &origin, "--allow-devices"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        hub.join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/devices ")
+    );
+    // The sentence is written after the hub's answer; give it time before the input closes.
+    thread::sleep(Duration::from_millis(500));
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    for secret in [TOKEN, WRITER] {
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+    }
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn mcp_with_device_access_names_a_token_that_may_not_control_devices_when_it_starts() {
+    let stderr = mcp_start("403 Forbidden", r#"{"error":"forbidden"}"#);
+    assert!(
+        stderr.contains("the token is not allowed to do this (HTTP 403). Controlling devices"),
+        "{stderr}"
+    );
+    let stderr = mcp_start("401 Unauthorized", r#"{"error":"no"}"#);
+    assert!(
+        stderr.contains("did not accept the token (HTTP 401)"),
+        "{stderr}"
+    );
+    let stderr = mcp_start("200 OK", EMPTY);
+    assert!(!stderr.contains("token"), "{stderr}");
+    assert!(
+        stderr.contains("the client closed the connection before the session started"),
+        "{stderr}"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[path = "cli/external.rs"]
 mod external;

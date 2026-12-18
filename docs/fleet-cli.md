@@ -1075,7 +1075,10 @@ Pass a view-only token in the client's private environment. This starts a stdio 
 HTTP listener. It exposes read-only reports by default. Use a device token and `--allow-devices`
 only with permission. Reading local flow files, requesting installs or app data clears, live
 sharing and screenshots have separate switches. See [Fleet MCP](fleet.md#control-a-virtual-device-from-an-agent)
-and `tether-fleet mcp --help`. Do not add `--json` to the MCP command.
+and `tether-fleet mcp --help`. Do not add `--json` to the MCP command. With `--allow-devices`
+the command asks the hub once at the start whether the token may control devices; if the hub
+refuses the token, the same sentence as for `devices list` goes to standard error, which an MCP
+client usually shows in its server log.
 
 For [flow authoring](flows.md#author-a-flow-from-an-agent), `--allow-devices` offers the
 `author_flow` prompt. Add `--allow-save-flows` only in a trusted project to allow local

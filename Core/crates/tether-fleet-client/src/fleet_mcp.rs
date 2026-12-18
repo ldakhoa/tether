@@ -466,6 +466,16 @@ pub fn run(
     } else {
         None
     };
+    if access.is_some() {
+        // Tools ask the hub only when they are called, so a token that cannot control devices
+        // would show nothing until then. Say so at the start, without holding the handshake.
+        let client = client.clone();
+        std::thread::spawn(move || {
+            if let Some(refusal) = client.device_token_refusal() {
+                diagnostic!("{refusal}");
+            }
+        });
+    }
     let server = Fleet {
         client: client.clone(),
         permits: Arc::new(Semaphore::new(2)),
@@ -474,6 +484,18 @@ pub fn run(
         save_flows: access.is_some_and(|access| access.save_flows),
     };
     serve(server, if access.is_some() { 2 * MIB } else { 64 * 1024 })
+}
+
+/// Why a session did not start, in a sentence. A client that closes its input before the
+/// handshake is finished is the usual reason, and says nothing about the hub or its token.
+fn cause(error: &rmcp::service::ServerInitializeError) -> String {
+    match error {
+        rmcp::service::ServerInitializeError::ConnectionClosed(_)
+        | rmcp::service::ServerInitializeError::Cancelled => {
+            "the client closed the connection before the session started".into()
+        }
+        other => other.to_string(),
+    }
 }
 
 pub(crate) fn serve(server: impl ServerHandler, limit: usize) -> i32 {
@@ -495,10 +517,13 @@ pub(crate) fn serve(server: impl ServerHandler, limit: usize) -> i32 {
         let transport =
             AsyncRwTransport::<RoleServer, _, _>::new_server(reader, tokio::io::stdout())
                 .with_max_line_length(limit);
-        let Ok(running) = rmcp::service::serve_server_with_ct(server, transport, connection).await
-        else {
-            diagnostic!("could not initialize the MCP session");
-            return exit::UNREACHABLE;
+        let running = match rmcp::service::serve_server_with_ct(server, transport, connection).await
+        {
+            Ok(running) => running,
+            Err(error) => {
+                diagnostic!("could not initialize the MCP session: {}", cause(&error));
+                return exit::UNREACHABLE;
+            }
         };
         let _ = running.waiting().await;
         exit::OK
