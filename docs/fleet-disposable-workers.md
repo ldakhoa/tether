@@ -127,6 +127,10 @@ can use up to 120 seconds. For example, if the display takes 50 seconds,
 the interface has 100 seconds left. Shared and dedicated simulators have
 the same limits. The overall Fleet boot deadline still applies.
 A blocked provider call can return late. Fleet rejects a late result.
+The SpringBoard check passes once accessibility names the app in front. Some
+simulator boots never name one although the home screen is up. Once
+accessibility has answered that no app is in front, the check also passes when
+something on the screen answers an accessibility hit test.
 
 Existing tool approvals still apply. A single device lease covers one connected
 agent or suite. Even a release before boot consumes the worker. A later command
