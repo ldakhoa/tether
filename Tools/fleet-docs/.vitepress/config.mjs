@@ -1,15 +1,37 @@
 import { defineConfig } from 'vitepress'
 
-const guides = [
-  ['team-simulators.md', 'Get started'],
-  ['fleet.md', 'Manage a fleet'],
-  ['fleet-proxy.md', 'Reverse proxies'],
-  ['fleet-cli.md', 'Fleet CLI'],
-  ['flows.md', 'Test flows'],
-  ['run-videos.md', 'Run videos'],
-  ['review-hooks.md', 'Review webhooks'],
-  ['remote.md', 'Remote control'],
+// The guides under `docs/`, grouped by what the reader is doing. Each file has a page in `pages/`
+// that includes it; `team-simulators.md` is the home page.
+const groups = [
+  ['Set up', [
+    ['fleet-hub.md', 'Run the hub'],
+    ['fleet-macs.md', 'Add and watch Macs'],
+    ['fleet-people.md', 'Add people'],
+    ['fleet-proxy.md', 'Reverse proxies'],
+  ]],
+  ['Use', [
+    ['fleet-builds.md', 'Builds and reviews'],
+    ['fleet-sessions.md', 'Use a device in the browser'],
+    ['fleet-runs.md', 'Flow runs and reports'],
+  ]],
+  ['Automate', [
+    ['fleet-agents.md', 'Connect agents and CI'],
+    ['fleet-device-control.md', 'Device control'],
+    ['fleet-disposable-workers.md', 'Disposable workers'],
+    ['fleet-cli.md', 'Fleet CLI'],
+    ['flows.md', 'Test flows'],
+    ['run-videos.md', 'Run videos'],
+    ['review-hooks.md', 'Review webhooks'],
+  ]],
+  ['Operate', [
+    ['fleet-operations.md', 'Operate a fleet'],
+  ]],
+  ['Reference', [
+    ['fleet.md', 'How a fleet works'],
+    ['remote.md', 'Remote control'],
+  ]],
 ]
+const guides = [['team-simulators.md', 'Get started'], ...groups.flatMap(([, items]) => items)]
 const pages = new Set(guides.map(([file]) => file))
 const source = 'https://github.com/ldakhoa/tether/blob/main/'
 
@@ -46,7 +68,10 @@ export default defineConfig({
         { text: 'Upload a build', link: '/#upload-a-build' },
         { text: 'Troubleshooting', link: '/#troubleshoot-the-first-session' },
       ] },
-      { text: 'Reference', items: guides.slice(1).map(([file, text]) => ({ text, link: '/' + file.slice(0, -3) })) },
+      ...groups.map(([text, items]) => ({
+        text,
+        items: items.map(([file, label]) => ({ text: label, link: '/' + file.slice(0, -3) })),
+      })),
     ],
   },
 })
