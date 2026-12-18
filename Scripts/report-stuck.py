@@ -19,19 +19,39 @@ import sys
 TEST_PROCESSES = ("swiftpm-testing", "xctest")
 
 
-def group(leader):
-    """The processes the command started, as (pid, command), oldest first."""
-    rows = subprocess.run(["ps", "-axo", "pid=,pgid=,comm="], capture_output=True, text=True).stdout
-    found = []
+def started(leader):
+    """The processes the command started, as (pid, command), oldest first.
+
+    That is the command's process group and everything descended from it: `swift test` runs the
+    tests in a process group of their own, so the group alone would leave the test process out.
+    """
+    rows = subprocess.run(
+        ["ps", "-axo", "pid=,ppid=,pgid=,comm="], capture_output=True, text=True
+    ).stdout
+    processes = []
     for row in rows.splitlines():
-        pid, pgid, command = row.split(None, 2)
-        if int(pgid) == leader:
-            found.append((int(pid), command))
-    return found
+        pid, parent, pgid, command = row.split(None, 3)
+        processes.append((int(pid), int(parent), int(pgid), command))
+    found = {pid for pid, _, pgid, _ in processes if pgid == leader}
+    grown = True
+    while grown:
+        children = {pid for pid, parent, _, _ in processes if parent in found}
+        grown = not children <= found
+        found |= children
+    return [(pid, command) for pid, _, _, command in processes if pid in found]
+
+
+def end(leader):
+    """Ends everything the command started, in whatever process group it runs."""
+    for pid, _ in started(leader):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def report(leader):
-    processes = group(leader)
+    processes = started(leader)
     tests = [entry for entry in processes if any(name in entry[1] for name in TEST_PROCESSES)]
     for pid, command in tests or processes:
         print(f"==> {os.path.basename(command)} ({pid})", flush=True)
@@ -64,7 +84,7 @@ def main():
         if not waiting.select(options.after):
             print(f"==> nothing printed for {options.after:g} seconds; this is stuck:", flush=True)
             report(child.pid)
-            os.killpg(child.pid, signal.SIGKILL)
+            end(child.pid)
             sys.exit(124)
         output = os.read(child.stdout.fileno(), 65536)
         if not output:

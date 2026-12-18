@@ -34,6 +34,21 @@ class ReportStuck(unittest.TestCase):
         left = subprocess.run(["pgrep", "-g", str(leader)], capture_output=True, text=True).stdout
         self.assertEqual(left, "")
 
+    def test_a_stuck_process_in_a_group_of_its_own_is_described_and_ended_too(self):
+        # `swift test` starts the test process in a new process group, as this command does.
+        start = (
+            "import subprocess, time\n"
+            "child = subprocess.Popen(['sleep', '300'], start_new_session=True)\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(300)\n"
+        )
+        ended = run("--after", "1", sys.executable, "-c", start)
+        self.assertEqual(ended.returncode, 124)
+        apart = int(ended.stdout.split("\n")[0])
+        self.assertIn(f"==> sleep ({apart})", ended.stdout)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(apart, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
