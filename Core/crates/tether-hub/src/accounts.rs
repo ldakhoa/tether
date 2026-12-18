@@ -324,6 +324,9 @@ pub enum Error {
     SignedOut,
     #[error("Only a fleet administrator can do that.")]
     Forbidden,
+    /// Refused for the person's role, with what the role may do instead.
+    #[error("{0}")]
+    Refused(&'static str),
     #[error("This fleet already has an administrator.")]
     Initialized,
     #[error("The email or password is incorrect.")]
@@ -335,6 +338,31 @@ pub enum Error {
     /// The cause goes to the hub's log only: it names files on the hub machine.
     #[error("{}", not_saved(.0))]
     Store(#[from] io::Error),
+}
+
+/// Why a person with `role` may not create a token of this kind, or None when they may.
+/// Viewers create tokens that view the fleet; developers and QA also ones that write builds or
+/// control virtual devices; administrators also ones that connect a Mac. A token that controls
+/// virtual devices does nothing else.
+fn token_refusal(role: Role, host: bool, write: bool, devices: bool) -> Option<&'static str> {
+    Some(match role {
+        _ if devices && (host || write) => {
+            "A token that controls virtual devices cannot also write builds or connect a Mac. Create a separate token for each."
+        }
+        Role::Viewer if devices => {
+            "Viewers can create only tokens that view the fleet. Administrators, developers and QA can create tokens that control virtual devices."
+        }
+        Role::Viewer if host => {
+            "Viewers can create only tokens that view the fleet. Only administrators can create tokens that connect a Mac."
+        }
+        Role::Viewer if write => {
+            "Viewers can create only tokens that view the fleet. Administrators, developers and QA can create tokens that write builds."
+        }
+        Role::Developer | Role::Qa if host => {
+            "Developers and QA can create tokens that view the fleet, write builds or control virtual devices. Only administrators can create tokens that connect a Mac."
+        }
+        _ => return None,
+    })
 }
 
 /// What a person is told when the hub could not save their change.
@@ -1497,14 +1525,8 @@ fn change(
             write,
             devices,
         } => {
-            if devices && (host || write || person.role == Role::Viewer) {
-                return Err(Error::Forbidden);
-            }
-            if host && person.role != Role::Admin {
-                return Err(Error::Forbidden);
-            }
-            if !host && write && person.role == Role::Viewer {
-                return Err(Error::Forbidden);
+            if let Some(refusal) = token_refusal(person.role, host, write, devices) {
+                return Err(Error::Refused(refusal));
             }
             if days.is_some_and(|days| !(1..=365).contains(&days)) {
                 return Err(Error::Invalid(
@@ -1703,6 +1725,27 @@ mod tests {
 
     /// The list of recent attempts is shared by the whole fleet: one address filling it must not
     /// turn away people who sign in from another.
+    #[test]
+    fn refuses_the_same_tokens_as_before_and_says_what_each_role_may_create() {
+        for role in [Role::Admin, Role::Developer, Role::Qa, Role::Viewer] {
+            for bits in 0..8 {
+                let (host, write, devices) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+                let refused_before = (devices && (host || write || role == Role::Viewer))
+                    || (host && role != Role::Admin)
+                    || (!host && write && role == Role::Viewer);
+                let refusal = token_refusal(role, host, write, devices);
+                assert_eq!(
+                    refusal.is_some(),
+                    refused_before,
+                    "{role:?} host={host} write={write} devices={devices}"
+                );
+                if let Some(refusal) = refusal {
+                    assert_ne!(refusal, Error::Forbidden.to_string());
+                }
+            }
+        }
+    }
+
     #[test]
     fn tells_people_when_the_disk_is_full_and_nothing_else_about_a_failed_save() {
         let full = Error::Store(io::Error::from_raw_os_error(libc::ENOSPC));

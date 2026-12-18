@@ -1046,14 +1046,54 @@ async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_cre
     let admin = cookie(action(&fleet, "", setup()).await);
     let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
     let request = json!({"action":"token","name":"Read reports","days":365,"host":false,"write":false,"devices":false});
-    for scope in ["devices", "host", "write"] {
+    for (scope, kind) in [
+        (
+            "devices",
+            "Administrators, developers and QA can create tokens that control virtual devices.",
+        ),
+        (
+            "host",
+            "Only administrators can create tokens that connect a Mac.",
+        ),
+        (
+            "write",
+            "Administrators, developers and QA can create tokens that write builds.",
+        ),
+    ] {
         let mut denied = request.clone();
         denied[scope] = json!(true);
+        let answer = action(&fleet, &viewer, denied).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
         assert_eq!(
-            action(&fleet, &viewer, denied).await.status,
-            StatusCode::FORBIDDEN
+            answer.json()["error"],
+            format!("Viewers can create only tokens that view the fleet. {kind}")
         );
     }
+    let link = action(
+        &fleet,
+        &admin,
+        json!({"action":"invite", "role":"developer", "email":"developer@example.com"}),
+    )
+    .await
+    .json();
+    let developer = cookie(action(&fleet, "", accept(&link)).await);
+    let mut mac = request.clone();
+    mac["host"] = json!(true);
+    let answer = action(&fleet, &developer, mac).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(
+        answer.text().contains(
+            "Developers and QA can create tokens that view the fleet, write builds or control virtual devices. Only administrators can create tokens that connect a Mac."
+        ),
+        "{}",
+        answer.text()
+    );
+    let mut both = request.clone();
+    both["devices"] = json!(true);
+    both["write"] = json!(true);
+    let answer = action(&fleet, &admin, both).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert!(answer.text().contains("Create a separate token for each."));
     for days in [0, 366] {
         let mut invalid = request.clone();
         invalid["days"] = json!(days);

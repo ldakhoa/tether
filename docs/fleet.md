@@ -441,8 +441,11 @@ wait for all of them.
   can open devices, test builds, leave comments, share recordings and read run results. These
   roles do not override device holds or the Mac's approvals.
 - **Settings → Profile** changes your name and password. **Settings → Tokens** creates an API
-  token with view, build write or virtual device control access. Only administrators can issue a token for a Mac. Save it when
-  it appears; it won't be shown a second time. Revoking a Mac's token disconnects that Mac.
+  token with view, build write or virtual device control access. Viewers can create only view
+  tokens; developers and QA also build write and device control tokens; only administrators can
+  issue a token for a Mac. A device control token has no other access. A refused token says
+  which kinds your role may create. Save a token when it appears; it won't be shown a second
+  time. Revoking a Mac's token disconnects that Mac.
 - In **Devices**, use the star to add a personal favorite. Choose **Select** to update
   multiple devices across Macs. Shift-click a second checkbox to select a range of visible
   rows. The checkbox in the action bar selects all matching devices, including collapsed groups.

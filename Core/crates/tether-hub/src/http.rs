@@ -652,7 +652,7 @@ fn account_error(shared: &Shared, failure: accounts::Error) -> Response<Body> {
     use accounts::Error;
     let status = match failure {
         Error::Invalid(_) => StatusCode::BAD_REQUEST,
-        Error::Forbidden | Error::Expired => StatusCode::FORBIDDEN,
+        Error::Forbidden | Error::Refused(_) | Error::Expired => StatusCode::FORBIDDEN,
         Error::Credentials | Error::SignedOut => StatusCode::UNAUTHORIZED,
         Error::Initialized => StatusCode::CONFLICT,
         Error::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
