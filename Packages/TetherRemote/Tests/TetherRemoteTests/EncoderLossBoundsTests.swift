@@ -27,7 +27,7 @@ struct EncoderLossBoundsTests {
         let (client, stream, _) = try await EncoderLossTests.start(loop)
         defer { client.close(.closedByClient) }
 
-        // Waits of 33, 67, 133, 267, 533 ms, then a second each: the first picture and 7 more in
+        // Waits of 67, 133, 267, 533 ms, then a second each: the first picture and 6 more in
         // 3.5 s. Allow for late timers, not for a retry storm.
         try await Task.sleep(for: .milliseconds(3500))
         let early = attempts.withLock { $0 }

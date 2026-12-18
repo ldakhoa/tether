@@ -81,7 +81,8 @@ actor StreamPipeline {
     private var pictureTag: UInt64 = 0
     /// The first tag given to the current H.264 encoder: losses before it are an earlier encoder's.
     private var encoderFirstTag: UInt64 = 1
-    /// Frames sent, counted on the encoder's callback thread.
+    /// Frames that came out of an encoder, whether or not they were sent: H.264 frames counted on
+    /// the encoder's callback thread, JPEG frames on the actor.
     private let framesOut = Atomic<UInt64>(0)
     /// `framesOut` when the last loss was counted, and the losses and failures since a frame came out.
     private var framesOutAtLoss: UInt64 = 0
@@ -596,8 +597,9 @@ actor StreamPipeline {
     /// The encoder gave no frame for a picture. Nothing else would send that picture while the
     /// screen stays still, and after a new format or a keyframe request the viewer has nothing
     /// to show until it comes: so the latest picture goes again, as a keyframe when the lost one
-    /// was one, unless a newer picture already carries the screen on. Repeated losses wait
-    /// longer each time, up to a second.
+    /// was one, unless a newer picture already carries the screen on. The first wait is two frame
+    /// intervals, so that on a moving screen the next picture usually comes first; repeated
+    /// losses wait longer each time, up to a second.
     ///
     /// A failed encoder may not encode again, so it is replaced; when its replacement fails too,
     /// or cannot start, the stream moves to JPEG if the client takes it, or ends with the
@@ -643,7 +645,7 @@ actor StreamPipeline {
             return
         }
         guard pending == nil, resend == nil else { return }
-        let delay = min(pacer.interval * (1 << min(lossStreak - 1, 6)), .seconds(1))
+        let delay = min(pacer.interval * (2 << min(lossStreak - 1, 6)), .seconds(1))
         resend = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -652,6 +654,8 @@ actor StreamPipeline {
     }
 
     private func resendLatest() {
+        // A retry cancelled while it waited for the actor must not forget the one replacing it.
+        guard !Task.isCancelled else { return }
         resend = nil
         guard !stopped, pending == nil, let latest = display.latestFrame ?? display.standInFrame else { return }
         submit(latest, arrivedMicros: RemoteClock.nowMicros())
