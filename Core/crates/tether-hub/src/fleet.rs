@@ -493,6 +493,8 @@ mod circuit_tests;
 mod control_wait_tests;
 mod pools;
 mod queue;
+#[cfg(test)]
+mod session_save_tests;
 
 impl Drop for CircuitWait<'_> {
     fn drop(&mut self) {
@@ -577,6 +579,8 @@ pub struct Shared {
     pub sign_ins: crate::accounts::SignIns,
     /// Log lines about requests anyone can send, at most one of each kind a minute.
     pub(crate) notices: crate::notices::Notices,
+    /// Whether the last save of the members' sessions failed.
+    sessions_unsaved: std::sync::atomic::AtomicBool,
     pub state: StateDir,
     /// The database: load history and when each Mac was last seen.
     pub history: History,
@@ -711,6 +715,7 @@ impl Shared {
             watches: Default::default(),
             sign_ins: crate::accounts::SignIns::default(),
             notices: crate::notices::Notices::default(),
+            sessions_unsaved: Default::default(),
             uploads: crate::uploads::Uploads::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: tokio::sync::Semaphore::new(4),
@@ -2078,8 +2083,22 @@ impl Shared {
 
     fn save_sessions(&self) {
         let sessions = lock(&self.sessions);
-        if let Err(error) = self.persist_sessions(sessions.iter()) {
-            log(&format!("could not save sessions: {error}"));
+        match self.persist_sessions(sessions.iter()) {
+            Ok(()) => {
+                if self.sessions_unsaved.swap(false, Ordering::Relaxed) {
+                    log(
+                        "saved the members' sessions again: sign-ins from now on survive a restart",
+                    );
+                }
+            }
+            Err(error) => {
+                self.sessions_unsaved.store(true, Ordering::Relaxed);
+                self.notices.log(crate::notices::Kind::Sessions, || {
+                    format!(
+                        "could not save the members' sessions: {error} Until they can be saved, people who sign in stay signed in only while the hub runs, and must sign in again after a restart."
+                    )
+                });
+            }
         }
     }
 

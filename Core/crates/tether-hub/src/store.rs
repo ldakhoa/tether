@@ -114,6 +114,19 @@ impl StateDir {
         Ok(Self { path })
     }
 
+    /// Opens an existing folder only to read it, as `status` does: nothing is created or
+    /// changed, so a read-only folder, or a copy of one, can be read.
+    pub fn open_to_read(path: impl Into<PathBuf>) -> io::Result<Self> {
+        let path = path.into();
+        if !fs::metadata(&path)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!("{} is not a folder.", path.display()),
+            ));
+        }
+        Ok(Self { path })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -172,8 +185,58 @@ fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
             )
         }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(error),
+        Err(error) => Err(failed("read", path, error)),
     }
+}
+
+/// `error`, met when doing `what` (read or write) to `file` in the state folder, as a sentence
+/// that names the file, its folder and the cause, and what to do about it. The kind is kept.
+pub(crate) fn failed(what: &str, file: &Path, error: io::Error) -> io::Error {
+    let folder = file.parent().unwrap_or(Path::new("."));
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let remedy = match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            " The disk the folder is on is full: free some space on it and try again."
+        }
+        io::ErrorKind::ReadOnlyFilesystem => {
+            " The disk the folder is on is read-only, and the hub needs to write there: choose a folder on another disk with --state-dir."
+        }
+        io::ErrorKind::PermissionDenied => {
+            " The hub needs to write there: run it as the user that owns the folder, or choose another with --state-dir."
+        }
+        _ => "",
+    };
+    io::Error::new(
+        error.kind(),
+        format!(
+            "Could not {what} {name} in the state folder {}: {error}.{remedy}",
+            folder.display()
+        ),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// An OS error number that every write in the state folder on this thread fails with, for
+    /// tests of a full disk.
+    static FAILING_WRITES: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes every write in the state folder on this thread fail with OS error `errno` until the
+/// returned value is dropped.
+#[cfg(test)]
+pub(crate) fn fail_writes(errno: i32) -> impl Drop {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAILING_WRITES.with(|failing| failing.set(None));
+        }
+    }
+    FAILING_WRITES.with(|failing| failing.set(Some(errno)));
+    Restore
 }
 
 /// Writes `value` to a temporary file beside `path` (0600), syncs it and renames it over `path`.
@@ -189,6 +252,10 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
         crate::secrets::random_secret().get(..8).unwrap_or("tmp")
     ));
     let result = (|| {
+        #[cfg(test)]
+        if let Some(errno) = FAILING_WRITES.with(std::cell::Cell::get) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -205,7 +272,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result.map_err(|error| failed("write", path, error))
 }
 
 /// An exclusive `flock` on the lock file, released when dropped.
@@ -219,7 +286,8 @@ impl Lock {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(path)?;
+            .open(path)
+            .map_err(|error| failed("write", path, error))?;
         // SAFETY: flock on a descriptor this function owns; it only blocks until the lock is free.
         let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
         if status != 0 {
@@ -311,6 +379,54 @@ mod tests {
             .filter(|name| name.starts_with('.'))
             .collect();
         assert!(names.is_empty(), "{names:?}");
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn says_which_file_and_folder_it_could_not_write_and_why() {
+        let path = scratch("unwritable");
+        let state = StateDir::open(&path).unwrap();
+        let folder = path.display().to_string();
+        let change = || state.update(|_| Ok::<_, io::Error>(()));
+
+        let full = {
+            let _full = fail_writes(libc::ENOSPC);
+            change().unwrap_err()
+        };
+        assert_eq!(full.kind(), io::ErrorKind::StorageFull);
+        let text = full.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "Could not write hub.json in the state folder {folder}: "
+            )),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "The disk the folder is on is full: free some space on it and try again."
+            ),
+            "{text}"
+        );
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        let denied = change().unwrap_err();
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        let text = denied.to_string();
+        assert!(text.contains(&folder), "{text}");
+        assert!(text.contains("The hub needs to write there"), "{text}");
+        assert!(text.contains("--state-dir"), "{text}");
+
+        // Opening to read creates and changes nothing.
+        assert!(StateDir::open_to_read(&path).is_ok());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        StateDir::open_to_read(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let missing = path.join("missing");
+        assert!(StateDir::open_to_read(&missing).is_err());
+        assert!(!missing.exists());
         fs::remove_dir_all(&path).unwrap();
     }
 

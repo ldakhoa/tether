@@ -193,7 +193,7 @@ impl Settings {
         };
         StateDir::open(folder).map_err(|error| {
             format!(
-                "Could not open the state folder {}: {error}",
+                "Could not open the state folder {}: {error}. The hub needs a folder it can write to; choose one with --state-dir.",
                 folder.display()
             )
         })
@@ -277,7 +277,7 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
                 );
             };
             crate::accounts::initialize(&state, "Administrator", email, password)
-                .map_err(|error| error.to_string())?;
+                .map_err(for_the_operator)?;
         }
     }
     Hub::start(config).await.map_err(|error| error.to_string())
@@ -319,7 +319,16 @@ fn initialize_admin(state: &StateDir) -> Result<(), String> {
         password.trim_end_matches(['\r', '\n']),
     )
     .map(|_| ())
-    .map_err(|error| error.to_string())
+    .map_err(for_the_operator)
+}
+
+/// An account error as the hub machine's operator reads it: a failure to save names the file
+/// and the cause, which a person on the fleet page is not told.
+fn for_the_operator(error: crate::accounts::Error) -> String {
+    match error {
+        crate::accounts::Error::Store(cause) => cause.to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// Control-C and SIGTERM, taken from their default action (ending the process) as soon as this
@@ -382,7 +391,13 @@ pub async fn run(
                     folder.display()
                 ));
             }
-            let state = settings.open_state()?;
+            // Read only: status may be pointed at a read-only folder or a copy of one.
+            let state = StateDir::open_to_read(folder).map_err(|error| {
+                format!(
+                    "Could not read the state folder {}: {error}.",
+                    folder.display()
+                )
+            })?;
             crate::status::run(&state, *json, out).await
         }
         command => {

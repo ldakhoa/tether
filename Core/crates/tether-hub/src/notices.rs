@@ -23,10 +23,17 @@ pub enum Kind {
     Origin,
     Upgrade,
     ServerError,
+    Sessions,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Host, Kind::Origin, Kind::Upgrade, Kind::ServerError];
+    const ALL: [Kind; 5] = [
+        Kind::Host,
+        Kind::Origin,
+        Kind::Upgrade,
+        Kind::ServerError,
+        Kind::Sessions,
+    ];
 
     /// What the left-out lines were about, for the line that counts them.
     fn about(self) -> &'static str {
@@ -35,6 +42,7 @@ impl Kind {
             Kind::Origin => "requests refused for their origin",
             Kind::Upgrade => "requests refused for a missing WebSocket upgrade",
             Kind::ServerError => "answers the hub could not give",
+            Kind::Sessions => "failures to save the members' sessions",
         }
     }
 }
@@ -47,7 +55,7 @@ struct Slot {
 
 #[derive(Debug, Default)]
 pub struct Notices {
-    slots: Mutex<[Slot; 4]>,
+    slots: Mutex<[Slot; 5]>,
 }
 
 impl Notices {

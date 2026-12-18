@@ -332,8 +332,19 @@ pub enum Error {
     Busy(u32),
     #[error("This link is invalid or has expired. Ask your administrator for a new one.")]
     Expired,
-    #[error("The hub could not save the account change.")]
+    /// The cause goes to the hub's log only: it names files on the hub machine.
+    #[error("{}", not_saved(.0))]
     Store(#[from] io::Error),
+}
+
+/// What a person is told when the hub could not save their change.
+fn not_saved(cause: &io::Error) -> &'static str {
+    match cause.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            "The hub's disk is full; free some space on it and try again."
+        }
+        _ => "The hub could not save the account change.",
+    }
 }
 
 /// Where a request comes from, for the limits the hub keeps per address.
@@ -1692,6 +1703,24 @@ mod tests {
 
     /// The list of recent attempts is shared by the whole fleet: one address filling it must not
     /// turn away people who sign in from another.
+    #[test]
+    fn tells_people_when_the_disk_is_full_and_nothing_else_about_a_failed_save() {
+        let full = Error::Store(io::Error::from_raw_os_error(libc::ENOSPC));
+        assert_eq!(
+            full.to_string(),
+            "The hub's disk is full; free some space on it and try again."
+        );
+        let quota = Error::Store(io::Error::from_raw_os_error(libc::EDQUOT));
+        assert_eq!(quota.to_string(), full.to_string());
+        let other = Error::Store(io::Error::other(
+            "Could not write hub.json in the state folder /Users/someone/hub: denied.",
+        ));
+        assert_eq!(
+            other.to_string(),
+            "The hub could not save the account change."
+        );
+    }
+
     #[test]
     fn one_address_cannot_block_everyone_elses_sign_in() {
         let sign_ins = SignIns::default();

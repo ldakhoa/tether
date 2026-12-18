@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fleet::now;
 use crate::secrets;
-use crate::store::{Fleet, HostRecord, InviteRecord, StateDir, slug};
+use crate::store::{Fleet, HostRecord, InviteRecord, StateDir, failed, slug};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
@@ -124,7 +124,8 @@ pub fn local_host(state: &StateDir, name: &str) -> Result<LocalHost, AdminError>
             .into_iter()
             .find(|host| host.token_hash == hash)
         {
-            fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600))?;
+            fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600))
+                .map_err(|error| failed("write", &token_file, error))?;
             return Ok(LocalHost {
                 record,
                 token_file,
@@ -159,7 +160,7 @@ fn read_token(path: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text.trim().to_owned()).filter(|token| !token.is_empty())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Err(error) => Err(failed("read", path, error)),
     }
 }
 
@@ -167,14 +168,17 @@ fn read_token(path: &Path) -> io::Result<Option<String>> {
 fn write_token(path: &Path, token: &str) -> io::Result<()> {
     let temporary = path.with_extension("token.new");
     let _ = fs::remove_file(&temporary);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(format!("{token}\n").as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&temporary, path)
+    (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(format!("{token}\n").as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    })()
+    .map_err(|error| failed("write", path, error))
 }
 
 /// The fleet as stored.

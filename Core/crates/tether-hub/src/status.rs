@@ -179,9 +179,10 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
 pub fn offline(state: &StateDir) -> Result<Value, String> {
     let fleet = state.load().map_err(|error| error.to_string())?;
     let history = History::open_to_read(state.path()).map_err(|error| {
-        format!(
-            "Could not read the hub's database in {}: {error}",
-            state.path().display()
+        crate::history::unopenable(
+            &state.path().join(crate::history::DATABASE_FILE),
+            &error,
+            false,
         )
     })?;
     let last_seen = history.as_ref().map(History::last_seen).unwrap_or_default();

@@ -660,7 +660,7 @@ fn account_error(shared: &Shared, failure: accounts::Error) -> Response<Body> {
     };
     let mut response = error(shared, status, &failure.to_string());
     if let Error::Store(cause) = &failure {
-        response = caused(response, cause);
+        response = caused(response, format!("the change was not saved: {cause}"));
     }
     if let Error::Busy(seconds) = failure {
         response

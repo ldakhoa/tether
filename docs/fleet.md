@@ -208,6 +208,23 @@ left out. An answer of HTTP 500 or 507 is logged the same way, with the address 
 | "… must come from the hub's own page, …" (HTTP 403) | The proxy drops or rewrites the browser's `Origin` header. Pass it on unchanged. |
 | "… was not a WebSocket upgrade" (HTTP 426) | The proxy does not pass WebSocket upgrades on. Pass the `Upgrade` and `Connection` headers. |
 
+### When the hub cannot write its state folder
+
+The hub and its `host` and `invite` commands write to the state folder; when they cannot, they
+name the file and the folder and say why. A person whose change to an account could not be saved
+is told only that, or that the hub's disk is full; the file and the cause go to the hub's log. A
+sign-in that works but cannot be saved is logged too: until the hub can save again, people who
+sign in must sign in again after a restart. `status` only reads the folder, so it works on a
+read-only folder or on a copy of one.
+
+| What you see | What to check |
+| --- | --- |
+| "Cannot use the state folder …" or "Could not write … in the state folder …: Permission denied" | Run the hub as the user that owns the folder, or choose another with `--state-dir`. |
+| "… Read-only file system" | The folder is on a read-only disk. Choose a folder on another disk. |
+| "… No space left on device", "The hub's disk is full; free some space on it and try again." | Free space on the disk that holds the state folder. |
+| "could not save the members' sessions: …" in the log | The same: once the hub saves again, it logs "saved the members' sessions again". |
+| "Could not open the hub's database, …: the database is from a newer version of the hub" | A newer hub has used this folder. Run that version or a later one, or give this one another folder. |
+
 ### In a container
 
 `Tools/tether-distribution/hub/Dockerfile` builds an image with the hub and the browser page it
@@ -1711,7 +1728,8 @@ It asks the hub running with the same state folder (`--state-dir`, or `TETHER_HU
 over `hub.sock` in that folder: a Unix socket only the hub's user can open, which the hub answers
 only for that user. A web page in a browser on the same machine cannot reach it, and the hub's own
 address has no status. With no hub running, it says so and prints what the state folder knows:
-the Macs, when each was last seen and its last sample.
+the Macs, when each was last seen and its last sample. It changes nothing in the folder, so it
+can read a read-only folder or a copy of one, such as a backup.
 
 The same socket also stops a second hub from starting with a folder that a running hub uses.
 

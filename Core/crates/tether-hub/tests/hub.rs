@@ -1880,6 +1880,97 @@ async fn counts_an_upgraded_socket_against_the_connection_limit() {
 }
 
 #[tokio::test]
+async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_only_one() {
+    use std::os::unix::fs::PermissionsExt;
+    use tether_hub::command::{Command, Settings, run};
+    let folder = scratch("read-only-state");
+    let settings = Settings {
+        state_dir: Some(folder.clone()),
+        ..Default::default()
+    };
+    let config = tether_hub::HubConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        state_dir: folder.clone(),
+        public_origin: None,
+        trusted_proxies: Default::default(),
+        web_root: None,
+        session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+        load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+        agent_devices: None,
+    };
+    run(
+        &Command::HostAdd("Build Mac".into()),
+        &settings,
+        "tether-hub",
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap();
+    // A hub that ran and stopped leaves its database behind.
+    tether_hub::Hub::start(config.clone())
+        .await
+        .unwrap()
+        .shutdown()
+        .await;
+
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let added = run(
+        &Command::HostAdd("Test Mac".into()),
+        &settings,
+        "tether-hub",
+        &mut Vec::new(),
+    )
+    .await;
+    let mut out = Vec::new();
+    let status = run(
+        &Command::Status { json: false },
+        &settings,
+        "tether-hub",
+        &mut out,
+    )
+    .await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = added.unwrap_err();
+    assert!(
+        error.starts_with(&format!(
+            "Could not write hub.json in the state folder {}: ",
+            folder.display()
+        )),
+        "{error}"
+    );
+    assert!(error.contains("The hub needs to write there"), "{error}");
+    status.unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("build-mac"));
+
+    // A database from a newer hub: serve and status say the same.
+    let database = folder.join("hub.sqlite3");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let serving = tether_hub::Hub::start(config)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    let reading = run(
+        &Command::Status { json: false },
+        &settings,
+        "tether-hub",
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(serving, reading);
+    assert!(
+        serving.contains(&database.display().to_string()),
+        "{serving}"
+    );
+    assert!(serving.contains("newer version of the hub"), "{serving}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
 async fn runs_the_same_commands_under_either_program_name() {
     use tether_hub::command::{Command, Settings, run};
     let folder = scratch("commands");
