@@ -63,7 +63,7 @@ struct RunGoalBrowserTests {
         )
     }
 
-    @Test func theFlagOrTheLastChoiceTurnsItOnAtStartButNeverInTheDemoOrOnAFleetWorker() throws {
+    @Test func theFlagOrTheLastChoiceTurnsItOnAtStartButNeverInTheDemo() throws {
         let state = State()
         let control = DaemonAppControl(file: state.settings)
         let plain = try DaemonOptions.parse([], environment: [:])
@@ -77,6 +77,10 @@ struct RunGoalBrowserTests {
         let next = DaemonAppControl(file: state.settings)
         #expect(next.runGoalAtStart(plain))
         #expect(!next.runGoalAtStart(try DaemonOptions.parse(["--demo"], environment: [:])))
+        // A Mac joined to a hub has no switch to undo a kept choice with, so only the flag counts.
+        let joined = ["--hub", "https://fleet.example.com"], token = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        #expect(!next.runGoalAtStart(try DaemonOptions.parse(joined, environment: token)))
+        #expect(next.runGoalAtStart(try DaemonOptions.parse(joined + ["--run-goal"], environment: token)))
         try next.setRunGoal(false)
         #expect(!DaemonAppControl(file: state.settings).runGoalAtStart(plain))
         #expect(DaemonAppControl(file: state.settings).runGoalAtStart(flag))

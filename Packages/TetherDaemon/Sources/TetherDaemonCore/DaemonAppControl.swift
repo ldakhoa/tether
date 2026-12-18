@@ -114,14 +114,15 @@ public final class DaemonAppControl: AgentAppControl {
     }
 
     /// Whether the host offers `run_goal` when it starts: `--run-goal` turns it on, and otherwise
-    /// the paired browser's last choice holds. Never with `--demo`, whose devices are pictures, nor
-    /// on a Fleet worker, whose browser is the hub's and does not get the switch.
+    /// the paired browser's last choice holds. Never with `--demo`, whose devices are pictures. A
+    /// Mac joined to a Fleet hub goes by the flag alone: its browser is the hub's and has no
+    /// switch, so a choice kept from before it joined could not be undone there.
     ///
     /// Like Jev's switch, it is outside the settings agents read and change (`settings()`): the
     /// core refuses `run_goal` to `set_tether_setting`, and only a paired browser changes it.
     func runGoalAtStart(_ options: DaemonOptions) -> Bool {
-        guard !options.demo, options.hub == nil else { return false }
-        return options.runGoal || values.withLock(\.runGoal) == true
+        guard !options.demo else { return false }
+        return options.runGoal || (options.hub == nil && values.withLock(\.runGoal) == true)
     }
 
     /// Keeps the paired browser's `run_goal` choice for the next start.
