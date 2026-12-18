@@ -70,6 +70,8 @@ struct EncoderLossTests {
         VideoEncoder.simulatedLoss.withLock { $0 = nil }
         VideoEncoder.simulatedEncodeFailure.withLock { $0 = nil }
         VideoEncoder.simulatedStartFailure.withLock { $0 = nil }
+        VideoEncoder.simulatedLowLatencyLoss.withLock { $0 = nil }
+        VideoEncoder.forgetLowLatencySizes()
     }
 
     static func start(_ loop: Loopback, codecs: [VideoCodec] = [.h264]) async throws -> (SessionCore, RemoteStream, StreamInfo) {

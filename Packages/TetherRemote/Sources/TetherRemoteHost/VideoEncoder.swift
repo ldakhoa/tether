@@ -43,11 +43,20 @@ struct EncoderLoss: Sendable, Equatable {
 /// Hardware H.264 in low-latency mode: no frame reordering, real-time rate control, keyframes
 /// only when asked for (and every 10 s as a safety net).
 ///
+/// Some encoders, such as the software one a virtual Mac has, give no frame at all in low-latency
+/// mode at small sizes. The stream then uses an encoder made with `lowLatency` off: the same
+/// settings with the encoder's usual rate control, which holds the bitrate over a longer span.
+/// Such an encoder may keep pictures to look ahead (the software one keeps about half a second
+/// of them), so each picture is completed as it is given: a still screen's last picture comes
+/// out, and no picture waits for the ones after it.
+///
 /// Frames come from an `IOSurface` the device keeps drawing into, so each one is first copied
 /// (and scaled, and converted to 4:2:0) into a buffer of the encoder's own pool.
 final class VideoEncoder: @unchecked Sendable {
     let width: Int32
     let height: Int32
+    /// Whether the encoder uses low-latency rate control.
+    let lowLatency: Bool
     private let session: VTCompressionSession
     private let transfer: VTPixelTransferSession
     private let output: @Sendable (EncodedFrame) -> Void
@@ -64,8 +73,15 @@ final class VideoEncoder: @unchecked Sendable {
         var errorDescription: String? { "The video encoder failed (\(status))." }
     }
 
+    /// Why a stream left H.264 when its encoder, with and without low-latency rate control, gave
+    /// no frame for any picture it was given.
+    struct NoFrames: Error, LocalizedError, Equatable {
+        var errorDescription: String? { "The video encoder gives no frames." }
+    }
+
     init(
-        width: Int32, height: Int32, fps: Int, bitrate: Int, liveCounts: HostLiveCounts = .unowned,
+        width: Int32, height: Int32, fps: Int, bitrate: Int, lowLatency: Bool = true,
+        liveCounts: HostLiveCounts = .unowned,
         lost: (@Sendable (EncoderLoss) -> Void)? = nil,
         output: @escaping @Sendable (EncodedFrame) -> Void
     ) throws {
@@ -75,13 +91,14 @@ final class VideoEncoder: @unchecked Sendable {
         self.liveCounts = liveCounts
         self.width = width
         self.height = height
+        self.lowLatency = lowLatency
         self.output = output
         self.lost = lost
 
-        let specification: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
+        var specification: [CFString: Any] = [
             kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
         ]
+        if lowLatency { specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
         let sourceAttributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey: width,
@@ -172,7 +189,8 @@ final class VideoEncoder: @unchecked Sendable {
         if let status = Self.simulatedEncodeFailure.withLock({ $0 })?(width, height, forceKeyframe) {
             throw EncodeFailure(status: status)
         }
-        if let loss = Self.simulatedLoss.withLock({ $0 })?(width, height, forceKeyframe) {
+        if let loss = Self.simulatedLoss.withLock({ $0 })?(width, height, forceKeyframe)
+            ?? (lowLatency ? Self.simulatedLowLatencyLoss.withLock({ $0 })?(width, height, forceKeyframe) : nil) {
             let lost = self.lost
             let report = EncoderLoss(kind: loss, tag: tag, needsKeyframe: forceKeyframe)
             DispatchQueue.global().async { lost?(report) }
@@ -226,12 +244,21 @@ final class VideoEncoder: @unchecked Sendable {
         guard status == noErr else {
             throw EncodeFailure(status: status)
         }
+        if !lowLatency {
+            VTCompressionSessionCompleteFrames(
+                session, untilPresentationTimeStamp: CMTime(value: CMTimeValue(captureMicros), timescale: 1_000_000)
+            )
+        }
     }
 
     /// For tests: decides, for each picture given to an encoder of a width and height, whether
     /// it gives no frame, as a real encoder's rate control or a failing encoder would. Nil (the
     /// default) encodes every picture.
     static let simulatedLoss = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?)?>(nil)
+
+    /// For tests: as `simulatedLoss`, for low-latency encoders only, as an encoder that gives no
+    /// frame in low-latency mode at some sizes does. Checked after `simulatedLoss`.
+    static let simulatedLowLatencyLoss = Mutex<(@Sendable (_ width: Int32, _ height: Int32, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?)?>(nil)
 
     /// For tests: decides, for each picture given to an encoder of a width and height, whether
     /// `encode` refuses it with a status, as an encoder whose session has died does. Nil (the
@@ -241,6 +268,37 @@ final class VideoEncoder: @unchecked Sendable {
     /// For tests: decides, for each encoder of a width and height about to be created, whether
     /// it cannot start, with this status. Nil (the default) starts every encoder.
     static let simulatedStartFailure = Mutex<(@Sendable (_ width: Int32, _ height: Int32) -> OSStatus?)?>(nil)
+
+    // MARK: Sizes low-latency mode gives nothing at
+
+    private struct Size: Hashable {
+        var width: Int32
+        var height: Int32
+    }
+
+    /// The encoded sizes at which a low-latency encoder of this Mac gave no frame for a sustained
+    /// time, so that later encoders of that size, in any stream, start without it. The encoder
+    /// VideoToolbox picks does not change while the app runs, and few sizes are ever encoded,
+    /// so this stays small; it is capped all the same.
+    private static let lowLatencyGivesNothing = Mutex<Set<Size>>([])
+
+    /// Whether an encoder of this size should use low-latency rate control.
+    static func lowLatencyWorks(width: Int32, height: Int32) -> Bool {
+        !lowLatencyGivesNothing.withLock { $0.contains(Size(width: width, height: height)) }
+    }
+
+    /// Records that a low-latency encoder of this size gave no frames.
+    static func lowLatencyGaveNothing(width: Int32, height: Int32) {
+        lowLatencyGivesNothing.withLock { sizes in
+            guard sizes.count < 64 else { return }
+            sizes.insert(Size(width: width, height: height))
+        }
+    }
+
+    /// For tests: forgets the sizes `lowLatencyGaveNothing` recorded.
+    static func forgetLowLatencySizes() {
+        lowLatencyGivesNothing.withLock { $0.removeAll() }
+    }
 
     private static func extract(_ sample: CMSampleBuffer, captureMicros: UInt64, arrivedMicros: UInt64) -> EncodedFrame? {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
