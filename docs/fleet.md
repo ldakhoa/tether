@@ -372,15 +372,17 @@ account from the same network peer, each further try waits progressively longer,
 minutes. An IPv6 peer counts by its /64 network, and by its /48 as well, which allows 20 failed
 sign-ins for an account before the waits start. The hub answers with HTTP 429 and a
 `Retry-After` value in seconds. Trying other accounts never shortens a wait: the hub keeps the
-full record of a peer's 64 most recent accounts and the failures and waits of the rest, up to
+full record of up to 64 accounts for a peer and the failures and waits of the rest, up to
 200,000 records for all peers together, and it never drops a record that still waits. Should all
 of those wait at once, which would take some 800 password checks a second kept up for half an
-hour, a peer that tries yet another account is refused until the first wait ends. Short of that,
-a new account is never refused because others wait. When many sign-ins arrive at once,
-each waits up to five seconds for its turn, and one peer, or one IPv6 /48, gets at most two of
-the four turns that check passwords. One of the four is kept for peers with no failed sign-in in
-the last 15 minutes, so peers that keep failing cannot keep out someone whose peer has not,
-however many addresses they use. Someone who brings a new IPv4 address or IPv6 /48 for about
+hour, anyone who tries an account the hub has no record for is refused until the first wait
+ends. Short of that, a new account is never refused because others wait. When many sign-ins
+arrive at once, each waits up to five seconds for its turn, and one peer, or one IPv6 /48, gets
+at most two of the four turns that check passwords. One of the four is kept for peers with no
+failed sign-in in the last 15 minutes, so peers that keep failing cannot keep out someone whose
+peer has not, however many addresses they use. Signing in takes a peer off that record only when
+all its failures were at the account signed in to, so an account of one's own does not buy the
+kept turn back between guesses at someone else's. Someone who brings a new IPv4 address or IPv6 /48 for about
 every two wrong passwords can still make everyone's sign-in wait, or be refused, for as long as
 they keep that up. Changes by signed-in members have turns of their own. A wrong sign-in takes
 as long whether or not the account exists. Behind a proxy, the peer is the proxy unless you

@@ -437,14 +437,23 @@ struct Table {
 }
 
 /// The addresses, each an IPv4 address or an IPv6 /48, with a failed sign-in in the last
-/// [`BLOCK`] seconds, and until when. Counted when an attempt is, and forgotten when a sign-in from
-/// the address works. At [`FAILING`] addresses, those whose time has passed make room; when none
-/// has, an address the hub has no room for counts as failing until the first time passes.
+/// [`BLOCK`] seconds, and until when. Counted when an attempt is. A sign-in that works takes its
+/// address off again only when every failure from there was at that same account: someone who
+/// mistyped their own password, not someone who signs in to an account of their own between
+/// guesses at other people's. At [`FAILING`] addresses, those whose time has passed make room;
+/// when none has, an address the hub has no room for counts as failing until the first time passes.
 struct Failing {
-    until: HashMap<Client, i64>,
+    until: HashMap<Client, Mark>,
     capacity: usize,
     swept: i64,
     full_until: i64,
+}
+
+/// Until when an address counts as failing, and the hash of the one account its failures were
+/// at, while they were all at one.
+struct Mark {
+    until: i64,
+    account: Option<String>,
 }
 
 /// What the hub still knows of records it pushed out of its table: their failures, their waits
@@ -624,7 +633,7 @@ impl SignIns {
             record.expires = time + BLOCK;
             record.serial = serial;
         }
-        table.failing.mark(client.queue(), time);
+        table.failing.mark(client.queue(), &email, time);
         Ok(())
     }
 
@@ -638,7 +647,7 @@ impl SignIns {
             table.records.remove(&key);
             table.forgotten.clear(&key);
         }
-        table.failing.clear(client.queue());
+        table.failing.clear(client.queue(), &email);
     }
 }
 
@@ -772,39 +781,51 @@ impl Failing {
     /// Drops, once a minute, the addresses whose time has passed.
     fn sweep(&mut self, time: i64) {
         if time - self.swept >= FORGOTTEN_SWEEP {
-            self.until.retain(|_, until| *until > time);
+            self.until.retain(|_, mark| mark.until > time);
             self.swept = time;
         }
     }
 
-    /// Notes a failed sign-in from `queue`, if there is room.
-    fn mark(&mut self, queue: Client, time: i64) {
+    /// Notes a failed sign-in to `account` from `queue`, if there is room.
+    fn mark(&mut self, queue: Client, account: &str, time: i64) {
         let until = time + BLOCK;
-        if let Some(entry) = self.until.get_mut(&queue) {
-            *entry = until;
+        if let Some(mark) = self.until.get_mut(&queue) {
+            if mark.until <= time {
+                mark.account = Some(account.into());
+            } else if mark.account.as_deref() != Some(account) {
+                mark.account = None;
+            }
+            mark.until = until;
             return;
         }
         if self.until.len() >= self.capacity && time >= self.full_until {
-            self.until.retain(|_, until| *until > time);
+            self.until.retain(|_, mark| mark.until > time);
             self.swept = time;
             if self.until.len() >= self.capacity {
-                let first = self.until.values().min().copied();
+                let first = self.until.values().map(|mark| mark.until).min();
                 self.full_until = first.unwrap_or(time + 1);
             }
         }
         if self.until.len() < self.capacity {
-            self.until.insert(queue, until);
+            let account = Some(account.into());
+            self.until.insert(queue, Mark { until, account });
         }
     }
 
-    fn clear(&mut self, queue: Client) {
-        self.until.remove(&queue);
+    /// Takes `queue` off the record after a sign-in to `account` that worked, unless it has also
+    /// failed at another account.
+    fn clear(&mut self, queue: Client, account: &str) {
+        if let Some(mark) = self.until.get(&queue)
+            && mark.account.as_deref() == Some(account)
+        {
+            self.until.remove(&queue);
+        }
     }
 
     /// Whether `queue` has a failed sign-in on record, or may have one the hub had no room for.
     fn failing(&self, queue: Client, time: i64) -> bool {
         match self.until.get(&queue) {
-            Some(until) => *until > time,
+            Some(mark) => mark.until > time,
             None => time < self.full_until,
         }
     }
@@ -2005,8 +2026,8 @@ mod tests {
 
     /// Addresses that have failed get only the turns any address may have. One with no failure
     /// on record gets the turn kept for it at once, however many requests from failing addresses
-    /// wait. A sign-in that works takes an address off the record, and a /64 that fails puts its
-    /// whole /48 on it.
+    /// wait. A sign-in that works takes an address off the record when all its failures were at
+    /// that account, and a /64 that fails puts its whole /48 on it.
     #[tokio::test]
     async fn addresses_that_keep_failing_cannot_take_the_kept_turn() {
         use futures_util::FutureExt;
