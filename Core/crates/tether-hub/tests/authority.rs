@@ -5,6 +5,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use http::StatusCode;
 use serde_json::{Value, json};
 use support::{Answer, Fleet};
 
@@ -53,10 +54,15 @@ fn stored_sessions(fleet: &Fleet) -> usize {
 }
 
 /// Wrong sign-ins from strangers must not turn a member with the right password away. The
-/// strangers come through a trusted proxy, each from an address of its own, so what keeps turns
-/// free for the member at yet another address is the share each address gets.
+/// strangers come through a trusted proxy from 600 addresses, half of them IPv4 addresses and half
+/// IPv6 /48s, and every one of them has failed to sign in before. Two requests from each keep far
+/// more password checks waiting than the hub can do in the seconds a request may wait, so what
+/// lets the member in, from yet another address, is the turn kept for addresses with no failed
+/// sign-in on record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wrong_sign_ins_do_not_keep_a_member_out() {
+    // Two connections for each stranger, counted at both ends.
+    support::allow_open_files(8192);
     let mut fleet = Fleet::start("sign-in-slots").await;
     let _admin = admin(&fleet).await;
     fleet
@@ -64,39 +70,85 @@ async fn wrong_sign_ins_do_not_keep_a_member_out() {
         .await;
     let address = fleet.address;
     let origin = fleet.origin();
-    let strangers = (0..8)
-        .map(|stranger| {
-            let origin = origin.clone();
+    let strangers: Vec<String> = (1..=150)
+        .map(|number| format!("192.0.2.{number}"))
+        .chain((1..=150).map(|number| format!("198.51.100.{number}")))
+        .chain((1..=300).map(|number| format!("2001:db8:{number:x}::1")))
+        .collect();
+    let wrong = |stranger: &str, attempt: &str| {
+        json!({"action":"sign_in","password":"incorrect password",
+            "email":format!("nobody-{}-{attempt}@example.com", stranger.replace([':', '.'], "-"))})
+        .to_string()
+    };
+
+    // Every stranger fails once, sixteen at a time.
+    let first = (0..16)
+        .map(|lane| {
+            let (origin, strangers) = (origin.clone(), strangers.clone());
             tokio::spawn(async move {
-                let forwarded = format!("198.51.100.{stranger}");
-                // Paced and capped: an unpaced loop uses up the machine's local ports.
-                for attempt in 0..80 {
-                    let fields = json!({"action":"sign_in","password":"incorrect password",
-                        "email":format!("nobody-{stranger}-{attempt}@example.com")});
-                    Fleet::view(address)
-                        .send(
-                            "POST",
-                            "/api/account",
-                            &[
-                                ("origin", &origin),
-                                ("content-type", "application/json"),
-                                ("x-forwarded-for", &forwarded),
-                            ],
-                            fields.to_string(),
-                        )
-                        .await;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                let mut connection = Fleet::view(address).connect().await;
+                let mut answers = Vec::new();
+                for stranger in strangers.iter().skip(lane).step_by(16) {
+                    let headers = [
+                        ("origin", origin.as_str()),
+                        ("content-type", "application/json"),
+                        ("x-forwarded-for", stranger.as_str()),
+                    ];
+                    let body = wrong(stranger, "first");
+                    answers.push(
+                        connection
+                            .send("POST", "/api/account", &headers, body)
+                            .await,
+                    );
                 }
+                answers
             })
         })
         .collect::<Vec<_>>();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    for lane in first {
+        for answer in lane.await.unwrap() {
+            assert_eq!(answer, Some(StatusCode::UNAUTHORIZED));
+        }
+    }
 
-    // Each of the eight addresses waits for at most two of the four turns, so the member waits
-    // behind at most 16 checks: a few seconds' margin, even where a check takes half a second.
+    // Then each keeps two wrong passwords waiting at all times. The connections are opened one at
+    // a time, as the hub's listen queue may be shorter than a thousand connections at once.
+    let mut attacks = Vec::new();
+    for stranger in &strangers {
+        for lane in 0..2 {
+            let mut connection = Fleet::view(address).connect().await;
+            let (origin, stranger) = (origin.clone(), stranger.clone());
+            attacks.push(tokio::spawn(async move {
+                for attempt in 0.. {
+                    let headers = [
+                        ("origin", origin.as_str()),
+                        ("content-type", "application/json"),
+                        ("x-forwarded-for", stranger.as_str()),
+                    ];
+                    let body = wrong(&stranger, &format!("{lane}-{attempt}"));
+                    let answer = connection
+                        .send("POST", "/api/account", &headers, body)
+                        .await;
+                    assert!(
+                        matches!(
+                            answer,
+                            Some(StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS)
+                        ),
+                        "a wrong password was answered with {answer:?}"
+                    );
+                }
+            }));
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Without a turn of its own the member would wait behind hundreds of checks: refused, or let
+    // in only near the end of the five seconds a request may wait.
     let mut answers = Vec::new();
+    let mut slowest = Duration::ZERO;
     for _ in 0..20 {
         let fields = json!({"action":"sign_in","email":"admin@example.com","password":PASSWORD});
+        let started = Instant::now();
         let answer = fleet
             .send(
                 "POST",
@@ -109,17 +161,23 @@ async fn wrong_sign_ins_do_not_keep_a_member_out() {
                 fields.to_string(),
             )
             .await;
+        slowest = slowest.max(started.elapsed());
         answers.push(answer.status.as_u16());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    for stranger in strangers {
-        stranger.abort();
+    for attack in &attacks {
+        assert!(!attack.is_finished(), "a stranger stopped early");
+        attack.abort();
     }
-    let refused = answers.iter().filter(|status| **status == 429).count();
     assert!(
-        refused <= 2,
-        "{refused} of 20 right sign-ins were refused: {answers:?}"
+        answers.iter().all(|status| *status == 200),
+        "right sign-ins were refused: {answers:?}"
     );
+    assert!(
+        slowest < Duration::from_millis(2500),
+        "a right sign-in took {slowest:?}"
+    );
+    eprintln!("the slowest right sign-in took {slowest:?}");
 }
 
 /// Every browser session is kept in memory and in one file that is written again for each new one,

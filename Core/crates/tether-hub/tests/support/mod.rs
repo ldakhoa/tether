@@ -806,6 +806,73 @@ impl View {
         self.send("GET", path, &[("cookie", cookie)], Bytes::new())
             .await
     }
+
+    /// Opens one connection that stays open for many requests, one after another, for tests that
+    /// keep hundreds of requests going without using up the machine's local ports.
+    pub async fn connect(&self) -> KeptConnection {
+        let stream = TcpStream::connect(self.0).await.unwrap();
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        KeptConnection {
+            port: self.0.port(),
+            sender,
+        }
+    }
+}
+
+/// A connection to the hub kept open between requests (see [`View::connect`]).
+pub struct KeptConnection {
+    port: u16,
+    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+}
+
+impl KeptConnection {
+    /// Sends one request and reads the whole answer, or returns `None` once the hub has closed
+    /// the connection.
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Option<StatusCode> {
+        self.sender.ready().await.ok()?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", format!("127.0.0.1:{}", self.port));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(body.into())).unwrap())
+            .await
+            .ok()?;
+        let status = response.status();
+        response.into_body().collect().await.ok()?;
+        Some(status)
+    }
+}
+
+/// Raises this process's limit on open files to `wanted`, or as far as the system allows: a test
+/// that holds thousands of connections, at both ends, needs more than some shells allow.
+pub fn allow_open_files(wanted: u64) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls only read or write the `rlimit` passed to them.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        if limit.rlim_cur >= wanted as libc::rlim_t {
+            return;
+        }
+        limit.rlim_cur = limit.rlim_max.min(wanted as libc::rlim_t);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
 }
 
 pub struct Answer {

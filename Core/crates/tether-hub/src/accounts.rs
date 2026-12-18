@@ -45,6 +45,13 @@ const FORGOTTEN_SWEEP: i64 = 60;
 /// Password hashes that run at once for people who are not signed in yet. Each takes a blocking
 /// thread and a core for a fraction of a second, and little memory.
 const STRANGER_WORK: usize = 4;
+/// How many of those are kept for addresses with no failed sign-in on record, so that addresses
+/// that keep failing cannot take every turn from members who type their password right.
+const CLEAN_WORK: usize = 1;
+/// Addresses, each an IPv4 address or an IPv6 /48, whose failed sign-ins the hub keeps on record
+/// to tell them from the rest: a map of under 5 MB when full. While it is full, the hub cannot
+/// tell, and gives an address it has no room for no turn kept for the rest.
+const FAILING: usize = 65_536;
 /// How many of those one address, or one IPv6 /48, may take, so that it never takes them all.
 const ADDRESS_WORK: usize = 2;
 /// Account changes by signed-in members that run at once. Kept apart from sign-ins, so that
@@ -298,6 +305,11 @@ pub enum Client {
 }
 
 impl Client {
+    /// The client whose turns this one shares: its IPv6 /48, or itself.
+    fn queue(self) -> Self {
+        self.site().unwrap_or(self)
+    }
+
     /// The /48 network of an IPv6 client.
     fn site(self) -> Option<Self> {
         match self {
@@ -336,7 +348,10 @@ impl From<IpAddr> for Client {
 /// Limits on sign-ins and other account requests: how much password work runs at once, and how
 /// often one address may try one account.
 pub struct SignIns {
+    /// The turns any address may have: [`STRANGER_WORK`] less [`CLEAN_WORK`].
     strangers: Arc<Semaphore>,
+    /// The turns kept for addresses with no failed sign-in on record.
+    clean: Arc<Semaphore>,
     members: Arc<Semaphore>,
     addresses: Mutex<HashMap<Client, Arc<Semaphore>>>,
     attempts: Mutex<Table>,
@@ -371,7 +386,19 @@ impl Attempts {
 struct Table {
     records: HashMap<Key, Attempts>,
     forgotten: Forgotten,
+    failing: Failing,
     serial: u64,
+}
+
+/// The addresses, each an IPv4 address or an IPv6 /48, with a failed sign-in in the last
+/// [`BLOCK`] seconds, and until when. Counted when an attempt is, and forgotten when a sign-in from
+/// the address works. At [`FAILING`] addresses, those whose time has passed make room; when none
+/// has, an address the hub has no room for counts as failing until the first time passes.
+struct Failing {
+    until: HashMap<Client, i64>,
+    capacity: usize,
+    swept: i64,
+    full_until: i64,
 }
 
 /// What the hub still knows of records it pushed out of its table: their failures, their waits
@@ -408,7 +435,8 @@ struct Kept {
 impl Default for SignIns {
     fn default() -> Self {
         Self {
-            strangers: Arc::new(Semaphore::new(STRANGER_WORK)),
+            strangers: Arc::new(Semaphore::new(STRANGER_WORK - CLEAN_WORK)),
+            clean: Arc::new(Semaphore::new(CLEAN_WORK)),
             members: Arc::new(Semaphore::new(MEMBER_WORK)),
             addresses: Mutex::default(),
             attempts: Mutex::new(Table {
@@ -417,6 +445,12 @@ impl Default for SignIns {
                     hasher: RandomState::new(),
                     records: HashMap::new(),
                     capacity: FORGOTTEN,
+                    swept: now(),
+                    full_until: 0,
+                },
+                failing: Failing {
+                    until: HashMap::new(),
+                    capacity: FAILING,
                     swept: now(),
                     full_until: 0,
                 },
@@ -435,10 +469,13 @@ impl SignIns {
     /// Waits, for a few seconds at most, for a turn at password work for someone who is not signed
     /// in: first one of the few turns its address, or its IPv6 /48, may have, then one of the
     /// hub's. Turns are given in the order asked, so a member with the right password waits behind
-    /// a bounded queue rather than being refused while strangers keep the hub busy.
+    /// a bounded queue rather than being refused while strangers keep the hub busy. An address
+    /// with no failed sign-in on record may also take the turn kept for such addresses, so that
+    /// however many addresses keep failing, it waits only behind others like it.
     pub async fn stranger_turn(&self, client: Client) -> Option<Turn> {
         let deadline = tokio::time::Instant::now() + WORK_WAIT;
-        let address = match client.site().unwrap_or(client) {
+        let queue = client.queue();
+        let address = match queue {
             Client::Unknown => None,
             queue => {
                 let queue = lock(&self.addresses)
@@ -448,9 +485,20 @@ impl SignIns {
                 Some(turn(queue, deadline).await?)
             }
         };
+        // Asked only now: the address's earlier requests may have failed while this one waited.
+        let failing = lock(&self.attempts).failing.failing(queue, now());
+        let work = if failing {
+            turn(self.strangers.clone(), deadline).await?
+        } else {
+            tokio::select! {
+                biased;
+                work = turn(self.strangers.clone(), deadline) => work?,
+                work = turn(self.clean.clone(), deadline) => work?,
+            }
+        };
         Some(Turn {
             _address: address,
-            _work: turn(self.strangers.clone(), deadline).await?,
+            _work: work,
         })
     }
 
@@ -481,15 +529,16 @@ impl SignIns {
     /// it while either of them has to wait.
     fn attempt(&self, client: impl Into<Client>, email: &str) -> Result<(), Error> {
         let time = now();
+        let client = client.into();
         let email = secrets::hash(email);
         let keys: Vec<Key> = client
-            .into()
             .counted()
             .map(|client| (client, email.clone()))
             .collect();
         let mut table = lock(&self.attempts);
         table.records.retain(|_, record| record.expires > time);
         table.forgotten.sweep(time);
+        table.failing.sweep(time);
         for key in &keys {
             if !table.records.contains_key(key) {
                 if let Err(until) = table.make_room(key.0, &keys, time) {
@@ -529,18 +578,21 @@ impl SignIns {
             record.expires = time + BLOCK;
             record.serial = serial;
         }
+        table.failing.mark(client.queue(), time);
         Ok(())
     }
 
     /// Forgets the failed attempts to sign in to `email` from `client` after a sign-in that worked.
     fn clear(&self, client: impl Into<Client>, email: &str) {
+        let client = client.into();
         let email = secrets::hash(email);
         let mut table = lock(&self.attempts);
-        for client in client.into().counted() {
+        for client in client.counted() {
             let key = (client, email.clone());
             table.records.remove(&key);
             table.forgotten.clear(&key);
         }
+        table.failing.clear(client.queue());
     }
 }
 
@@ -667,6 +719,48 @@ impl Forgotten {
     fn clear(&mut self, key: &Key) {
         let id = self.id(key);
         self.records.remove(&id);
+    }
+}
+
+impl Failing {
+    /// Drops, once a minute, the addresses whose time has passed.
+    fn sweep(&mut self, time: i64) {
+        if time - self.swept >= FORGOTTEN_SWEEP {
+            self.until.retain(|_, until| *until > time);
+            self.swept = time;
+        }
+    }
+
+    /// Notes a failed sign-in from `queue`, if there is room.
+    fn mark(&mut self, queue: Client, time: i64) {
+        let until = time + BLOCK;
+        if let Some(entry) = self.until.get_mut(&queue) {
+            *entry = until;
+            return;
+        }
+        if self.until.len() >= self.capacity && time >= self.full_until {
+            self.until.retain(|_, until| *until > time);
+            self.swept = time;
+            if self.until.len() >= self.capacity {
+                let first = self.until.values().min().copied();
+                self.full_until = first.unwrap_or(time + 1);
+            }
+        }
+        if self.until.len() < self.capacity {
+            self.until.insert(queue, until);
+        }
+    }
+
+    fn clear(&mut self, queue: Client) {
+        self.until.remove(&queue);
+    }
+
+    /// Whether `queue` has a failed sign-in on record, or may have one the hub had no room for.
+    fn failing(&self, queue: Client, time: i64) -> bool {
+        match self.until.get(&queue) {
+            Some(until) => *until > time,
+            None => time < self.full_until,
+        }
     }
 }
 
@@ -1709,7 +1803,12 @@ mod tests {
         fail(&sign_ins, elsewhere, "member@example.com", 1);
 
         let mut table = lock(&sign_ins.attempts);
-        let later = table.forgotten.records.values().map(|kept| kept.retry).max();
+        let later = table
+            .forgotten
+            .records
+            .values()
+            .map(|kept| kept.retry)
+            .max();
         let later = later.unwrap();
         let next = Attempts {
             count: FREE_ATTEMPTS,
@@ -1854,6 +1953,56 @@ mod tests {
         drop(held);
         sign_ins.sweep();
         assert!(lock(&sign_ins.addresses).is_empty());
+    }
+
+    /// Addresses that have failed get only the turns any address may have. One with no failure
+    /// on record gets the turn kept for it at once, however many requests from failing addresses
+    /// wait. A sign-in that works takes an address off the record, and a /64 that fails puts its
+    /// whole /48 on it.
+    #[tokio::test]
+    async fn addresses_that_keep_failing_cannot_take_the_kept_turn() {
+        use futures_util::FutureExt;
+        let sign_ins = SignIns::default();
+        let failing = (0..100u8)
+            .map(|number| Client::from(IpAddr::from([198, 51, 100, number])))
+            .collect::<Vec<_>>();
+        for (number, client) in failing.iter().enumerate() {
+            fail(
+                &sign_ins,
+                *client,
+                &format!("nobody-{number}@example.com"),
+                1,
+            );
+        }
+        let mut held = Vec::new();
+        let mut waiting = Vec::new();
+        for client in &failing {
+            for _ in 0..ADDRESS_WORK {
+                let mut turn = Box::pin(sign_ins.stranger_turn(*client));
+                match (&mut turn).now_or_never() {
+                    Some(turn) => held.push(turn.unwrap()),
+                    None => waiting.push(turn),
+                }
+            }
+        }
+        assert_eq!(held.len(), STRANGER_WORK - CLEAN_WORK);
+        let member = Client::from(IpAddr::from([203, 0, 113, 7]));
+        let turn = tokio::time::timeout(Duration::from_millis(50), sign_ins.stranger_turn(member));
+        assert!(
+            turn.await.is_ok_and(|turn| turn.is_some()),
+            "a member waited behind {} requests from addresses that failed",
+            waiting.len()
+        );
+
+        sign_ins.clear(failing[0], "nobody-0@example.com");
+        let network =
+            |number: u16| Client::from(IpAddr::from([0x2001, 0xdb8, 0, number, 0, 0, 0, 1]));
+        fail(&sign_ins, network(1), "member@example.com", 1);
+        let table = lock(&sign_ins.attempts);
+        assert!(!table.failing.failing(failing[0], now()));
+        assert!(table.failing.failing(failing[1], now()));
+        assert!(table.failing.failing(network(2).queue(), now()));
+        assert!(!table.failing.failing(member, now()));
     }
 
     /// A full queue answers within the bounded wait rather than holding the request.

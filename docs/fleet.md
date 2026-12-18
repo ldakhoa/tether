@@ -378,8 +378,11 @@ of those wait at once, which would take some 800 password checks a second kept u
 hour, a peer that tries yet another account is refused until the first wait ends. Short of that,
 a new account is never refused because others wait. When many sign-ins arrive at once,
 each waits up to five seconds for its turn, and one peer, or one IPv6 /48, gets at most two of
-the four turns that check passwords; changes by signed-in members have turns of their own. A
-wrong sign-in takes as long whether or not the account exists. Behind a proxy, the peer is the
+the four turns that check passwords. One of the four is kept for peers with no failed sign-in in
+the last 15 minutes, so peers that keep failing cannot keep out someone whose peer has not,
+however many addresses they use. Someone who brings a new IPv4 address or IPv6 /48 for about
+every two wrong passwords can still make everyone's sign-in wait, or be refused, for as long as
+they keep that up. Changes by signed-in members have turns of their own. A wrong sign-in takes as long whether or not the account exists. Behind a proxy, the peer is the
 proxy unless you [configure trusted proxies](fleet-proxy.md).
 
 - **Administrators** manage the workspace and members under **Settings → Team**. Invite a person
