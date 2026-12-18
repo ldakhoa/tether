@@ -74,9 +74,9 @@ struct Turn {
     model_error: Option<String>,
 }
 
-/// What the model has been given to read: the goal and every screen, folded as `wait_for`
-/// compares text. A `wait` may name only what is here. What the commands reported is left out:
-/// it repeats the model's own words, guesses included.
+/// What the model has been given to read: the goal as written, and every screen folded as
+/// `wait_for` compares text. A `wait` may name only what is here. What the commands reported is
+/// left out: it repeats the model's own words, guesses included.
 struct Shown {
     goal: String,
     screens: String,
@@ -85,7 +85,7 @@ struct Shown {
 impl Shown {
     fn new(goal: &str) -> Self {
         Self {
-            goal: fold(goal),
+            goal: goal.to_owned(),
             screens: String::new(),
         }
     }
@@ -95,33 +95,39 @@ impl Shown {
         self.screens.push('\n');
     }
 
-    /// `text` as a screen writes it: folded, on one line, quotes escaped, cut where a screen
-    /// cuts a long string.
-    fn as_on_a_screen(text: &str) -> String {
-        let quoted = format::q(&fold(text));
-        quoted
+    /// `text` as a screen writes it, in its quotes: folded, on one line, cut where a screen cuts
+    /// a long string.
+    fn quoted(text: &str) -> String {
+        format::q(&fold(text))
+    }
+
+    /// Whether a screen had `text` as the whole of a label, value or identifier.
+    fn has_whole(&self, text: &str) -> bool {
+        self.screens.contains(&Self::quoted(text))
+    }
+
+    /// Whether a screen had `text` anywhere in a label, value or identifier.
+    fn has_part(&self, text: &str) -> bool {
+        let quoted = Self::quoted(text);
+        let inner = quoted
             .trim_start_matches('"')
             .trim_end_matches('"')
-            .trim_end_matches('…')
-            .to_owned()
+            .trim_end_matches('…');
+        self.screens.contains(inner)
     }
 
-    /// Whether `text` is anywhere in the goal or on a screen.
-    fn has(&self, text: &str) -> bool {
-        self.goal.contains(&fold(text)) || self.screens.contains(&Self::as_on_a_screen(text))
-    }
-
-    /// Whether a screen had an element with this identifier, or the goal names it.
-    fn has_identifier(&self, identifier: &str) -> bool {
-        self.goal.contains(&fold(identifier))
-            || self
-                .screens
-                .contains(&format!("id=\"{}", Self::as_on_a_screen(identifier)))
+    /// Whether the goal has `text`, in the same letters: a goal names what a screen shows as
+    /// the screen writes it, and a word of the goal in other letters is the model's guess.
+    fn named(&self, text: &str) -> bool {
+        self.goal.contains(text)
     }
 
     /// What a `wait` for an element to appear names that the model was never shown, in the words
-    /// the model is told. A ref can only come from a screen, and a wait for an element to go
-    /// costs nothing when the element was never there.
+    /// the model is told. It is judged as `wait_for` looks: an identifier whole; a label whole
+    /// when the wait also names a value, and as part of one otherwise. The value itself may be
+    /// part of anything shown, since a control's new value is often one the model has only seen
+    /// elsewhere. A ref can only come from a screen, and a wait for an element to go costs
+    /// nothing when the element was never there.
     fn guess_in(&self, command: &Command) -> Option<String> {
         let Command::Wait {
             target,
@@ -132,19 +138,32 @@ impl Shown {
             return None;
         };
         match target {
-            Target::Identifier(identifier) if !self.has_identifier(identifier) => {
+            Target::Identifier(identifier)
+                if !self.named(identifier)
+                    && !self
+                        .screens
+                        .contains(&format!("id={}", Self::quoted(identifier))) =>
+            {
                 return Some(format!(
                     "an element with the identifier {}",
                     step_text::quote(identifier)
                 ));
             }
-            Target::Label(label) if !self.has(label) => {
+            Target::Label(label) if value.is_some() => {
+                if !self.named(label) && !self.has_whole(label) {
+                    return Some(format!(
+                        "an element whose label is {}",
+                        step_text::quote(label)
+                    ));
+                }
+            }
+            Target::Label(label) if !self.named(label) && !self.has_part(label) => {
                 return Some(format!("the text {}", step_text::quote(label)));
             }
             _ => {}
         }
         match value {
-            Some(value) if !self.has(value) => {
+            Some(value) if !self.named(value) && !self.has_part(value) => {
                 Some(format!("the text {}", step_text::quote(value)))
             }
             _ => None,

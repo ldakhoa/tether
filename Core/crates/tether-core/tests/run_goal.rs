@@ -368,6 +368,8 @@ async fn a_wait_for_what_the_model_was_never_shown_does_not_run() {
         // The same guess again, first in the reply, then a value no screen had.
         Reply::Pieces(vec!["wait #order_total\n"]),
         Reply::Pieces(vec!["wait \"Next\" value \"Paid\"\n"]),
+        // A word of the goal in other letters, which is no element's whole label.
+        Reply::Pieces(vec!["wait \"Order\" value \"\"\n"]),
         Reply::Pieces(vec!["done \"LK-1001\""]),
     ]);
     let phone = h.phone();
@@ -405,6 +407,11 @@ async fn a_wait_for_what_the_model_was_never_shown_does_not_run() {
         sent[3].contains("has the text \"Paid\", so the wait"),
         "{}",
         sent[3]
+    );
+    assert!(
+        sent[4].contains("has an element whose label is \"Order\", so the wait"),
+        "{}",
+        sent[4]
     );
     // Replies stopped this way are not replies with nothing to run: the goal went on.
     assert!(all.starts_with("Status: done\nAnswer: LK-1001"), "{all}");
