@@ -274,8 +274,11 @@ The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `dec
 `--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
 take more than five minutes.
 
-It is off until the person turns on Settings ▸ Agents ▸ "Let Agents Hand Goals to a Model", or
-starts `tether serve --run-goal`. Tether never asks for an API key: the model is a small one of the
+It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ Goals ▸ "Let Agents
+Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸
+Agents, or `tether serve --run-goal` to start with it on. Both list Claude Code, Codex and
+Antigravity and say whether each one's program was found. Agents cannot change the setting, and an
+agent sees a change the next time it connects. Tether never asks for an API key: the model is a small one of the
 agent that asked, run through that agent's own command-line program and the subscription it is
 signed in with, as a plain text model with no tools, no MCP servers and none of the person's
 settings, in an empty folder. The text of each screen the model works on goes to that agent's

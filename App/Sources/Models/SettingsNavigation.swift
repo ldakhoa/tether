@@ -1,4 +1,5 @@
 import Foundation
+import TetherAgent
 
 /// One setting as Settings lists it: the title its control shows and the line under it. The
 /// panes draw their controls from these, and search matches them, so the two cannot drift.
@@ -76,6 +77,8 @@ extension SettingsItem {
         "Applies to all apps on iOS Simulator. Agents try local matches first."
     )
     static let jevKey = SettingsItem("OpenCode API Key", "Optional for Jev 1.13 Free.")
+    /// The core's own title and description, which say where the screen's text goes.
+    static let runGoal = SettingsItem(RunGoalSetting.title, RunGoalSetting.description)
     static let lookinTools = SettingsItem(
         "Let Agents Inspect an App’s Views (Lookin)",
         "Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts."
@@ -205,7 +208,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
         case .agents:
             [
-                .mcpServer, .lookinTools, .serverStatus, .jev, .jevKey, .askBeforeRiskyActions, .alwaysAllowedActions,
+                .mcpServer, .lookinTools, .serverStatus, .runGoal, .jev, .jevKey, .askBeforeRiskyActions, .alwaysAllowedActions,
                 .alertWhenDeviceNeedsMe, .playSoundForRequests, .connectAgent, .disconnectAgents, .commandLineTool, .agentSkill,
             ]
         case .automation: [.automationMode, .savedPasscodes]

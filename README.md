@@ -108,7 +108,8 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 - **An MCP server for iOS simulators, Android emulators and real devices, with more than 140
   tools on the main branch.** An agent reads the screen as an accessibility tree in text (`describe_ui`),
   taps by label or identifier instead of guessing pixels, and waits for elements instead of sleeping
-  (`wait_for`). It fills forms, runs a batch of steps, builds and runs a project, reads logs and
+  (`wait_for`). It fills forms, runs a batch of steps, hands a goal in words to a small model of
+  its own once you allow it in Settings or on the browser page, builds and runs a project, reads logs and
   crash reports, captures network traffic, inspects web views and live UIKit views, feeds an
   image, a video or a Mac camera to a simulator's camera, folds an iPhone Duo, and sets location,
   language and device settings. The
