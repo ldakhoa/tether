@@ -558,10 +558,21 @@ pub enum CircuitError {
     WrongHost,
 }
 
+/// Reads of stored builds the hub does at once ([`Shared::build_reads`]).
+pub const BUILD_READS: usize = 8;
+/// Reads of stored builds one person's tokens and sessions do at once: enough for one CI token to
+/// install a build on four devices together.
+pub const BUILD_READS_EACH: usize = 4;
+/// How long a read of a stored build waits for its turn.
+pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
+
 pub struct Shared {
     pub disconnect_grace: tokio::sync::watch::Sender<Option<u64>>,
     pub(crate) watches: crate::http::Watches,
-    pub uploads: Arc<tokio::sync::Semaphore>,
+    pub uploads: crate::uploads::Uploads,
+    /// Work that reads a stored build: sending one to a device for `install_app`, or hashing one
+    /// for its first download. Kept apart from upload turns, which slow uploads hold for minutes.
+    pub build_reads: crate::shares::Shares,
     pub inspections: tokio::sync::Semaphore,
     pub sign_ins: crate::accounts::SignIns,
     pub state: StateDir,
@@ -697,7 +708,8 @@ impl Shared {
             disconnect_grace: tokio::sync::watch::Sender::new(fleet.team.disconnect_grace()),
             watches: Default::default(),
             sign_ins: crate::accounts::SignIns::default(),
-            uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+            uploads: crate::uploads::Uploads::default(),
+            build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: tokio::sync::Semaphore::new(4),
             pools: pools::Pools::load(
                 state.path(),
@@ -845,6 +857,13 @@ impl Shared {
 
     pub fn allows_device_agent(&self, hash: &str) -> bool {
         lock(&self.registry).fleet.team.device_key(hash).is_some()
+    }
+
+    /// The id of the person who made device token `hash`, which the hub shares turns by.
+    pub(crate) fn device_owner(&self, hash: &str) -> Option<String> {
+        let registry = lock(&self.registry);
+        let team = &registry.fleet.team;
+        team.actor(team.device_key(hash)?).map(|actor| actor.id)
     }
 
     pub(crate) fn device_principal(&self, hash: &str) -> Option<String> {
@@ -1838,6 +1857,9 @@ impl Shared {
         }
         lock(&self.circuits).retain(|_, pending| tokio::time::Instant::now() < pending.claim_by);
         self.sign_ins.sweep();
+        self.uploads.sweep();
+        self.build_reads.sweep();
+        self.watches.sweep();
         let expired = {
             let mut sessions = lock(&self.sessions);
             let before = sessions.len();

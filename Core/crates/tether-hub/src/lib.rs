@@ -39,8 +39,10 @@ pub mod origin;
 mod page;
 mod runs;
 pub mod secrets;
+mod shares;
 pub mod status;
 pub mod store;
+mod uploads;
 mod webhooks;
 pub mod webpage;
 

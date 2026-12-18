@@ -501,7 +501,19 @@ The hub reads `TETHER_MAX_BUILD_BYTES` (default 500 MiB), `TETHER_MAX_COMMENT_BY
 image), `TETHER_MAX_RECORDING_BYTES` (2 GiB) and `TETHER_BUILD_TTL_DAYS` (7). The page limits
 comment images to 5 MiB and the browser install protocol limits an app to 512 MiB. Set the
 reverse proxy's upload size and timeout accordingly. Leave room for the temporary upload and
-the processed build. Uploads are limited to four at once.
+the processed build. The hub receives up to eight uploads at once, at most four from one person,
+across their browser tabs and all of their tokens, so one CI token can run four jobs at once; run
+screenshots and video chunks count too. Another upload waits up to five seconds for a turn, then
+gets `503` with `Retry-After` and `X-Tether-Hub: busy`. The hub has stored nothing of it, so it can
+be sent again as it is, and the `tether` command sends screenshots and video chunks again by
+itself. A `503` without that header comes from the reverse proxy, which may have passed the
+request on: check what the hub has before sending it again. A build, image or
+recording upload may take up to 20 minutes. It ends with `408` if, over a minute, it sends less
+than 32 KiB a second, or for a file under 37.5 MiB, less than a twentieth of the file, the pace
+that finishes it within 20 minutes. An upload on a slow connection finishes as long as it keeps
+up that pace. Sending a library build to a device with `install_app` does not use an upload turn:
+the hub sends up to eight stored builds at once, at most four for one person, and one waits up
+to five seconds for its turn.
 
 ### Uploading from CI
 
@@ -553,9 +565,10 @@ heartbeat does not extend a command timeout or grant control of a device.
 A live but stalled reporter can continue sending heartbeats.
 
 For a running report with [live sharing](flows.md#sharing-a-live-run), choose **Watch** beside
-the device. Each device accepts up to four signed-in browser tabs, including Viewers. A watch
-link alone is not a sign-in. The view is silent and cannot send input, claim a device or take
-over a session. Blue marks show delivered touches and swipes, not proof of their effect.
+the device. Each device accepts up to four signed-in browser tabs, at most two of one person,
+including Viewers. A watch link alone is not a sign-in. The view is silent and cannot send input,
+claim a device or take over a session. Blue marks show delivered touches and swipes, not proof
+of their effect.
 Expand a flow under **Agent Activity** to see its steps. Each tab keeps the latest 100 steps
 received since opening. It keeps the last screen during a browser reconnect and after sharing
 ends. Close the tab to clear it. The hub does not save this live feed; the usual run report
@@ -567,6 +580,8 @@ and `/api/watch/<id>` for the viewer. Watch links use the configured HTTPS
 public origin, falling back to the CLI's hub address. The publishing routes require a write
 token, which must also be authorized for the running report if one exists. Ending the run,
 revoking the token or closing the publisher ends the feed. Starting another creates a new link.
+The hub carries up to 32 live feeds at once, at most 12 from one person's tokens together, so one
+CI job cannot take them all.
 
 With `--share-screenshots`, a passed flow can show its final screen and a failed flow can show
 the screen at failure. Select the image to open it at full size. All signed-in teammates,

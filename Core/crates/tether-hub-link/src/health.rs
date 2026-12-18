@@ -7,6 +7,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const DEFAULT_PORT: u16 = 48640;
 pub const LISTEN_VARIABLE: &str = "TETHER_HUB_LISTEN";
 pub const HUB_HEADER: &str = "x-tether-hub";
+/// What the hub puts in [`HUB_HEADER`] of a 503 for a request it has done nothing with. Only an
+/// answer with it may be sent again: a 503 from something in between, such as a reverse proxy,
+/// does not say whether the hub got the request.
+pub const HUB_BUSY: &str = "busy";
 
 pub fn listen_address(text: Option<&str>) -> Result<SocketAddr, String> {
     let Some(text) = text else {

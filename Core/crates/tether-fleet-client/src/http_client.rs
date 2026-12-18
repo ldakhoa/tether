@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
-use http::header::{ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST};
+use http::header::{ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::Frame;
@@ -63,6 +63,15 @@ pub const SESSION_HEADER: &str = "mcp-session-id";
 pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
+/// How long a screenshot, a video chunk or another small upload to the hub may take.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many more times a request is sent when the hub had no turn for it. The hub says so with
+/// 503, `Retry-After` and its own mark only before it has done anything with the request, so
+/// sending it again cannot store anything twice. A 503 without the mark comes from something in
+/// between, which may have passed the request on, and is not sent again.
+const BUSY_RETRIES: u32 = 5;
+/// The longest wait between those tries, whatever the hub asks for.
+const LONGEST_RETRY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VideoUploadError {
@@ -70,6 +79,7 @@ pub(crate) enum VideoUploadError {
     Transfer,
 }
 
+#[derive(Clone, Copy)]
 struct HubRequest<'a> {
     path: &'a str,
     mime: &'a str,
@@ -91,6 +101,9 @@ struct Reply {
     hub_marker: bool,
     status: StatusCode,
     session: Option<HeaderValue>,
+    /// When the hub asks for the request again later, having done nothing with it: the
+    /// `Retry-After`, in whole seconds, of an answer that carries the hub's mark for that.
+    retry_after: Option<Duration>,
     body: Bytes,
 }
 
@@ -259,20 +272,20 @@ impl HttpClient {
         if body.len() > SCREENSHOT_LIMIT {
             return Err("request exceeds 5 MiB".into());
         }
-        self.request_hub(
-            Method::POST,
-            full(Bytes::from(body)),
-            expected,
-            HubRequest {
-                path,
-                mime,
-                accept: "application/json",
-                limit: 16 * 1024,
-                upload_length: None,
-                video_chunk: None,
-            },
-        )
-        .map_err(String::from)
+        let reply = self
+            .send_upload(
+                Bytes::from(body),
+                HubRequest {
+                    path,
+                    mime,
+                    accept: "application/json",
+                    limit: 16 * 1024,
+                    upload_length: None,
+                    video_chunk: None,
+                },
+            )
+            .map_err(|error| describe(error, UPLOAD_TIMEOUT))?;
+        expect(reply, expected).map_err(String::from)
     }
 
     pub(crate) fn post_video_chunk(
@@ -285,18 +298,16 @@ impl HttpClient {
             return Err(VideoUploadError::Transfer);
         }
         let response = self
-            .send(
-                Method::POST,
-                full(bytes.into()),
-                Duration::from_secs(10),
-                Some(HubRequest {
+            .send_upload(
+                bytes.into(),
+                HubRequest {
                     path,
                     mime: "application/octet-stream",
                     accept: "application/json",
                     limit: 16 * 1024,
                     upload_length: None,
                     video_chunk: Some(sequence),
-                }),
+                },
             )
             .map_err(|_| VideoUploadError::Transfer)?;
         match response.status {
@@ -386,30 +397,41 @@ impl HttpClient {
         request: HubRequest<'_>,
     ) -> Result<Bytes, HubError> {
         let timeout = if request.upload_length.is_some() {
-            600
+            Duration::from_secs(600)
         } else {
-            10
+            UPLOAD_TIMEOUT
         };
         let reply = self
-            .send_async(method, body, Duration::from_secs(timeout), Some(request))
+            .send_async(method, body, timeout, Some(request))
             .await
-            .map_err(|error| HubError {
-                status: None,
-                message: match error {
-                    RpcError::TimedOut => {
-                        format!("the hub did not answer within {timeout} seconds")
-                    }
-                    RpcError::Unreachable(sentence) => sentence,
-                    _ => "the connection to the hub broke, or its answer was not valid".into(),
-                },
-            })?;
-        if reply.status != expected {
-            return Err(HubError {
-                status: Some(reply.status.as_u16()),
-                message: status_problem(reply.status),
-            });
+            .map_err(|error| describe(error, timeout))?;
+        expect(reply, expected)
+    }
+
+    /// POSTs `body`, and sends it again, after the wait the hub asks for, while the hub answers
+    /// that it had no turn for it.
+    fn send_upload(&self, body: Bytes, request: HubRequest<'_>) -> Result<Reply, RpcError> {
+        let mut retries = 0;
+        loop {
+            let reply = self.send(
+                Method::POST,
+                full(body.clone()),
+                UPLOAD_TIMEOUT,
+                Some(request),
+            )?;
+            match reply.retry_after {
+                Some(wait)
+                    if reply.status == StatusCode::SERVICE_UNAVAILABLE
+                        && retries < BUSY_RETRIES =>
+                {
+                    retries += 1;
+                    let wait = wait.min(LONGEST_RETRY);
+                    self.runtime
+                        .block_on(async { tokio::time::sleep(wait).await });
+                }
+                _ => return Ok(reply),
+            }
         }
-        Ok(reply.body)
     }
 
     pub fn set_protocol(&mut self, version: &str) {
@@ -525,10 +547,20 @@ async fn exchange(
     let response = sender.send_request(request).await.map_err(io)?;
     let status = response.status();
     if !status.is_success() {
+        let headers = response.headers();
+        let untouched = headers
+            .get(tether_hub_link::health::HUB_HEADER)
+            .is_some_and(|value| value == tether_hub_link::health::HUB_BUSY);
+        let retry_after = headers
+            .get(RETRY_AFTER)
+            .filter(|_| untouched)
+            .and_then(|value| value.to_str().ok()?.parse().ok())
+            .map(Duration::from_secs);
         return Ok(Reply {
             hub_marker: false,
             status,
             session: None,
+            retry_after,
             body: Bytes::new(),
         });
     }
@@ -547,8 +579,36 @@ async fn exchange(
         hub_marker,
         status,
         session,
+        retry_after: None,
         body,
     })
+}
+
+/// What a request that got no answer from the hub means, in one sentence.
+fn describe(error: RpcError, timeout: Duration) -> HubError {
+    HubError {
+        status: None,
+        message: match error {
+            RpcError::TimedOut => {
+                format!(
+                    "the hub did not answer within {} seconds",
+                    timeout.as_secs()
+                )
+            }
+            RpcError::Unreachable(sentence) => sentence,
+            _ => "the connection to the hub broke, or its answer was not valid".into(),
+        },
+    }
+}
+
+fn expect(reply: Reply, expected: StatusCode) -> Result<Bytes, HubError> {
+    if reply.status != expected {
+        return Err(HubError {
+            status: Some(reply.status.as_u16()),
+            message: status_problem(reply.status),
+        });
+    }
+    Ok(reply.body)
 }
 
 fn io(error: impl std::fmt::Display) -> RpcError {
@@ -580,6 +640,9 @@ pub(crate) fn status_problem(status: StatusCode) -> String {
         StatusCode::INSUFFICIENT_STORAGE => {
             format!("the hub is out of disk space (HTTP {code})")
         }
+        StatusCode::SERVICE_UNAVAILABLE => format!(
+            "the hub is busy, or a proxy in front of it could not reach it (HTTP {code}). Try again in a moment"
+        ),
         _ if status.is_server_error() => {
             format!("the hub or a proxy in front of it failed (HTTP {code}). Check the hub's log")
         }
@@ -680,5 +743,118 @@ mod tests {
             status_problem(StatusCode::IM_A_TEAPOT),
             "unexpected HTTP status 418"
         );
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+    use std::time::Instant;
+
+    use super::*;
+
+    const BUSY: &str = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nX-Tether-Hub: busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const BUSY_NOW: &str = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nX-Tether-Hub: busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    /// What a reverse proxy may answer for a hub it could not hear from in time.
+    const PROXY_BUSY: &str = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const UNAVAILABLE: &str =
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const STORED: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+
+    /// A hub on loopback that reads one whole request on each connection and gives it the next
+    /// of `answers`. Joining it returns the listener, to check that no request came after them.
+    fn hub(answers: Vec<&'static str>) -> (HttpClient, JoinHandle<TcpListener>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            }
+            listener
+        });
+        let client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+        (client, server)
+    }
+
+    fn no_more_requests(server: JoinHandle<TcpListener>) {
+        let listener = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(
+            listener.accept().is_err(),
+            "the client sent one more request"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_the_hub_had_no_turn_for_is_sent_again_after_its_wait() {
+        let (client, server) = hub(vec![BUSY, BUSY, STORED]);
+        let started = Instant::now();
+        let reply = client.post_hub_bytes(
+            "/api/v1/runs/1/flows/0/screenshot",
+            vec![1, 2, 3],
+            "image/png",
+            StatusCode::OK,
+        );
+        assert_eq!(reply.unwrap(), Bytes::from_static(b"{\"ok\":true}"));
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        no_more_requests(server);
+    }
+
+    #[test]
+    fn a_video_chunk_the_hub_had_no_turn_for_is_sent_again() {
+        let (client, server) = hub(vec![BUSY_NOW, STORED]);
+        let reply =
+            client.post_video_chunk("/api/v1/runs/1/flows/0/video/chunks/0", 0, vec![1; 16]);
+        assert_eq!(reply.unwrap(), Bytes::from_static(b"{\"ok\":true}"));
+        no_more_requests(server);
+    }
+
+    /// Only the hub's answer that it did nothing with the request is a reason to send it again.
+    #[test]
+    fn other_failures_are_not_sent_again_and_the_tries_are_bounded() {
+        let (client, server) = hub(vec![UNAVAILABLE]);
+        let reply = client.post_hub_bytes(
+            "/api/v1/runs/1/flows/0",
+            vec![1],
+            "application/json",
+            StatusCode::OK,
+        );
+        assert!(reply.unwrap_err().to_string().contains("HTTP 503"));
+        no_more_requests(server);
+
+        // The proxy may have passed the request on before it gave up, so a second one could
+        // start a second run.
+        let (client, server) = hub(vec![PROXY_BUSY]);
+        let reply = client.post_hub("/api/v1/runs", b"{}".to_vec(), StatusCode::CREATED);
+        assert!(reply.unwrap_err().to_string().contains("HTTP 503"));
+        no_more_requests(server);
+
+        let (client, server) = hub(vec![BUSY_NOW; BUSY_RETRIES as usize + 1]);
+        let reply = client.post_hub_bytes(
+            "/api/v1/runs/1/flows/0/screenshot",
+            vec![1],
+            "image/png",
+            StatusCode::OK,
+        );
+        assert!(reply.unwrap_err().to_string().contains("HTTP 503"));
+        no_more_requests(server);
     }
 }

@@ -56,6 +56,14 @@ async fn admin(fleet: &Fleet) -> String {
     cookie(&account(fleet, "", fields).await)
 }
 
+async fn writer(fleet: &Fleet, cookie: &str, name: &str) -> String {
+    let fields = json!({"action":"token","name":name,"host":false,"write":true});
+    ok(account(fleet, cookie, fields).await)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 async fn member(fleet: &Fleet, admin: &str, role: &str) -> String {
     let email = format!("{role}@example.com");
     let link = ok(account(
@@ -614,6 +622,150 @@ async fn a_build_download_stops_when_its_token_is_revoked() {
         received < LARGE_BUILD,
         "the revoked token still received the whole build, {received} bytes"
     );
+}
+
+/// One signed-in person with four stalled uploads must not stop the rest of the team.
+#[tokio::test]
+async fn one_members_stalled_uploads_do_not_stop_another_member() {
+    let fleet = Fleet::start("stalled-uploads").await;
+    let admin = admin(&fleet).await;
+    let viewer = member(&fleet, &admin, "viewer").await;
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        let mut stream = TcpStream::connect(fleet.address).await.unwrap();
+        let start = format!(
+            "POST /api/v1/recordings/upload HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {viewer}\r\nContent-Type: {FORM}\r\nContent-Length: 1000000\r\n\r\n--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp4\"\r\n\r\n",
+            fleet.host(),
+            fleet.origin()
+        );
+        stream.write_all(start.as_bytes()).await.unwrap();
+        stalled.push(stream);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Those are all of the viewer's turns. Their next upload is refused, before the `tether`
+    // command gives up on it after ten seconds, with a time to send it again.
+    let started = Instant::now();
+    let refused = fleet
+        .send(
+            "POST",
+            "/api/v1/recordings/upload",
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", &viewer),
+                ("content-type", FORM),
+            ],
+            form("b.mp4", b"not a video"),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.header("retry-after").as_deref(), Some("2"));
+    assert_eq!(refused.header("x-tether-hub").as_deref(), Some("busy"));
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    // The stalled uploads send nothing more. A colleague keeps trying for ten seconds.
+    let started = Instant::now();
+    let mut refusals = 0;
+    while started.elapsed() < Duration::from_secs(10) {
+        let answer = upload_build(&fleet, &admin, &apk(16)).await;
+        if answer.status.is_success() {
+            return;
+        }
+        assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+        refusals += 1;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("four idle uploads of one viewer refused every build upload ({refusals} tries in 10 s)");
+}
+
+/// One person's CI tokens must not be able to take every live view the hub has.
+#[tokio::test]
+async fn one_persons_tokens_cannot_take_every_live_view() {
+    let fleet = Fleet::start("all-live-views").await;
+    let admin = admin(&fleet).await;
+    let developer = member(&fleet, &admin, "developer").await;
+    let busy = [
+        writer(&fleet, &admin, "Busy runner").await,
+        writer(&fleet, &admin, "Second runner").await,
+    ];
+    let other = writer(&fleet, &developer, "Other runner").await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut held = Vec::new();
+    for token in &busy {
+        for _ in 0..200 {
+            match dial.open("/api/v1/watch", token).await {
+                Ok(feed) => held.push(feed),
+                Err(_) => break,
+            }
+        }
+    }
+    assert!(
+        dial.open("/api/v1/watch", &other).await.is_ok(),
+        "one person's tokens hold all {} live views, so another person gets none",
+        held.len()
+    );
+}
+
+/// Starts a build upload with `token` that declares the whole of `body` and sends only the first
+/// `sent` bytes of it.
+async fn start_upload(fleet: &Fleet, token: &str, body: &[u8], sent: usize) -> TcpStream {
+    let mut stream = TcpStream::connect(fleet.address).await.unwrap();
+    let head = format!(
+        "POST /api/v1/builds HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: {FORM}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        fleet.host(),
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&body[..sent]).await.unwrap();
+    stream
+}
+
+async fn status_line(stream: &mut TcpStream) -> String {
+    let mut answer = vec![0; 1024];
+    let read = tokio::time::timeout(Duration::from_secs(90), stream.read(&mut answer))
+        .await
+        .expect("no answer within 90 s")
+        .unwrap();
+    String::from_utf8_lossy(&answer[..read])
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// An upload that stops sending ends after a minute and frees its turn, while a small one sent
+/// slowly, but fast enough to finish within the time limit, runs on past that minute and finishes.
+#[tokio::test]
+async fn a_stalled_upload_ends_and_a_slow_one_finishes() {
+    let fleet = Fleet::start("idle-uploads").await;
+    let admin = admin(&fleet).await;
+    let token = writer(&fleet, &admin, "Slow runner").await;
+    let body = form("sample.apk", &apk(16));
+    let mut stalled = start_upload(&fleet, &token, &body, 0).await;
+    let mut slow = start_upload(&fleet, &token, &body, 200).await;
+    let started = Instant::now();
+
+    // A piece every 25 seconds keeps the slow upload going for 75 seconds in all.
+    let pieces = [200, 300, 400, body.len()];
+    assert!(body.len() > 400);
+    for window in pieces.windows(2) {
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        slow.write_all(&body[window[0]..window[1]]).await.unwrap();
+    }
+    assert!(started.elapsed() > Duration::from_secs(70));
+    assert_eq!(
+        status_line(&mut stalled).await,
+        "HTTP/1.1 408 Request Timeout"
+    );
+    assert_eq!(status_line(&mut slow).await, "HTTP/1.1 201 Created");
+
+    // The stalled upload's turn is free again: two more uploads run at once.
+    let mut first = start_upload(&fleet, &token, &body, 200).await;
+    let mut second = start_upload(&fleet, &token, &body, 200).await;
+    first.write_all(&body[200..]).await.unwrap();
+    second.write_all(&body[200..]).await.unwrap();
+    assert_eq!(status_line(&mut first).await, "HTTP/1.1 201 Created");
+    assert_eq!(status_line(&mut second).await, "HTTP/1.1 201 Created");
 }
 
 /// Whether an account exists must not show in how long a wrong sign-in takes: an unknown account

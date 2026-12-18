@@ -166,6 +166,22 @@ fn unavailable() -> Error {
     )
 }
 
+/// How many seconds a request the hub had no turn for is told to wait before it is sent again.
+const RETRY_AFTER: u32 = 2;
+
+/// The answer to an upload that got no turn. The hub has done nothing with it, so a client may
+/// send it again as it is, after `Retry-After`. The hub's own mark tells this answer from the
+/// 503 of a reverse proxy, which may have passed the request on; no other answer carries it.
+fn busy(shared: &Shared) -> Response<Body> {
+    use tether_hub_link::health::{HUB_BUSY, HUB_HEADER};
+    let Error(status, message) = unavailable();
+    let mut response = error(shared, status, &message);
+    let headers = response.headers_mut();
+    headers.insert(header::RETRY_AFTER, RETRY_AFTER.into());
+    headers.insert(HUB_HEADER, HeaderValue::from_static(HUB_BUSY));
+    response
+}
+
 async fn execute(
     shared: Arc<Shared>,
     request: Request<Incoming>,
@@ -190,7 +206,7 @@ async fn execute(
     {
         let index = number.parse().map_err(|_| missing())?;
         runs::screenshot_target(&shared.history.database(), &actor, run, index)?;
-        return upload_screenshot(shared, request, (*run).to_owned(), index).await;
+        return upload_screenshot(shared, request, &actor, (*run).to_owned(), index).await;
     }
     let query = Value::Object(
         form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
@@ -211,15 +227,12 @@ async fn execute(
     let folder = library::folder(&shared.history);
     let mut permit = None;
     let input = if let Some(limit) = limit {
-        permit = Some(
-            shared
-                .uploads
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| unavailable())?,
-        );
+        let Some(turn) = shared.uploads.turn(&actor).await else {
+            return Ok(busy(&shared));
+        };
+        permit = Some(turn);
         tokio::time::timeout(
-            Duration::from_secs(20 * 60),
+            crate::uploads::UPLOAD_TIME,
             multipart(request, &folder, limit),
         )
         .await
@@ -302,7 +315,12 @@ async fn execute(
             )?
         {
             drop(database);
-            let _permit = worker.uploads.try_acquire().map_err(|_| unavailable())?;
+            let wait = worker
+                .build_reads
+                .take(&request.actor.id, crate::fleet::BUILD_READ_WAIT);
+            let _turn = tokio::runtime::Handle::current()
+                .block_on(wait)
+                .ok_or_else(unavailable)?;
             let digest = package_digest(&folder.join(&asset.file))?;
             worker.history.database().execute(
                 "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
@@ -511,6 +529,16 @@ impl From<multer::Error> for Error {
             multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
                 too_large()
             }
+            multer::Error::StreamReadFailed(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut) =>
+            {
+                Error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "The upload is too slow.".into(),
+                )
+            }
             _ => invalid("The upload is incomplete or malformed."),
         }
     }
@@ -544,14 +572,13 @@ fn prepare_screenshot(folder: &Path, bytes: bytes::Bytes) -> Result<(NamedTempFi
 async fn upload_screenshot(
     shared: Arc<Shared>,
     request: Request<Incoming>,
+    actor: &Actor,
     run: String,
     index: i64,
 ) -> Result<Response<Body>> {
-    let permit = shared
-        .uploads
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| unavailable())?;
+    let Some(permit) = shared.uploads.turn(actor).await else {
+        return Ok(busy(&shared));
+    };
     let (parts, body) = request.into_parts();
     let body = tokio::time::timeout(
         Duration::from_secs(30),
@@ -628,7 +655,10 @@ async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Res
     check_space(folder, length)?;
     let constraints = Constraints::new().size_limit(SizeLimit::new().whole_stream(total));
     let mut parts = Multipart::with_constraints(
-        request.into_body().into_data_stream(),
+        crate::uploads::rate_limited(
+            request.into_body().into_data_stream(),
+            if length > 0 { length } else { total },
+        ),
         boundary,
         constraints,
     );

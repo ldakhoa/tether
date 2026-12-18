@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use super::support::{Fleet, PageServer, StandIn, eventually};
-use super::{add, admin, apk, ok, send, watch_message};
+use super::{add, admin, apk, colleague, ok, send, watch_message};
 
 #[path = "devices/replacement.rs"]
 mod replacement;
@@ -911,6 +911,8 @@ async fn only_the_run_writer_can_link_its_own_held_device_once() {
 async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
     let mut fleet = Fleet::start("device-watch").await;
     let cookie = admin(&fleet).await;
+    let qa = colleague(&fleet, &cookie, "qa").await;
+    let developer = colleague(&fleet, &cookie, "developer").await;
     let token = ok(send(
         &fleet,
         &cookie,
@@ -981,16 +983,17 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
         assert!(!list().await.to_string().contains(&id));
         sleep(Duration::from_millis(250)).await;
         assert_eq!(actions.captures.load(Ordering::SeqCst), 0);
+        // A live view has four places, at most two for one person.
         let mut viewers = Vec::new();
-        for _ in 0..4 {
-            let mut viewer = fleet.socket(&path, Some(&cookie), None).await.unwrap();
+        for person in [&cookie, &cookie, &qa, &developer] {
+            let mut viewer = fleet.socket(&path, Some(person), None).await.unwrap();
             assert_eq!(
                 watch_message(&mut viewer).await,
                 Message::text(r#"{"state":"live"}"#)
             );
             viewers.push(viewer);
         }
-        let mut extra = fleet.socket(&path, Some(&cookie), None).await.unwrap();
+        let mut extra = fleet.socket(&path, Some(&qa), None).await.unwrap();
         assert_eq!(
             watch_message(&mut extra).await,
             Message::text(r#"{"state":"full"}"#)
@@ -1126,6 +1129,109 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
     );
     mac.stop().await;
     fleet.stop().await;
+}
+
+/// Sending a stored build to a device reads a file the hub already has, so it does not wait for
+/// the turns of uploads, even when stalled uploads hold every one of them.
+#[tokio::test]
+async fn install_app_does_not_need_an_upload_turn() {
+    let mut fleet = Fleet::start("install-while-uploading").await;
+    let admin = admin(&fleet).await;
+    let token = async |fields: Value| {
+        let token = ok(send(&fleet, &admin, "POST", "/api/account", fields).await);
+        token["token"].as_str().unwrap().to_owned()
+    };
+    let key =
+        token(json!({"action":"token","name":"Device","host":false,"write":false,"devices":true}))
+            .await;
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Agents"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    assert_eq!(add(&fleet, &admin).await["id"], 1);
+    let auth = format!("Bearer {key}");
+    let list = async || {
+        ok(fleet
+            .send("GET", "/api/v1/devices", &[("authorization", &auth)], "")
+            .await)
+    };
+    eventually("the emulator is listed", async || {
+        list().await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|device| device["kind"] == "emulator")
+    })
+    .await;
+    let listed = list().await;
+    let emulator = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["kind"] == "emulator")
+        .unwrap()["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Two people's CI tokens each start two build uploads and then send nothing: every upload
+    // turn is held, four by each person.
+    let developer = colleague(&fleet, &admin, "developer").await;
+    let mut stalled = Vec::new();
+    for index in 0..4 {
+        let fields =
+            json!({"action":"token","name":format!("CI {index}"),"host":false,"write":true});
+        let owner = if index < 2 { &admin } else { &developer };
+        let writer = ok(send(&fleet, owner, "POST", "/api/account", fields).await)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for _ in 0..2 {
+            let mut stream = tokio::net::TcpStream::connect(fleet.address).await.unwrap();
+            let start = format!(
+                "POST /api/v1/builds HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {writer}\r\nContent-Type: multipart/form-data; boundary=TestBoundary\r\nContent-Length: 1000000\r\n\r\n--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.apk\"\r\n\r\n",
+                fleet.host()
+            );
+            stream.write_all(start.as_bytes()).await.unwrap();
+            stalled.push(stream);
+        }
+    }
+    sleep(Duration::from_millis(500)).await;
+
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut stream = WsByteStream::new(
+        dial.open(&format!("/api/v1/devices/{emulator}"), &key)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    let request = Request {
+        tool: "install_app".into(),
+        arguments: json!({"buildId":1}).as_object().unwrap().clone(),
+    };
+    agent::send(&mut stream, &request, MAX_REQUEST)
+        .await
+        .unwrap();
+    let reply = agent::receive::<Reply>(&mut stream, MAX_REPLY)
+        .await
+        .unwrap();
+    drop(stream);
+    drop(stalled);
+    mac.stop().await;
+    fleet.stop().await;
+    match reply {
+        Reply::Done { text } => assert_eq!(text, "Installed"),
+        Reply::Failed { message } => panic!("install_app failed: {message}"),
+        _ => panic!("install_app answered something else"),
+    }
 }
 
 #[tokio::test]

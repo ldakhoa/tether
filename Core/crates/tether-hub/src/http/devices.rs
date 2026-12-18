@@ -520,6 +520,7 @@ async fn relay(
         Circuit::trace_agent_pair(&mut client, &mut host);
     }
     let platform = build_platform(&target.summary);
+    let owner = shared.device_owner(hash).unwrap_or_default();
     // A claim can be in progress on the Mac. Propagate an abandoned
     // client immediately, before accepting any input or publishing Ready.
     let hello: Reply = tokio::select! {
@@ -601,7 +602,7 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, platform, request, &mut host, &timer, permitted) => result?,
+            result = ask_device(shared, &owner, platform, request, &mut host, &timer, permitted) => result?,
         };
         agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
@@ -635,6 +636,7 @@ enum Answer {
 
 async fn ask_device(
     shared: &Arc<Shared>,
+    owner: &str,
     platform: Option<Platform>,
     mut request: agent::Request,
     host: &mut Circuit,
@@ -688,7 +690,7 @@ async fn ask_device(
         let Some(platform) = platform else {
             return Ok(unsupported());
         };
-        let result = transfer_build(shared, platform, &request, host, permitted);
+        let result = transfer_build(shared, owner, platform, &request, host, permitted);
         if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
@@ -766,8 +768,10 @@ async fn library_file(
     .map_err(|_| "The build library is unavailable.")?
 }
 
+/// Sends a stored build to the Mac for `install_app`, in one of `owner`'s turns to read builds.
 async fn transfer_build(
     shared: &Arc<Shared>,
+    owner: &str,
     platform: Platform,
     request: &agent::Request,
     host: &mut Circuit,
@@ -781,7 +785,11 @@ async fn transfer_build(
     let Some(id) = request.build_id() else {
         return refuse("Use only a positive buildId from list_builds.");
     };
-    let Ok(_permit) = shared.uploads.try_acquire() else {
+    let Some(_turn) = shared
+        .build_reads
+        .take(owner, crate::fleet::BUILD_READ_WAIT)
+        .await
+    else {
         return refuse("The hub is busy. Try again later.");
     };
     let item = match library_file(shared, id, platform).await {

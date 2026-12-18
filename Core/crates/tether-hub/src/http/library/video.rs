@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::time::timeout;
 use tokio_util::io::ReaderStream;
 
-use super::{Revoked, authenticate, multipart, revoked, unavailable, until_revoked};
+use super::{Revoked, authenticate, busy, multipart, revoked, unavailable, until_revoked};
 use crate::http::{
     Body, DOWNLOAD_POLICY, Shared, attachment, full, header_text, json_response, secure,
 };
@@ -156,11 +156,9 @@ pub(super) async fn handle(
     let write = Write::parse(tail, &parts.headers)?;
     let chunk = matches!(write, Write::Chunk { .. });
     let limit = if chunk { video::MAX_CHUNK } else { META_LIMIT };
-    let permit = shared
-        .uploads
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| unavailable())?;
+    let Some(permit) = shared.uploads.turn(&actor).await else {
+        return Ok(busy(&shared));
+    };
     let body = timeout(Duration::from_secs(30), Limited::new(body, limit).collect())
         .await
         .map_err(|_| {

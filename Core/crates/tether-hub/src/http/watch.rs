@@ -9,7 +9,7 @@ use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tether_hub_link::watch::{Activity, EDGE, socket_config, valid_frame};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
+use tokio::sync::{broadcast, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Message, protocol::Role};
@@ -20,19 +20,44 @@ use super::{
     Body, ConnectionPermit, Shared, error, library, member, same_origin, switching,
     websocket_accept,
 };
-use crate::library::{Error, Result, denied};
+use crate::library::{Actor, Error, Result, denied};
+use crate::shares::{Share, Shares};
 
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
-#[derive(Default)]
-pub(crate) struct Watches(Mutex<HashMap<Uuid, Feed>>);
+/// Live views the hub carries at once. Each holds the latest frame and 100 recent steps.
+const FEEDS: usize = 32;
+/// Live views one person's tokens publish at once: two runs with all six device slots each, and
+/// fewer than half of [`FEEDS`] so that one CI job cannot take every live view from the rest of
+/// the team.
+const FEEDS_EACH: usize = 12;
+/// People watching one live view at once.
+const VIEWERS: usize = 4;
+/// Of those, the places one person may take, in several tabs or browsers.
+const VIEWERS_EACH: usize = 2;
+
+pub(crate) struct Watches {
+    feeds: Mutex<HashMap<Uuid, Feed>>,
+    /// One turn for each live view, held by its feed and shared by the person who publishes it.
+    turns: Shares,
+}
+
+impl Default for Watches {
+    fn default() -> Self {
+        Self {
+            feeds: Mutex::default(),
+            turns: Shares::new(FEEDS_EACH, FEEDS),
+        }
+    }
+}
 
 struct Feed {
     ended: CancellationToken,
     run: Option<String>,
     source: Source,
     slot: u8,
-    viewers: Arc<Semaphore>,
+    _turn: Share,
+    viewers: Shares,
     frame: watch::Sender<Option<Bytes>>,
     activity: broadcast::Sender<Message>,
 }
@@ -56,7 +81,7 @@ enum Source {
 
 struct Subscription {
     ended: CancellationToken,
-    _permit: OwnedSemaphorePermit,
+    _place: Share,
     live: Message,
     frames: watch::Receiver<Option<Bytes>>,
     actions: broadcast::Receiver<Message>,
@@ -64,7 +89,12 @@ struct Subscription {
 
 impl Watches {
     fn feeds(&self) -> MutexGuard<'_, HashMap<Uuid, Feed>> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+        self.feeds.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Forgets people who publish no live view.
+    pub(crate) fn sweep(&self) {
+        self.turns.sweep();
     }
 
     pub(crate) fn enforce(&self, team: &crate::accounts::Team) {
@@ -79,24 +109,25 @@ impl Watches {
         });
     }
 
+    /// Starts a live view that `source` publishes, in one of the turns of `owner`, the person who
+    /// made its token.
     fn register(
         &self,
         run: Option<&str>,
         slot: u8,
         source: Source,
+        owner: &str,
     ) -> Result<(Uuid, CancellationToken)> {
+        let refused = || Error(StatusCode::CONFLICT, "Cannot start another watch.".into());
         let mut feeds = self.feeds();
-        if feeds.len() >= 32
-            || (run.is_some()
-                && feeds
-                    .values()
-                    .any(|feed| feed.run.as_deref() == run && feed.slot == slot))
+        if run.is_some()
+            && feeds
+                .values()
+                .any(|feed| feed.run.as_deref() == run && feed.slot == slot)
         {
-            return Err(Error(
-                StatusCode::CONFLICT,
-                "Cannot start another watch.".into(),
-            ));
+            return Err(refused());
         }
+        let turn = self.turns.try_take(owner).ok_or_else(refused)?;
         let id = Uuid::new_v4();
         let ended = CancellationToken::new();
         feeds.insert(
@@ -106,7 +137,8 @@ impl Watches {
                 run: run.map(str::to_owned),
                 source,
                 slot,
-                viewers: Arc::new(Semaphore::new(4)),
+                _turn: turn,
+                viewers: Shares::new(VIEWERS_EACH, VIEWERS),
                 frame: watch::channel(None).0,
                 activity: broadcast::channel(100).0,
             },
@@ -161,17 +193,15 @@ impl Watches {
         Some(())
     }
 
-    fn subscribe(&self, id: Uuid) -> std::result::Result<Subscription, &'static str> {
+    /// Takes one of the places to watch feed `id` for `person`.
+    fn subscribe(&self, id: Uuid, person: &str) -> std::result::Result<Subscription, &'static str> {
         let feeds = self.feeds();
         let feed = feeds.get(&id).ok_or("ended")?;
+        feed.viewers.sweep();
         Ok(Subscription {
             ended: feed.ended.clone(),
             live: watch_state("live", feed.run.as_deref()),
-            _permit: feed
-                .viewers
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| "full")?,
+            _place: feed.viewers.try_take(person).ok_or("full")?,
             frames: feed.frame.subscribe(),
             actions: feed.activity.subscribe(),
         })
@@ -226,6 +256,7 @@ pub(super) struct Publication {
 
 impl Publication {
     pub(super) fn device(shared: &Arc<Shared>, hash: &str, session: &str) -> Option<Self> {
+        let owner = shared.device_owner(hash)?;
         let (id, _) = shared
             .watches
             .register(
@@ -236,6 +267,7 @@ impl Publication {
                     session: session.into(),
                     writer: None,
                 },
+                &owner,
             )
             .ok()?;
         Some(Self {
@@ -290,7 +322,7 @@ async fn upgrade(request: Request<Incoming>, publishing: bool) -> Option<Socket>
     Some(WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(config)).await)
 }
 
-fn authorized(shared: &Shared, headers: &HeaderMap, run: Option<&str>) -> Result<()> {
+fn authorized(shared: &Shared, headers: &HeaderMap, run: Option<&str>) -> Result<Actor> {
     if !headers.contains_key(header::AUTHORIZATION) || headers.contains_key(header::ORIGIN) {
         return Err(denied());
     }
@@ -298,7 +330,7 @@ fn authorized(shared: &Shared, headers: &HeaderMap, run: Option<&str>) -> Result
     if let Some(run) = run {
         crate::runs::writable(&shared.history.database(), &actor, run)?;
     }
-    Ok(())
+    Ok(actor)
 }
 
 pub(super) fn publish(
@@ -314,11 +346,10 @@ pub(super) fn publish(
         return error(&shared, StatusCode::BAD_REQUEST, "Invalid device slot.");
     };
     let headers = request.headers().clone();
-    let (id, ended) = match authorized(&shared, &headers, run).and_then(|_| {
+    let (id, ended) = match authorized(&shared, &headers, run).and_then(|actor| {
         let token = super::bearer(&headers).ok_or_else(denied)?;
-        shared
-            .watches
-            .register(run, slot, Source::Publisher(crate::secrets::hash(token)))
+        let source = Source::Publisher(crate::secrets::hash(token));
+        shared.watches.register(run, slot, source, &actor.id)
     }) {
         Ok(id) => id,
         Err(Error(status, message)) => return error(&shared, status, &message),
@@ -442,9 +473,10 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
             "Open the watch link on this hub.",
         );
     }
-    let Some(user) =
-        member(&shared, &headers).filter(|user| shared.fleet().team.actor(&user.key).is_some())
-    else {
+    let Some((user, person)) = member(&shared, &headers).and_then(|user| {
+        let person = shared.fleet().team.actor(&user.key)?.id;
+        Some((user, person))
+    }) else {
         return error(
             &shared,
             StatusCode::UNAUTHORIZED,
@@ -459,7 +491,7 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         );
     };
     shared.watches.enforce(&shared.fleet().team);
-    let subscription = shared.watches.subscribe(id);
+    let subscription = shared.watches.subscribe(id, &person);
     tokio::spawn(async move {
         let _permit = request.extensions().get::<ConnectionPermit>().cloned();
         let Some(mut socket) = upgrade(request, false).await else {
@@ -576,10 +608,15 @@ mod tests {
         for retire_feed in [false, true] {
             let watches = Watches::default();
             let (id, _) = watches
-                .register(Some("run"), 0, Source::Publisher("source".into()))
+                .register(
+                    Some("run"),
+                    0,
+                    Source::Publisher("source".into()),
+                    "person-a",
+                )
                 .unwrap();
-            let viewer = watches.subscribe(id).unwrap();
-            let neighbor = watches.subscribe(id).unwrap();
+            let viewer = watches.subscribe(id, "person-a").unwrap();
+            let neighbor = watches.subscribe(id, "person-b").unwrap();
             let session = CancellationToken::new();
             let (writer, _stalled_reader) = tokio::io::duplex(1);
             let mut socket = WebSocketStream::from_raw_socket(writer, Role::Server, None).await;
@@ -635,19 +672,84 @@ mod tests {
         let watches = Watches::default();
         let open = |run| {
             watches
-                .register(run, 0, Source::Publisher("writer".into()))
+                .register(run, 0, Source::Publisher("writer".into()), "person-a")
                 .unwrap()
                 .0
         };
         let due = open(Some("due"));
         let active = open(Some("alive"));
         let replay = open(None);
-        let viewer = watches.subscribe(due).unwrap();
+        let viewer = watches.subscribe(due, "person-a").unwrap();
         crate::runs::expire_reports(&db, 280).unwrap();
         watches.reconcile_runs(&db).unwrap();
         assert!(viewer.frames.has_changed().is_err());
-        assert!(watches.subscribe(due).is_err());
-        assert!(watches.subscribe(active).is_ok());
-        assert!(watches.subscribe(replay).is_ok());
+        assert!(watches.subscribe(due, "person-a").is_err());
+        assert!(watches.subscribe(active, "person-a").is_ok());
+        assert!(watches.subscribe(replay, "person-a").is_ok());
+    }
+
+    /// Any member can make a few write tokens: three of them must not hold every live view.
+    #[test]
+    fn a_few_tokens_cannot_take_every_live_view() {
+        let watches = Watches::default();
+        let mut taken = 0;
+        for token in ["ci-1", "ci-2", "ci-3"] {
+            while watches
+                .register(None, 0, Source::Publisher(token.into()), "person-a")
+                .is_ok()
+            {
+                taken += 1;
+            }
+        }
+        assert!(
+            watches
+                .register(
+                    None,
+                    0,
+                    Source::Publisher("someone-else".into()),
+                    "person-b"
+                )
+                .is_ok(),
+            "three tokens hold all {taken} live views"
+        );
+    }
+
+    /// One token publishes as many live views as its person: two runs with six devices each.
+    #[test]
+    fn one_token_publishes_two_full_runs_and_a_live_view_ending_frees_its_turn() {
+        let watches = Watches::default();
+        let feeds = (0..FEEDS_EACH)
+            .map(|_| {
+                watches
+                    .register(None, 0, Source::Publisher("ci".into()), "person-a")
+                    .unwrap()
+                    .0
+            })
+            .collect::<Vec<_>>();
+        let another = || watches.register(None, 0, Source::Publisher("ci".into()), "person-a");
+        assert!(another().is_err());
+        watches.feeds().remove(&feeds[0]);
+        assert!(another().is_ok());
+    }
+
+    /// One person opening a live view in many tabs leaves places for the rest of the team.
+    #[test]
+    fn one_person_cannot_take_every_place_to_watch_a_live_view() {
+        let watches = Watches::default();
+        let (id, _) = watches
+            .register(None, 0, Source::Publisher("ci".into()), "person-a")
+            .unwrap();
+        let mine = (0..VIEWERS_EACH)
+            .map(|_| watches.subscribe(id, "person-a").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(watches.subscribe(id, "person-a").err(), Some("full"));
+        let others = [
+            watches.subscribe(id, "person-b").unwrap(),
+            watches.subscribe(id, "person-c").unwrap(),
+        ];
+        assert_eq!(watches.subscribe(id, "person-d").err(), Some("full"));
+        drop(mine);
+        assert!(watches.subscribe(id, "person-d").is_ok());
+        drop(others);
     }
 }
