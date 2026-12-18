@@ -33,6 +33,7 @@ import { mountActivity } from './WatchActivity.tsx';
 import { installHubLink } from './hubLink.ts';
 import { HubBanner } from './HubStatus.tsx';
 import { pathLink } from './routeLinks.ts';
+import { keepDialogOpeners } from './dialogFocus.ts';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
@@ -457,6 +458,7 @@ const activity = document.getElementById('watch-activity');
 if (shell || activity) initializeTheme();
 if (activity) mountActivity(activity);
 if (shell) {
+  keepDialogOpeners();
   if (!document.body.classList.contains('account')) {
     const openLink = () => {
       const link = pathLink(location.hash);
