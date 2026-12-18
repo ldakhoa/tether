@@ -181,7 +181,7 @@ impl Shown {
 /// is a `wait` for something of the new page; the model's replies were separate runs, each
 /// written for the page before it, so where a reply began on a page the reply before had just
 /// opened, a `wait` is written first: for an element only the new page has, or failing that for
-/// the element the reply's first command acts on.
+/// the element the reply's first command acts on (a `launch` or a `back` acts on none).
 struct Script {
     /// `None` once a command cannot be written for another run: it named an element by a ref
     /// that no identifier or label stands for, or began a page with nothing to wait for.
@@ -207,10 +207,9 @@ impl Script {
         let Some(first) = ran.first() else {
             return;
         };
-        let carries_on = matches!(
-            first,
-            Command::Launch(_) | Command::Back | Command::Wait { gone: false, .. }
-        );
+        // The one command a run carries on with after another left its page. A `launch` or a
+        // `back` is not one, though it opens a page of its own, so it gets a `wait` as well.
+        let carries_on = matches!(first, Command::Wait { gone: false, .. });
         let mut wait = None;
         if let Some(landmark) = self.arrival.take()
             && !carries_on

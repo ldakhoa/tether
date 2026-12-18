@@ -513,6 +513,40 @@ async fn a_finished_goal_returns_its_commands_for_run_steps_to_repeat() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reply_that_leaves_for_another_app_waits_for_the_page_before_it() {
+    // The first reply ends on the page its tap opened; the second leaves for another app.
+    let (h, _) = harness(vec![
+        Reply::Pieces(vec!["tap \"Next\"\n"]),
+        Reply::Pieces(vec!["launch \"com.example.Notes\"\n"]),
+        Reply::Pieces(vec!["done \"Opened\""]),
+    ]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_trees_after_touches(vec![second_page()]);
+    let output = goal(&h, json!({"goal": "Go on, then open Notes"})).await;
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    // run_steps stops before a launch that follows a command that left its page, as before
+    // any command but a wait, so the wait is written here too.
+    let script = script_of(&all);
+    assert_eq!(
+        script, "tap \"Next\"\nwait \"Payment\"\nlaunch \"com.example.Notes\"",
+        "{all}"
+    );
+
+    phone.set_ui_tree(first_page());
+    phone.set_trees_after_touches(vec![second_page()]);
+    let again = h
+        .call("run_steps", json!({"commands": script}))
+        .await
+        .unwrap();
+    let text = again.joined_text();
+    assert!(!again.is_error, "{text}");
+    assert!(!text.contains("Stopped"), "{text}");
+    assert_eq!(phone.launches().len(), 2, "{text}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_ref_is_returned_as_the_name_of_its_element_or_not_at_all() {
     // One of the two buttons labelled "Next" has an identifier; the switch has neither an
     // identifier nor a label.

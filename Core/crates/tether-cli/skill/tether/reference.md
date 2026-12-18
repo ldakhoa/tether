@@ -290,7 +290,7 @@ Tether may offer more tools than this file lists.
   `run_steps`: the launch first, refs written as identifiers or labels, and a wait for the new
   page wherever the model went on from a page a command had just opened. Give that text to
   `run_steps` to do the same steps again without the model (it stops where a screen differs;
-  call `run_goal` again from there); it repeats the actions, not the answer. Codex and Gemini should use it for a goal across screens they have not seen and
+  call `run_goal` again from there); it repeats the actions, not the answer, and returns only the screen it ends on. Codex and Gemini should use it for a goal across screens they have not seen and
   `run_steps` for actions they know; Claude Code drives the tools itself. The text of every screen
   the model works on goes to that agent's vendor.
 

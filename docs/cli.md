@@ -287,12 +287,13 @@ tether steps flows/sign-in.steps
 
 The file holds the commands as they ran, whatever they typed included, with the app's launch
 first and a `wait` for the new page's title (or another element only it has) wherever the model
-went on from a page a command had just opened. A ref is written as its element's identifier or
-label. `tether steps` stops, without an error, where a screen is not what it was that time;
-hand the goal to the model again from there. It repeats the actions only: what the model
-reported is read from the screen `tether steps` returns. Nothing is written for a goal that
-ended another way, or when a command named its element by a ref that no identifier or label
-stands for.
+went on from a page a command had just opened, to another app included. A ref is written as its
+element's identifier or label. `tether steps` stops, without an error, where a screen is not
+what it was that time; hand the goal to the model again from there. It repeats the actions
+only: `tether steps` returns the screen it ends on, so what the model reported from that screen
+can be read there, and what it read on a screen along the way cannot. Nothing is written for a
+goal that ended another way, or when a command named its element by a ref that no identifier or
+label stands for.
 
 It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ Goals ▸ "Let Agents
 Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸
