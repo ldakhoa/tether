@@ -7,6 +7,10 @@ import { postBootInventoryBudget } from '../fleet-simulator.mjs'
 // Cold hosted runtimes can take longer to acknowledge installation than
 // to boot. Keep preparation separate from the actual Watch input deadline.
 export const iosPreparationBudget = 330_000
+// A busy hosted Mac has spent more than 30 s compiling the fixtures with
+// no output. The build may use up to two minutes of the preparation budget;
+// every command sent to the device keeps its own shorter limit.
+export const fixtureBuildLimit = 120_000
 
 export function prepare(directory, platform, name, env = process.env, run = execFileSync, now = () => performance.now()) {
     assert.equal(env.TETHER_ISOLATED_TEST_DEVICES, '1')
@@ -15,7 +19,9 @@ export function prepare(directory, platform, name, env = process.env, run = exec
     assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
     const deadline = now() + iosPreparationBudget
     const command = (tool, ...args) => run(tool, args, { encoding: 'utf8', timeout: 30000 })
-    command('bash', 'Scripts/fixtures/fleet-input/build.sh', platform, directory)
+    const buildTime = Math.min(fixtureBuildLimit, Math.floor(deadline - now()))
+    if (buildTime <= 0) throw new Error('Pulse fixture build deadline')
+    run('bash', ['Scripts/fixtures/fleet-input/build.sh', platform, directory], { encoding: 'utf8', timeout: buildTime })
     const decode = input => run(join(directory, 'color'), [], { input, encoding: 'utf8', timeout: 2000 }).trim()
     if (platform === 'android') {
         const serial = env.TETHER_EMULATOR_SERIAL
