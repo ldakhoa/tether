@@ -36,6 +36,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
   run clean, disposable ones.
 - [Using a device in the browser](fleet-sessions.md): open a device, one person per device, and
   what happens when a Mac is full.
+- [Offline tests on iPhone and iPad simulators](simulator-network.md): block new external
+  connections in a fleet browser session with the optional Mac filter.
 - [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
   agent or a CI job.
 - [Operating a fleet](fleet-operations.md): services, backups, upgrades and removal.

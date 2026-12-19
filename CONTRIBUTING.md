@@ -5,7 +5,7 @@ reported with enough detail to reproduce, and small changes that do one thing.
 
 ## Reporting a problem
 
-- Search the [issues](../../issues) first, and add to an existing one when it is the same problem.
+- Search the [issues](https://github.com/ldakhoa/tether/issues) first, and add to an existing one when it is the same problem.
 - Say what kind of device it was (an iOS simulator, a real iPhone or iPad, an Android emulator),
   its OS version, your macOS and Xcode versions, and the steps that led to the problem.
 - Attach a diagnostics export when you can: Help ▸ Export Diagnostics… in the app. It scrubs
@@ -107,28 +107,42 @@ Each check cleans up only the simulator or emulator it creates.
   elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside, and
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
   created for it; `README.md` shows them and the landing page shows crops of them).
-- `Packages/`: Swift packages the app links, one per concern: `TetherCore` (device model, sessions,
-  identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real devices and the input
-  driver), `TetherAgent` (the bridge to the Rust core), `TetherInspector` (the inspector column),
-  `TetherWebInspector`, `TetherTheme`, `TetherRecording`, `TetherRemote`, `TetherDiagnostics`,
+- `Packages/`: 19 Swift packages the app and standalone daemon link, one per concern: `TetherCore`
+  (device model, sessions, identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real
+  devices and the input driver), `TetherAgent` (the bridge to the Rust core), `TetherDaemon` (the
+  standalone `tether-daemon` host), `TetherInspector` (the inspector column), `TetherWebInspector`,
+  `TetherTheme`, `TetherRecording`, `TetherRemote` (remote host, client and browser SPA),
+  `TetherWebShared` (build review controls, flow checks and live store shared by Web Remote and
+  the Fleet dashboard), `TetherNetworkFilter` (optional signed macOS Network Extension for offline
+  simulator tests), `TetherNetworkMetrics` (opt-in URLSession summaries), `TetherDiagnostics`,
   `TetherPrompts`, `TetherLookin`, `TetherViewInspector` (the View Inspector window, over
   `TetherLookin`, `TetherViewProbe` or a device's accessibility elements), `TetherViewProbe` (the
   library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
-- `Core/`: the Rust workspace. `tether-core` (tools, approvals, MCP logic), `tether-mcp`,
-  `tether-cli` (the `tether` command and its agent skill), `tether-ffi` (UniFFI bindings for
-  `TetherAgent`), `tether-remote` and `tether-remote-ffi` (the protocol shared with the iOS app),
-  `tether-net` (the HTTP and HTTPS capture proxy), `tether-hub` (the self-hosted fleet hub, which
-  builds for Linux too and must not depend on `tether-core`) and `tether-hub-link` (its protocol
-  and the Mac's connector), `uniffi-bindgen-swift` (writes the bindings at build time).
+- `Core/`: the Rust workspace (15 crates). `tether-core` (tools, approvals, flows, MCP logic),
+  `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
+  `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-fleet` (standalone remote Fleet CLI),
+  `tether-fleet-client` (HTTP client, Fleet API, Fleet MCP and flow runner shared by `tether` and
+  `tether-fleet`), `tether-remote`, `tether-remote-ffi` (for the iOS app), `tether-remote-wasm`
+  (for the browser client), `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
+  `tether-net` (the HTTP and HTTPS capture proxy), `tether-reach` (shared touch-inspection records),
+  `tether-hub` (the self-hosted fleet hub, which builds for Linux too and must not depend on
+  `tether-core`), `tether-hub-link` (its protocol and the Mac's connector), and
+  `uniffi-bindgen-swift` (writes the bindings at build time).
   `Core/README.md` says how the pieces fit.
+- `Fleet/`: the Fleet hub's React dashboard (`Fleet/Web`) and browser ownership tests. See
+  [Fleet/README.md](Fleet/README.md).
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
-- `docs/`: the guides `README.md` links to, one per area (`cli.md`, `devices.md`,
-  `inspecting.md`, `remote.md`, `standalone.md`), and `fleet.md` with its `fleet-*.md` pages for
-  the fleet hub.
+- `docs/`: the guides indexed in [docs/README.md](docs/README.md) — core guides (`architecture.md`,
+  `cli.md`, `devices.md`, `inspecting.md`, `remote.md`, `standalone.md`), YAML flows and webhooks
+  (`flows.md`, `run-videos.md`, `review-hooks.md`), offline simulator tests (`simulator-network.md`),
+  and Tether Fleet (`team-simulators.md`, `fleet.md`, and `fleet-*.md`).
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
+  `LakesideDemo` is the sample app used in screenshots and the tour;
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
+  `fleet-docs` builds the VitePress documentation site for Tether Fleet;
+  `panel-preview` builds the optional CoreDevice live panel preview helper;
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
   `tether-middleware` mounts the browser page on a development server.

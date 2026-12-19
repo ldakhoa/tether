@@ -12,6 +12,7 @@ const groups = [
   ['Use', [
     ['fleet-builds.md', 'Builds and reviews'],
     ['fleet-sessions.md', 'Use a device in the browser'],
+    ['simulator-network.md', 'Offline simulator tests'],
     ['fleet-runs.md', 'Flow runs and reports'],
   ]],
   ['Automate', [
