@@ -10,7 +10,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureLinkLabel, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -44,7 +44,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
         <Outcome result={run} />
         <div className="ml-auto flex min-w-0 items-center gap-2">
           <h3 className="min-w-0 text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`}
-            aria-keyshortcuts={preview ? 'Space' : undefined} className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
+            aria-keyshortcuts={preview ? 'Space' : undefined} className="fleet-inline-link text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
             onKeyDown={event => {
               if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
@@ -57,20 +57,20 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
       </div>
       {run.errorMessage && <p className="whitespace-pre-wrap font-medium">{run.errorMessage}</p>}
       {(context || ci?.branch || ci?.commit) && <p className="text-xs text-secondary">{context}
-        {ci?.branch && <>{context && ' · '}<a className="hover:text-foreground hover:underline"
+        {ci?.branch && <>{context && ' · '}<a className="fleet-inline-link hover:text-foreground hover:underline"
           aria-label={`Search runs for branch ${ci.branch}`} href={runSearchLink(ci.branch)}>{ci.branch}</a></>}
-        {ci?.commit && <>{(context || ci.branch) && ' · '}<a className="font-mono hover:text-foreground hover:underline"
+        {ci?.commit && <>{(context || ci.branch) && ' · '}<a className="fleet-inline-link font-mono hover:text-foreground hover:underline"
           aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>{ci.commit.slice(0, 10)}</a></>}
       </p>}
       {services && <p className="text-xs text-secondary">{services}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-separator pt-2.5 text-xs tabular-nums">
         <span className="mr-auto">{counts.join(' · ')}</span>
-        {patch && <a href={patch} className="-my-1 py-1 font-medium text-accent-text hover:underline">
+        {patch && <a href={patch} className="fleet-inline-link -my-1 py-1 font-medium text-accent-text hover:underline">
           Review selector patch
         </a>}
-        {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome -my-1 py-1 font-medium hover:underline"
+        {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome fleet-inline-link -my-1 py-1 font-medium hover:underline"
           data-state={link.cause === 'product' ? 'failed' : link.cause}
-          aria-label={`${link.label} failures: ${link.count}. Open first affected flow`}>
+          aria-label={failureLinkLabel(link)}>
           {link.label} {link.count}
         </a>)}
       </div>
@@ -485,7 +485,7 @@ function FlowRows({ id, flows, grouped }: { id: string; flows: RunFlow[]; groupe
     const message = step?.message || flow.failureMessage || flow.skipReason;
     return <li key={flow.idx} className="flex flex-wrap items-start gap-2 px-2 py-3">
       <div className="min-w-36 flex-1 wrap-anywhere">
-        {href ? <a className="font-medium hover:underline" href={href}>{flow.name}</a> : flow.name}
+        {href ? <a className="fleet-inline-link font-medium hover:underline" href={href}>{flow.name}</a> : flow.name}
         {step && index !== undefined && <p className="mt-1 text-xs text-secondary">Step {index + 1} · {step.name}</p>}
         {message && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs">{message}</p>}
       </div>

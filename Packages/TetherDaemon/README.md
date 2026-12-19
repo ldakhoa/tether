@@ -1,9 +1,10 @@
 # TetherDaemon (`tether-daemon`)
 
-`tether-daemon` runs Tether's MCP server, device controllers (iOS simulators, real iPhones and iPads, Android emulators and connected devices), rolling frame buffer and indexed screen recording directly from the terminal without `Tether.app`.
+`tether-daemon` runs Tether's MCP server, device controllers (iOS simulators, real iPhones and iPads, Android emulators and connected devices), browser audio/microphone streaming, rolling frame buffer, indexed screen recording and optional [Fleet hub](../../docs/fleet.md) link directly from the terminal without `Tether.app`.
 
 See [standalone distribution](../../Tools/tether-distribution/README.md) for the Homebrew and npm
-packages with the browser assets included.
+packages with the browser assets included, and [Intel Macs](../../docs/standalone.md#intel-macs)
+for the experimental `x86_64` source build.
 
 ## Building
 
@@ -21,10 +22,12 @@ make standalone DEBUG=1   # faster debug build
 
 | Binary / Helper | Role |
 | --- | --- |
-| `tether` | CLI client (`tether devices`, `tether elements --refs`, `tether tap`, `tether serve`, …) |
+| `tether` | CLI client (`tether devices`, `tether elements --refs`, `tether tap`, `tether serve`, `tether hub`, …) |
 | `tether-mcp` | Stdio MCP relay for Claude Code, Codex, Cursor and other agents |
+| `tether-fleet` | Remote client for a [Tether fleet hub](../../docs/fleet-cli.md) |
 | `tether-daemon` | Standalone host daemon (Unix MCP socket + device controllers) |
 | `tether-recording-inspect` | Offline recording frame/diff/change analyzer (`tether record frame\|diff\|changes`) |
+| `tether-panel-preview` | Optional CoreDevice live panel preview helper for physical foldables when supported |
 | `TetherSimCamera.dylib` | Simulator camera injection helper |
 | `TetherViewProbe.dylib` | [Direct Unicode typing](../../docs/remote.md#direct-unicode-typing) for explicitly enabled simulator apps |
 | `TetherDuoAngleWatcher` | iPhone Duo hinge-angle watcher helper |
@@ -115,6 +118,17 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--allow-host <list>` | Accept additional reverse-proxy hostnames, comma-separated or repeated (implies `--web`) |
 | `--pair` | Open a browser pairing code at startup and print its link (implies `--web`) |
 | `--keychain` | Store remote keys and pairings in Keychain instead of the daemon state directory |
+| `--device-sound`, `--no-device-sound` | Let a paired browser hear the device it shows (off by default; simulators require macOS System Audio Recording) |
+| `--browser-microphone` | Let a paired browser send its microphone to a supported virtual device |
+| `--no-real-devices`, `--real-devices` | Exclude connected physical devices, or opt them in when joined to a fleet hub |
+| `--device-sessions`, `--session-grace <duration>` | Keep each device for one person at a time and set how long it waits after they leave (always on with `--hub`) |
+| `--load-limit <percent\|off>`, `--agent-devices <count\|auto>` | Cap admission when processor or memory load exceeds a threshold and limit agent-started devices |
+| `--hub <address>`, `--hub-token-file <path>` | Join a [fleet hub](../../docs/fleet-macs.md#adding-macs) using a token file or `TETHER_HUB_TOKEN` |
+| `--fleet-agent-access`, `--fleet-agents-only` | Let fleet device tokens control virtual devices (or disable browser pairing and the local socket for agent-only hosts) |
+| `--allow-display-sleep` | While joined to a hub, keep the Mac awake but allow its display to sleep |
+
+See the [Fleet configuration reference](../../docs/fleet-configuration.md) for disposable worker
+options (`--fleet-simulator`, `--fleet-emulator`, `--fleet-worker-*`) and environment variables.
 
 Interactive terminal commands while attached: `y` (allow once), `a` (allow for this run), `n` (deny), `quit`.
 
@@ -172,6 +186,20 @@ Network tab says how to turn it on. Captured traffic includes passwords and toke
 `set_camera_feed` and the page's camera card need `TetherSimCamera.dylib` beside `tether-daemon`,
 where `make standalone` and the Homebrew and npm packages put it. For a daemon built another way,
 build it with `Scripts/build-sim-camera.sh` and set `TETHER_SIM_CAMERA_LIBRARY` to its path.
+
+## Device sound and microphone
+
+Pass `--device-sound` to stream simulator or emulator audio (Opus) to paired browsers, and
+`--browser-microphone` to allow opt-in microphone input from the browser. See
+[The device's sound](../../docs/standalone.md#the-devices-sound) and
+[Sound](../../docs/remote.md#sound).
+
+## Joining a fleet hub
+
+Pass `--hub <origin>` with `TETHER_HUB_TOKEN` (or `--hub-token-file`) to register this Mac with a
+self-hosted fleet hub. Real devices are excluded unless `--real-devices` is passed. See
+[Adding and watching Macs](../../docs/fleet-macs.md#adding-macs) and
+[Capacity and single-use workers](../../docs/fleet-disposable-workers.md).
 
 ## Remote CLI over HTTP
 

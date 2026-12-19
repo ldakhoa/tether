@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
+import { drill, sustainedSeconds } from './fixtures/fleet-sustained.mjs'
 import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
-import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
+import { bootStageCount, confirmBootInterrupted, confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
 import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -855,7 +856,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             })
             context.diagnostic('Fleet Web Remote sample ' + JSON.stringify({ platform: android ? 'android' : 'ios', ...sample }))
         }
-        return { directory, target, devices, watchFrame, browserWire, checkExpiry, recoverHub, raceClaims, handoffs, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { directory, target, devices, watchFrame, browserWire, checkExpiry, recoverHub, raceClaims, handoffs, sustainedDrill, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -1109,6 +1110,31 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         context.diagnostic('Fleet handoff resources ' + JSON.stringify({ platform, ...sample }))
     }
 
+    // Hours of shared use, then faults, with an outside sampler reading the ledger in `state`.
+    function sustainedDrill(seconds, state) {
+        return drill({
+            seconds, directory: state,
+            ops: {
+                name: liveName, hubState,
+                newClient: async () => captureAgent({ uploadBuild: false, newToken: true }),
+                rows: () => inventoryRows(),
+                watch: (link, sample, during) => watchFrame(link, sample, during),
+                stopHub: async () => {
+                    hub.kill('SIGINT')
+                    await hub.done
+                    assert.equal(hub.exitCode, 0)
+                },
+                crashHub, restartHub,
+                killDaemon: async () => {
+                    assert.ok(daemon.kill('SIGKILL'))
+                    await daemon.done
+                },
+                startDaemon: () => { daemon = startDaemon() },
+                pids: () => ({ hub: hub.pid, daemon: daemon.pid, emulator: Number(process.env.TETHER_EMULATOR_PID) }),
+            },
+        })
+    }
+
     async function raceClaims({ sessionId, revision }) {
         const clients = await Promise.all([
             captureAgent({ uploadBuild: false }),
@@ -1189,15 +1215,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const marker = join(directory, 'daemon', 'FleetShutdown', key)
         assert.ok(!existsSync(marker), 'first boot did not retire')
         const challenger = await captureAgent({ newToken: true })
+        const boot = { android, since: bootStageCount(daemon) }
         async function interrupt(child) {
             await until('boot admission', () => {
                 if (child) assert.equal(child.exitCode, null, 'local CLI exited before boot admission')
                 return existsSync(marker)
             })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
             if (child) assert.equal(child.exitCode, null)
             await verifyQuarantine({
-                start, daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                start, daemon, marker, pending: target, challenger, inventoryRows, until, progress, boot,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
@@ -1233,6 +1260,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     async function interruptBoot(target, fault) {
         const writer = await account({ action: 'token', name: 'Interrupted boot ' + fault, host: false, write: fault !== 'read-only' })
         const marker = join(directory, 'unexpected-dispatch')
+        const boot = { android, since: bootStageCount(daemon) }
         const child = start('tether-fleet', ['run', '--hub', origin, '--session', target.sessionId,
             ...(worker ? ['--capabilities', 'single_use'] : []), '--', '/usr/bin/touch', marker], {
             ...deviceEnv, ...(worker ? { ANDROID_AVD_HOME: privateAVDs } : {}),
@@ -1291,11 +1319,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         if (fault === 'shared-hub') {
             const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
-            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
             assert.ok(existsSync(pending))
             assert.equal(child.exitCode, null)
             assert.ok(!existsSync(marker))
-            await crashHub()
+            // The hub is killed as crashHub starts: read the Mac's stages then, not once it has gone.
+            const crashed = crashHub()
+            await confirmBootInterrupted({ ...boot, daemon })
+            await crashed
             await restartHub()
             await until('shared cleanup after hub loss', async () => {
                 const row = (await devices()).find(item => item.sessionId === target.sessionId)
@@ -1310,12 +1341,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             progress('Hub restarted during native boot and Mac confirmed shutdown before reuse')
         } else if (fault === 'shared-loss') {
             const challenger = await captureAgent({ newToken: true })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
             assert.equal(child.exitCode, null)
             assert.equal((await detail()).flows[0].status, 'pending')
             assert.ok(!existsSync(marker))
             await verifyQuarantine({
-                start, daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress,
+                start, daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress, boot,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
@@ -1444,7 +1475,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : []),
             ...(longIdle ? ['--long-idle'] : []), ...(suiteVideo ? ['--native-size'] : [])], env)
         let reported = 0
-        let bootCount = 0
+        // Name the stage a failed boot stopped in. A suite after an earlier boot on the same
+        // daemon reports only its own stages.
+        let bootCount = android ? 0 : simulatorBootStages(daemon.output).length
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
                 await Promise.race([child.done, delay(1000)])
@@ -1453,11 +1486,13 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
                 assert.equal(child.signalCode, null, 'suite CLI terminated by signal')
             }
-            if (iosLogin) {
+            if (!android) {
                 const stages = simulatorBootStages(daemon.output)
                 const kind = privateIOS ? 'Private' : 'Shared'
                 for (const stage of stages.slice(bootCount)) progress(kind + ' simulator boot ' + stage)
                 bootCount = stages.length
+            }
+            if (iosLogin) {
                 const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
                 for (const sample of times.slice(reported)) progress(sample + ' ms')
                 reported = times.length
@@ -1856,7 +1891,10 @@ if (process.env.TETHER_LIVE_FRAME) {
     const iosFrame = !suite && process.env.TETHER_LIVE_FRAME === 'ios'
     const frameBudget = 180_000
     const preparation = iosFrame && process.env.TETHER_TEST_FLEET_INPUT === '1' ? iosPreparationBudget : 0
-    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) + preparation }, async context => {
+    // A sustained run adds its own time, and half an hour for the faults that follow.
+    const sustained = sustainedSeconds(process.env)
+    const sustainedBudget = sustained ? (sustained + 1800) * 1000 : 0
+    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) + preparation + sustainedBudget }, async context => {
         const started = performance.now()
         let prepared = 0
         let preboot
@@ -1905,6 +1943,13 @@ if (process.env.TETHER_LIVE_FRAME) {
             else if (suite) execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', id],
                 { timeout: 60_000, killSignal: 'SIGKILL' })
         }
+        if (sustained) {
+            assert.ok(!suite && android && process.env.TETHER_SUSTAINED_DIR?.startsWith('/'), 'a sustained run needs an Android frame target and an absolute TETHER_SUSTAINED_DIR')
+            for (const flag of ['TETHER_HANDOFF_SAMPLES', 'TETHER_FRAME_SAMPLES', 'TETHER_WATCH_RESOURCES', 'TETHER_TEST_FLEET_HTTPS',
+                'TETHER_TEST_FLEET_INPUT', 'TETHER_TEST_FLEET_RACE', 'TETHER_TEST_HUB_RESTART', 'TETHER_TEST_LEASE_EXPIRY']) {
+                assert.ok(!process.env[flag] || process.env[flag] === '0', 'a sustained run cannot combine with ' + flag)
+            }
+        }
         const transfers = Number(process.env.TETHER_HANDOFF_SAMPLES ?? 0)
         if (process.env.TETHER_HANDOFF_SAMPLES !== undefined) {
             assert.ok(Number.isInteger(transfers) && transfers >= 1 && transfers <= 100)
@@ -1922,9 +1967,18 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
         }
         const { directory, target, devices, captureAgent, watchFrame, browserWire, checkInspection, externalSuite,
-            hub, daemon, raceClaims, handoffs, recoverHub, checkExpiry } = await fleet(context, {
+            hub, daemon, raceClaims, handoffs, sustainedDrill, recoverHub, checkExpiry } = await fleet(context, {
             android, liveName, deviceSet, preboot, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
         })
+        if (sustained) {
+            const result = await sustainedDrill(sustained, process.env.TETHER_SUSTAINED_DIR)
+            context.diagnostic('Fleet sustained run ' + JSON.stringify(result))
+            const { turns, errors, refused, inputErrors } = result.summary
+            assert.ok(turns > 0, 'no client finished a turn')
+            assert.deepEqual({ errors, refused, inputErrors }, { errors: 0, refused: 0, inputErrors: 0 }, 'a turn, a queued request or an input failed')
+            assert.ok(result.device_free && result.busy === 0, 'the device did not come back free')
+            return
+        }
         if (transfers) return handoffs(target, transfers, platform)
         if (expiry) return checkExpiry(target)
         const testInput = process.env.TETHER_TEST_FLEET_INPUT === '1'

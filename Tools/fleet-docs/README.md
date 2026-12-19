@@ -8,7 +8,7 @@ Run `npm run build` to generate `.vitepress/dist/`. To assemble the website loca
 the Fleet guides, set `TETHER_FLEET_DOCS_DIST` to the absolute path of that directory:
 
 ```sh
-TETHER_FLEET_DOCS_DIST="$PWD/.vitepress/dist" "$HOME/code/play/tethercli-space/build.sh"
+TETHER_FLEET_DOCS_DIST="$PWD/.vitepress/dist" /path/to/tether-site/build.sh
 ```
 
 This builds the static assets only. It doesn't deploy them. Use the same variable on

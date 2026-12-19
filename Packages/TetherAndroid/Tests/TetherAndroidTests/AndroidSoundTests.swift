@@ -158,12 +158,12 @@ private final class FakeAudioStream: EmulatorAudioStreaming {
         onPacket: @escaping @Sendable (EmulatorAudioPacket) -> Void,
         onEnd: @escaping @Sendable ((any Error)?) -> Void
     ) throws -> UInt32 {
-        state.withLock {
-            $0.asked.append(Asked(sampleRate: sampleRate, stereo: stereo))
-            $0.onPacket = onPacket
-            $0.onEnd = onEnd
-            defer { $0.next += 1 }
-            return $0.next
+        state.withLock { state in
+            state.asked.append(Asked(sampleRate: sampleRate, stereo: stereo))
+            state.onPacket = onPacket
+            state.onEnd = onEnd
+            defer { state.next += 1 }
+            return state.next
         }
     }
 

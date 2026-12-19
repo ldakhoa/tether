@@ -1,5 +1,6 @@
 mod support;
 
+use bytes::Bytes;
 use futures_util::StreamExt;
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -49,6 +50,36 @@ impl tether_hub_link::HostActions for GraceMac {
     async fn disconnect_grace(&self, grace: std::time::Duration) {
         self.updates.lock().unwrap().push(grace.as_secs());
     }
+}
+
+#[tokio::test]
+async fn a_browser_without_a_sign_in_that_opens_a_device_link_gets_a_page_to_sign_in() {
+    let fleet = Fleet::start("device-link-sign-in").await;
+    cookie(action(&fleet, "", setup()).await);
+    let answer = fleet
+        .send(
+            "GET",
+            "/h/studio-mac/?device=A",
+            &[("accept", "text/html")],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    let html = answer.text();
+    assert!(
+        html.contains("<h1>Sign In to See This Fleet</h1>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("has ended, or you have not signed in here yet"),
+        "{html}"
+    );
+    assert!(
+        html.contains("class=\"primary\" href=\"/\">Sign In</a>"),
+        "{html}"
+    );
+    assert!(html.contains("href=\"/fleet.css\""), "{html}");
+    assert!(!html.contains("invite link"), "{html}");
 }
 
 #[tokio::test]

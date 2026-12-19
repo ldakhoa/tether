@@ -7,7 +7,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes (the Mac app also plays audio when the USB stream carries it) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
-| [Share from the Mac app with a fleet](fleet.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
+| [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
@@ -154,7 +154,7 @@ Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and
 you name a device to `tether control on`, which lets Tether control that device alone (and
 installs the runner on it only with `--team`, or where the input service cannot be reached); `tether control off` takes control away again. Camera access for the live USB mirror belongs to the app the
 host runs in, such as Terminal. `tether serve --no-real-devices` leaves real devices out, and a
-standalone Mac joined to a [fleet hub](fleet.md#real-devices) leaves them out unless `--real-devices`
+standalone Mac joined to a [fleet hub](fleet-macs.md#real-devices) leaves them out unless `--real-devices`
 is given. In the Mac app, use **Settings ▸ Remote ▸ Fleet ▸ Share…** for one USB device at a time.
 
 When a device refuses input, the Mac app writes why to the system log (category `RemoteInput` for

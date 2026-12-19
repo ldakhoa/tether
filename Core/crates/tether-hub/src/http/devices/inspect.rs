@@ -296,7 +296,8 @@ pub(super) async fn read(
     if target.summary["busy"] != false || target.summary["state"] != "booted" {
         return refuse(UNAVAILABLE);
     }
-    let Ok(_slot) = shared.inspections.try_acquire() else {
+    // A turn of this device's Mac, so that a Mac that has stopped answering cannot keep them all.
+    let Some(_slot) = shared.inspections.try_take(&target.host) else {
         return refuse(BUSY);
     };
     let mut lease = match shared.reserve_inspection(&target.host, &target.device, &target.revision)

@@ -1,6 +1,6 @@
 # Fleet dashboard
 
-Start with the [Fleet setup guide](../docs/fleet.md) to connect a Mac to a hub.
+Start with the [Fleet setup guide](../docs/fleet-macs.md) to connect a Mac to a hub.
 See the [provider contract](PROVIDERS.md) for device capabilities and ownership checks.
 Use disposable devices and test accounts for the checks below.
 
@@ -33,7 +33,7 @@ npm test
 ## Run with the hub
 
 On a Mac configured to build Tether, run `make standalone` and follow the
-[local fleet guide](../docs/fleet.md). For dashboard changes alone, `make standalone-web`
+[local fleet guide](../docs/fleet-hub.md#one-mac-one-command). For dashboard changes alone, `make standalone-web`
 refreshes the web distribution. Restart the local hub to load the new files.
 
 The combined build serves the dashboard at `/dashboard/` alongside Web Remote.

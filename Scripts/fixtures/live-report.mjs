@@ -17,6 +17,15 @@ export function liveTitle(env) {
         assert.equal(env.TETHER_TEST_FLEET_WIRE, '1')
         assert.notEqual(env.TETHER_TEST_FLEET_HTTPS, '1')
     }
+    if (env.TETHER_SUSTAINED_SECONDS !== undefined) {
+        assert.equal(mode, 'frame')
+        assert.equal(platform, 'android')
+        for (const flag of ['TETHER_TEST_FLEET_KEYBOARD', 'TETHER_TEST_FLEET_INPUT', 'TETHER_TEST_FLEET_HTTPS']) {
+            assert.notEqual(env[flag], '1', flag)
+        }
+        assert.equal(env.TETHER_HANDOFF_SAMPLES, undefined)
+        return 'live device sends watch frames through sustained shared use and interruptions'
+    }
     if (env.TETHER_TEST_FLEET_KEYBOARD === '1') {
         assert.equal(mode, 'frame')
         assert.equal(env.TETHER_TEST_FLEET_INPUT, '1')

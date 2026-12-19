@@ -50,7 +50,13 @@ public enum HubLinkEvent: Sendable, Equatable {
 /// is one person), is told who holds each device (a person who paired at the Mac itself only as
 /// "local", never by name), sets the grace period for the whole fleet, and lists its members
 /// so that the sessions of a removed invite end. A hub from before sessions is told nothing about
-/// them, and each pairing through it is a person of its own.
+/// them.
+///
+/// A pairing through the hub always belongs to the member the hub names, who must be in the
+/// roster the hub sent last over the current link. A request that names nobody, or comes on a Mac
+/// that does not keep sessions, is refused: the pairing would be someone at the Mac. The server
+/// never stores a member's pairing; it forgets those of a member a new roster leaves out, and
+/// `stop()` makes it forget them all.
 ///
 /// On such a Mac the hub also sets the load limit and the agents' cap for the fleet, is told when
 /// a device waits for its turn to start, and may end a member's session for them (the fleet
@@ -177,7 +183,8 @@ public final class HubLink: Sendable {
     }
 
     /// Closes the link and returns once the hub has been told, so it shows this Mac as not
-    /// connected at once. The object cannot be started again.
+    /// connected at once. The server forgets the pairings made through the hub and closes a code
+    /// opened for a member; pairings made at the Mac stay. The object cannot be started again.
     public func stop() async {
         let (link, tasks) = state.withLock { state -> (FfiHubLink?, [Task<Void, Never>]) in
             state.stopped = true
@@ -190,6 +197,7 @@ public final class HubLink: Sendable {
         }
         tasks.forEach { $0.cancel() }
         await link?.stop()
+        server.forgetMemberPairings()
         setStatus(.stopped)
         statuses.finish()
         eventBroadcaster.finish()
@@ -219,6 +227,10 @@ public final class HubLink: Sendable {
     }
 
     fileprivate var offersManagement: Bool { server.offersBrowserTools }
+
+    fileprivate func forgetPairings(ofMembersNotIn members: Set<String>) {
+        server.forgetMemberPairings(notIn: members)
+    }
 
     func membershipCheck(generation: Int) -> @Sendable () -> Bool {
         let connection = state.withLock { $0.connection }
@@ -358,15 +370,31 @@ final class LinkHost: FfiHubLinkHost {
         }
     }
 
+    /// Said to a hub that asks for a pairing without naming the member it is for.
+    static let unnamedMember = "The hub did not say which member is asking. Update the hub, then try again."
+    /// Said when the member is not in the roster the hub sent last over this link, or none came.
+    static let notAMember = "This Mac does not list you among the fleet's members yet. Try again in a moment."
+    /// Said on a Mac that does not keep one person per device: it has no roster to hold a
+    /// member's pairing to.
+    static let noSessions = "This Mac pairs browsers only at the Mac."
+
     func startPairing(requester: String, member: FfiFleetMember?) async throws -> String {
         guard sessions?.fleetAgentsOnly != true else {
             throw FfiHubLinkError.Refused(message: "This Mac is reserved for Fleet automation.")
         }
         // Shown at the Mac's terminal: no control characters (escape sequences) from the hub.
         let requester = HubSessionReport.printable(requester, limit: 120)
-        let member = HubSessionReport.member(id: member?.id, name: member?.name, keepsSessions: sessions != nil)
+        // The connection this request came on: a code is opened only while it lasts.
+        let linked: @Sendable () -> Bool
+        if let owner { linked = owner.membershipCheck(generation: generation) } else { linked = { false } }
         do {
-            let code = try await desk.open(member: member)
+            let member = try await pairingMember(member)
+            // Asked again when the request's turn comes: it may have waited behind other members,
+            // and the hub may have dropped this one meanwhile.
+            let code = try await desk.open(member: member) { [sessions] in
+                guard linked() else { return false }
+                return await sessions?.isCurrentMember(member.id) == true
+            }
             owner?.report(.pairingStarted(requester: requester))
             return code
         } catch {
@@ -374,6 +402,19 @@ final class LinkHost: FfiHubLinkHost {
             owner?.report(.pairingRefused(requester: requester, reason: reason))
             throw FfiHubLinkError.Refused(message: reason)
         }
+    }
+
+    /// Who a pairing through the hub is for. A pairing without a member would be someone at this
+    /// Mac, who may manage devices, is not held to the hub's roster and outlasts the link, so the
+    /// Mac refuses a request that names nobody, comes on a Mac without sessions, or names someone
+    /// the roster the hub sent last over this link does not list.
+    private func pairingMember(_ named: FfiFleetMember?) async throws -> FleetMember {
+        guard let sessions else { throw HubLinkError(message: Self.noSessions) }
+        guard let member = HubSessionReport.member(id: named?.id, name: named?.name) else {
+            throw HubLinkError(message: Self.unnamedMember)
+        }
+        guard await sessions.isCurrentMember(member.id) else { throw HubLinkError(message: Self.notAMember) }
+        return member
     }
 
     func rescan() async {
@@ -526,6 +567,10 @@ final class LinkHost: FfiHubLinkHost {
         guard let owner, owner.isCurrent(generation: generation) else { return }
         await sessions?.endSessions(ofMembersNotIn: Set(ids), administrators: Set(administrators),
                                     requiresConfirmation: confirm, current: owner.membershipCheck(generation: generation))
+        // A member the hub no longer lists left the fleet: their browsers' pairings go too. Only a
+        // roster does this, never a lost connection.
+        guard owner.isCurrent(generation: generation) else { return }
+        owner.forgetPairings(ofMembersNotIn: Set(ids))
     }
 
     func confirmedSessions(sessions rows: [FfiConfirmedSession]) async {

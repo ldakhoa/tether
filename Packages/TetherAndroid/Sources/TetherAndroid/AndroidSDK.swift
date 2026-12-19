@@ -109,6 +109,26 @@ public struct AndroidSDK: Sendable, Hashable {
         return .success(AndroidSDK(root: root, avdHome: avdHome))
     }
 
+    /// What to tell a person who set `ANDROID_HOME` or `ANDROID_SDK_ROOT` to a folder with no
+    /// emulator in it while another SDK is found instead (`~/Library/Android/sdk`): Tether goes on
+    /// with that one without a word otherwise. Nil when neither variable is set, the folder works,
+    /// or there is no SDK at all (`locate` says why then).
+    public static func ignoredSetting(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = URL.homeDirectory,
+        fileManager: FileManager = .default
+    ) -> String? {
+        guard case .success(let used) = locate(environment: environment, home: home, fileManager: fileManager) else { return nil }
+        for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+            guard let value = environment[key], !value.isEmpty else { continue }
+            let folder = URL(filePath: value, directoryHint: .isDirectory)
+            guard folder.standardizedFileURL != used.root.standardizedFileURL else { return nil }
+            guard !fileManager.isExecutableFile(atPath: folder.appending(path: "emulator/emulator").path) else { continue }
+            return "\(key) names \(value), which has no emulator, so Tether uses the Android SDK at \(used.root.path) instead."
+        }
+        return nil
+    }
+
     /// `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`, then
     /// `~/.android/avd`, as the emulator looks for them.
     static func avdHome(environment: [String: String], home: URL) -> URL {

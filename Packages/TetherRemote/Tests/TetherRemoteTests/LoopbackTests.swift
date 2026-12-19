@@ -19,6 +19,7 @@ struct Loopback {
     let credentials: ClientCredentials
 
     init(
+        store: any RemoteSecureStore = MemorySecureStore(), browser: Bool = false,
         toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil,
         deviceSessions: ((DeviceRegistry) async -> DeviceSessions)? = nil,
         deviceSound: Bool = false, devices: [DeviceDescriptor]? = nil,
@@ -29,7 +30,8 @@ struct Loopback {
         await registry.start()
         await registry.refresh()
         server = try RemoteControlServer(
-            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner, agents: agents,
+            registry: registry, store: store, hostName: "Test Mac", advertises: false,
+            browserPort: browser ? .any : nil, webAPIOnly: browser, toolRunner: toolRunner, agents: agents,
             deviceSessions: await deviceSessions?(registry), deviceSound: deviceSound,
             log: log, logsStreamStatistics: logsStreamStatistics
         )

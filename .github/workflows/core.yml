@@ -1,5 +1,11 @@
-# Checks the Rust workspace in Core/: formatting, lints as errors, and the tests. The Swift
-# packages and the app are checked on a developer's Mac for now (see CLAUDE.md).
+# Checks the Rust workspace in Core/ and the tools around it. The macOS job runs Scripts/check.sh:
+# nothing private in the tracked files, the workspace's formatting, lints as errors and tests, and
+# the development server middleware's tests. The Linux jobs check the parts that also run on Linux:
+# the fleet client, the hub and its protocol. The Swift packages and the app are checked on a
+# developer's Mac for now (see CLAUDE.md).
+#
+# Every pull request runs this workflow, whatever it changes, so that the check for private details
+# covers changes outside Core/ too. A push to main runs it when it changes one of the paths below.
 name: Core
 
 on:
@@ -10,14 +16,10 @@ on:
       - "Core/**"
       - "Tools/tether-distribution/rust-notices.mjs"
       - "Makefile"
+      - "Scripts/check.sh"
+      - "Tools/tether-middleware/**"
       - ".github/workflows/core.yml"
   pull_request:
-    paths:
-      - ".github/actions/fleet-flow/**"
-      - "Core/**"
-      - "Tools/tether-distribution/rust-notices.mjs"
-      - "Makefile"
-      - ".github/workflows/core.yml"
   workflow_dispatch:
 
 permissions:
@@ -79,7 +81,7 @@ jobs:
         run: cargo test --locked -j 4 -p tether-hub -p tether-hub-link
 
   check:
-    name: Format, Clippy and tests
+    name: Scripts/check.sh on macOS
     runs-on: macos-26
     timeout-minutes: 30
     defaults:
@@ -104,11 +106,6 @@ jobs:
           restore-keys: |
             core-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
 
-      - name: Format
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Tests
-        run: cargo test --locked --workspace
+      - name: Checks
+        working-directory: .
+        run: Scripts/check.sh

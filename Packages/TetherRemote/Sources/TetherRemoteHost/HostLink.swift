@@ -36,5 +36,8 @@ final class HostLink: Sendable {
     }
 
     var isEstablished: Bool { connection.withLock { $0.isEstablished() } }
+
+    /// The pairing gate's generation of the code the client paired with, once it has.
+    var pairedGeneration: UInt64? { connection.withLock { $0.pairedGeneration() } }
 }
 #endif

@@ -1142,6 +1142,23 @@
     .capsule .capsule-button::after {
       inset: -7px -1px;
     }
+
+    /* Alone in its capsule, as Add Device and Arrange in a Row are on the canvas's bar, a button has
+       no neighbour to take from, so its ring grows every way to 40 px. */
+    .canvas-bar > .capsule > .capsule-button:only-child::after {
+      inset: -5px;
+    }
+
+    /* The small button beside a device's name; its ring reaches over the name's empty padding. */
+    .canvas-remove {
+      position: relative;
+    }
+
+    .canvas-remove::after {
+      position: absolute;
+      inset: -11px;
+      content: "";
+    }
   }
 
   .status-dot {
@@ -1260,8 +1277,20 @@
     background: transparent;
   }
 
+  /* The page's focus ring, drawn round the device's body (not the whole box, which holds its margin)
+     and outside the selection's outline, so the two read apart on the selected device. */
   .stage.canvas-stage:focus-visible {
     outline: none;
+  }
+
+  .stage.canvas-stage:focus-visible::after {
+    position: absolute;
+    inset: calc(var(--margin) + var(--outline-y, 0px)) calc(var(--margin) + var(--outline-x, 0px));
+    border-radius: var(--outline-radius);
+    outline: calc(2.5px / var(--canvas-zoom)) solid var(--focus-ring);
+    outline-offset: calc(6px / var(--canvas-zoom));
+    content: "";
+    pointer-events: none;
   }
 
   /* Hugs the selected device's body; its width stays the same on screen at any zoom. */
@@ -1315,8 +1344,9 @@
     cursor: grabbing;
   }
 
+  /* The accent a little darker, so white text on it reads at 4.5:1 or better in either appearance. */
   .canvas-device[data-selected="true"] .canvas-label {
-    background: var(--accent);
+    background: color-mix(in srgb, var(--accent) 85%, black);
     color: var(--on-accent);
   }
 
@@ -1405,7 +1435,19 @@
     overflow: hidden;
   }
 
-  .canvas-bar > #toolbar {
+  /* The selected device's controls. On a window narrower than they are they wrap into rows, as the
+     bar does on a page with one device, instead of running past both edges of the window. */
+  .canvas-bar-controls {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .canvas-bar-controls:has(> #toolbar[hidden]) {
+    display: none;
+  }
+
+  .canvas-bar-controls > #toolbar {
     padding: 0;
     overflow: visible;
     container-type: normal;

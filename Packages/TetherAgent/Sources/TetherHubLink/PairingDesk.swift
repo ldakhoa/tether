@@ -14,6 +14,7 @@ import TetherRemoteHost
 /// `patience` stays under the connector's 15 seconds for an answer.
 actor PairingDesk {
     static let busy = "Another member is pairing a browser with this Mac. Try again in a few seconds."
+    static let linkChanged = "This Mac's link to the hub or its list of members changed. Ask for another pairing code."
 
     private let server: RemoteControlServer
     private let fresh: Duration
@@ -57,28 +58,33 @@ actor PairingDesk {
         await server.rescanDevices()
     }
 
-    /// Opens a code for one member's browser, after the requests before it. The member's
-    /// patience runs from when they asked, not from when their turn came: however many asked
-    /// before them, they have an answer within `patience`, and a request whose member has
-    /// already been told to try again never opens a code nobody will receive.
-    func open(member: FleetMember? = nil) async throws -> String {
+    /// Opens a code for one member's browser, after the requests before it. The pairing made with
+    /// it is `member`'s. The member's patience runs from when they asked, not from when their
+    /// turn came: however many asked before them, they have an answer within `patience`, and a
+    /// request whose member has already been told to try again never opens a code nobody will
+    /// receive. Nor does one whose link ended, or whose member the hub dropped, while it waited:
+    /// `current` is asked last.
+    func open(member: FleetMember, current: @escaping @Sendable () async -> Bool = { true }) async throws -> String {
         let deadline = ContinuousClock.now + patience
         let previous = turn
         let attempt = Task { () async throws -> String in
             await previous?.value
-            return try await self.openWhenFree(by: deadline, member: member)
+            return try await self.openWhenFree(by: deadline, member: member, current: current)
         }
         turn = Task { _ = try? await attempt.value }
         return try await attempt.value
     }
 
-    private func openWhenFree(by deadline: ContinuousClock.Instant, member: FleetMember?) async throws -> String {
+    private func openWhenFree(
+        by deadline: ContinuousClock.Instant, member: FleetMember, current: @Sendable () async -> Bool
+    ) async throws -> String {
         while true {
             note(server.pairingState)
             guard let open = openCode, ContinuousClock.now - open.since < fresh else { break }
             guard ContinuousClock.now < deadline else { throw HubLinkError(message: Self.busy) }
             try await Task.sleep(for: poll)
         }
+        guard await current() else { throw HubLinkError(message: Self.linkChanged) }
         guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else {
             throw HubLinkError(message: RemoteServerError.notRunning.localizedDescription)
         }

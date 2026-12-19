@@ -49,6 +49,21 @@ export function sessionEndedCover(deviceName: string): Pick<StageMessage, 'title
   return { title: 'Session Ended', text: `You ended your session on ${deviceName}.` };
 }
 
+/**
+ * What the stage says under a fleet while no device is chosen. The Mac's own page asks to connect a
+ * device there; a person at a fleet page has no Mac to plug one into, so it asks them to choose.
+ */
+export const FLEET_CHOOSE_DEVICE: Pick<StageMessage, 'title' | 'text'> = {
+  title: 'Choose a Device',
+  text: 'Choose a device in the sidebar to start a session on it.',
+};
+
+/** What the stage says under a fleet when the Mac lists no device at all. */
+export const FLEET_NO_DEVICES: Pick<StageMessage, 'title' | 'text'> = {
+  title: 'No Devices',
+  text: 'This Mac lists no simulators, emulators or devices right now. They appear here when it does.',
+};
+
 /** The name of the status beside the frame rate once the person ended the session themselves. */
 export const SESSION_ENDED_LABEL = 'Session Ended';
 

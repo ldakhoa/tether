@@ -57,6 +57,14 @@ const ADDRESS_WORK: usize = 2;
 /// Account changes by signed-in members that run at once. Kept apart from sign-ins, so that
 /// strangers sending wrong passwords cannot hold up password changes, invitations or roles.
 const MEMBER_WORK: usize = 4;
+/// How many of those one member may take. The rest of that member's changes wait in a queue of
+/// their own, so that however many one member sends, another member's change waits behind one
+/// change of each member who is asking, not behind all of them.
+const ONE_MEMBER_WORK: usize = 1;
+/// How many of one member's changes may wait in that queue. Any more are refused at once, rather
+/// than each held for [`WORK_WAIT`] before being refused, so that a member who sends far more
+/// changes than the hub makes keeps only a few of their requests waiting.
+const ONE_MEMBER_WAITING: usize = 4;
 /// How long a request waits for its turn before the hub answers 429. A hash takes a fraction of a
 /// second, so this lets a queue of a few dozen requests through.
 const WORK_WAIT: Duration = Duration::from_secs(5);
@@ -438,6 +446,8 @@ pub struct SignIns {
     /// The turns kept for addresses with no failed sign-in on record.
     clean: Arc<Semaphore>,
     members: Arc<Semaphore>,
+    /// The queues of members with a change waiting or running, by the member's key.
+    member_queues: Mutex<HashMap<String, MemberQueue>>,
     addresses: Mutex<HashMap<Client, Arc<Semaphore>>>,
     attempts: Mutex<Table>,
     warned: AtomicBool,
@@ -445,8 +455,20 @@ pub struct SignIns {
 
 /// A request's turn at the hub's account work; dropping it ends the turn.
 pub struct Turn {
+    /// The member's place in their own queue, held while the change waits and while it runs.
+    _place: Option<OwnedSemaphorePermit>,
+    /// The turn among the requests of the same address, or of the same member.
     _address: Option<OwnedSemaphorePermit>,
     _work: OwnedSemaphorePermit,
+}
+
+/// One member's queue of account changes.
+#[derive(Clone)]
+struct MemberQueue {
+    /// Places for the change that runs and those that wait: [`ONE_MEMBER_WORK`] and
+    /// [`ONE_MEMBER_WAITING`].
+    places: Arc<Semaphore>,
+    turns: Arc<Semaphore>,
 }
 
 /// A client and the SHA-256 of an email address it tried.
@@ -532,6 +554,7 @@ impl Default for SignIns {
             strangers: Arc::new(Semaphore::new(STRANGER_WORK - CLEAN_WORK)),
             clean: Arc::new(Semaphore::new(CLEAN_WORK)),
             members: Arc::new(Semaphore::new(MEMBER_WORK)),
+            member_queues: Mutex::default(),
             addresses: Mutex::default(),
             attempts: Mutex::new(Table {
                 records: HashMap::new(),
@@ -591,23 +614,38 @@ impl SignIns {
             }
         };
         Some(Turn {
+            _place: None,
             _address: address,
             _work: work,
         })
     }
 
-    /// Waits, for a few seconds at most, for a turn at an account change by a signed-in member.
-    pub async fn member_turn(&self) -> Option<Turn> {
+    /// Waits, for a few seconds at most, for a turn at an account change by the signed-in member
+    /// with this key: first the one turn that member may have, then one of the hub's. A member
+    /// who sends changes faster than the hub makes them fills only their own queue, and it is
+    /// their own changes that are refused: at once while [`ONE_MEMBER_WAITING`] of them wait.
+    pub async fn member_turn(&self, member: &str) -> Option<Turn> {
         let deadline = tokio::time::Instant::now() + WORK_WAIT;
+        let queue = lock(&self.member_queues)
+            .entry(member.to_owned())
+            .or_insert_with(|| MemberQueue {
+                places: Arc::new(Semaphore::new(ONE_MEMBER_WORK + ONE_MEMBER_WAITING)),
+                turns: Arc::new(Semaphore::new(ONE_MEMBER_WORK)),
+            })
+            .clone();
+        let place = queue.places.try_acquire_owned().ok()?;
+        let own = turn(queue.turns, deadline).await?;
         Some(Turn {
-            _address: None,
+            _place: Some(place),
+            _address: Some(own),
             _work: turn(self.members.clone(), deadline).await?,
         })
     }
 
-    /// Forgets the queues of addresses with nothing waiting or running.
+    /// Forgets the queues of addresses and of members with nothing waiting or running.
     pub fn sweep(&self) {
         lock(&self.addresses).retain(|_, queue| Arc::strong_count(queue) > 1);
+        lock(&self.member_queues).retain(|_, queue| Arc::strong_count(&queue.places) > 1);
     }
 
     /// Says once, in the log, that a trusted proxy does not report its clients' addresses.
@@ -2083,8 +2121,11 @@ mod tests {
             let other = Client::from(IpAddr::from([198, 51, 100, held.len() as u8]));
             held.push(sign_ins.stranger_turn(other).await.unwrap());
         }
+        let names: Vec<_> = (0..MEMBER_WORK)
+            .map(|number| format!("member-{number}"))
+            .collect();
         let _members: Vec<_> =
-            futures_util::future::join_all((0..MEMBER_WORK).map(|_| sign_ins.member_turn()))
+            futures_util::future::join_all(names.iter().map(|name| sign_ins.member_turn(name)))
                 .await
                 .into_iter()
                 .map(Option::unwrap)
@@ -2171,6 +2212,70 @@ mod tests {
             "a sign-in to its own account took an address that keeps failing at another account \
              off the record, so it may take the turn kept for clean addresses again"
         );
+    }
+
+    /// One member gets one of the turns at account changes however many changes they send: the
+    /// others are free for other members at once, the member's next change waits for their own
+    /// turn and is refused after the bounded wait, and a member who is done leaves no queue.
+    #[tokio::test(start_paused = true)]
+    async fn one_member_cannot_take_every_turn_at_account_changes() {
+        let sign_ins = SignIns::default();
+        let held = sign_ins.member_turn("busy").await.unwrap();
+        let mut others = Vec::new();
+        for number in 1..MEMBER_WORK {
+            let name = format!("other-{number}");
+            let turn = sign_ins.member_turn(&name);
+            let turn = tokio::time::timeout(Duration::from_millis(1), turn).await;
+            others.push(turn.expect("another member's turn waited").unwrap());
+        }
+        let started = tokio::time::Instant::now();
+        assert!(sign_ins.member_turn("busy").await.is_none());
+        assert_eq!(started.elapsed(), WORK_WAIT);
+        // The member's own turn is free again and takes the last of the hub's; a fifth member waits.
+        drop(held);
+        let (again, late) =
+            tokio::join!(sign_ins.member_turn("busy"), sign_ins.member_turn("late"));
+        assert!(again.is_some(), "the turn the same member gave back");
+        assert!(
+            late.is_none(),
+            "a fifth member got a turn while four were taken"
+        );
+        drop((again, others));
+        sign_ins.sweep();
+        assert!(lock(&sign_ins.member_queues).is_empty());
+    }
+
+    /// A member whose own turn is taken keeps a few changes waiting for it, in the order sent, and
+    /// any more are refused at once instead of after the bounded wait. Other members go on.
+    #[tokio::test(start_paused = true)]
+    async fn a_member_with_a_full_queue_is_refused_at_once() {
+        use futures_util::FutureExt;
+        let sign_ins = SignIns::default();
+        let held = sign_ins.member_turn("busy").await.unwrap();
+        let mut waiting: Vec<_> = (0..ONE_MEMBER_WAITING)
+            .map(|_| Box::pin(sign_ins.member_turn("busy")))
+            .collect();
+        for turn in &mut waiting {
+            assert!(turn.now_or_never().is_none(), "the change did not wait");
+        }
+        let started = tokio::time::Instant::now();
+        assert!(sign_ins.member_turn("busy").await.is_none());
+        assert_eq!(started.elapsed(), Duration::ZERO, "the refusal waited");
+        let other = sign_ins.member_turn("other").now_or_never();
+        assert!(other.flatten().is_some(), "another member waited");
+
+        drop(held);
+        let first = waiting.remove(0).await.unwrap();
+        assert!(
+            sign_ins.member_turn("busy").now_or_never().is_none(),
+            "with a place free again, the next change waits instead of being refused"
+        );
+        drop(first);
+        for turn in waiting {
+            assert!(turn.await.is_some());
+        }
+        sign_ins.sweep();
+        assert!(lock(&sign_ins.member_queues).is_empty());
     }
 
     /// A full queue answers within the bounded wait rather than holding the request.

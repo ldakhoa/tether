@@ -576,6 +576,11 @@ pub const BUILD_READS: usize = 8;
 /// Reads of stored builds one person's tokens and sessions do at once: enough for one CI token to
 /// install a build on four devices together.
 pub const BUILD_READS_EACH: usize = 4;
+/// Inspections of devices the hub passes on at once ([`Shared::inspections`]).
+pub const INSPECTIONS: usize = 8;
+/// Inspections one Mac's devices may have under way at once. A Mac that stops answering keeps
+/// each of its inspections waiting for up to 15 seconds, and must not keep every turn of the hub.
+pub const INSPECTIONS_EACH_MAC: usize = 4;
 /// How long a read of a stored build waits for its turn.
 pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
 
@@ -586,7 +591,8 @@ pub struct Shared {
     /// Work that reads a stored build: sending one to a device for `install_app`, or hashing one
     /// for its first download. Kept apart from upload turns, which slow uploads hold for minutes.
     pub build_reads: crate::shares::Shares,
-    pub inspections: tokio::sync::Semaphore,
+    /// Turns at inspecting a device, shared out by Mac rather than by person.
+    pub inspections: crate::shares::Shares,
     pub sign_ins: crate::accounts::SignIns,
     /// Log lines about requests anyone can send, at most one of each kind a minute.
     pub(crate) notices: crate::notices::Notices,
@@ -732,7 +738,7 @@ impl Shared {
             sessions_retry_at: Default::default(),
             uploads: crate::uploads::Uploads::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
-            inspections: tokio::sync::Semaphore::new(4),
+            inspections: crate::shares::Shares::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
             pools: pools::Pools::load(
                 state.path(),
                 std::env::var_os("TETHER_HUB_REQUIRE_DEVICE_POOLS").is_some(),
@@ -1881,6 +1887,7 @@ impl Shared {
         self.sign_ins.sweep();
         self.uploads.sweep();
         self.build_reads.sweep();
+        self.inspections.sweep();
         self.watches.sweep();
         let expired = {
             let mut sessions = lock(&self.sessions);

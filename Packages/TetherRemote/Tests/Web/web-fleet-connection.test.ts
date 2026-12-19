@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
+import { Connection, sessionEndedMessage, unreachableMessage, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
@@ -369,4 +369,136 @@ test('the hub’s fleet page asks a Mac for a code only when the page holds no p
   await open({ id: 'other-mac', name: 'Other Mac' }, null);
   assert.deepEqual(asked.filter((request) => request.startsWith('POST')), ['POST /api/hosts/other-mac/pairing']);
   assert.equal(went.at(-1), '/h/other-mac/#pair=123456');
+});
+
+/** A page whose socket and protocol client are made up, to see what the connection says as the host comes and goes. */
+function pageWithHost(context: import('node:test').TestContext, { address, config }: { address: string; config: Record<string, unknown> }) {
+  const sockets: Socket[] = [];
+  let events: unknown[] = [];
+  let hostUp = true;
+  class Socket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    readyState = Socket.OPEN;
+    onclose?: () => void;
+    onmessage?: (event: { data: ArrayBuffer }) => void;
+    constructor() { sockets.push(this); }
+    close() {}
+  }
+  for (const [key, value] of Object.entries({ WebSocket: Socket, location: new URL(address) })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    context.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  const sent: unknown[] = [];
+  context.mock.method(globalThis, 'fetch', async () => {
+    if (!hostUp) throw new TypeError('fetch failed');
+    return Response.json(config);
+  });
+  const client = { send: (message: unknown) => sent.push(message), receive: () => events.splice(0),
+    takeOutgoing: () => new Uint8Array(), free() {}, ping() {}, sendFeedback() {} };
+  const connection = new Connection({ protocolVersion: () => 13, Client: { connect: () => client } } as never,
+    { host: () => ({ hostId: 'studio' }), renameHost() {} } as never);
+  context.after(() => connection.leave());
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  return {
+    connection, sent,
+    deliver(...batch: unknown[]) {
+      events = batch;
+      sockets.at(-1)?.onmessage?.({ data: new ArrayBuffer(0) });
+    },
+    drop() { sockets.at(-1)?.onclose?.(); },
+    setHost(up: boolean) { hostUp = up; },
+    settle,
+  };
+}
+
+test('when the page cannot reach where it was served, it names the hub under a fleet and Tether on its own address', async (context) => {
+  const fleet = pageWithHost(context, { address: 'https://hub.test/h/studio/', config: { hostId: 'studio', fleetHub: true, versions: { min: 1, max: 13 } } });
+  fleet.connection.start();
+  await fleet.settle();
+  fleet.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  assert.equal(fleet.connection.state.name, 'connected');
+  fleet.setHost(false);
+  fleet.drop();
+  await fleet.settle();
+  assert.equal(fleet.connection.state.name, 'waiting');
+  assert.equal(fleet.connection.state.message, 'The fleet’s hub cannot be reached. This page reconnects by itself when it is back.');
+
+  const own = pageWithHost(context, { address: 'http://localhost:52800/', config: { hostId: 'studio', versions: { min: 1, max: 13 } } });
+  own.connection.start();
+  await own.settle();
+  own.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  own.setHost(false);
+  own.drop();
+  await own.settle();
+  assert.equal(own.connection.state.message, 'Tether is not reachable. Is it running, with browser access on?');
+});
+
+test('a page opened on a fleet address with the hub down names the hub before it has read any settings', async (context) => {
+  const fleet = pageWithHost(context, { address: 'https://hub.test/h/studio/', config: {} });
+  fleet.setHost(false);
+  fleet.connection.start();
+  await fleet.settle();
+  assert.equal(fleet.connection.state.message, 'The fleet’s hub cannot be reached. This page reconnects by itself when it is back.');
+  const own = pageWithHost(context, { address: 'http://localhost:52800/', config: {} });
+  own.setHost(false);
+  own.connection.start();
+  await own.settle();
+  assert.equal(own.connection.state.message, 'Tether is not reachable. Is it running, with browser access on?');
+});
+
+test('what the page says by the cause when it cannot read its settings', () => {
+  const failure = new Error('The page could not read its settings (HTTP 502).');
+  assert.equal(unreachableMessage(new TypeError('x'), false), 'Tether is not reachable. Is it running, with browser access on?');
+  assert.equal(unreachableMessage(failure, false), 'Tether is not reachable. The page could not read its settings (HTTP 502).');
+  assert.equal(unreachableMessage(failure, true),
+    'The fleet’s hub cannot be reached. The page could not read its settings (HTTP 502). This page reconnects by itself when it is back.');
+  // The hub's own sentence about a Mac that is away is kept as it is.
+  for (const fleetHub of [true, false]) {
+    assert.equal(unreachableMessage(new HostUnreachable('this Mac is not connected to the hub right now'), fleetHub),
+      'This Mac is not connected to the hub right now.');
+  }
+});
+
+const resumed = { deviceId: 'A', sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' };
+
+test('a session link that cannot be resumed after the connection had been up says it ended while the page was away', async (context) => {
+  const page = pageWithHost(context, { address: 'https://hub.test/h/studio/', config: { hostId: 'studio', fleetHub: true, versions: { min: 1, max: 13 } } });
+  page.connection.resumeTarget = resumed;
+  page.connection.start();
+  await page.settle();
+  page.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  page.deliver({ type: 'reply', requestId: 0, result: { type: 'done' } });
+  assert.equal(page.connection.state.name, 'connected');
+  // The Mac restarts: the connection drops and the page reopens it by itself.
+  page.drop();
+  await page.settle();
+  page.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  page.deliver({ type: 'reply', requestId: 0, result: { type: 'failed' } });
+  assert.equal(page.connection.state.name, 'failed');
+  assert.equal(page.connection.state.sessionEnded, true);
+  assert.equal(page.connection.state.message,
+    'This session ended while the page was disconnected, for example because the Mac restarted. Open the device to start a new one.');
+});
+
+test('a session link that is over when the page opens keeps its wording, and a Mac’s own address never resumes', async (context) => {
+  const fresh = pageWithHost(context, { address: 'https://hub.test/h/studio/', config: { hostId: 'studio', fleetHub: true, versions: { min: 1, max: 13 } } });
+  fresh.connection.resumeTarget = resumed;
+  fresh.connection.start();
+  await fresh.settle();
+  fresh.deliver({ type: 'established', version: 13, hostName: 'Studio Mac' });
+  fresh.deliver({ type: 'reply', requestId: 0, result: { type: 'failed' } });
+  assert.equal(fresh.connection.state.message, 'This session has ended or is not yours. Open the device to start a new one.');
+  assert.equal(sessionEndedMessage(false), fresh.connection.state.message);
+
+  const own = pageWithHost(context, { address: 'http://localhost:52800/', config: { hostId: 'studio', versions: { min: 1, max: 13 } } });
+  own.connection.resumeTarget = resumed;
+  own.connection.start();
+  await own.settle();
+  assert.equal(own.connection.state.name, 'failed');
+  assert.equal(own.connection.state.message, 'Update the Mac and Fleet to resume this session safely.');
 });

@@ -16,7 +16,8 @@ export function browser({ measureWire = false } = {}) {
             return execFileSync('agent-browser', ['--session', session, ...args], {
                 encoding: 'utf8', input, timeout: 15000, stdio: 'pipe', env,
             }).trim()
-        } catch {
+        } catch (error) {
+            if (error.code === 'ENOENT') throw new Error('agent-browser is not on PATH; the browser checks need it')
             // Avoid echoing credentials, pairing URLs or page content.
             throw new Error('Fleet browser command failed during ' + args[0])
         }

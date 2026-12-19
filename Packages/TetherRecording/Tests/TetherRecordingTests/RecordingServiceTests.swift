@@ -78,6 +78,8 @@ struct RecordingServiceTests {
             #expect(url == target)
             let movie = try await inspectMovie(at: url)
             #expect(movie.frameCount >= 1)
+            // Stopped at once, the one picture still lasts about a frame interval (1/60 s here).
+            #expect(movie.duration >= 0.01)
             // The file is a QuickTime movie, not an MP4.
             let header = try Data(contentsOf: url).prefix(12)
             #expect(String(decoding: header.dropFirst(4), as: UTF8.self).hasPrefix("ftypqt"), "\(header as NSData)")
@@ -326,7 +328,36 @@ struct RecordingEdgeCaseTests {
             #expect(await waitUntil { await recorder.activeRecordings().isEmpty })
             let url = try await recorder.stopRecording(deviceID: session.device.id)
             #expect(url == recording.url)
-            #expect(try await inspectMovie(at: url).frameCount >= 1)
+            let movie = try await inspectMovie(at: url)
+            #expect(movie.frameCount >= 1)
+            // The picture that was on screen before the failure lasts until the recording ended.
+            #expect(movie.duration >= 0.1)
+        }
+    }
+
+    @Test("a recording that fails after several pictures keeps the last one for the time it was shown")
+    func unreadablePictureAfterSeveral() async throws {
+        try await withTemporaryDirectory { directory in
+            let recorder = makeRecorder(in: directory)
+            let display = ScriptedDisplay(width: 200, height: 300)
+            let session = StubSession(display: display)
+            let recording = try await recorder.startRecording(of: session, to: nil)
+            // Three different pictures, about 60 ms apart, then one that cannot be recorded.
+            try await Task.sleep(for: .milliseconds(60))
+            display.show(blue: 0xC0)
+            try await Task.sleep(for: .milliseconds(60))
+            display.show(blue: 0x40)
+            try await Task.sleep(for: .milliseconds(60))
+            display.showUnreadableFrame()
+
+            #expect(await waitUntil { await recorder.activeRecordings().isEmpty })
+            let url = try await recorder.stopRecording(deviceID: session.device.id)
+            #expect(url == recording.url)
+            let movie = try await inspectMovie(at: url)
+            // The last picture is not cut off, and it lasts until the failure, not for no time.
+            #expect(movie.frameCount == 3)
+            let lastPicture = try #require(movie.presentationTimes.last)
+            #expect(movie.duration - lastPicture >= 0.04, "the last picture lasts \(movie.duration - lastPicture) s")
         }
     }
 

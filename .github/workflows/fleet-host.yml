@@ -1,0 +1,91 @@
+name: Fleet host
+
+# Everything about a fleet's Mac that can be checked without booting a device: the Swift packages
+# behind it, and both command-line tools, the hub and its browser clients against demo hosts.
+
+on:
+  pull_request:
+    paths:
+      - "Core/**"
+      - "Fleet/**"
+      - "Packages/**"
+      - "Scripts/**"
+      - "Makefile"
+      - ".github/workflows/fleet-host.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-host-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBUG: '1'
+  JOBS: '4'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  demo:
+    name: Packages and demo fleet
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+      - name: Install wasm-bindgen at the version the browser client pins
+        run: |
+          version="$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)"
+          command -v wasm-bindgen || cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Build the daemon, browser page, bindings and both CLIs
+        id: build
+        run: make standalone-cli standalone-web fleet-cli
+      - name: Run both CLIs, the hub and MCP clients against demo hosts
+        run: |
+          /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
+          /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
+          make test-flow-fleet
+      - name: Test the packages behind a fleet's Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          status=0
+          for package in TetherCore TetherAgent TetherRemote TetherDaemon TetherSimulator TetherAndroid; do
+            echo "::group::$package"
+            # These hold a display to 60 and 120 frames a second, which a shared virtual machine
+            # cannot keep up with. `make test-packages` runs them.
+            skip=()
+            [[ $package == TetherCore ]] && skip=(--skip FakeDisplayAnimationTests)
+            # These open real sockets and encode video against deadlines of a few seconds. Run
+            # together on a runner's three cores they starve one another, so one at a time here.
+            [[ $package == TetherRemote ]] && skip=(--no-parallel)
+            Scripts/report-stuck.py Scripts/heavy.sh swift test --package-path "Packages/$package" -j "$JOBS" \
+              -Xswiftc -warnings-as-errors "${skip[@]}" || {
+              echo "::error::$package tests failed"
+              status=1
+            }
+            echo '::endgroup::'
+          done
+          exit "$status"
+      - name: Print crash reports
+        if: failure()
+        run: |
+          sleep 20 # macOS writes a report some seconds after the process ends
+          Scripts/print-crash-reports.py

@@ -2,8 +2,26 @@
 // and resident memory in KiB. Capture only verified harness-owned PIDs.
 import assert from 'node:assert/strict'
 import { cpus } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+// ps lists processes through the kernel's process table (sysctl). On a Mac that is booting
+// simulators, and so creating and ending many processes at once, that call can wait inside the
+// kernel for several seconds without using any CPU, whichever pids were asked for, and the wait
+// grows with the load. Wait for it asynchronously, so the harness keeps serving the Watch
+// socket and its children's pipes meanwhile, and give it a limit that only a host that has
+// stopped answering reaches.
+export const PS_TIMEOUT_MS = 30000
+
+async function readTable(pids) {
+    const { stdout } = await execFileAsync('/bin/ps', ['-p', pids, '-o', 'pid=,ppid=,time=,rss='], {
+        encoding: 'utf8', timeout: PS_TIMEOUT_MS, env: { LC_ALL: 'C' },
+    })
+    return stdout
+}
 
 export function readProcesses(table, processes) {
     const byPid = new Map()
@@ -27,16 +45,14 @@ export function readProcesses(table, processes) {
     }))
 }
 
-export async function sampleWindow(processes, check = () => {}) {
+export async function sampleWindow(processes, check = () => {}, { read = readTable, interval = 1000 } = {}) {
     assert.equal(process.platform, 'darwin')
     const pids = Object.values(processes).map(child => child.pid).join(',')
     const samples = []
     for (let index = 0; index <= 10; index++) {
-        if (index) await delay(1000)
+        if (index) await delay(interval)
         check()
-        const table = execFileSync('/bin/ps', ['-p', pids, '-o', 'pid=,ppid=,time=,rss='], {
-            encoding: 'utf8', timeout: 2000, env: { LC_ALL: 'C' },
-        })
+        const table = await read(pids)
         samples.push({ at: performance.now(), ...readProcesses(table, processes) })
     }
     const first = samples[0]

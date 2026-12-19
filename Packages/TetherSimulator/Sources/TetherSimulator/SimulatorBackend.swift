@@ -174,7 +174,7 @@ public final class SimulatorBackend: DeviceBackend {
         // bootstatus also ends on terminal failures such as DataMigrationFailed while the boot
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
         reportBootStage(.interface)
-        try await waitForUserInterface(of: device, until: screen.interface(at: .now))
+        try await waitForUserInterface(of: device, scale: info.mainScreenScale, until: screen.interface(at: .now))
         reportBootStage(.ready)
         scheduleSnapshot(connection.deviceSet)
     }
@@ -474,20 +474,83 @@ public final class SimulatorBackend: DeviceBackend {
         }
     }
 
-    private func waitForUserInterface(of device: TSBDevice, until deadline: ContinuousClock.Instant) async throws {
-        try await waitForSimulator(until: deadline, interval: .milliseconds(500), operation: "the simulator's home screen") { remaining in
-            do {
-                let pid: Int32 = try await awaitBridge(timeout: min(remaining, .seconds(4)), operation: "the frontmost application") { resume in
-                    TSBAccessibility.frontmostApplicationPID(of: device, displayID: 0, timeout: 2, sampleSize: .zero) { pid, _, error in
-                        resume(pid > 0 ? .success(pid) : .failure(error ?? DeviceError.operationFailed("No frontmost application.")))
+    private func waitForUserInterface(of device: TSBDevice, scale: Double, until deadline: ContinuousClock.Instant) async throws {
+        // The display's surface can be replaced while the simulator boots, so a size that could
+        // not be read is read again by the next poll.
+        var screen: CGSize?
+        var namesNoApp = false
+        try await waitForSimulator(until: deadline, interval: .milliseconds(500), operation: "the simulator's home screen") { _ in
+            if namesNoApp, screen == nil {
+                screen = try? await runBlocking {
+                    guard let surface = (try? TSBDisplay.mainDisplay(of: device))?.framebufferSurface else { return nil }
+                    let pixels = CGSize(width: surface.width, height: surface.height)
+                    let points = SimulatorMapping.displayScale(reported: scale, pixelWidth: pixels.width)
+                    return CGSize(width: pixels.width / points, height: pixels.height / points)
+                }
+            }
+            let answer = await Self.homeScreen(hitTesting: namesNoApp ? screen : nil, until: deadline) { sampleSize, wait in
+                try await awaitBridge(timeout: min(wait + .seconds(2), deadline - .now), operation: "the frontmost application") { resume in
+                    let seconds = Double(wait.components.seconds) + Double(wait.components.attoseconds) / 1e18
+                    TSBAccessibility.frontmostApplicationPID(of: device, displayID: 0, timeout: seconds, sampleSize: sampleSize) { pid, sampled, error in
+                        if pid > 0 || !sampled.isEmpty {
+                            resume(.success(HomeScreenAnswer(frontmost: pid, hitTested: sampled.map(\.int32Value))))
+                        } else {
+                            resume(.failure(error ?? DeviceError.operationFailed("No frontmost application.")))
+                        }
                     }
                 }
-                return pid > 0
-            } catch let error as NSError where error.domain == TSBErrorDomain && error.code == TSBError.Code.apiMismatch.rawValue {
-                return true  // Accessibility is unusable with this Xcode; the boot itself succeeded.
-            } catch {
-                return false  // Not up yet.
             }
+            if answer == .namesNoApp { namesNoApp = true }
+            return answer == .up
+        }
+    }
+
+    /// What a booted simulator's accessibility service said about its screen: the process of the
+    /// application in front, or 0, and the processes that answered hit tests across the screen.
+    struct HomeScreenAnswer: Sendable {
+        let frontmost: Int32
+        let hitTested: [Int32]
+    }
+
+    /// What one question to a booting simulator's accessibility service showed.
+    enum HomeScreen: Sendable {
+        /// SpringBoard answers: the simulator can take input.
+        case up
+        /// The service answered that no application is in front, and nothing answered a hit test
+        /// if one was asked for.
+        case namesNoApp
+        /// The service is not answering yet.
+        case notYet
+    }
+
+    /// Whether SpringBoard answers accessibility yet, which is when a booted simulator can take
+    /// input. Usually it names the application in front. Some boots never name one although the
+    /// home screen is up and answers hit tests: an iOS 27.0 simulator can say "no application in
+    /// front" for the whole boot, to every process that asks. So once that has been the answer,
+    /// the caller passes the screen's size, and a process answering a hit test on it counts as
+    /// well. One question is asked per call, because every question holds the queue that all
+    /// simulators' accessibility reads share. `ask` takes the size to hit-test (zero for none)
+    /// and how long the simulator has to answer.
+    static func homeScreen(
+        hitTesting screen: CGSize?, until deadline: ContinuousClock.Instant,
+        ask: (_ sampleSize: CGSize, _ wait: Duration) async throws -> HomeScreenAnswer
+    ) async -> HomeScreen {
+        let sample = screen.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+        // Hit-testing the whole screen takes longer than naming the frontmost application.
+        let wait = min(deadline - .now, .seconds(sample == nil ? 2 : 4))
+        guard wait > .zero else { return .notYet }
+        do {
+            let answer = try await ask(sample ?? .zero, wait)
+            return answer.frontmost > 0 || !answer.hitTested.isEmpty ? .up : .namesNoApp
+        } catch let error as NSError where error.domain == TSBErrorDomain && error.code == TSBError.Code.apiMismatch.rawValue {
+            return .up  // Accessibility is unusable with this Xcode; the boot itself succeeded.
+        } catch let error as NSError
+            where error.domain == TSBErrorDomain && error.code == TSBError.Code.operationFailed.rawValue
+            && error.localizedDescription == TSBNoFrontmostApplication
+        {
+            return .namesNoApp
+        } catch {
+            return .notYet
         }
     }
 

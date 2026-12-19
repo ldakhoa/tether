@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { monitorRunner, readProcesses } from './fleet-resources.mjs'
+import { monitorRunner, PS_TIMEOUT_MS, readProcesses, sampleWindow } from './fleet-resources.mjs'
 
 const hub = { pid: 21, exitCode: null, signalCode: null }
 
@@ -61,4 +61,40 @@ test('missing, reset or changing CPU counters never mask the suite outcome', () 
             elapsedMs: 11600, samples: 2, maxGapMs: 5600, maxGapEndMs: 11600, gapsOver5s: 1,
         })
     }
+})
+
+const fakeTable = (cpu, rss) => `21 1 0:0${cpu}.00 ${rss}\n`
+
+test('a window waits for a slow process table without blocking the event loop', async () => {
+    let ticks = 0
+    const timer = setInterval(() => ticks++, 5)
+    let calls = 0
+    const read = async pids => {
+        assert.equal(pids, '21')
+        await new Promise(resolve => setTimeout(resolve, 30))
+        return fakeTable(calls++ ? 1 : 0, 4096 + calls)
+    }
+    try {
+        const result = await sampleWindow({ hub }, undefined, { read, interval: 0 })
+        assert.equal(calls, 11)
+        assert.equal(result.hub.cpuMs, 1000)
+        assert.equal(result.hub.rssKiB.length, 11)
+        assert.ok(ticks > 10, 'timers kept running while ps was pending')
+    } finally {
+        clearInterval(timer)
+    }
+})
+
+test('a window still fails when a process disappears or the table cannot be read', async () => {
+    const lost = async () => ''
+    await assert.rejects(sampleWindow({ hub }, undefined, { read: lost, interval: 0 }), /unexpected|missing/)
+    const broken = async () => { throw new Error('ps timed out') }
+    await assert.rejects(sampleWindow({ hub }, undefined, { read: broken, interval: 0 }), /ps timed out/)
+    let polled = 0
+    const stopping = () => { if (++polled === 3) throw new Error('watch closed') }
+    await assert.rejects(sampleWindow({ hub }, stopping, { read: async () => fakeTable(0, 4096), interval: 0 }), /watch closed/)
+})
+
+test('ps may take far longer than two seconds on a loaded Mac before a window gives up', () => {
+    assert.ok(PS_TIMEOUT_MS >= 20000)
 })
