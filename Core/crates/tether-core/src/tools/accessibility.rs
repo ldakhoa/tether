@@ -134,18 +134,13 @@ pub fn summary(call: &AccessibilityCall) -> String {
     format!("Audit accessibility{scope}{large}")
 }
 
+/// Runs the audit. With `largest_text` it changes the text size, which is input to the device:
+/// the caller holds the device's turn then (see `ToolSession::execute_on`).
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &AccessibilityCall,
-    holds_turn: bool,
 ) -> Result<ToolOutput, ToolFailure> {
-    // Changing the text size is input to the device; reading is not.
-    let _turn = if call.options.largest_text && !holds_turn {
-        Some(host.locks.lock(&device.id).await)
-    } else {
-        None
-    };
     let session = UprightSession::wrap(host.registry.session(&device.id).await?).await;
     let screen = session.display_info().map(|info| {
         let size = info.point_size();

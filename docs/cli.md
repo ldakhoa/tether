@@ -826,7 +826,11 @@ person holds fails (status 1) with a sentence naming who has it, so try later or
 device. A person may also take a device from the agents while `tether steps`, `tether batch` or
 `tether goal` runs on it: the run stops before its next command or step, or as a step's wait ends
 (a goal with status `taken`), says so with that sentence and what did and did not run, and shows
-no screen. A command that was waiting for its turn on the device fails the same way.
+no screen. A command that was waiting for its turn on the device fails the same way, `tether
+build-run` installs nothing when the device was taken during the build, and a command that would
+show a screen read a second or more after it began (`tether wait-for --return-ui`, `tether
+settle`, an action with `--settle` or `--return-ui`) fails, printing what it did and how its wait
+ended but not the screen.
 `tether release <device>` gives a device back at once; one the agents leave alone for the grace
 period is released by itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how

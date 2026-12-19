@@ -73,9 +73,10 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   A person who is still connected cannot lose their device. A device an agent drives can be
   watched by anyone paired, without sending input, and taken over with Take Control; the agents'
   calls on it are then refused until that person's session ends. A run of the agents' still
-  going on it (`run_steps`, `batch` or `run_goal`) stops before its next command, step or model
-  turn, or as a step's wait ends, and returns no screen; a call that was waiting for the
-  device's turn or for a person's approval is refused.
+  going on it (`run_steps`, `batch` or `run_goal`) stops before its next command or step, or as a
+  step's wait ends, and returns no screen; a call that was waiting for the device's turn or for a
+  person's approval is refused, `build_and_run` installs nothing it built meanwhile, and a call
+  that would return a screen read a second or more after it began returns what it did without it.
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
   cannot claim a free device or displace a replacement. Older Macs and pages

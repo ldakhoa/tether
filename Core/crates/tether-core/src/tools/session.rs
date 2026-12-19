@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
-use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
+use super::call::{ActionObservation, BatchStep, ParsedCall, ToolCall, last_component};
 use super::catalog::Asking;
 use super::exec::{self, Executor};
 use super::review::ReviewCall;
@@ -372,7 +372,8 @@ impl ToolSession {
     /// (`run_steps`, `batch`, `run_goal`), as [`ToolSession::call`] asked when the run began: a
     /// person may have taken the device from the agents since, with Take Control. The inner
     /// `Err` is the holder's sentence; nothing more of the run may reach the device then. Always
-    /// allowed for a session that does not keep to device holds.
+    /// allowed for a session that does not keep to device holds. A single call with a long phase
+    /// asks the same way through [`exec::HolderCheck`].
     ///
     /// The run holds `host.locks` for the device and [`ToolSession::claim`] takes
     /// `host.agent_owners.locks` inside it. Nothing takes them the other way round: under
@@ -383,10 +384,7 @@ impl ToolSession {
         &self,
         device: &DeviceDescriptor,
     ) -> Result<Result<(), String>, ToolFailure> {
-        match self.device_holds() {
-            Some(holds) => unless_cancelled(self.claim(&device.id, holds.as_ref())).await,
-            None => Ok(Ok(())),
-        }
+        exec::HolderCheck::ask_again(self, &device.id).await
     }
 
     async fn leave_devices(&self) {
@@ -978,6 +976,9 @@ impl ToolSession {
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             network_since: self.network_since.get().copied(),
+            holder: self,
+            // A run calls with its turn held, and asks before it hands back a screen itself.
+            asks_before_screens: !holds_turn,
         };
         match device {
             Some(device)
@@ -988,7 +989,9 @@ impl ToolSession {
                             call,
                             ToolCall::DescribeUi { refs: true, .. }
                                 | ToolCall::DescribeUi { reach: Some(_), .. }
-                        )) =>
+                        )
+                        // Changing the text size is input to the device; reading is not.
+                        || matches!(call, ToolCall::Accessibility(audit) if audit.options.largest_text)) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
                 // A person may have taken the device while this call waited for its turn (behind
@@ -1670,6 +1673,7 @@ impl ToolSession {
                     &sentence,
                 ));
             }
+            let began = tokio::time::Instant::now();
             let mut recorder =
                 ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
             recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
@@ -1679,6 +1683,13 @@ impl ToolSession {
                 let note = |line: String| locked(&recorder).note(line);
                 self.batch_step(step, device, &progress, &note).await
             };
+            // A step that took a while may have read the screen after a person took the device:
+            // the holder is asked again before what it said goes into the result, as a call
+            // made on its own asks (`exec::Executor::may_show_screen`). Giving the device back
+            // asks nothing.
+            let late = step.parsed.tool != Tool::ReleaseDevice
+                && began.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN;
+            let observation = step.parsed.observation.as_deref();
             let outcome = match result {
                 Ok(outcome) => outcome,
                 Err(ToolFailure::Cancelled) => {
@@ -1712,14 +1723,14 @@ impl ToolSession {
                         ),
                         output.summary.clone(),
                     );
-                    if return_ui
-                        && last
+                    // With `return_ui`, a wait that ran out carries the screen it was left at.
+                    if (return_ui || late)
                         && let Err(sentence) = self.may_show_screen(device).await?
                     {
                         return Ok(Self::screen_withheld(
                             content,
                             (number, total, name),
-                            &said_without_screen(&output),
+                            &said_without_screen(&output, observation),
                             true,
                             &sentence,
                         ));
@@ -1787,7 +1798,7 @@ impl ToolSession {
                             return Ok(Self::screen_withheld(
                                 content,
                                 (number, total, name),
-                                &said_without_screen(&output),
+                                &said_without_screen(&output, observation),
                                 false,
                                 &sentence,
                             ));
@@ -1857,6 +1868,15 @@ impl ToolSession {
                     output
                 }
             };
+            if late && let Err(sentence) = self.may_show_screen(device).await? {
+                return Ok(Self::screen_withheld(
+                    content,
+                    (number, total, name),
+                    &said_without_screen(&output, observation),
+                    !last,
+                    &sentence,
+                ));
+            }
             let text = output.joined_text();
             content.push(Content::Text(format!("Step {number} ({name}): {text}")));
             if step.include_image {
@@ -2164,11 +2184,24 @@ impl ToolSession {
     }
 }
 
+/// A call's long phase (a build, a wait before a screen read) asks the holder as a run does
+/// between its commands: see [`ToolSession::ask_holder_again`].
+#[async_trait::async_trait]
+impl exec::HolderCheck for ToolSession {
+    async fn ask_again(&self, device_id: &str) -> Result<Result<(), String>, ToolFailure> {
+        match self.device_holds() {
+            Some(holds) => unless_cancelled(self.claim(device_id, holds.as_ref())).await,
+            None => Ok(Ok(())),
+        }
+    }
+}
+
 /// What a batch step's output says it did, without the screen it may carry: the action and
 /// the wait of an observation, or else its summary. A wait that ran out says the screen follows
 /// it; that sentence is left out.
-fn said_without_screen(output: &ToolOutput) -> String {
-    let said = match serde_json::from_str::<Value>(&output.joined_text()) {
+fn said_without_screen(output: &ToolOutput, observation: Option<&ActionObservation>) -> String {
+    let text = output.joined_text();
+    let said = match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(result))
             if ["action", "wait_for"]
                 .iter()
@@ -2180,10 +2213,25 @@ fn said_without_screen(output: &ToolOutput) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        _ => output
-            .summary
-            .clone()
-            .unwrap_or_else(|| "It ran.".to_owned()),
+        // An observed action's text is what it did and how its wait ended, a line each, and
+        // then the screen. A gesture that settled says it in a form of its own.
+        _ => match observation {
+            Some(observation) if !observation.settle => text
+                .lines()
+                .take(1 + usize::from(observation.wait.is_some()))
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => output.summary.clone().map_or_else(
+                || "It ran.".to_owned(),
+                |summary| {
+                    if summary.ends_with(['.', '!', '?']) {
+                        summary
+                    } else {
+                        format!("{summary}.")
+                    }
+                },
+            ),
+        },
     };
     if let Some(said) = said.strip_suffix(exec::SCREEN_INCLUDED) {
         said.to_owned()

@@ -1,10 +1,11 @@
 //! A person takes a device from the agents while a run of theirs goes on: on a Mac that keeps one
 //! person per device, someone chooses Take Control on a simulator an agent drives with
-//! `run_steps`, `batch` or `run_goal`, or while an agent's call waits for its turn or for the
-//! person's approval. The device's holder is asked again before every command and step, after
-//! every wait, and before any screen goes back, so the run stops at the next one: nothing more
-//! reaches the device, no screen is read for the agents or sent to a model after the refusal, and
-//! the result says why, with the holder's sentence and what ran and what did not.
+//! `run_steps`, `batch` or `run_goal`, or while an agent's call waits for its turn, for the
+//! person's approval, for a build or for the screen. The device's holder is asked again before
+//! every command and step, after every wait, after a build, and before a screen read after a wait
+//! goes back, so the run or the call stops there: nothing more reaches the device, no screen read
+//! after the person took it goes to the agents or to a model, and the result says why, with the
+//! holder's sentence and what ran and what did not.
 
 mod common;
 
@@ -14,8 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use common::Harness;
+use common::{Harness, scratch_dir};
 use serde_json::{Value, json};
+use tether_core::build::XcodeBuilder;
 use tether_core::device_holds::DeviceHolds;
 use tether_core::goal::{Conversation, ModelError, ModelSetup, ModelStarter, Piece};
 use tether_core::host::{
@@ -29,6 +31,10 @@ use tokio::time::sleep;
 const DEVICE: &str = "FAKE-IPHONE";
 const IN_USE: &str = "Fake iPhone is in use by Someone.";
 const NOT_SHOWN: &str = "The screen is not shown: the device is no longer the agents'.";
+/// What only the person's own session shows, once they have taken the device.
+const SECRET: &str = "PersonSecret";
+/// The refusal that follows a screen the agents do not get.
+const WITHHELD: &str = "The screen is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone.";
 
 /// What the device had been sent and how often its screen had been read, at one moment.
 #[derive(Debug, Clone, Copy)]
@@ -172,12 +178,23 @@ fn agent(holder: &Arc<Holder>) -> Harness {
 
 /// [`agent`], whose approvals come from `approvals` rather than the harness's script.
 fn agent_asking(holder: &Arc<Holder>, approvals: Option<Arc<dyn ApprovalProvider>>) -> Harness {
-    let holds: Arc<dyn DeviceHolds> = holder.clone();
-    let h = Harness::with(vec![], move |t| {
-        t.holds = Some(holds);
+    agent_on(holder, vec![], move |t| {
         if let Some(approvals) = approvals {
             t.approvals = approvals;
         }
+    })
+}
+
+/// [`agent`], whose person at the Mac answers with `script` and whose host `configure` changes.
+fn agent_on(
+    holder: &Arc<Holder>,
+    script: Vec<Option<ApprovalDecision>>,
+    configure: impl FnOnce(&mut tether_core::tools::ToolHost),
+) -> Harness {
+    let holds: Arc<dyn DeviceHolds> = holder.clone();
+    let h = Harness::with(script, move |t| {
+        t.holds = Some(holds);
+        configure(t);
     });
     h.session.keep_to_device_holds();
     let _ = holder.phone.set(h.phone());
@@ -201,6 +218,34 @@ fn three_buttons() -> UiElement {
         button("Two", 260.),
         button("Three", 320.),
     ])
+}
+
+/// The screen of the person's session: the button an agent waits for, and what only the person
+/// should see.
+fn persons_screen() -> UiElement {
+    screen(vec![button("Wanted", 400.), button(SECRET, 460.)])
+}
+
+/// A screen that keeps changing for 4 seconds, so a settle runs until its time is up. A person
+/// takes the device once it has had `touches` touches and `not_before` has passed, and what
+/// changes from then on is their session.
+async fn restless_person(
+    holder: &Holder,
+    phone: &FakeSession,
+    touches: usize,
+    not_before: Duration,
+) {
+    let start = tokio::time::Instant::now();
+    for n in 0..80 {
+        if began(phone) >= touches && start.elapsed() >= not_before {
+            holder.take();
+        }
+        phone.set_ui_tree(screen(vec![
+            button("One", 200.),
+            button(&format!("{SECRET} {n}"), 400.),
+        ]));
+        sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn feed(h: &Harness) -> Vec<(String, ActivityOutcome)> {
@@ -809,6 +854,97 @@ async fn an_allowed_step_does_not_reach_a_device_taken_while_the_person_was_aske
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_middle_step_whose_wait_ran_out_returns_no_screen_once_a_person_takes_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "return_ui": true, "steps": [
+                {"tool": "tap", "label": "One", "wait_for": {"label": "Never", "timeout_ms": 3000}},
+                {"tool": "tap", "label": "Two"},
+            ]}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    // return_ui would stop the batch with the screen the wait read last: the person's.
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    assert!(
+        all.starts_with("Stopped at step 1 of 2 (tap): Tapped \"One\""),
+        "{all}"
+    );
+    assert!(
+        all.ends_with(&format!(
+            "The action was delivered: do not repeat it blindly. Step 2 did not run.\n{WITHHELD}"
+        )),
+        "{all}"
+    );
+    assert_eq!(
+        output.summary.as_deref(),
+        Some("Batch stopped at step 1 of 2: the device is no longer the agents'")
+    );
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_middle_step_returns_no_screen_its_wait_read_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    // The person takes the device half a second in; what the step waits for shows two minutes
+    // later, in the person's session.
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(120)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "steps": [
+                {"tool": "tap", "label": "One", "return_ui": true,
+                 "wait_for": {"label": "Wanted", "timeout_ms": 600000}},
+                {"tool": "tap", "label": "Two"},
+            ]}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    assert!(
+        all.starts_with("Stopped at step 1 of 2 (tap): Tapped \"One\""),
+        "{all}"
+    );
+    assert!(
+        all.contains(". Element with label \"Wanted\" appeared after 120"),
+        "{all}"
+    );
+    assert!(
+        all.ends_with(&format!(" ms. Step 2 did not run.\n{WITHHELD}")),
+        "{all}"
+    );
+    assert_eq!(
+        output.summary.as_deref(),
+        Some("Batch stopped at step 1 of 2: the device is no longer the agents'")
+    );
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
 // MARK: Direct calls
 
 #[tokio::test(start_paused = true)]
@@ -893,6 +1029,306 @@ async fn a_restart_that_waited_for_its_turn_does_not_reach_a_device_taken_meanwh
     let queued = queued_call(&holder, &h, "restart_device", json!({"device": DEVICE})).await;
     assert_eq!(queued.unwrap_err(), ToolFailure::Failed(IN_USE.into()));
     assert!(h.backend.power().is_empty(), "{:?}", h.backend.power());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_largest_text_audit_that_waited_for_its_turn_does_not_reach_a_device_taken_meanwhile() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let queued = queued_call(
+        &holder,
+        &h,
+        "accessibility_audit",
+        json!({"device": DEVICE, "largest_text": true, "contrast": false}),
+    )
+    .await;
+    assert_eq!(queued.unwrap_err(), ToolFailure::Failed(IN_USE.into()));
+    assert!(
+        !h.phone()
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::Setting(..))),
+        "the text size changed on the person's device"
+    );
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_returns_no_screen_its_wait_read_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(120)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "tap",
+            json!({"device": DEVICE, "label": "One", "return_ui": true,
+                   "wait_for": {"label": "Wanted", "timeout_ms": 600000}}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    // What the tap and its wait said, and no `ui`.
+    let result = serde_json::from_str::<Value>(&all).unwrap();
+    let said = |key: &str| result[key].as_str().unwrap_or_default().to_owned();
+    assert!(said("action").starts_with("Tapped \"One\""), "{all}");
+    assert!(
+        said("wait_for").starts_with("Element with label \"Wanted\" appeared after 120"),
+        "{all}"
+    );
+    assert_eq!(said("screen_withheld"), WITHHELD, "{all}");
+    assert_eq!(result.as_object().map(|o| o.len()), Some(3), "{all}");
+    assert_eq!(
+        output.summary.as_deref(),
+        Some("Screen not shown: the device is no longer the agents'")
+    );
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_returns_no_screen_read_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(300)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "wait_for",
+            json!({"device": DEVICE, "label": "Wanted", "timeout_ms": 600000, "return_ui": true}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    let result = serde_json::from_str::<Value>(&all).unwrap();
+    assert!(
+        result["wait_for"].as_str().is_some_and(
+            |wait| wait.starts_with("Element with label \"Wanted\" appeared after 300")
+        ),
+        "{all}"
+    );
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    assert_eq!(result.as_object().map(|o| o.len()), Some(2), "{all}");
+    assert_eq!(
+        output.summary.as_deref(),
+        Some("Screen not shown: the device is no longer the agents'")
+    );
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_pinned_to_the_device_returns_no_screen_read_after_a_person_took_it() {
+    // A fleet agent's session, whose lease on the device is `holder`.
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let lease: Arc<dyn DeviceHolds> = holder.clone();
+    let pinned = ToolSession::new(h.host.clone(), AgentClient::new("Fleet Agent"))
+        .pin_virtual_device(DEVICE.into(), lease);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(60)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let arguments = json!({"device": DEVICE, "label": "One", "return_ui": true,
+                           "wait_for": {"label": "Wanted", "timeout_ms": 600000}});
+    let (output, ()) = tokio::join!(pinned.call("tap", arguments.as_object().unwrap()), person,);
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&all).unwrap()["screen_withheld"],
+        WITHHELD,
+        "{all}"
+    );
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn settle_returns_no_screen_read_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let (output, ()) = tokio::join!(
+        h.call("settle", json!({"device": DEVICE, "timeout_ms": 3000})),
+        restless_person(&holder, &phone, 0, Duration::from_millis(200)),
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert_eq!(all, WITHHELD);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_that_settles_returns_no_screen_read_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let (output, ()) = tokio::join!(
+        h.call(
+            "tap",
+            json!({"device": DEVICE, "label": "One", "settle": true, "return_ui": true,
+                   "timeout_ms": 3000}),
+        ),
+        restless_person(&holder, &phone, 1, Duration::ZERO),
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    let result = serde_json::from_str::<Value>(&all).unwrap();
+    assert!(
+        result["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("Tapped \"One\"")),
+        "{all}"
+    );
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quick_call_asks_nothing_more_before_its_screen() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let output = h
+        .call(
+            "tap",
+            json!({"device": DEVICE, "label": "One", "return_ui": true,
+                   "wait_for": {"label": "One", "timeout_ms": 5000}}),
+        )
+        .await
+        .unwrap();
+    assert!(!output.is_error, "{}", output.joined_text());
+    assert!(output.joined_text().contains("\"Three\""));
+    // The call, and its turn: none after a wait that ended at once.
+    assert_eq!(holder.asked(), 2);
+}
+
+// MARK: build_and_run
+
+/// A project and an Xcode stand-in whose build takes `build_seconds`, as in tests/build.rs.
+fn slow_build(build_seconds: u32) -> (std::path::PathBuf, XcodeBuilder) {
+    let folder = scratch_dir("taken-build");
+    let project = folder.join("Notes");
+    std::fs::create_dir_all(project.join("Notes.xcodeproj")).unwrap();
+    let products = folder.join("Products");
+    let app = products.join("Notes.app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.Notes</string></dict></plist>"#,
+    )
+    .unwrap();
+    let xcodebuild = folder.join("xcodebuild");
+    let script = format!(
+        r#"#!/bin/sh
+case " $* " in
+  *" -list "*)
+    echo '{{"project":{{"name":"Notes","schemes":["Notes"],"targets":["Notes"]}}}}' ;;
+  *" -showBuildSettings "*)
+    echo '[{{"target":"Notes","buildSettings":{{"WRAPPER_EXTENSION":"app","TARGET_BUILD_DIR":"{products}","FULL_PRODUCT_NAME":"Notes.app","PRODUCT_BUNDLE_IDENTIFIER":"com.example.Notes"}}}}]' ;;
+  *" build "*)
+    sleep {build_seconds}
+    echo "** BUILD SUCCEEDED **" ;;
+esac
+"#,
+        products = products.display(),
+    );
+    std::fs::write(&xcodebuild, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&xcodebuild, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (
+        project,
+        XcodeBuilder {
+            xcodebuild,
+            derived_data_root: folder.join("Derived"),
+        },
+    )
+}
+
+/// An agent connection whose builds take a second, and whose person at the Mac allows the one
+/// call that asks.
+fn agent_building(holder: &Arc<Holder>) -> (Harness, std::path::PathBuf) {
+    let (project, builder) = slow_build(1);
+    let h = agent_on(holder, vec![Some(ApprovalDecision::AllowOnce)], move |t| {
+        t.builder = builder;
+    });
+    (h, project)
+}
+
+const BUILT_FOR_NO_ONE: &str = "Built Notes, but did not install or launch it: the device is no longer the agents' to use. Fake iPhone is in use by Someone.";
+
+#[tokio::test]
+async fn build_and_run_installs_nothing_on_a_device_taken_during_the_build() {
+    let holder = Holder::untaken();
+    let (h, project) = agent_building(&holder);
+    let person = async {
+        sleep(Duration::from_millis(300)).await;
+        holder.take();
+    };
+    let (result, ()) = tokio::join!(
+        h.call(
+            "build_and_run",
+            json!({"device": DEVICE, "project": project}),
+        ),
+        person,
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        ToolFailure::Failed(BUILT_FOR_NO_ONE.into())
+    );
+    holder.assert_nothing_once_taken();
+}
+
+#[tokio::test]
+async fn a_batch_installs_nothing_on_a_device_taken_during_its_build() {
+    let holder = Holder::untaken();
+    let (h, project) = agent_building(&holder);
+    let person = async {
+        sleep(Duration::from_millis(300)).await;
+        holder.take();
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "steps": [
+                {"tool": "build_and_run", "project": project},
+                {"tool": "tap", "label": "One"},
+            ]}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert_eq!(
+        all,
+        format!("Stopped at step 1 of 2 (build_and_run): {BUILT_FOR_NO_ONE}")
+    );
+    holder.assert_nothing_once_taken();
 }
 
 // MARK: run_goal

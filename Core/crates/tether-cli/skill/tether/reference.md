@@ -279,8 +279,14 @@ Tether may offer more tools than this file lists.
   while the run goes on: the run stops before its next command with an error that gives the Mac's
   sentence, lists what ran and what did not, and shows no screen. `batch` stops the same way
   before its next step, the next run of a `repeat_until`, or the step a `when` waited for, and
-  gives no screen for `return_ui` once the device is taken; `run_goal` stops before its next
-  command or reply, with status taken. Do not run it again on that device; use another.
+  after a step that took a second or more, keeping what that step did but not its screen; it
+  gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
+  command or before it shows the model another screen, with status taken. Do not run it again on
+  that device; use another. A single call is refused when the device was taken while it waited
+  for its turn or an approval; `build_and_run` installs nothing when it was taken during the
+  build; and a call that would return the screen, or its changes, read a second or more after it
+  began (`wait_for`, `settle`, or an action that waits, settles or returns the screen) fails with
+  what it did and how its wait ended, but no screen.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
