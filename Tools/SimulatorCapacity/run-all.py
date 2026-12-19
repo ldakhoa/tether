@@ -258,6 +258,10 @@ class Runner:
                 # The Mac got busy again between the quiet wait and the baseline: wait again.
                 self.log(f"{name}: no baseline, the Mac got busy again; trying again")
                 continue
+            if "Results would be mislabelled" in log_path.read_text():
+                # A device came up in the other mode: the boot command is wrong for this run, and
+                # repeating it would only repeat that.
+                raise Stop(f"{name}: INVALID, a device did not boot {mode}; see {log_path.name}")
             if status != 0 or not output.exists():
                 raise Stop(f"{name}: the measurement failed ({status}); see {log_path.name}")
             result = json.loads(output.read_text())
