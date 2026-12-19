@@ -293,7 +293,8 @@ Tether may offer more tools than this file lists.
   `run_steps` to do the same steps again without the model (it stops where a screen differs;
   call `run_goal` again from there); it repeats the actions, not the answer: read that from its result, which tells each page the run passed and the screen it ends on. Codex and Gemini should use it for a goal across screens they have not seen and
   `run_steps` for actions they know; Claude Code drives the tools itself. The text of every screen
-  the model works on goes to that agent's vendor.
+  the model works on goes to that agent's vendor, and each reply counts against the person's plan
+  under that vendor's terms, so turning it on is the person's choice.
 
 ## Alerts on Apple devices and Android system permission dialogs
 

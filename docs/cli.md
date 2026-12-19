@@ -310,6 +310,12 @@ signed in with, as a plain text model with no tools, no MCP servers and none of 
 settings, in an empty folder. The text of each screen the model works on goes to that agent's
 vendor as part of the person's use of it.
 
+That use is the person's own. Each reply of the model counts against the limits of their plan
+with that vendor, and the vendor's terms for its program decide whether another tool may run it
+this way. The terms differ from one vendor to the next and change, and Tether cannot check them:
+read the ones for the agents you use before turning the setting on. `run_steps` and
+`tether steps` start no model and no vendor program, so none of this applies to them.
+
 | Agent | Program | Model |
 | --- | --- | --- |
 | Claude Code | `claude` | Haiku, medium effort |
