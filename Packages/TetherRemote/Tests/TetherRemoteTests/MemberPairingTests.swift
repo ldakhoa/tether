@@ -246,4 +246,74 @@ struct MemberPairingTests {
         #expect(loop.server.connectedBrowsers.isEmpty)
         #expect(loop.server.hasConnectedClients)
     }
+
+    // MARK: One code at a time
+
+    @Test func anOpeningReturnsItsOwnCodeWhenAMemberAsksTheMomentAfter() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let server = loop.server
+        let members = Shared<RemotePairingState?>(nil)
+        server.afterOpeningPairing = {
+            let opened = try? server.beginPairing(member: Self.ana)
+            members.withLock { $0 = opened }
+        }
+        let own = try Self.code(server.beginPairing())
+        let membersCode = try Self.code(try #require(members.withLock { $0 }))
+        #expect(membersCode != own)
+        // The member's code is the one open now, and the one subscribers heard of last.
+        #expect(try Self.code(server.pairingState) == membersCode)
+        var updates = server.pairingUpdates().makeAsyncIterator()
+        let latest = await updates.next()
+        #expect(latest.flatMap { try? Self.code($0) } == membersCode)
+    }
+
+    @Test func aBrowserOpeningReturnsItsOwnCodeAndLinkWhenAMemberAsksTheMomentAfter() async throws {
+        let loop = try await Loopback(browser: true, deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        try await eventually("the browser endpoints") { loop.server.browserPageURL != nil }
+        let server = loop.server
+        server.afterOpeningPairing = { _ = try? server.beginPairing(member: Self.ana) }
+        let opened = try server.beginBrowserPairing()
+        let own = try Self.code(opened.pairing)
+        #expect(opened.url.fragment == "pair=\(own)")
+        #expect(try Self.code(server.pairingState) != own)
+    }
+
+    @Test func aCodeCancelledTheMomentItOpensStaysClosed() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let server = loop.server
+        server.afterOpeningPairing = { server.cancelPairing() }
+        _ = try Self.code(server.beginPairing())
+        #expect(server.pairingState == .closed)
+        // Past a few of the polls an open code gets: nothing publishes the cancelled code again.
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(server.pairingState == .closed)
+    }
+
+    @Test func aCodeThatStoppedWorkingIsNoLongerPublished() async throws {
+        let loop = try await Loopback(browser: true, deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        try await eventually("the browser endpoints") { loop.server.browserPageURL != nil }
+        _ = try Self.code(loop.server.beginPairing(member: Self.ana))
+        // A browser link replaces the code in the gate without publishing anything itself.
+        _ = try loop.server.beginBrowserSession()
+        try await eventually("the replaced code to close") { loop.server.pairingState == .closed }
+    }
+
+    @Test func aPairingWithAnEarlierCodeLeavesTheCodeOpenedSinceOpen() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let code = try Self.code(loop.server.beginPairing())
+        var membersCode: String?
+        let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
+            membersCode = try Self.code(loop.server.beginPairing(member: Self.ana))
+        }
+        defer { session?.close() }
+        try await eventually("the pairing") { loop.server.pairedClients.contains { $0.id == credentials.clientID } }
+        // The member's code is still open and published: the earlier pairing did not end it.
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(try Self.code(loop.server.pairingState) == membersCode)
+    }
 }

@@ -107,7 +107,7 @@ Tether may offer more tools than this file lists.
   command, the code, when it expires and how many tries
   it takes. A tether serve link is reusable until the server stops or five attempts fail. A Mac app code pairs one browser and lasts 60 minutes by default. Calling again while it has time left
   returns the same code, and the call is refused while another pairing code (such as one for the
-  iPhone app) is open. Only when the person asks for someone elsewhere to watch or drive a device.
+  iPhone app, or one a fleet hub opened for a member) is open. Only when the person asks for someone elsewhere to watch or drive a device.
 
 ## Looking
 
@@ -926,7 +926,8 @@ On a Mac nobody sits at (a build machine, a CI runner) running Tether.app, a wor
    the certificate fingerprint on the browser's warning page against the printed one), and the
    browser pairs. A Mac app code lasts 60 minutes by default and pairs one browser. Running the
    command again before then prints the same code, and afterwards opens a new one. While another
-   pairing code is open (the iPhone app's pairing sheet), it is refused and that code stays.
+   pairing code is open (the iPhone app's pairing sheet, or a code a fleet hub opened for a
+   member), it is refused and that code stays.
 
 Without `--allow start_browser_pairing`, the person at the Mac is asked every time (a notification
 or the headless terminal). `tether remote browser` never starts Tether: it exits 3 when Tether is

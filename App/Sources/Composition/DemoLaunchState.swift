@@ -121,10 +121,15 @@ enum DemoLaunchState {
         }
         if opensSettings {
             openSettings()
-            // `-DemoRemote pairing`: the pairing sheet, over Settings ▸ Remote. The demo only.
-            if LaunchOptions.current.usesDemo, LaunchOptions.current.layout.remoteDemo == .pairing {
+            // `-DemoRemote pairing`: the pairing sheet, over Settings ▸ Remote; `member`: then a
+            // hub member's code in place of the sheet's. The demo only.
+            if LaunchOptions.current.usesDemo, let demo = LaunchOptions.current.layout.remoteDemo, demo != .on {
                 try? await Task.sleep(for: .milliseconds(500))
                 model.remote.beginPairing()
+                if demo == .member {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    (model.remote.service as? FakeRemoteControl)?.openMemberPairing()
+                }
             }
         }
         if opensViewInspector {

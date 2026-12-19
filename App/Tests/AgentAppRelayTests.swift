@@ -4,6 +4,7 @@ import TetherAgent
 import TetherCore
 import TetherCoreTesting
 import TetherDiagnostics
+import TetherRemoteHost
 import TetherTheme
 @testable import Tether
 
@@ -289,6 +290,31 @@ struct AgentBrowserRelayTests {
         } catch {
             #expect(error.localizedDescription == "Tether is still starting; try again in a moment.")
         }
+    }
+
+    @Test func aCodeTheHubOpenedForAMemberIsNeitherHandedOutNorReplaced() async {
+        let relay = AgentAppRelay(defaults: UserDefaults(suiteName: "AgentBrowserRelayTests-\(UUID().uuidString)")!, headless: true)
+        let fake = FakeRemoteControl()
+        let model = AppModel(environment: AppEnvironment(
+            registry: DeviceRegistry(backends: [FakeBackend()]),
+            agentServer: FakeAgentServer(),
+            approvals: ApprovalCenter(),
+            remoteControl: fake,
+            appControl: relay
+        ))
+        relay.model = model
+        fake.openMemberPairing(code: "517204")
+        do {
+            _ = try await relay.startBrowserPairing(AgentBrowserPairingRequest())
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription == RemoteModel.memberIsPairing)
+        }
+        guard case .open("517204", _, _, _) = fake.pairingState else {
+            Issue.record("the member's code was replaced: \(fake.pairingState)")
+            return
+        }
+        #expect(fake.pairingsOpened == 0)
     }
 
     @Test func theActionHasANameInSafety() {

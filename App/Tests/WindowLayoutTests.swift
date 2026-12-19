@@ -120,6 +120,7 @@ struct LayoutLaunchOptionsTests {
         #expect(remote.remoteDemo == .pairing)
         #expect(remote.showsMenuBar == true)
         #expect(remote.settingsSearch == "slim")
+        #expect(LayoutLaunchOptions(arguments: ["Tether", "-DemoRemote", "Member"]).remoteDemo == .member)
     }
 
     @Test func parsesTheFoldClipFolder() {

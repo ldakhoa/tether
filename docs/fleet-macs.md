@@ -69,9 +69,15 @@ What joining grants:
   Pairings made at the Mac itself are kept as before.
 - What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
   `--allow` approves them for the run.
-- The Mac holds one pairing code at a time. A member who asks while another member's code is
-  still fresh waits a few seconds for it to be used, then is told to try again, so nobody is
-  given a code that another member's request has already replaced.
+- The Mac holds one pairing code at a time. A member who asks while a code opened moments ago,
+  for another member or by someone at the Mac, is still unused waits a few seconds for it to be
+  used, then is told to try again, so nobody is given a code that another request has already
+  replaced.
+- The Mac never shows or hands out a code the hub opened for a member, so nobody at the Mac pairs
+  as that member. In the Mac app, when a member's code replaces the one the pairing sheet shows,
+  the sheet says that a hub member is pairing a browser with this Mac instead, and offers a new
+  code, which stops the member's from working. An agent that asks for a browser pairing code
+  meanwhile is told to ask again once the member's code is used or expires.
 
 The Mac's devices reach the fleet page as they change: a device that boots, shuts down, appears or
 goes away shows there without a reload.

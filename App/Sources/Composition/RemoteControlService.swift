@@ -38,10 +38,13 @@ protocol RemoteControlService: AnyObject, Sendable {
     var browserStatus: BrowserAccessStatus { get }
     /// The browser access status now, then every change.
     func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus>
-    /// Opens pairing for a browser on this Mac and returns the page's address with the code in it.
-    /// The page uses the code only when that browser is not paired yet. Throws while browser access
-    /// is not running.
-    func beginBrowserPairing(minutes: UInt32) throws -> URL
+    /// Opens pairing for a browser on this Mac and returns the code this call opened, with the
+    /// page's address carrying it. The page uses the code only when that browser is not paired
+    /// yet. Throws while browser access is not running.
+    ///
+    /// Read the code from what this returns, never from `pairingState` afterwards: a hub member's
+    /// request can open another code in between, and that one is not the Mac's to show.
+    func beginBrowserPairing(minutes: UInt32) throws -> (pairing: RemotePairingState, url: URL)
     /// Sets the host names the browser page may also be reached under besides `localhost`, as
     /// typed (see `BrowserHostName(parsing:)`). Applies at once, running or not, and is kept for a
     /// server made later. Returns how the entries were read.
@@ -185,7 +188,9 @@ final class LiveRemoteControl: RemoteControlService {
         current?.browserStatusUpdates() ?? Self.just(.off)
     }
 
-    func beginBrowserPairing(minutes: UInt32) throws -> URL { try loaded().beginBrowserPairing(minutes: minutes) }
+    func beginBrowserPairing(minutes: UInt32) throws -> (pairing: RemotePairingState, url: URL) {
+        try loaded().beginBrowserPairing(minutes: minutes)
+    }
 
     @discardableResult
     func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList {
@@ -329,6 +334,7 @@ final class FakeRemoteControl: RemoteControlService {
         var allowsSimulatorNetwork = false
         var deviceOrder: RemoteDeviceOrder?
         var pairingsOpened = 0
+        var afterOpening: (@Sendable () -> Void)?
     }
 
     private let state: Mutex<State>
@@ -457,14 +463,39 @@ final class FakeRemoteControl: RemoteControlService {
     /// How many codes `beginPairing` and `beginBrowserPairing` opened.
     var pairingsOpened: Int { state.withLock { $0.pairingsOpened } }
 
+    /// Runs once, after the next code this Mac opens is published and before the call that opened
+    /// it returns. Tests open a hub member's code here (`openMemberPairing`), as the hub might at
+    /// that very moment.
+    var afterOpening: (@Sendable () -> Void)? {
+        get { state.withLock { $0.afterOpening } }
+        set { state.withLock { $0.afterOpening = newValue } }
+    }
+
     @discardableResult
     func beginPairing(minutes: UInt32) throws -> RemotePairingState {
         guard state.withLock({ $0.listening }) else { throw RemoteServerError.notRunning }
-        state.withLock { $0.pairingsOpened += 1 }
+        let afterOpening = state.withLock { state in
+            state.pairingsOpened += 1
+            defer { state.afterOpening = nil }
+            return state.afterOpening
+        }
+        let pairing = open(code: Self.demoCode, minutes: minutes)
+        afterOpening?()
+        return pairing
+    }
+
+    /// Opens a code for a hub member in place of the open one, as a member asking the hub for a
+    /// browser pairing would. Not counted in `pairingsOpened`, which counts this Mac's own codes.
+    @discardableResult
+    func openMemberPairing(code: String = "517204") -> RemotePairingState {
+        open(code: code, minutes: 5)
+    }
+
+    private func open(code: String, minutes: UInt32) -> RemotePairingState {
         let name = hostName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let pairing = RemotePairingState.open(
-            code: Self.demoCode,
-            uri: "tether-remote://pair?v=1&host=demo-host&code=\(Self.demoCode)&name=\(name)",
+            code: code,
+            uri: "tether-remote://pair?v=1&host=demo-host&code=\(code)&name=\(name)",
             expiresAt: Date().addingTimeInterval(TimeInterval(minutes) * 60),
             attemptsLeft: 5
         )
@@ -479,10 +510,10 @@ final class FakeRemoteControl: RemoteControlService {
     var browserStatus: BrowserAccessStatus { browserBroadcaster.latest ?? .off }
     func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> { browserBroadcaster.stream() }
 
-    func beginBrowserPairing(minutes: UInt32) throws -> URL {
+    func beginBrowserPairing(minutes: UInt32) throws -> (pairing: RemotePairingState, url: URL) {
         guard browserStatus.isRunning else { throw RemoteServerError.browserAccessOff }
-        try beginPairing(minutes: minutes)
-        return URL(string: "\(Self.browserPage.absoluteString)#pair=\(Self.demoCode)")!
+        let pairing = try beginPairing(minutes: minutes)
+        return (pairing, URL(string: "\(Self.browserPage.absoluteString)#pair=\(Self.demoCode)")!)
     }
 
     /// The entries last given to `setBrowserAllowedHosts`.
@@ -569,10 +600,13 @@ final class FakeRemoteControl: RemoteControlService {
         if let running { statusBroadcaster.send(.running(port: Self.demoPort, connected: running)) }
     }
 
-    /// Pairs a device with the open code, as an iPhone entering it would.
+    /// Pairs a device with the open code, as an iPhone entering it would, or a browser a hub
+    /// member opened the code for when `member` is given.
     @discardableResult
-    func completePairing(name: String, id: String = UUID().uuidString) -> PairedClient {
-        let client = PairedClient(id: id, name: name, publicKey: Data(repeating: 1, count: 32), pairedAt: Date())
+    func completePairing(name: String, id: String = UUID().uuidString, member: FleetMember? = nil) -> PairedClient {
+        let client = PairedClient(
+            id: id, name: name, publicKey: Data(repeating: 1, count: 32), pairedAt: Date(), member: member
+        )
         clientsBroadcaster.send(pairedClients + [client])
         pairingBroadcaster.send(.paired(client))
         return client

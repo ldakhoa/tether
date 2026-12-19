@@ -382,7 +382,7 @@ func run(_ options: Options) async {
         }
         if server.browserStatus.isRunning {
             do {
-                let url = try server.beginBrowserPairing()
+                let url = try server.beginBrowserPairing().url
                 say("browser: open \(url.absoluteString) in a browser on this Mac to pair")
             } catch {
                 fail(error.localizedDescription)

@@ -292,7 +292,7 @@ struct FleetUSBTests {
         )
         try await server.start()
         defer { server.stop() }
-        let link = try server.beginBrowserPairing()
+        let link = try server.beginBrowserPairing().url
         let port = try #require(link.port.flatMap { UInt16(exactly: $0) })
         let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Test Browser")
         let browser = try await RemoteSession.open(
