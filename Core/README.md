@@ -1,7 +1,7 @@
 # Tether core (Rust)
 
 The part of Tether that does not need Apple frameworks: the device model, gestures, the MCP tools
-(more than 90), approvals and handoff, the MCP server on a Unix socket, the crash summariser and
+(more than 150), approvals and handoff, the MCP server on a Unix socket, the crash summariser and
 Build & Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in
 Swift and plugs in through UniFFI foreign traits.
 
@@ -131,7 +131,9 @@ holds each device (`DeviceSessions`) and why a session ended without its person 
 A client older than 10 is refused someone else's device through the stream and tool replies and
 `InputRefused`. Version 11 adds a device's sound: a client names the one device it wants to hear
 (`Listen`), the host says what each device can give it (`DeviceSound`) and sends Opus packets of
-that device (`SoundPacket`); a host sends neither to a client that did not ask. Each version's
+that device (`SoundPacket`); a host sends neither to a client that did not ask. Version 12 adds
+optional browser microphone input, version 13 adds session links for the holder and exact resume
+requests, and version 14 binds takeover confirmation to one specific hold. Each version's
 additions are listed in
 [`version.rs`](crates/tether-remote/src/version.rs).
 

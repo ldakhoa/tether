@@ -60,7 +60,9 @@ On your own Mac, Tether is an alternative to Xcode's Device Hub that your agent 
 cloud Mac where agents build and test your app, `tether serve` runs without the Mac app: open its
 devices in a browser on your laptop over Tailscale or an SSH tunnel, with no need to pull the
 branch and build it again (see
-[Standalone CLI and browser UI](#standalone-cli-and-browser-ui-without-the-mac-app)).
+[Standalone CLI and browser UI](#standalone-cli-and-browser-ui-without-the-mac-app)). For a team,
+a self-hosted [Tether Fleet](#tether-fleet) puts one or more Macs behind one browser address with
+build uploads, reviews, live device sessions and [YAML test flows](#yaml-test-flows).
 
 > Tether is young. Simulators are the most complete; real devices and Android emulators cover less
 > (see [What works where](#what-works-where)).
@@ -105,13 +107,15 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 
 ### Built for coding agents
 
-- **An MCP server for iOS simulators, Android emulators and real devices, with more than 140
-  tools on the main branch.** An agent reads the screen as an accessibility tree in text (`describe_ui`),
+- **An MCP server for iOS simulators, Android emulators and real devices, with more than 150
+  tools.** An agent reads the screen as an accessibility tree in text (`describe_ui`),
   taps by label or identifier instead of guessing pixels, and waits for elements instead of sleeping
-  (`wait_for`). It fills forms, runs a batch of steps, builds and runs a project, reads logs and
-  crash reports, captures network traffic, inspects web views and live UIKit views, feeds an
-  image, a video or a Mac camera to a simulator's camera, folds an iPhone Duo, and sets location,
-  language and device settings. The
+  (`wait_for`). Exact labels and identifiers resolve locally; on standalone Macs, an optional
+  [Jev tap router](Core/README.md#tap-routing) (off by default) can match a single intent to a
+  visible button on iOS simulators. An agent fills forms, runs a batch of steps, builds and runs a
+  project, reads logs and crash reports, captures network traffic, inspects web views and live UIKit
+  views, feeds an image, a video or a Mac camera to a simulator's camera, folds an iPhone Duo, and
+  sets location, language and device settings. The
   [tool reference](Core/crates/tether-cli/skill/tether/reference.md) lists every tool.
 - **You stay in charge.** The server is off until you turn it on, and it listens on a Unix socket
   on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
@@ -129,45 +133,10 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
   <img src="App/Screenshots/agent-sign-in.webp" width="900" alt="A recording of Tether's main window mirroring an iPhone simulator that runs a sample cabin-booking app. An agent working through the tether command reads the sign-in screen as text, fills in the email and password, taps Sign in and waits for the cabin's listing. Each call appears in the Agent tab beside the mirror, and a banner over the mirror names the agent.">
 </p>
 
-#### How long does a confirmed tap take?
-
-On a flat UIKit screen, a tap with a known ref and the updated accessibility tree took
-**264.2 ms** in Tether MCP at revision `49ed3e1a`. Fetching a fresh ref first brought the median
-to **402.5 ms**. The ID test checks just the new label. The other tests request the whole screen.
-
-That revision lifted the finger at once, which a button notices but a switch does not. A tap now
-holds it for 60 ms. It also asks the device what lies under the point before it touches an
-element, so expect a tap to take longer than in the table. The current version has not been timed
-against the other clients.
-
-| Client | ID + new label | Ref + updated screen | Coordinates + updated screen |
-| --- | ---: | ---: | ---: |
-| Tether MCP (49ed3e1a) | **109.1** | **264.2** | **174.3** |
-| Tether MCP (dfe8d93d) | — | 533.3 (2.02×) | — |
-| WebDriverAgent 17.3.2 | 359.9 (3.30×) | 402.2 (1.52×) | 417.8 (2.40×) |
-| Appium 4.1.0 | 366.5 (3.36×) | 405.8 (1.54×) | 425.3 (2.44×) |
-| Tether MCP 0.6.1 † | 1,151.6 (10.55×) | 876.0 (3.32×) | 827.3 (4.75×) |
-| Appium MCP 1.99.5 † | 372.4 (3.41×) | — | — |
-| Mobile MCP 1.0.22 † | — | 777.9 (2.94×) | 782.1 (4.49×) |
-| XcodeBuildMCP 2.7.0 † | — | 2,418.1 (9.15×) | — |
-| iOS Simulator MCP 2.2.1 † | — | — | 342.4 (1.96×) |
-
-Each cell shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator,
-iOS 27.0, M5 Pro. Ratios divide each median by that of `49ed3e1a` in the same column.
-A dash means untested. † marks earlier runs on the same fixture. Both drivers used zero
-idle and animation waits. Screen formats vary. XcodeBuildMCP used `touch` with a 40 ms
-hold. iOS Simulator MCP used idb 1.8.0. Timings exclude session setup and model inference.
-
-A six-tap sequence checking each new label and reading the whole screen at the end took
-**1.11 s** in a batch of the same Tether revision, **1.27 s** with streaming CLI replay, **2.20 s** in
-WebDriverAgent and **2.24 s** in Appium (six runs each). Nested views and WebKit can
-require more work. [Reproduce the test](Tools/TapTiming/README.md) or see
-[p95 and Android results](https://github.com/ldakhoa/tether/pull/5).
-
-On an Android 15 emulator, a ref tap with the updated UI took **63.8 ms** in Tether MCP,
-down from 3,918.8 ms in 0.6.1. Appium with default waits took 47.9 ms. These are medians of
-20 warm actions with a check for the new label and all ten controls, taken before taps on Android
-asked what lies under the point.
+To measure confirmed tap latency on your own Mac, see the
+[tap timing fixture](Tools/TapTiming/README.md) (recorded baseline measurements and p95/Android
+results are in [Tools/TapTiming/README.md](Tools/TapTiming/README.md#recorded-baseline-revision-49ed3e1a)
+and [PR #5](https://github.com/ldakhoa/tether/pull/5)).
 
 ### The `tether` command
 
@@ -194,20 +163,37 @@ approve, so a script can stop instead of retrying. `tether tunnel` reaches the s
 another machine. [The `tether` command](docs/cli.md) has more commands, the exit statuses and how
 approvals are asked in a terminal.
 
-[Import existing tests offline](docs/flows.md#import-a-mobile-yaml-suite) or run
-[YAML flows](docs/flows.md) on test devices. [Run a build across a fleet](docs/flows.md#run-on-a-fleet)
-to split the files among simulators or emulators and wait for capacity on busy Macs. On iOS and
-iPadOS 18.5 or later, choose which background services a simulator starts for a run. Changing
-that choice restarts the simulator. With approval, a flow can
-[clear one app's data](docs/flows.md#clearing-one-app) on a simulator or emulator.
-Share reports and a read-only live view through a [self-hosted fleet](docs/fleet.md),
-or [record silent flow videos and replay them by step](docs/fleet-runs.md#play-a-flow-video). You can also let
-[fleet agents](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent) control simulators and emulators.
-For manual testing, [share individual USB devices](docs/fleet-macs.md#real-devices) from the Mac app.
-[Capture an agent's actions](docs/flows.md#capture-a-fleet-agents-steps), follow verification
-live and optionally share the verified YAML with watchers.
-For CI on Linux or macOS, [install `tether-fleet`](docs/fleet-cli.md) to upload builds, run flows
-and serve Fleet MCP without installing the Mac host.
+### YAML test flows
+
+- **Declarative mobile flows**: write [YAML flows](docs/flows.md) (`tether flow check`,
+  `tether flow run`) with named actions, element checks and app-data clearing
+  ([with approval](docs/flows.md#clearing-one-app)), or
+  [import an existing mobile YAML suite offline](docs/flows.md#import-a-mobile-yaml-suite).
+- **Capture and verify**: [capture a flow in the browser](docs/flows.md#capture-a-flow-in-the-browser)
+  or [capture a fleet agent's steps](docs/flows.md#capture-a-fleet-agents-steps), watch
+  verification live and optionally share the verified YAML with watchers.
+- **Scale across a fleet**: [run a suite on a fleet](docs/flows.md#run-on-a-fleet) to split flows
+  across simulators or emulators, wait for capacity on busy Macs, and choose simulator background
+  service tiers on iOS and iPadOS 18.5 or later (changing the choice restarts the simulator).
+- **Flow reports and videos**: share reports and a read-only live view through a fleet, or
+  [record silent flow videos](docs/run-videos.md) and
+  [replay them by step](docs/fleet-runs.md#play-a-flow-video).
+
+### Tether Fleet
+
+- **One self-hosted hub for a team**: run `tether-hub` (or `tether hub`, macOS and Linux) so
+  teammates open one address to upload builds, review results and open simulators or emulators in
+  the browser — one person per device, with end-to-end encrypted remote sessions. Start with
+  [Share simulators with your team](docs/team-simulators.md) or [How a fleet works](docs/fleet.md).
+- **Connect Macs behind firewalls**: Macs dial out to the hub from **Settings ▸ Remote** or
+  `tether serve --hub`, report their load and enforce admission limits. For manual testing,
+  [share individual USB devices](docs/fleet-macs.md#real-devices) from the Mac app.
+- **Agents, CI and disposable workers**: issue scoped tokens so
+  [fleet agents](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent) can control
+  virtual devices, run [single-use disposable workers](docs/fleet-disposable-workers.md), and send
+  [review webhooks](docs/review-hooks.md).
+- **Lightweight client for Linux and macOS CI**: [install `tether-fleet`](docs/fleet-cli.md) to
+  upload builds, run flows and serve Fleet MCP without installing the Mac host.
 
 ### Mirror and control
 
@@ -347,16 +333,21 @@ Lakeside, the same sample app you can explore in the interactive tour.
 
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
-| Mirror, screenshots | Yes | Yes | Yes | Yes |
+| Mirror, screenshots | Yes | Yes (USB audio in the Mac app) | Yes | Yes |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes | Yes |
+| Fleet sharing & YAML flows | Browser, agents, suites and videos | Opt-in USB share; flow capture | Browser, agents, suites and videos | Opt-in USB share; flow capture |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings | Yes | Yes | Yes | Yes |
 | Simulated location | Yes | Yes | Yes | No |
+| Sound & microphone in browser | Sound (System Audio); experimental mic | No | Yes (over gRPC) | No |
 | Network capture | Yes | After you set the proxy on the device | Yes | Yes |
-| Rotate | Yes | No | Yes | Yes |
+| Offline testing | Optional [Mac filter](docs/simulator-network.md) (fleet) | No | Airplane mode | Airplane mode (USB) |
+| Rotate | Yes | With CoreDevice orientation or a signed runner | Yes | Yes |
 | Rename, delete | Yes | No | Yes | No |
-| Edit, duplicate, wipe, snapshots | No | No | Yes | No |
+| Restart, erase, clone | Yes | No | Yes (cold restart, wipe, duplicate) | No |
+| Edit hardware, snapshots | No | No | Yes | No |
+| Biometrics | Face ID or Touch ID | No | Fingerprint touch | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: follows the active screen | Book and flip foldables | Book and flip foldables |
 | Build & Run | Xcode projects | Xcode projects | Gradle projects | Gradle projects |
 | App actions | Push, permissions, status bar, keychain and more | No | Permissions, status bar and more | Permissions, status bar and more |
@@ -422,8 +413,8 @@ there (Settings ▸ General ▸ AutoFill & Passwords turns it back on), because 
 sheet swallows typed passwords.
 
 Without the Mac app, point the agent at the standalone `tether-mcp` instead; see
-[Tether without the Mac app](docs/standalone.md#4-connect-an-mcp-agent-without-tetherapp). From
-version 0.4.2, Tether is also in the MCP Registry and installs as a Claude Code plugin
+[Tether without the Mac app](docs/standalone.md#4-connect-an-mcp-agent-without-tetherapp). Tether
+is also in the MCP Registry and installs as a Claude Code plugin
 (`claude plugin install tether --marketplace ldakhoa/tether`); both run the npm package, see
 [the plugin directories and the MCP Registry](docs/standalone.md#from-the-plugin-directories-and-the-mcp-registry).
 
@@ -452,24 +443,47 @@ machine.
 
 ## Guides
 
-- [How Tether works](docs/architecture.md): architecture overview, core abstractions, device backends,
-  local and remote streaming pipelines, MCP server and supporting subsystems.
+**Core**
+
+- [How Tether works](docs/architecture.md): architecture overview, device backends, streaming
+  pipelines, MCP server, Tether Fleet and build flow.
 - [The `tether` command](docs/cli.md): more commands, exit statuses, approvals in a terminal and
   use from another machine.
 - [Devices: what works where](docs/devices.md): the full table, real devices, managing simulators
   and emulators, and iPhone Duo.
 - [Inspecting views and web pages](docs/inspecting.md): the View Inspector, the Web Inspector and
   visual reviews.
-- [Remote control](docs/remote.md): the browser page and the companion app.
-- [Share simulators with your team](docs/team-simulators.md): set up a fleet, invite teammates,
-  and test a build in a browser.
-- [Operating a fleet](docs/fleet-operations.md): run the hub as a service, set up HTTPS, back up,
-  upgrade and remove.
-- [Connect agents and CI to a fleet](docs/fleet-agents.md): tokens, MCP configuration, a CI recipe.
-- [Tether without the Mac app](docs/standalone.md): the standalone host, CLI and MCP server.
+- [Remote control](docs/remote.md): the browser page, audio/microphone and the companion app.
+- [Tether without the Mac app](docs/standalone.md): the standalone host, CLI, Intel Macs and MCP
+  server.
+
+**Flows and agent tools**
+
+- [Running a flow](docs/flows.md): write, capture, import and run YAML flows on one device or
+  across a fleet.
+- [Videos on flow reports](docs/run-videos.md): attach silent step-by-step videos to fleet runs.
+- [The agent skill and tool reference](Core/crates/tether-cli/skill/tether): what agents read.
 - [URLSession metrics](Packages/TetherNetworkMetrics/README.md): an app's requests in the Network
   tab without a proxy.
-- [The agent skill and tool reference](Core/crates/tether-cli/skill/tether): what agents read.
+
+**Tether Fleet**
+
+- [Share simulators with your team](docs/team-simulators.md): set up a first fleet, invite
+  teammates and test a build in a browser.
+- [How a fleet works](docs/fleet.md): fleet architecture and the complete list of Fleet guides.
+- [The `tether-fleet` command](docs/fleet-cli.md): upload builds, run flows and serve Fleet MCP
+  from Linux or macOS CI.
+- [Connect agents and CI to a fleet](docs/fleet-agents.md): tokens, MCP configuration and a CI
+  recipe.
+- [Operating a fleet](docs/fleet-operations.md): run the hub as a service, HTTPS, backups,
+  upgrades and removal.
+- [Fleet security](docs/fleet-security.md): trust boundaries, credentials and what the hub can see.
+- [Offline tests on iPhone and iPad simulators](docs/simulator-network.md): block new external
+  connections in a fleet browser session with the optional Mac filter.
+- [Troubleshoot a fleet](docs/fleet-troubleshooting.md): hub messages, Macs, sign-in, devices and
+  CI.
+
+See [docs/README.md](docs/README.md) for the full index of all guides.
 
 ## Building from source
 
@@ -509,11 +523,13 @@ prepares.
 | Folder | What is in it |
 | --- | --- |
 | [`App/`](App) | The Mac app: SwiftUI, Swift 6 with complete strict concurrency. |
-| [`Packages/`](Packages) | Swift packages, one per concern: simulators, real devices, Android, the inspector, recording, themes, the Web Inspector, the View Inspector, remote control, diagnostics. |
-| [`Core/`](Core) | The Rust workspace: the tools, approvals and MCP server (`tether-core`), the `tether` command, the capture proxy, the remote protocol, and the UniFFI bindings Swift links. See [Core/README.md](Core/README.md). |
+| [`Packages/`](Packages) | Swift packages, one per concern: simulators, real devices, Android, the daemon, the inspector, recording, themes, the Web Inspector, the View Inspector, remote control, shared web UI (`TetherWebShared`), the optional offline simulator network filter (`TetherNetworkFilter`), diagnostics. |
+| [`Core/`](Core) | The Rust workspace (15 crates): the tools, approvals, flows and MCP server (`tether-core`), `tether`, `tether-mcp`, the self-hosted fleet hub (`tether-hub`) and host link (`tether-hub-link`), the remote Fleet CLI (`tether-fleet`), the capture proxy (`tether-net`), the remote protocol and WebAssembly clients (`tether-remote`, `tether-h264-wasm`), and UniFFI bindings. See [Core/README.md](Core/README.md). |
+| [`Fleet/`](Fleet) | The Fleet hub's React dashboard and its tests. See [Fleet/README.md](Fleet/README.md). |
 | [`iOS/`](iOS) | The iPhone and iPad companion app. |
-| [`docs/`](docs) | The guides listed above. |
-| [`Scripts/`](Scripts) | Building the Rust core, releasing, and taking turns at builds and simulators on a shared Mac. |
+| [`Tools/`](Tools) | Standalone distribution (`tether-distribution`), the Fleet documentation site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), the Lakeside demo app and dev-server middleware (`tether-middleware`). |
+| [`docs/`](docs) | All guides, indexed in [docs/README.md](docs/README.md). |
+| [`Scripts/`](Scripts) | Building the Rust core, helpers and standalone packages, CI and doc checks, releasing, and taking turns at builds and simulators on a shared Mac. |
 
 Simulators are driven through the frameworks Xcode installs (CoreSimulator and SimulatorKit); real
 devices through `devicectl`, screen capture and XCUITest; Android emulators over adb's protocol,
