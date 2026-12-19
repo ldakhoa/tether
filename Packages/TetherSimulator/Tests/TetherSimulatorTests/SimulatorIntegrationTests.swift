@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Testing
 import TetherCore
+import TetherSimulatorBridge
 
 @testable import TetherSimulator
 
@@ -123,6 +124,47 @@ struct SimulatorSessionLiveTests {
             }
             Issue.record("The swipe did not open the Home Screen.")
         }
+    }
+
+    // Another tool's quick taps on the simulator are dropped while Tether holds the dtuhidd
+    // connection, so it is closed once input is idle and opened again by the next send.
+    @Test func inputConnectionClosesWhenIdleAndOpensAgainForTheNextTap() async throws {
+        try await withSession { session in
+            let hid = try #require(session.hid)
+            guard hid.transportName == "dtuhid" else { return }
+            #expect(await isReleased(hid), "Opening a session kept the input connection.")
+
+            _ = try await session.launchApp(bundleID: "com.apple.Preferences", options: AppLaunchOptions(terminateRunning: true))
+            let general = try await waitForElement(labelled: "General", in: session)
+            try await session.tap(at: CGPoint(x: general.frame.midX, y: general.frame.midY))
+            // The tap that opened the connection again landed.
+            _ = try await waitForElement(labelled: "About", in: session)
+            #expect(await isReleased(hid), "The input connection stayed open after the tap.")
+
+            // A key held down keeps the connection past the idle interval; lifting it lets it go.
+            try await send { hid.sendKeyUsage(0xE1, down: true, completion: $0) }  // Left Shift
+            try await Task.sleep(for: .seconds(hid.idleReleaseInterval * 2))
+            #expect(hid.holdsInputConnection, "The input connection closed while a key was down.")
+            try await send { hid.sendKeyUsage(0xE1, down: false, completion: $0) }
+            #expect(await isReleased(hid), "The input connection stayed open after the key was lifted.")
+            try await session.pressButton(.home)
+        }
+    }
+
+    func send(_ body: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            body { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+    }
+
+    func isReleased(_ hid: TSBHIDClient) async -> Bool {
+        for _ in 0..<20 {
+            if !hid.holdsInputConnection { return true }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return false
     }
 
     /// The accessibility tree trails the screen by a second or two after a transition, and a list
