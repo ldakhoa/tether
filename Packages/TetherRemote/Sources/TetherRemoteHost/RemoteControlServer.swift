@@ -314,6 +314,7 @@ public final class RemoteControlServer: Sendable {
         var beforeOpeningPairing: (@Sendable () -> Void)?
         var afterOpeningPairing: (@Sendable () -> Void)?
         var afterStoppingPairing: (@Sendable () -> Void)?
+        var beforeEstablishing: (@Sendable () -> Void)?
     }
 
     /// A code the pairing gate opened: the gate's generation for it, the fleet member a hub
@@ -379,6 +380,13 @@ public final class RemoteControlServer: Sendable {
     /// How many times an open code's state was read from the gate, for tests that wait for a
     /// poll to have happened.
     var pairingPolls: Int { state.withLock { $0.pairingPolls } }
+
+    /// Runs when a client's handshake has ended, before its session is recorded, on the session
+    /// and without letting anything else run there. Tests stop the server here.
+    var beforeEstablishing: (@Sendable () -> Void)? {
+        get { state.withLock { $0.beforeEstablishing } }
+        set { state.withLock { $0.beforeEstablishing = newValue } }
+    }
 
     /// `browserSilenceLimit`, shortened by tests.
     var browserSilenceLimit: Duration {
@@ -1184,21 +1192,25 @@ public final class RemoteControlServer: Sendable {
         task?.cancel()
     }
 
-    func sessionEstablished(_ session: HostClientSession, clientID: String) -> Bool {
-        let clients = state.withLock { state -> [PairedClient]? in
-            guard state.sessions[session.id] != nil else { return nil }
+    /// Records a session whose handshake has ended. Returns why it has to close instead, or nil
+    /// if it may go on.
+    func sessionEstablished(_ session: HostClientSession, clientID: String) -> GoodbyeReason? {
+        let (clients, refusal) = state.withLock { state -> ([PairedClient]?, GoodbyeReason?) in
+            // Remote control was turned off while the handshake ran. The client is told so and
+            // keeps its pairing: it was not removed.
+            guard state.sessions[session.id] != nil else { return (nil, .serverStopping) }
             // A reconnect may have taken a snapshot of the trust list before revocation.
-            guard let index = state.clients.firstIndex(where: { $0.id == clientID }) else { return nil }
+            guard let index = state.clients.firstIndex(where: { $0.id == clientID }) else { return (nil, .revoked) }
             state.established[session.id] = clientID
             state.clients[index].lastConnectedAt = Date()
-            return state.clients
+            return (state.clients, nil)
         }
-        guard let clients else { return false }
+        guard let clients else { return refusal }
         try? credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
         browserCapture.clientReturned(clientID)
         updateRunningStatus()
-        return true
+        return nil
     }
 
     func sessionEnded(_ session: HostClientSession) {
