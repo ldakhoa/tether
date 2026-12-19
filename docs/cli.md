@@ -304,11 +304,20 @@ It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ 
 Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸
 Agents, or `tether serve --run-goal` to start with it on. Both list Claude Code, Codex and
 Antigravity and say whether each one's program was found. Agents cannot change the setting, and an
-agent sees a change the next time it connects. Tether never asks for an API key: the model is a small one of the
-agent that asked, run through that agent's own command-line program and the subscription it is
-signed in with, as a plain text model with no tools, no MCP servers and none of the person's
-settings, in an empty folder. The text of each screen the model works on goes to that agent's
-vendor as part of the person's use of it.
+agent sees a change the next time it connects.
+
+Tether never asks for an API key: the model is a small one of the agent that asked, run through
+that agent's own command-line program and the subscription it is signed in with, in an empty
+folder, to answer in text and use nothing else. How closely Tether can hold each program to that
+differs. Claude Code runs with no tools, no MCP servers and none of the person's settings, memory
+files or hooks, and the goal stops if the program reports a tool or a server. Codex runs with its
+shell, web search, browser, apps, plugins and hooks off, every MCP server the person set up off,
+and a read-only sandbox, and Tether refuses its requests to run anything; Tether cannot check that
+no built-in tool that only reads, such as an image viewer, is left. Antigravity runs with no MCP
+servers and no way to reach files or a terminal through Tether, its requests for permission are
+refused, and the goal stops as soon as the model starts a tool, though a tool the program runs
+without asking may have begun by then. The text of each screen the model works on goes to that
+agent's vendor as part of the person's use of it.
 
 That use is the person's own. Each reply of the model counts against the limits of their plan
 with that vendor, and the vendor's terms for its program decide whether another tool may run it
