@@ -603,6 +603,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         }
         try checkOpen()
         guard !touches.isEmpty else { return }
+        if tracksTouchResponse, touches.count == 1, let touch = touches.first, touch.phase == .ended {
+            simulatorDisplay.touchWillEnd(at: touch.location)
+        }
         defer {
             if tracksTouchResponse, touches.contains(where: { $0.phase == .ended }) {
                 let before = lastTree.withLock { $0 }

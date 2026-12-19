@@ -256,6 +256,44 @@ struct TouchResponseTests {
         #expect(state.touch?.fading == nil, "its fade is over")
     }
 
+    /// The picture taken just before the touch ended is what the first read after it compares with.
+    @Test func theSampleBeforeTheTouchUpIsWhatTheTouchIsComparedWith() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let info = DisplayInfo(pixelSize: CGSize(width: 120, height: 200), scale: 1)
+        var state = SimulatorDisplay.State(surface: surface, seed: surface.seed, sequence: 0, info: info)
+        let button = CGRect(x: 10, y: 80, width: 100, height: 40), point = CGPoint(x: 50, y: 100)
+        state.controls = [button]
+        let areas = SimulatorDisplay.areas(control: button, fading: nil, scale: 1)
+        let strip = SimulatorDisplay.strip(scale: 1)
+        let picture = try #require(SimulatorDisplay.outsidePicture(surface: surface, excluding: areas, strip: strip))
+        let start = ContinuousClock.now
+        state.beforeTouchUp = (point, areas, picture, start - .seconds(1), start)
+        state.touchEnded(at: start + .milliseconds(5), point: point)
+        #expect(state.beforeTouchUp == nil)
+        let surroundings = try #require(state.touch?.surroundings)
+        #expect(surroundings.since == start - .seconds(1))
+        func now() -> UInt64 {
+            SimulatorDisplay.surroundingsVersion(surface: surface, scale: 1, control: button, fading: nil, touch: start + .milliseconds(5))
+        }
+        #expect(surroundings.version == now())
+        // The app answers before the first read: a label above the button changes.
+        surface.lock(options: [], seed: nil)
+        let pixel = surface.baseAddress + 30 * surface.bytesPerRow + 40 * 4
+        pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+        surface.unlock(options: [], seed: nil)
+        #expect(surroundings.version != now())
+
+        // A sample of another place, or from too long before, is not used.
+        state.beforeTouchUp = (CGPoint(x: 60, y: 100), areas, picture, start, start)
+        state.touchEnded(at: start + .seconds(1), point: point)
+        #expect(state.touch?.surroundings == nil)
+        state.beforeTouchUp = (point, areas, picture, start, start)
+        state.touchEnded(at: start + .seconds(2), point: point)
+        #expect(state.touch?.surroundings == nil)
+    }
+
     @Test func twoControlsCanBeLeftOut() throws {
         let surface = try #require(IOSurface(properties: [
             .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),

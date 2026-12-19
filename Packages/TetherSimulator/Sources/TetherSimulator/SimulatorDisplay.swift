@@ -44,9 +44,9 @@ struct TouchResponse {
     var lastFrame: ContinuousClock.Instant?
     /// The screen has changed around the control since the touch ended.
     var answered = false
-    /// The picture around the control, and since when it has been the same. Taken when the touch
-    /// ends, then each time a read follows the touch, so a change drawn while no read was following
-    /// it (the app can answer a tap before the next read asks) still counts as its answer.
+    /// The picture around the control, and since when it has been the same. Taken just before the
+    /// touch ends, then each time a read follows the touch, so a change drawn while no read was
+    /// following it (the app can answer a tap before the next read asks) still counts as its answer.
     var surroundings: (version: UInt64, since: ContinuousClock.Instant)?
 
     /// How long a screenshot still waits: for a first frame, then for a rest. A tap in empty
@@ -176,14 +176,32 @@ public final class SimulatorDisplay: DeviceDisplay {
         /// The version of a picture that is not being drawn on, 0 when it may be.
         var restingVersion: UInt64 { sequence != nil && seed == surface.seed ? version : 0 }
 
+        /// The picture around the control of a touch about to end, taken before the app could answer it.
+        var beforeTouchUp: (point: CGPoint, areas: [CGRect], picture: SIMD8<UInt64>, since: ContinuousClock.Instant,
+                            taken: ContinuousClock.Instant)?
+
+        /// The control under `point`. The largest is the control, the others are the label or icon inside it.
+        func control(at point: CGPoint) -> CGRect? {
+            controls.filter { $0.contains(point) }.max { $0.width * $0.height < $1.width * $1.height }
+        }
+
+        /// The control of the last touch, while it may still be fading, unless it is `control`.
+        func fading(besides control: CGRect?, at now: ContinuousClock.Instant) -> CGRect? {
+            let previous = touch.flatMap { now - $0.ended < TouchResponse.fade ? $0.control : nil }
+            return control == nil || previous == control ? nil : previous
+        }
+
         mutating func touchEnded(at now: ContinuousClock.Instant, point: CGPoint? = nil) {
             version &+= 1
-            // The largest is the control, the others are the label or icon inside it.
-            let control = point.flatMap { point in
-                controls.filter { $0.contains(point) }.max { $0.width * $0.height < $1.width * $1.height }
-            }
-            let previous = touch.flatMap { now - $0.ended < TouchResponse.fade ? $0.control : nil }
-            touch = TouchResponse(ended: now, point: point, control: control, fading: control == nil || previous == control ? nil : previous)
+            let control = point.flatMap(control(at:))
+            touch = TouchResponse(ended: now, point: point, control: control, fading: fading(besides: control, at: now))
+            let before = beforeTouchUp
+            beforeTouchUp = nil
+            // The sample before the touch ended counts if it is of the same areas, just before.
+            guard let before, before.point == point, now - before.taken < .milliseconds(250), let control,
+                  before.areas == SimulatorDisplay.areas(control: control, fading: touch?.fading, scale: info.scale) else { return }
+            let version = SimulatorDisplay.outsideVersion(of: before.picture, surface: surface, excluding: before.areas, touch: now)
+            touch?.surroundings = (version, before.since)
         }
 
         mutating func frameIfReady(surfaceChanged: Bool) -> DisplayFrame? {
@@ -297,33 +315,47 @@ public final class SimulatorDisplay: DeviceDisplay {
         }
     }
 
-    /// Returns when the touch ended. Also samples the picture around the touched control as the
-    /// touch left it (about a millisecond, outside the lock), so the first read after the touch
-    /// sees an answer the app has drawn before that read.
+    /// Samples the picture around the control under `point` before a touch there ends, for the
+    /// first read after the touch to compare with: the app can draw its answer while the touch is
+    /// being delivered. About a millisecond, outside the lock.
+    func touchWillEnd(at point: CGPoint) {
+        let now = ContinuousClock.now
+        let (areas, strip, surface, frame, changed) = state.withLock { state in
+            state.beforeTouchUp = nil
+            let control = state.control(at: point)
+            let areas = control.map { Self.areas(control: $0, fading: state.fading(besides: $0, at: now), scale: state.info.scale) } ?? []
+            return (areas, Self.strip(scale: state.info.scale), state.surface, state.restingVersion, state.changed)
+        }
+        guard !areas.isEmpty, frame != 0,
+              let picture = Self.outsidePicture(surface: surface, excluding: areas, strip: strip) else { return }
+        state.withLock { state in
+            // A frame drawn while the sample was taken may be in it in part.
+            guard state.restingVersion == frame, state.surface === surface else { return }
+            state.beforeTouchUp = (point, areas, picture, changed, now)
+        }
+    }
+
+    /// Returns when the touch ended.
     @discardableResult
     func touchEnded(at point: CGPoint?) -> ContinuousClock.Instant {
         let ended = ContinuousClock.now
-        let (touch, surface, scale, frame) = state.withLock { state in
-            state.touchEnded(at: ended, point: point)
-            return (state.touch, state.surface, state.info.scale, state.restingVersion)
-        }
-        guard let touch, let control = touch.control, frame != 0 else { return ended }
-        let outside = Self.surroundingsVersion(surface: surface, scale: scale, control: control, fading: touch.fading, touch: ended)
-        guard outside != 0 else { return ended }
-        state.withLock { state in
-            // A frame drawn while the sample was taken may be in it in part.
-            guard state.touch?.ended == ended, state.touch?.surroundings == nil, state.restingVersion == frame else { return }
-            state.touch?.surroundings = (outside, state.changed)
-        }
+        state.withLock { $0.touchEnded(at: ended, point: point) }
         return ended
     }
+
+    /// The touched `control` and a `fading` one, in points, as areas of pixels.
+    static func areas(control: CGRect, fading: CGRect?, scale: CGFloat) -> [CGRect] {
+        ([control] + (fading.map { [$0] } ?? [])).map { $0.applying(CGAffineTransform(scaleX: scale, y: scale)) }
+    }
+
+    /// How many columns the scroll indicator is drawn in.
+    static func strip(scale: CGFloat) -> Int { Int((TouchResponse.indicatorStrip * scale).rounded()) }
 
     /// The picture around `control` and a `fading` one, in points, and outside the scroll indicator's strip.
     static func surroundingsVersion(surface: IOSurface, scale: CGFloat, control: CGRect, fading: CGRect?,
                                     touch: ContinuousClock.Instant) -> UInt64 {
-        let areas = ([control] + (fading.map { [$0] } ?? [])).map { $0.applying(CGAffineTransform(scaleX: scale, y: scale)) }
-        let strip = Int((TouchResponse.indicatorStrip * scale).rounded())
-        return outsideVersion(surface: surface, excluding: areas, strip: strip, touch: touch)
+        outsideVersion(surface: surface, excluding: areas(control: control, fading: fading, scale: scale),
+                       strip: strip(scale: scale), touch: touch)
     }
 
     /// Covers every pixel in the first coarse row, rounded outwards at fractional scales.
@@ -361,11 +393,29 @@ public final class SimulatorDisplay: DeviceDisplay {
 
     /// Every pixel outside `areas`, which may overlap.
     static func outsideVersion(surface: IOSurface, excluding areas: [CGRect], strip: Int = 0, touch: ContinuousClock.Instant) -> UInt64 {
+        guard let picture = outsidePicture(surface: surface, excluding: areas, strip: strip) else { return 0 }
+        return outsideVersion(of: picture, surface: surface, excluding: areas, touch: touch)
+    }
+
+    /// Tells the pictures of one touch apart from those of another, and of other areas.
+    static func outsideVersion(of picture: SIMD8<UInt64>, surface: IOSurface, excluding areas: [CGRect],
+                               touch: ContinuousClock.Instant) -> UInt64 {
+        var hash = Hasher()
+        hash.combine(touch)
+        hash.combine(ObjectIdentifier(surface))
+        for area in areas { hash.combine(area) }
+        hash.combine(picture)
+        // Tell the bridge that this covers everything except the tapped button.
+        return UInt64(truncatingIfNeeded: hash.finalize()) | (1 << 63)
+    }
+
+    /// The pixels outside `areas`, nil when they cannot be read.
+    static func outsidePicture(surface: IOSurface, excluding areas: [CGRect], strip: Int) -> SIMD8<UInt64>? {
         let whole = CGRect(x: 0, y: 0, width: surface.width, height: surface.height)
         guard !areas.isEmpty, areas.allSatisfy({ whole.contains($0) && $0.width >= 2 && $0.height >= 2 }),
               surface.planeCount <= 1, surface.bytesPerElement == 4, surface.bytesPerRow >= surface.width * 4,
               (0..<surface.width).contains(strip),
-              surface.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return 0 }
+              surface.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return nil }
         defer { surface.unlock(options: .readOnly, seed: nil) }
         let stride = surface.bytesPerRow
         let edge = strip == 0 ? stride : (surface.width - strip) * 4
@@ -375,10 +425,6 @@ public final class SimulatorDisplay: DeviceDisplay {
              bytes: (Int(ceil(area.minX)) * 4..<Int(floor(area.maxX)) * 4).clamped(to: 0..<edge))
         }
         let bytes = UnsafeRawPointer(surface.baseAddress)
-        var hash = Hasher()
-        hash.combine(touch)
-        hash.combine(ObjectIdentifier(surface))
-        for area in areas { hash.combine(area) }
         var picture = PictureHash()
         // Bands of rows that the same areas cross.
         let cuts = Set([0, surface.height] + spans.flatMap { [$0.rows.lowerBound, $0.rows.upperBound] }).sorted()
@@ -398,9 +444,7 @@ public final class SimulatorDisplay: DeviceDisplay {
                 if x < edge { picture.combine(line + x, count: edge - x) }
             }
         }
-        hash.combine(picture.value)
-        // Tell the bridge that this covers everything except the tapped button.
-        return UInt64(truncatingIfNeeded: hash.finalize()) | (1 << 63)
+        return picture.value
     }
 
     /// Wait only on demand, leaving input delivery and frame streaming unblocked.
