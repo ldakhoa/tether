@@ -1,13 +1,36 @@
 // Device Info & Session inspector tab matching Tether Mac's Info pane: hardware & OS metadata,
 // active foldable posture, screen resolution, live stream metrics, and Reconnect / Start / Shut Down.
 
-import { Check, Copy, Play, Power, RefreshCw } from 'lucide-react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Popover } from '@base-ui/react/popover';
+import { Check, Copy, Info, Loader2, Play, Power, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import type { Connection } from '../lib/connection.ts';
 import { describeState } from '../lib/devices.ts';
 import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
 import { postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
 import { displayPixels, formatScreen, pngSize } from '../lib/screenInfo.ts';
+import {
+  BUILD_SHARED_CACHE,
+  DESCRIBE_SIMULATOR,
+  RESTART_DEVICE,
+  SHARED_CACHE_BUILD,
+  SHARED_CACHE_BUILDING,
+  SHARED_CACHE_RESTART,
+  SHARED_CACHE_TITLE,
+  type SimulatorDetails,
+  parseSimulatorDetails,
+  sharedCacheCommands,
+  sharedCacheExplanation,
+  sharedCacheFailure,
+  sharedCacheValue,
+  showsSlimDetails,
+  slimExplanation,
+  slimRestartArguments,
+  slimRestartTitle,
+  slimVersion,
+} from '../lib/simulatorDetails.ts';
+import { callToolMessage, replyText } from '../lib/tools.ts';
 import type { Device, MirrorView, Size } from '../types.ts';
 import { MacSection } from '../ui/MacControls.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -25,6 +48,10 @@ interface DeviceInfoProps {
   onReconnect: () => void;
   onBoot: (device: Device) => void;
   onShutdown: (device: Device) => void;
+  /** Asks the host about simulators and restarts or builds for them; null hides those rows. */
+  connection?: Connection | null;
+  /** The tools the host offers this page. */
+  toolNames?: ReadonlySet<string>;
 }
 
 const PLATFORM_NAMES: Record<Device['platform'], string> = {
@@ -108,6 +135,162 @@ function InfoRow({ label, value, mono = false, action }: {
   );
 }
 
+/** Shared-cache builds this page started, by runtime, so a build survives choosing another device. */
+const runningBuilds = new Map<string, Promise<void>>();
+
+/**
+ * What the host says about the simulator with `describe_simulator`, read again when its state
+ * changes or after `reread`.
+ */
+function useSimulatorDetails(device: Device | null, connection: Connection | null | undefined, offered: boolean) {
+  const [details, setDetails] = useState<{ id: string; details: SimulatorDetails } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const id = device && device.kind === 'simulator' && device.state === 'booted' && offered ? device.id : null;
+  useEffect(() => {
+    if (!id || !connection) return;
+    let current = true;
+    connection.request((requestId) => callToolMessage(requestId, id, DESCRIBE_SIMULATOR, { format: 'json' }))
+      .then((result) => { if (current) setDetails({ id, details: parseSimulatorDetails(result) }); })
+      .catch(() => {});
+    return () => { current = false; };
+  }, [id, connection, revision]);
+  const reread = useCallback(() => setRevision((count) => count + 1), []);
+  return { details: id && details?.id === id ? details.details : null, reread };
+}
+
+/** An (i) button that opens a popover beside the Info tab, like the Mac app's. */
+function InfoPopover({ label, title, children }: { label: string; title: string; children: React.ReactNode }) {
+  return (
+    <Popover.Root modal={false}>
+      <MacTooltip label={label}>
+        <Popover.Trigger
+          type="button"
+          aria-label={label}
+          className="grid place-items-center flex-none w-5 h-5 rounded-[5px] text-tertiary hover:text-primary hover:bg-hover transition-colors"
+        >
+          <Info className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
+        </Popover.Trigger>
+      </MacTooltip>
+      <Popover.Portal>
+        <Popover.Positioner side="left" align="start" sideOffset={8} className="z-50 outline-none">
+          <Popover.Popup className="mac-popover w-[280px] p-4 flex flex-col gap-2.5 outline-none text-[12px]">
+            <Popover.Title className="text-[13px] font-semibold text-primary">{title}</Popover.Title>
+            {children}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** The Version and Shared Cache rows of a running simulator, with their (i) popovers. */
+function SimulatorRows({ device, details, connection, toolNames, onChange }: {
+  device: Device;
+  details: SimulatorDetails;
+  connection: Connection;
+  toolNames: ReadonlySet<string>;
+  onChange: () => void;
+}) {
+  const [restarting, setRestarting] = useState(false);
+  const [building, setBuilding] = useState(() => Boolean(details.runtime && runningBuilds.has(details.runtime)));
+  const [failure, setFailure] = useState<string | null>(null);
+  const runtime = details.runtime;
+
+  // A build started before this device was chosen again still ends here.
+  useEffect(() => {
+    const build = runtime ? runningBuilds.get(runtime) : undefined;
+    if (!build) return;
+    let current = true;
+    setBuilding(true);
+    build.finally(() => { if (current) { setBuilding(false); onChange(); } });
+    return () => { current = false; };
+  }, [runtime, onChange]);
+
+  async function restart(args: Record<string, unknown>) {
+    setRestarting(true);
+    setFailure(null);
+    try {
+      replyText(await connection.request((id) => callToolMessage(id, device.id, RESTART_DEVICE, args)), 'restart reply');
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRestarting(false);
+      onChange();
+    }
+  }
+
+  function build() {
+    if (!runtime || runningBuilds.has(runtime)) return;
+    setFailure(null);
+    const run = connection.request((id) => callToolMessage(id, device.id, BUILD_SHARED_CACHE, {}))
+      .then((result) => { replyText(result, 'build reply'); })
+      .catch((error: unknown) => { setFailure(sharedCacheFailure(error instanceof Error ? error.message : String(error))); })
+      .finally(() => { runningBuilds.delete(runtime); });
+    runningBuilds.set(runtime, run);
+    setBuilding(true);
+    run.finally(() => { setBuilding(false); onChange(); });
+  }
+
+  const canRestart = toolNames.has(RESTART_DEVICE);
+  const slimTitle = slimRestartTitle(details);
+  const cacheValue = sharedCacheValue(details);
+  return (
+    <>
+      <InfoRow
+        label="Version"
+        value={slimVersion(details)}
+        action={showsSlimDetails(details) && (
+          <InfoPopover label={`About ${slimVersion(details)} Simulators`} title={`${slimVersion(details)} Simulator`}>
+            <p className="text-secondary">{slimExplanation(details)}</p>
+            {canRestart && slimTitle && (
+              <button
+                type="button"
+                className="push-button small self-start"
+                disabled={restarting}
+                onClick={() => void restart(slimRestartArguments(details))}
+              >
+                {restarting ? 'Restarting…' : slimTitle}
+              </button>
+            )}
+          </InfoPopover>
+        )}
+      />
+      {cacheValue && (
+        <InfoRow
+          label={SHARED_CACHE_TITLE}
+          value={cacheValue}
+          action={(
+            <InfoPopover label="About the Shared Cache" title={SHARED_CACHE_TITLE}>
+              <p className="text-secondary">{sharedCacheExplanation(details)}</p>
+              {details.sharedCache === 'restart_needed' ? canRestart && (
+                <button
+                  type="button"
+                  className="push-button small self-start"
+                  disabled={restarting}
+                  onClick={() => void restart({})}
+                >
+                  {restarting ? 'Restarting…' : SHARED_CACHE_RESTART}
+                </button>
+              ) : building ? (
+                <p className="flex items-center gap-1.5 text-primary" role="status">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={2} aria-hidden />
+                  {SHARED_CACHE_BUILDING}
+                </p>
+              ) : toolNames.has(BUILD_SHARED_CACHE) && runtime && (
+                <button type="button" className="push-button small self-start" onClick={build}>
+                  {SHARED_CACHE_BUILD}
+                </button>
+              )}
+              {failure && <p className="text-error select-text" role="alert">{failure}</p>}
+              <p className="text-[11px] text-secondary select-text">{sharedCacheCommands(details)}</p>
+            </InfoPopover>
+          )}
+        />
+      )}
+    </>
+  );
+}
+
 /** The live stream's numbers. They change every second, so only these rows render when they do. */
 function StreamRows({ statistics }: { statistics: StatisticsStore }) {
   const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
@@ -142,12 +325,15 @@ export function DeviceInfo({
   onReconnect,
   onBoot,
   onShutdown,
+  connection = null,
+  toolNames = new Set<string>(),
 }: DeviceInfoProps) {
   const [copiedId, setCopiedId] = useState(false);
   const info = device && mirrorView.deviceId === device.id ? mirrorView.info : null;
   const points = info?.pointWidth && info.pointHeight ? { width: info.pointWidth, height: info.pointHeight } : null;
   const pixels = useDisplayPixels(device?.id, points, readScreenshot);
   const endedHere = useEndedHere(device?.id);
+  const simulator = useSimulatorDetails(device, connection, toolNames.has(DESCRIBE_SIMULATOR));
 
   if (!device) {
     return (
@@ -197,6 +383,15 @@ export function DeviceInfo({
           />
           {displayText && <InfoRow label="Display" value={displayText} />}
           {screenText && <InfoRow label="Screen" value={screenText} />}
+          {simulator.details && connection && (
+            <SimulatorRows
+              device={device}
+              details={simulator.details}
+              connection={connection}
+              toolNames={toolNames}
+              onChange={simulator.reread}
+            />
+          )}
           <InfoRow label="Connection" value={CONNECTION_NAMES[device.kind] ?? device.kind} />
           <InfoRow
             label={identifierLabel(device)}

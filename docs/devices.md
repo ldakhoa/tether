@@ -34,6 +34,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Rotate | Yes | With CoreDevice orientation support or a signed runner | Yes | Yes (via `user_rotation`) |
 | Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
 | Restart (browser page, CLI and agents) | Yes | No | Yes, from cold | No |
+| [Shared cache](#shared-cache) warning and build (Mac app, browser page, CLI and agents; agents must ask you) | iOS, iPadOS, watchOS, tvOS and visionOS runtimes | No | No | No |
 | Erase All Content and Settings (browser page, CLI and agents; agents must ask you) | Yes | No | Yes | No |
 | Take offline with airplane mode (Mac app, browser page, CLI and agents) | No: a simulator uses the Mac's connection | No | Yes | Yes, when connected with USB |
 | [Block new external connections](simulator-network.md) in a fleet browser session | iPhone and iPad simulators with the optional Mac filter | No | Use airplane mode | Use airplane mode over USB |
@@ -204,6 +205,23 @@ doesn't trigger a restart. If the whole connection closes, reopen the device to 
 While it is shut down, Edit… changes its name, memory, processor cores and boot option (quick or
 cold) for its next start, and Duplicate… copies it with its apps and data under a new name and AVD
 ID, in the Mac app, from the row's context menu in the browser page, and for agents without asking.
+
+### Shared cache
+
+A simulator runtime normally comes with a shared cache: one file holding the system libraries,
+which every process of the simulator maps once. A runtime without one, for this version of macOS,
+makes each process load its own copy, so its simulators use several times the memory and start
+more slowly. Tether reads the runtime's folders (it never builds anything to find out) and, when
+the cache is missing, shows a **Shared Cache: Missing** row on the Info tab of the Mac app and the
+browser page. Its (i) button says what the cache is, and **Build Cache** builds it with
+`xcrun simctl runtime dyld_shared_cache update <runtime>`. That takes a few minutes and about
+4 GB, once per runtime for this macOS version; a macOS update can mean building it again.
+Simulators that were running during the build show **Restart Needed** until they restart.
+
+`tether devices` notes the simulators whose runtime has no cache, `tether sim-cache` lists every
+runtime, and `tether sim-cache build "iOS 26.3"` (or a simulator's name) builds one. Agents see
+the same in `list_devices` and must ask you before `build_shared_cache`. When Tether can't tell,
+it says nothing. `xcrun simctl runtime dyld_shared_cache remove <runtime>` deletes a cache.
 
 ### Android emulator streaming
 
