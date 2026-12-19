@@ -688,12 +688,14 @@ public final class RemoteControlServer: Sendable {
     public func beginPairing(minutes: UInt32 = 5, member: FleetMember? = nil) throws -> RemotePairingState {
         guard status.isRunning || status == .starting else { throw RemoteServerError.notRunning }
         let addresses = currentPairingAddresses()
-        state.withLock { state in
+        // The state returned is read under the lock the code was opened under, so it is this
+        // opening's code: read later, it could be the code of another party who opened meanwhile.
+        let pairing = state.withLock { state in
             state.pairingAddresses = addresses
             _ = gate.openForMinutes(minutes: minutes)
             Self.remember(OpenedCode(generation: gate.generation(), member: member), in: &state)
+            return Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
         }
-        let pairing = Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
         setPairing(pairing)
         let task = Task { [weak self] in
             var spentPolls = 0

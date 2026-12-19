@@ -99,6 +99,9 @@ struct MemberPairingTests {
         let (member, memberCredentials) = try await Self.pairMember(Self.ana, with: first)
         let memberMac = member.mac
         #expect(first.server.pairedClients.count == 2)
+        // The member's pairing is not written even while the server that made it runs.
+        let stored = try store.codable([PairedClient].self, for: HostCredentials.clientsAccount) ?? []
+        #expect(stored.map(\.id) == [first.credentials.clientID])
         local.close()
         member.close()
         first.server.stop()

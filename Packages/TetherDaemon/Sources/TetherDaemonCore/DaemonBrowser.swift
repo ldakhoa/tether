@@ -250,8 +250,10 @@ final class DaemonBrowser: AgentBrowserManager {
             default: break
             }
         }
-        _ = try host.beginBrowserPairing()
-        guard case .open(let code, _, let expires, let attempts) = host.pairingState else {
+        // The code this call opened, not the one open when it is read back: another party may
+        // open a code of their own in between.
+        guard host.browserPageURL != nil else { throw RemoteServerError.browserAccessOff }
+        guard case .open(let code, _, let expires, let attempts) = try host.beginPairing() else {
             throw RemoteServerError.notRunning
         }
         pairingExpiry = (code, expires)

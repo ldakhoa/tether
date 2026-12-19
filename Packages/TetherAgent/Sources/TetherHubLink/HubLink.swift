@@ -385,11 +385,16 @@ final class LinkHost: FfiHubLinkHost {
         // Shown at the Mac's terminal: no control characters (escape sequences) from the hub.
         let requester = HubSessionReport.printable(requester, limit: 120)
         // The connection this request came on: a code is opened only while it lasts.
-        let current: @Sendable () -> Bool
-        if let owner { current = owner.membershipCheck(generation: generation) } else { current = { false } }
+        let linked: @Sendable () -> Bool
+        if let owner { linked = owner.membershipCheck(generation: generation) } else { linked = { false } }
         do {
             let member = try await pairingMember(member)
-            let code = try await desk.open(member: member, current: current)
+            // Asked again when the request's turn comes: it may have waited behind other members,
+            // and the hub may have dropped this one meanwhile.
+            let code = try await desk.open(member: member) { [sessions] in
+                guard linked() else { return false }
+                return await sessions?.isCurrentMember(member.id) == true
+            }
             owner?.report(.pairingStarted(requester: requester))
             return code
         } catch {
