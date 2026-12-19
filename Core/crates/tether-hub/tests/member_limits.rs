@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -66,13 +68,17 @@ async fn one_member_cannot_keep_an_administrator_from_removing_them() {
         .unwrap()["id"]
         .clone();
 
-    // The viewer sends 1,000 changes at a time, on connections opened one at a time.
+    // The viewer sends 1,000 changes at a time, on connections opened one at a time. A change
+    // refused at once is sent again a second later, the `Retry-After` the hub gives for a full
+    // queue, as a client would, so that the flood keeps the viewer's queue full without spinning
+    // in this process.
     let address = fleet.address;
     let origin = fleet.origin();
+    let refused = Arc::new(AtomicUsize::new(0));
     let mut flood = Vec::new();
     for _ in 0..1000 {
         let mut connection = Fleet::view(address).connect().await;
-        let (origin, viewer) = (origin.clone(), viewer.clone());
+        let (origin, viewer, refused) = (origin.clone(), viewer.clone(), refused.clone());
         flood.push(tokio::spawn(async move {
             let body = json!({"action":"sign_out_others","current":PASSWORD}).to_string();
             loop {
@@ -81,11 +87,15 @@ async fn one_member_cannot_keep_an_administrator_from_removing_them() {
                     ("cookie", viewer.as_str()),
                     ("content-type", "application/json"),
                 ];
-                let answer = connection
+                let Some(status) = connection
                     .send("POST", "/api/account", &headers, body.clone())
-                    .await;
-                if answer.is_none() {
+                    .await
+                else {
                     return;
+                };
+                if status == http::StatusCode::TOO_MANY_REQUESTS {
+                    refused.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }
         }));
@@ -102,5 +112,9 @@ async fn one_member_cannot_keep_an_administrator_from_removing_them() {
         removal.status.is_success() && waited < Duration::from_millis(2500),
         "while the viewer kept the account queue busy, removing them was answered HTTP {} after {waited:?}",
         removal.status,
+    );
+    assert!(
+        refused.load(Ordering::Relaxed) > 0,
+        "none of the viewer's changes was refused at once"
     );
 }
