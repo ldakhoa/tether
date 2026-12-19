@@ -6,18 +6,23 @@
 //!
 //! - A turn of its Mac, before the hub asks the Mac for a circuit. A Mac has `each` of them, or
 //!   fewer while it is *stalled*. A turn is held until the inspection ends and, if the hub then
-//!   keeps the device while the Mac lets it go, until that ends too (see `http/devices/inspect.rs`),
-//!   so a Mac never has more devices kept for inspections than it has turns.
+//!   keeps the device while the Mac lets it go, until that ends too (see
+//!   `http/devices/inspect.rs`), so a Mac never has more devices kept for inspections than it has
+//!   turns.
 //! - A turn of the hub, of which there are `all`, once the Mac has joined the circuit and said its
 //!   device is ready. Only then does the inspection cost the hub anything much: the request, the
 //!   answer of up to a few MiB and the work of checking it. The inspection waits for this turn,
 //!   within its own time limit, rather than ending the session the Mac has just started.
 //!
-//! A Mac *stalls* when, in the last [`STALL_MEMORY`], it was given a circuit or a request and
-//! kept it at least [`STALL_FLOOR`] without an answer before the inspection ran out of time or
-//! its client gave up, or when the circuit failed after the hub had let the inspection in. A reply
-//! the hub cannot read at all (too large, or not a message) is a failed circuit; a readable reply
-//! with the wrong content is an answer. A stall leaves the Mac one turn. Each inspection let in
+//! A Mac *stalls* when, in the last [`STALL_MEMORY`], an inspection of it ran out of time, or its
+//! client gave up once the hub had let it in, while the Mac still owed an answer and at least
+//! [`STALL_FLOOR`] after the hub first asked it for something: the clock starts when the hub asks
+//! for the circuit and again, once the Mac says the device is ready, at the hub's first request.
+//! Answers do not restart it, so it also runs through any later request and the release exchange.
+//! Before the hub lets an inspection in, a client giving up is never a stall. A Mac also stalls
+//! when the circuit failed after the hub had let the inspection in. A reply the hub cannot read at
+//! all (too large, or not a message) is a failed circuit; a readable reply with the wrong content
+//! is an answer. A stall leaves the Mac one turn. Each inspection let in
 //! after the latest stall that succeeds gives back one more, up to `each`, and another stall takes
 //! it down to one again.
 //!
@@ -28,6 +33,12 @@
 //! - A Mac that answers some inspections and stalls others wins its turns back between stalls,
 //!   so it can hold up to `each` turns of the hub for much of the time.
 //! - `all` or more Macs that each hold their one turn can still fill the hub.
+//! - A Mac that says its device is ready within [`STALL_FLOOR`] of the inspection's limit and then
+//!   never answers is never marked stalled. It holds each turn of the hub it gets for less than
+//!   that, which over time costs the hub about as much as a stalled Mac's one turn.
+//! - A device pool's lease limit can cut an inspection's limit below [`STALL_FLOOR`], and then
+//!   that Mac's inspections never count as stalls; the pool's limit bounds how long each holds its
+//!   turns instead.
 //!
 //! Before a Mac answers, the only bound is the Macs' own turns: with N Macs connected, up to `each`
 //! × N inspections can be waiting for their Macs at once. Each holds a client connection, a
@@ -48,12 +59,14 @@ use tokio::time::Instant;
 /// first to give them all back.
 pub const STALL_MEMORY: Duration = Duration::from_secs(60);
 
-/// How long a Mac must have had a circuit request or a device request without answering before
-/// the inspection's end counts against it. A booted simulator answers a screenshot or an element
-/// tree in well under that, so a Mac that has been silent for 3 seconds is already late; an
-/// inspection that ends sooner was cut short by its client, or by the time it spent waiting for
-/// a turn of the hub, and says nothing about the Mac. It is well under the shortest limit (10
-/// seconds), so a Mac that goes quiet still stalls on every inspection it is given.
+/// How long after the hub first asks a Mac for something in an inspection (the circuit, then,
+/// once the device is ready, the first request) the inspection's end can count against the Mac.
+/// A booted simulator answers a screenshot or an element tree in well under that, so a Mac that
+/// has been silent for 3 seconds is already late; an inspection that ends sooner was cut short by
+/// its client, or by the time it spent waiting for a turn of the hub, and says nothing about the
+/// Mac. It is well under the inspections' own limits (10 seconds and more), so a Mac that goes
+/// quiet still stalls on every inspection it is given. A device pool's lease limit can be shorter
+/// than this, and then that Mac's inspections never stall.
 pub const STALL_FLOOR: Duration = Duration::from_secs(3);
 
 pub struct Inspections {

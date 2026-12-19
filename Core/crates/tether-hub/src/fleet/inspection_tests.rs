@@ -209,6 +209,15 @@ type MacEnd = WsByteStream<TokioIo<Upgraded>>;
 
 /// Joins `circuit` as Mac `host` and says the device is ready.
 async fn join(shared: &Shared, host: &str, circuit: &str) -> MacEnd {
+    let mut mac = join_quietly(shared, host, circuit).await;
+    agent::send(&mut mac, &Reply::Ready, MAX_REQUEST)
+        .await
+        .unwrap();
+    mac
+}
+
+/// Joins `circuit` as Mac `host` without saying anything yet.
+async fn join_quietly(shared: &Shared, host: &str, circuit: &str) -> MacEnd {
     let deliver = shared.claim_circuit(circuit, host).unwrap();
     let (socket, mac) = upgraded().await;
     let socket = WebSocketStream::from_raw_socket(TokioIo::new(socket), Role::Server, None).await;
@@ -217,11 +226,7 @@ async fn join(shared: &Shared, host: &str, circuit: &str) -> MacEnd {
         permit: None,
     });
     let mac = WebSocketStream::from_raw_socket(TokioIo::new(mac), Role::Client, None).await;
-    let mut mac = WsByteStream::new(mac);
-    agent::send(&mut mac, &Reply::Ready, MAX_REQUEST)
-        .await
-        .unwrap();
-    mac
+    WsByteStream::new(mac)
 }
 
 /// What the hub asks of the Mac next on `mac`, which shows the hub has let the inspection in.
@@ -401,11 +406,15 @@ async fn stalled_macs_leave_inspections_to_the_macs_that_answer() {
     }
 }
 
-/// How many inspections Mac `host` may have at once now. The ones asked for are given up before
-/// the Mac answers, which neither stalls the Mac nor keeps a device.
+/// How many inspections Mac `host` may have at once now, counted on the devices the hub is not
+/// keeping. The ones asked for are given up before the Mac answers, which neither stalls the Mac
+/// nor keeps a device.
 async fn turns(hub: &Hub, host: &str, receiver: &mut mpsc::Receiver<HubMessage>) -> usize {
     let mut taken = Vec::new();
-    for device in DEVICES {
+    for device in DEVICES
+        .into_iter()
+        .filter(|device| !held(&hub.shared, host, device))
+    {
         let mut inspection = screenshot(hub, host, device);
         tokio::select! {
             biased;
@@ -891,6 +900,11 @@ async fn a_kept_device_is_let_go_when_its_mac_disconnects() {
         held(shared, "leaving", DEVICES[0]),
         "kept while the Mac lets it go"
     );
+    assert_eq!(
+        turns(&hub, "leaving", &mut leaving).await,
+        INSPECTIONS_EACH_MAC - 1,
+        "the kept device uses one of the Mac's turns"
+    );
     let cancelled = tokio::time::Instant::now();
     cancel.cancel();
     assert!(closed(&mut end).await);
@@ -918,4 +932,82 @@ async fn serve_without_release(mac: &mut MacEnd) {
     };
     agent::send(mac, &image, MAX_REPLY).await.unwrap();
     assert_eq!(request(mac).await, "disconnect_device");
+}
+
+/// A client that gives up while its inspection waits for a turn of the hub leaves the Mac to let
+/// the device go, and the device keeps one of the Mac's turns until it has. Waiting for the hub
+/// is no stall.
+#[tokio::test(start_paused = true)]
+async fn a_device_given_up_while_waiting_for_the_hub_keeps_its_turn_of_the_mac() {
+    let hub = hub();
+    let shared = &hub.shared;
+    let mut a = mac(shared, "quiet-a");
+    let mut b = mac(shared, "quiet-b");
+    let mut healthy = mac(shared, "healthy");
+    // The healthy Mac is asked while the hub still has a turn, which an eighth inspection of the
+    // quiet Macs then takes before the healthy Mac says its device is ready.
+    let mut wedged = wedge(&hub, "quiet-a", &mut a, &DEVICES[..4], screenshot).await;
+    let _wedged_b = wedge(&hub, "quiet-b", &mut b, &DEVICES[..3], screenshot).await;
+    let mut inspection = screenshot(&hub, "healthy", DEVICES[0]);
+    let circuit = asked(&mut healthy, &mut inspection).await;
+    let _last = wedge(&hub, "quiet-b", &mut b, &DEVICES[3..4], screenshot).await;
+    let mut end = join(shared, "healthy", &circuit).await;
+    settle().await;
+    inspection.abort();
+    assert_eq!(request(&mut end).await, "disconnect_device");
+    settle().await;
+    assert!(held(shared, "healthy", DEVICES[0]));
+    // A turn of the hub comes free, so that the healthy Mac's own turns can be counted.
+    wedged.pop().unwrap().0.abort();
+    settle().await;
+    assert_eq!(
+        turns(&hub, "healthy", &mut healthy).await,
+        INSPECTIONS_EACH_MAC - 1,
+        "the kept device uses one of the Mac's turns"
+    );
+    agent::send(&mut end, &Reply::Released, MAX_REQUEST)
+        .await
+        .unwrap();
+    settle().await;
+    assert!(!held(shared, "healthy", DEVICES[0]));
+    assert_eq!(
+        turns(&hub, "healthy", &mut healthy).await,
+        INSPECTIONS_EACH_MAC,
+        "waiting for the hub is no stall"
+    );
+}
+
+/// A Mac whose connection goes while the hub has let one of its inspections in has stalled, even
+/// though the inspection ends the way it does when a device changes on the Mac.
+#[tokio::test(start_paused = true)]
+async fn a_mac_whose_connection_goes_during_an_inspection_has_stalled() {
+    let hub = hub();
+    let shared = &hub.shared;
+    lock(&shared.registry).fleet.hosts.push(record("leaving"));
+    let cancel = CancellationToken::new();
+    let (mut leaving, _) = connect(shared, "leaving", cancel.clone());
+    let (inspection, _end) = admitted(&hub, "leaving", &mut leaving, DEVICES[0]).await;
+    cancel.cancel();
+    assert_eq!(status(inspection).await, StatusCode::BAD_GATEWAY);
+    let (mut again, _) = connect(shared, "leaving", CancellationToken::new());
+    assert_eq!(turns(&hub, "leaving", &mut again).await, 1);
+}
+
+/// A Mac that drops the circuit before it says the device is ready has not stalled: it holds no
+/// turn of the hub, and the hub has not let the inspection in.
+#[tokio::test(start_paused = true)]
+async fn a_mac_that_drops_its_circuit_before_the_device_is_ready_keeps_its_turns() {
+    let hub = hub();
+    let shared = &hub.shared;
+    let mut dropping = mac(shared, "dropping");
+    let mut inspection = screenshot(&hub, "dropping", DEVICES[0]);
+    let circuit = asked(&mut dropping, &mut inspection).await;
+    tokio::time::sleep(STALL_FLOOR).await;
+    drop(join_quietly(shared, "dropping", &circuit).await);
+    assert_eq!(status(inspection).await, StatusCode::BAD_GATEWAY);
+    settle().await;
+    assert_eq!(
+        turns(&hub, "dropping", &mut dropping).await,
+        INSPECTIONS_EACH_MAC
+    );
 }

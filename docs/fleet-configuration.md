@@ -226,7 +226,7 @@ None of these can be changed.
 | Devices waiting in a Mac's queue; per account | 32; 4 |
 | Inspections at once across the hub, counted once the Mac says the device is ready | 8 |
 | Inspections at once per Mac, counted from when the hub asks the Mac, including devices kept while the Mac lets them go; per Mac that stalled in the last minute, plus one for each success let in since | 4; 1 |
-| Time a Mac may keep a request before the inspection's end counts as a stall | 3 seconds |
+| Time from the hub's first request to a Mac in an inspection before the inspection's end can count as a stall | 3 seconds |
 | Inspections waiting for their Macs to answer, across the hub | 4 per connected Mac |
 | Time to wait for a Mac to let an inspected device go; time a device is kept after the hub closes an inspection mid-request | 10 seconds; 5 seconds |
 | Run videos: the grace after a run; total size; highest chunk number; size of a chunk | 120 seconds; 100 MiB; 10,000; 8 MiB |

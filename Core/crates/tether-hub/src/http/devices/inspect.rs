@@ -211,7 +211,8 @@ enum Phase {
 }
 
 /// A Mac's session with a device it has connected for an inspection. The inspection ends it with
-/// the release exchange: the hub keeps the device from others until the Mac says it has let it go.
+/// the release exchange: the hub keeps the device from others until the Mac says it has let it go,
+/// unless the circuit fails, the Mac answers with anything else or the device changes on the Mac.
 /// Dropped before that (the inspection ran out of time, its client gave up, or it failed), it ends
 /// the session in a task of its own, which keeps the device and the Mac's turn until it is done.
 struct Connected<'l, 'a> {
@@ -515,8 +516,9 @@ pub(super) async fn read(
         }
         Err(LOST) => {
             // The hub stopping, or a change on the Mac's side (someone there taking the device, or
-            // the device no longer booted), is not the Mac failing to answer. A failed circuit, a
-            // reply that cannot be read, or the Mac's connection going is.
+            // the device no longer booted) that the hub has heard of, is not the Mac failing to
+            // answer. A failed circuit, a reply that cannot be read, or the Mac's connection going
+            // is, and so is a circuit the Mac closes for a change before its report arrives.
             if shared.shutdown.is_cancelled()
                 || (lease.disconnected.is_cancelled() && !lease.host_gone())
             {
