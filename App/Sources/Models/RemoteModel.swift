@@ -66,13 +66,6 @@ final class RemoteModel {
     private(set) var isPairing = false
     /// The device that paired last while Settings was open, to say so in the pane.
     private(set) var lastPaired: PairedClient?
-    /// The codes this Mac opened itself, latest last: the pairing sheet's, Open in Browser's and
-    /// `startBrowserPairing`'s. Any other code the server holds was opened by the hub for one of
-    /// its members, and the Mac neither shows nor hands it out.
-    private var codesOpenedHere: [String] = []
-    /// Whether the last code or pairing the server reported was a hub member's, so that the sheet
-    /// keeps saying so once that code is closed or has run out.
-    private var memberHeldLastCode = false
 
     // Turned on for this run only, by `tether headless --remote-browser`, `tether remote browser`
     // or an agent's `start_browser_pairing` (`startBrowserAccessForThisRun`). Never saved: the
@@ -99,6 +92,8 @@ final class RemoteModel {
     private let openURL: (URL) -> Void
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var lastTransition: Task<Void, Never>?
+    /// Watches a member's code while the sheet waits for it (`openSheetCodeOnceMembersIsStale`).
+    @ObservationIgnored private var membersCodeWatch: Task<Void, Never>?
     @ObservationIgnored private var isLoaded = false
 
     /// - Parameters:
@@ -172,7 +167,7 @@ final class RemoteModel {
         isLoaded = true
         failure = nil
         status = service.status
-        setPairing(service.pairingState)
+        pairing = service.pairingState
         clients = service.pairedClients
         browser = service.browserStatus
         browserNetwork = service.browserNetworkStatus
@@ -249,17 +244,28 @@ final class RemoteModel {
         if wasEnabled { transition(to: isEnabled) }
     }
 
-    /// Opens pairing and shows the sheet. Waits for a start still under way.
-    func beginPairing() {
+    /// Opens pairing and shows the sheet. Waits for a start still under way. A code a hub
+    /// member's browser is probably using (opened moments ago) is left as it is, unless
+    /// `replacingMembers` (the sheet's Show a New Code): the sheet then says a member is pairing,
+    /// and shows a code of its own once theirs is used, ends, or is no longer fresh
+    /// (`RemoteControlServer.freshPairingCode`), when anyone at the Mac may replace it.
+    func beginPairing(replacingMembers: Bool = false) {
         guard isEnabled else { return }
         isPairing = true
         lastPaired = nil
+        openSheetCode(replacingMembers: replacingMembers)
+    }
+
+    private func openSheetCode(replacingMembers: Bool) {
         let previous = lastTransition
         lastTransition = Task { [weak self] in
             await previous?.value
             guard let self, self.isPairing else { return }
             do {
-                self.noteOpenedHere(try self.service.beginPairing(minutes: UInt32(self.pairingMinutes)))
+                try self.service.beginPairing(minutes: UInt32(self.pairingMinutes), replacingMembers: replacingMembers)
+            } catch RemoteServerError.memberIsPairing {
+                // The server says so too (`openForMember`), and the sheet shows it.
+                self.openSheetCodeOnceMembersIsStale()
             } catch {
                 self.failure = error.localizedDescription
                 self.isPairing = false
@@ -267,39 +273,35 @@ final class RemoteModel {
         }
     }
 
-    /// The sheet was dismissed: withdraws the code unless a device already used it. A code the hub
-    /// opened for a member in its place stays open, for the member's browser.
+    /// While the sheet waits for a member's code that is still fresh, looks again every second,
+    /// and opens the sheet's own code once the member's is no longer fresh. A code that is used
+    /// or ends before then changes the published state, and `apply` opens the sheet's code.
+    private func openSheetCodeOnceMembersIsStale() {
+        membersCodeWatch?.cancel()
+        membersCodeWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, self.isPairing, self.pairing == .openForMember else { return }
+                if !self.service.memberIsPairing {
+                    self.openSheetCode(replacingMembers: false)
+                    return
+                }
+            }
+        }
+    }
+
+    /// The sheet was dismissed: withdraws its code unless a device already used it. A code the hub
+    /// opened for a member stays open, for the member's browser: the server tells the two apart
+    /// under the lock that opens codes, so one that replaced the sheet's a moment ago is kept.
     func endPairing() {
         guard isPairing else { return }
         isPairing = false
-        // The server's state now, not the last one this model heard of: a member's code may have
-        // replaced the sheet's a moment ago.
-        switch service.pairingState {
-        case .open(let code, _, _, _), .coolingDown(let code, _, _, _):
-            if codesOpenedHere.contains(code) { service.cancelPairing() }
-        case .expired: service.cancelPairing()
-        case .closed, .paired: break
-        }
+        service.cancelPairing()
     }
 
-    /// Whether the server holds a code, or reports a pairing, that the hub opened for one of its
-    /// members rather than this Mac: the sheet says so instead of showing the code.
-    var pairingIsForMember: Bool {
-        switch pairing {
-        case .open(let code, _, _, _), .coolingDown(let code, _, _, _): !codesOpenedHere.contains(code)
-        case .paired(let client): client.member != nil
-        case .closed, .expired: memberHeldLastCode
-        }
-    }
-
-    /// Remembers a code this Mac opened, so that it is shown; the last few are kept.
-    private func noteOpenedHere(_ pairing: RemotePairingState) {
-        guard case .open(let code, _, _, _) = pairing else { return }
-        codesOpenedHere.removeAll { $0 == code }
-        codesOpenedHere.append(code)
-        if codesOpenedHere.count > 8 { codesOpenedHere.removeFirst(codesOpenedHere.count - 8) }
-        if self.pairing == pairing { memberHeldLastCode = false }
-    }
+    /// Whether the server holds a code the hub opened for one of its members: the sheet says so
+    /// instead of showing a code. The server never tells the Mac a member's code.
+    var pairingIsForMember: Bool { pairing == .openForMember }
 
     /// Replaces the extra host names with those in `text` (separated by commas or spaces),
     /// remembers the text and applies it to the server at once. Entries that are not names are
@@ -420,7 +422,6 @@ final class RemoteModel {
         browserFailure = nil
         do {
             let opened = try service.beginBrowserPairing(minutes: UInt32(pairingMinutes))
-            noteOpenedHere(opened.pairing)
             openURL(opened.url)
         } catch {
             browserFailure = "Could not open the browser: \(error.localizedDescription)"
@@ -550,11 +551,13 @@ final class RemoteModel {
 
     /// Turns browser access on as `startBrowserAccessForThisRun` does, then opens a pairing code
     /// for a browser elsewhere and returns it with the page's links.
-    /// It never replaces a code that is already open: while the code an earlier call opened has
-    /// time left, that one comes back again, and while another code is open (the pairing sheet's
-    /// for the iPhone app, one from Settings ▸ Remote, or one the hub opened for a member) the call
-    /// is refused with a sentence and turns nothing on. The code returned is always the one this
-    /// Mac opened, never a member's.
+    /// It never replaces a code that is in use: while the code an earlier call opened has time
+    /// left, that one comes back again, and while another code is open (the pairing sheet's for
+    /// the iPhone app, or one from Settings ▸ Remote) the call is refused with a sentence and turns
+    /// nothing on. So is it while a code the hub opened for a member opened moments ago
+    /// (`RemoteControlServer.freshPairingCode`) is open; one older than that was given up on and
+    /// is replaced, as the hub replaces it. The code returned is always one this Mac opened; the
+    /// Mac is never told a member's.
     func startBrowserPairing(network: Bool = false, tailscale: Bool = false, extraHosts: [String] = []) async throws -> BrowserPairingForRun {
         // Before turning anything on, and again after: the sheet may have opened while the page
         // started.
@@ -569,6 +572,9 @@ final class RemoteModel {
         let opened: (pairing: RemotePairingState, url: URL)
         do {
             opened = try service.beginBrowserPairing(minutes: UInt32(pairingMinutes))
+        } catch RemoteServerError.memberIsPairing {
+            // A member's code opened since the look above.
+            throw RemoteRefusal(RemoteServerError.memberIsPairing.localizedDescription)
         } catch {
             throw RemoteRefusal("Pairing could not open: \(error.localizedDescription)")
         }
@@ -577,7 +583,6 @@ final class RemoteModel {
         guard case .open(let code, _, let expiresAt, let attemptsLeft) = opened.pairing else {
             throw RemoteRefusal("Pairing did not open; try again.")
         }
-        noteOpenedHere(opened.pairing)
         browserPairingCode = (code, expiresAt)
         return BrowserPairingForRun(access: access, code: code, expiresAt: expiresAt, attemptsLeft: attemptsLeft, link: opened.url)
     }
@@ -595,6 +600,11 @@ final class RemoteModel {
         switch service.pairingState {
         case .closed, .expired, .paired:
             return nil
+        case .openForMember:
+            // Left as it is while the member's browser is probably using it; the server decides
+            // again as it opens, under its lock.
+            if service.memberIsPairing { throw RemoteRefusal(RemoteServerError.memberIsPairing.localizedDescription) }
+            return nil
         case .open(let open, _, _, let attempts), .coolingDown(let open, _, _, let attempts):
             code = open
             attemptsLeft = attempts
@@ -603,15 +613,10 @@ final class RemoteModel {
             // Ours, but run out a moment before the server noticed: a new one replaces it.
             return opened.expiresAt > Date() ? (code, opened.expiresAt, attemptsLeft) : nil
         }
-        guard codesOpenedHere.contains(code) else { throw RemoteRefusal(Self.memberIsPairing) }
         throw RemoteRefusal(
             "Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired."
         )
     }
-
-    /// The refusal while the hub holds a code it opened for one of its members.
-    static let memberIsPairing =
-        "A hub member is pairing a browser with this Mac, so no code was opened and theirs was left as it is; ask again once it is used or expires."
 
     /// What this run turned on, for a line in Settings ▸ Remote; nil when it turned on nothing.
     var forThisRunText: String? {
@@ -782,20 +787,19 @@ final class RemoteModel {
     }
 
     private func apply(_ pairing: RemotePairingState) {
-        setPairing(pairing)
+        let memberWasPairing = self.pairing == .openForMember
+        self.pairing = pairing
         if case .paired(let client) = pairing {
             lastPaired = client
             // A member's browser pairing with the hub's code is not what the sheet waits for.
             if client.member == nil { isPairing = false }
         }
-    }
-
-    private func setPairing(_ pairing: RemotePairingState) {
-        self.pairing = pairing
+        // The sheet waited while a member's code was in use. Theirs is used or gone now, so it
+        // shows a code of its own.
+        guard isPairing, memberWasPairing else { return }
         switch pairing {
-        case .open(let code, _, _, _), .coolingDown(let code, _, _, _): memberHeldLastCode = !codesOpenedHere.contains(code)
-        case .paired(let client): memberHeldLastCode = client.member != nil
-        case .closed, .expired: break
+        case .closed, .expired, .paired: openSheetCode(replacingMembers: false)
+        case .open, .coolingDown, .openForMember: break
         }
     }
 
@@ -850,8 +854,6 @@ final class RemoteModel {
         isPairing = false
         lastPaired = nil
         browserPairingCode = nil
-        codesOpenedHere = []
-        memberHeldLastCode = false
         status = .stopped
         browser = .off
         browserNetwork = .off

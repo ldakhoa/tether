@@ -251,9 +251,11 @@ final class DaemonBrowser: AgentBrowserManager {
             }
         }
         // The code this call opened, not the one open when it is read back: another party may
-        // open a code of their own in between.
+        // open a code of their own in between. A hub member's code that opened moments ago is
+        // left as it is, as the Mac app leaves it, and this call is refused with the same
+        // sentence; one that old was given up on and is replaced.
         guard host.browserPageURL != nil else { throw RemoteServerError.browserAccessOff }
-        guard case .open(let code, _, let expires, let attempts) = try host.beginPairing() else {
+        guard case .open(let code, _, let expires, let attempts) = try host.beginPairing(when: .noMemberIsPairing) else {
             throw RemoteServerError.notRunning
         }
         pairingExpiry = (code, expires)

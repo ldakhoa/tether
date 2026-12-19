@@ -142,7 +142,6 @@ public final class HubLink: Sendable {
         guard begin else { return }
         let browser = server.browserStatusUpdates()
         let devices = server.deviceUpdates()
-        let pairing = server.pairingUpdates()
         let sessions = server.deviceSessions
         var tasks = [
             Task { [weak self] in
@@ -156,9 +155,6 @@ public final class HubLink: Sendable {
                     guard let self else { return }
                     self.state.withLock { $0.link }?.devicesChanged()
                 }
-            },
-            Task { [desk] in
-                for await pairing in pairing { await desk.note(pairing) }
             },
         ]
         if let sessions {

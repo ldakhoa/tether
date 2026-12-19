@@ -69,15 +69,19 @@ What joining grants:
   Pairings made at the Mac itself are kept as before.
 - What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
   `--allow` approves them for the run.
-- The Mac holds one pairing code at a time. A member who asks while a code opened moments ago,
-  for another member or by someone at the Mac, is still unused waits a few seconds for it to be
-  used, then is told to try again, so nobody is given a code that another request has already
-  replaced.
+- The Mac holds one pairing code at a time. A member who asks while a code opened in the last 20
+  seconds, for another member or by someone at the Mac, is still unused waits up to 10 seconds
+  for it to be used, then is told to try again, so nobody is given a code that another request
+  has already replaced. A code older than that was given up on, and the request replaces it.
 - The Mac never shows or hands out a code the hub opened for a member, so nobody at the Mac pairs
-  as that member. In the Mac app, when a member's code replaces the one the pairing sheet shows,
-  the sheet says that a hub member is pairing a browser with this Mac instead, and offers a new
-  code, which stops the member's from working. An agent that asks for a browser pairing code
-  meanwhile is told to ask again once the member's code is used or expires.
+  as that member. While such a code opened in the last 20 seconds is unused, the member's browser
+  is probably about to use it, and the Mac leaves it: `tether remote browser` and an agent's
+  `start_browser_pairing` are refused with a sentence saying so, on `tether serve` and in the Mac
+  app alike, and so is **Open in Browser** in the Mac app. A member's code older than that is
+  replaced. The Mac app's pairing sheet says that a hub member is pairing a browser with this Mac
+  instead of showing a code, and shows a code of its own once the member's is used, ends or has
+  gone unused for 20 seconds; **Show a New Code** replaces it at once, which stops the member's
+  from working.
 
 The Mac's devices reach the fleet page as they change: a device that boots, shuts down, appears or
 goes away shows there without a reload.

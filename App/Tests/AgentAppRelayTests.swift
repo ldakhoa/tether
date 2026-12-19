@@ -308,12 +308,10 @@ struct AgentBrowserRelayTests {
             _ = try await relay.startBrowserPairing(AgentBrowserPairingRequest())
             Issue.record("expected a refusal")
         } catch {
-            #expect(error.localizedDescription == RemoteModel.memberIsPairing)
+            #expect(error.localizedDescription == RemoteServerError.memberIsPairing.localizedDescription)
         }
-        guard case .open("517204", _, _, _) = fake.pairingState else {
-            Issue.record("the member's code was replaced: \(fake.pairingState)")
-            return
-        }
+        #expect(fake.pairingState == .openForMember)
+        #expect(fake.memberIsPairing)
         #expect(fake.pairingsOpened == 0)
     }
 

@@ -18,7 +18,9 @@ private final class Shared<Value: Sendable>: Sendable {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct DaemonBrowserPairingTests {
-    @Test func handsOutTheCodeItOpenedWhenAHubMemberAsksTheMomentAfter() async throws {
+    /// A standalone host's browser access, with the remote server it runs; `body` gets both and
+    /// the host is stopped after it.
+    private func withBrowser(_ body: (DaemonBrowser, RemoteControlServer) async throws -> Void) async throws {
         let tag = UUID().uuidString.prefix(8).lowercased()
         let state = URL(filePath: NSTemporaryDirectory()).appending(path: "tether-daemon-pairing-\(tag)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
@@ -40,21 +42,55 @@ struct DaemonBrowserPairingTests {
             serverVersion: "test"
         )
         browser.attach(agent)
-        let server = try browser.remoteServer()
-
-        // A hub member's request opens a code right after the one this call opens.
-        let membersCode = Shared<String?>(nil)
-        server.afterOpeningPairing = {
-            guard case .open(let code, _, _, _) = try? server.beginPairing(member: FleetMember(id: "m_1", name: "Test team")) else {
-                return
-            }
-            membersCode.withLock { $0 = code }
+        do {
+            try await body(browser, try browser.remoteServer())
+        } catch {
+            await browser.stop()
+            throw error
         }
-        let pairing = try await browser.startBrowserPairing(AgentBrowserPairingRequest())
-        let theirs = try #require(membersCode.withLock { $0 })
-        #expect(pairing.code != theirs)
-        #expect(pairing.localLink.fragment == "pair=\(pairing.code)")
         await browser.stop()
         withExtendedLifetime(agent) {}
+    }
+
+    @Test func handsOutTheCodeItOpenedWhenAHubMemberAsksTheMomentAfter() async throws {
+        try await withBrowser { browser, server in
+            // A hub member's request opens a code right after the one this call opens.
+            let membersCode = Shared<String?>(nil)
+            server.afterOpeningPairing = {
+                guard case .open(let code, _, _, _) = try? server.beginPairing(member: FleetMember(id: "m_1", name: "Test team")) else {
+                    return
+                }
+                membersCode.withLock { $0 = code }
+            }
+            let pairing = try await browser.startBrowserPairing(AgentBrowserPairingRequest())
+            let theirs = try #require(membersCode.withLock { $0 })
+            #expect(pairing.code != theirs)
+            #expect(pairing.localLink.fragment == "pair=\(pairing.code)")
+        }
+    }
+
+    @Test func leavesAHubMembersFreshCodeAsTheMacAppDoes() async throws {
+        try await withBrowser { browser, server in
+            // The host's own code, then a member's in its place.
+            let first = try await browser.startBrowserPairing(AgentBrowserPairingRequest())
+            _ = try server.beginPairing(member: FleetMember(id: "m_1", name: "Test team"))
+            let membersOpening = server.pairingOpening
+            // The member's browser is probably using the code: it stays, and the agent is told why.
+            await #expect(throws: RemoteServerError.memberIsPairing) {
+                try await browser.startBrowserPairing(AgentBrowserPairingRequest())
+            }
+            #expect(server.pairingOpening == membersOpening)
+            #expect(server.pairingState == .openForMember)
+            // A member's code no longer fresh was given up on: the agent gets a code of its own.
+            server.freshPairingCode = .zero
+            let pairing = try await browser.startBrowserPairing(AgentBrowserPairingRequest())
+            guard case .open(let open, _, _, _) = server.pairingState else {
+                Issue.record("no code of the host's own is open: \(server.pairingState)")
+                return
+            }
+            #expect(open == pairing.code)
+            #expect(pairing.code != first.code)
+            #expect(!server.pairingOpening.isForMember)
+        }
     }
 }

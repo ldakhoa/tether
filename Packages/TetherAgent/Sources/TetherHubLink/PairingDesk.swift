@@ -20,30 +20,17 @@ actor PairingDesk {
     private let fresh: Duration
     private let patience: Duration
     private let poll: Duration
-    /// The open code and when it was first seen open.
-    private var openCode: (code: String, since: ContinuousClock.Instant)?
     /// The request before this one; each waits for the one before it.
     private var turn: Task<Void, Never>?
 
     init(
-        server: RemoteControlServer, fresh: Duration = .seconds(20), patience: Duration = .seconds(10),
-        poll: Duration = .milliseconds(250)
+        server: RemoteControlServer, fresh: Duration = RemoteControlServer.freshPairingCode,
+        patience: Duration = .seconds(10), poll: Duration = .milliseconds(250)
     ) {
         self.server = server
         self.fresh = fresh
         self.patience = patience
         self.poll = poll
-    }
-
-    /// Notes a change of the server's pairing state, so a code the person at the Mac opened is
-    /// dated from when it opened.
-    func note(_ pairing: RemotePairingState) {
-        switch pairing {
-        case .open(let code, _, _, _), .coolingDown(let code, _, _, _):
-            if openCode?.code != code { openCode = (code, .now) }
-        case .closed, .expired, .paired:
-            openCode = nil
-        }
     }
 
     func devices() async -> [DeviceDescriptor] {
@@ -64,9 +51,9 @@ actor PairingDesk {
     /// request whose member has already been told to try again never opens a code nobody will
     /// receive. Nor does one whose link ended, or whose member the hub dropped, while it waited:
     /// `current` is asked once the open code is no longer fresh, before every opening. Asking it
-    /// can take a moment, in which the person at the Mac may open a code of their own, so the
-    /// server's code is looked at again after it, with nothing between that look and the opening
-    /// that lets another request in; a fresh code found then sends the request back to waiting.
+    /// can take a moment, in which someone else may open a code, so the code opens only if the
+    /// server is still at the opening the desk found no longer fresh, which the server checks
+    /// under the lock every opening takes; a code opened since sends the request back to waiting.
     func open(member: FleetMember, current: @escaping @Sendable () async -> Bool = { true }) async throws -> String {
         let deadline = ContinuousClock.now + patience
         let previous = turn
@@ -82,25 +69,26 @@ actor PairingDesk {
         by deadline: ContinuousClock.Instant, member: FleetMember, current: @Sendable () async -> Bool
     ) async throws -> String {
         while true {
-            while codeIsFresh() {
+            var opening = server.pairingOpening
+            while opening.isFresh(within: fresh) {
                 guard ContinuousClock.now < deadline else { throw HubLinkError(message: Self.busy) }
                 try await Task.sleep(for: poll)
+                opening = server.pairingOpening
             }
             guard await current() else { throw HubLinkError(message: Self.linkChanged) }
-            // No suspension from here to the opening.
-            if codeIsFresh() { continue }
-            guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else {
+            // Asking can outlast the member's patience; they have been told to try again by then.
+            guard ContinuousClock.now < deadline else { throw HubLinkError(message: Self.busy) }
+            let opened: RemotePairingState
+            do {
+                opened = try server.beginPairing(member: member, when: .nothingOpenedSince(opening.generation))
+            } catch RemoteServerError.pairingChanged {
+                continue
+            }
+            // The code comes from this opening's own state: the server never publishes it.
+            guard case .open(let code, _, _, _) = opened else {
                 throw HubLinkError(message: RemoteServerError.notRunning.localizedDescription)
             }
-            openCode = (code, .now)
             return code
         }
-    }
-
-    /// Whether the server's open code, if any, opened less than `fresh` ago.
-    private func codeIsFresh() -> Bool {
-        note(server.pairingState)
-        guard let open = openCode else { return false }
-        return ContinuousClock.now - open.since < fresh
     }
 }

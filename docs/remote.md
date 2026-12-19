@@ -109,9 +109,10 @@ device sound and browser microphones before joining. [One person per device](fle
 to these remote clients and local agents. Switching fleet access on or off disconnects remote
 clients. While it’s on, even direct remote connections use the fleet’s device list and separate,
 temporary pairings. Turning it off restores the usual paired devices. A member’s request for a
-pairing code replaces the code the pairing sheet shows; the sheet then says that a hub member is
-pairing a browser with this Mac, without showing their code, and **Show a New Code** opens one
-of your own, which stops theirs from working.
+pairing code replaces a code the pairing sheet has shown for 20 seconds or more. While a member’s
+code is open, the sheet says that a hub member is pairing a browser with this Mac instead of
+showing a code, and shows one of your own once theirs is used, ends or has gone unused for 20
+seconds; **Show a New Code** opens one at once, which stops theirs from working.
 
 To [share a real device](fleet-macs.md#real-devices), connect it by USB, leave **Allow Fleet Agents**
 off and choose **Share…** next to that device in **Fleet**. Check the hub and device before

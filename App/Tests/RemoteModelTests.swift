@@ -485,8 +485,10 @@ struct RemoteForThisRunTests {
         // Once it has run out, a new one opens.
         fake.expirePairing()
         #expect(await eventually { model.pairing == .expired })
-        _ = try await model.startBrowserPairing()
+        let third = try await model.startBrowserPairing()
         #expect(fake.pairingsOpened == 2)
+        #expect(third.code != first.code)
+        #expect(third.code == fake.lastCodeOpened)
     }
 
     @Test func thePairingSheetsCodeIsNeverReplaced() async {
@@ -713,8 +715,8 @@ struct RemoteTailscaleTests {
     }
 }
 
-/// Codes the hub opens for its members on this Mac's server: the Mac neither shows nor hands
-/// them out, and what it opened itself is what it shows.
+/// Codes the hub opens for its members on this Mac's server: the Mac is told only that a member
+/// is pairing, never their code, and what it opened itself is what it shows and hands out.
 @MainActor
 struct RemoteMemberCodeTests {
     static let member = FleetMember(id: "m_1", name: "Test team")
@@ -723,7 +725,7 @@ struct RemoteMemberCodeTests {
     private static func code(_ pairing: RemotePairingState) -> String? {
         switch pairing {
         case .open(let code, _, _, _), .coolingDown(let code, _, _, _): code
-        case .closed, .expired, .paired: nil
+        case .closed, .expired, .paired, .openForMember: nil
         }
     }
 
@@ -737,7 +739,7 @@ struct RemoteMemberCodeTests {
         #expect(pairing.link.fragment == "pair=\(FakeRemoteControl.demoCode)")
         #expect(!pairing.networkLinks.isEmpty)
         #expect(pairing.networkLinks.allSatisfy { $0.fragment == "pair=\(FakeRemoteControl.demoCode)" })
-        #expect(Self.code(fake.pairingState) == Self.membersCode)
+        #expect(fake.pairingState == .openForMember)
     }
 
     @Test func theSheetNeverShowsAMembersCode() async {
@@ -748,24 +750,59 @@ struct RemoteMemberCodeTests {
         #expect(await eventually { Self.code(model.pairing) == FakeRemoteControl.demoCode })
         #expect(!model.pairingIsForMember)
 
-        // A member's code replaces the sheet's: the sheet says so instead of showing it.
+        // A member's code replaces the sheet's: the sheet says so, and has no code to show.
         fake.openMemberPairing(code: Self.membersCode)
-        #expect(await eventually { Self.code(model.pairing) == Self.membersCode })
-        #expect(model.pairingIsForMember)
+        #expect(await eventually { model.pairingIsForMember })
+        #expect(Self.code(model.pairing) == nil)
         #expect(model.isPairing)
-        // The member's browser pairs with it: not what the sheet waits for, so it stays up.
+        // The member's browser pairs with it: not what the sheet waits for, so it stays up and
+        // shows a code of its own again.
         fake.completePairing(name: "Test Browser", member: Self.member)
-        #expect(await eventually { if case .paired = model.pairing { true } else { false } })
-        #expect(model.pairingIsForMember)
+        #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == fake.lastCodeOpened })
+        #expect(Self.code(model.pairing) != FakeRemoteControl.demoCode)
+        #expect(!model.pairingIsForMember)
         #expect(model.isPairing)
+    }
 
-        // Show a New Code: the Mac's own code is shown again.
+    @Test func theSheetLeavesAFreshMembersCodeUntilAskedForANewOne() async throws {
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil)
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        fake.openMemberPairing(code: Self.membersCode)
         model.beginPairing()
-        #expect(await eventually { Self.code(model.pairing) == FakeRemoteControl.demoCode })
+        #expect(await eventually { model.pairingIsForMember })
+        // The sheet asked, and was refused: it stays up, says a member is pairing, and shows no
+        // failure.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(fake.pairingsOpened == 0)
+        #expect(model.isPairing)
+        #expect(model.failure == nil)
+        #expect(fake.pairingState == .openForMember)
+
+        // Show a New Code replaces it.
+        model.beginPairing(replacingMembers: true)
+        #expect(await eventually { fake.pairingsOpened == 1 && Self.code(model.pairing) == FakeRemoteControl.demoCode })
         #expect(!model.pairingIsForMember)
     }
 
-    @Test func aMembersCodeThatRanOutIsStillNotTheSheets() async {
+    @Test func theSheetReplacesAMembersCodeOnceItIsNoLongerFresh() async {
+        let fake = FakeRemoteControl()
+        fake.freshPairingCode = .milliseconds(500)
+        let model = RemoteModel(service: fake, store: nil)
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        fake.openMemberPairing(code: Self.membersCode)
+        model.beginPairing()
+        #expect(await eventually { model.pairingIsForMember })
+        #expect(fake.pairingsOpened == 0)
+        // The member's code was given up on: the sheet shows a code of its own.
+        #expect(await eventually { fake.pairingsOpened == 1 && Self.code(model.pairing) == FakeRemoteControl.demoCode })
+        #expect(model.isPairing)
+        #expect(model.failure == nil)
+    }
+
+    @Test func aMembersCodeThatRanOutGivesTheSheetACodeOfItsOwn() async {
         let fake = FakeRemoteControl()
         let model = RemoteModel(service: fake, store: nil)
         model.setEnabled(true)
@@ -774,8 +811,9 @@ struct RemoteMemberCodeTests {
         fake.openMemberPairing(code: Self.membersCode)
         #expect(await eventually { model.pairingIsForMember })
         fake.expirePairing()
-        #expect(await eventually { model.pairing == .expired })
-        #expect(model.pairingIsForMember)
+        #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == fake.lastCodeOpened })
+        #expect(!model.pairingIsForMember)
+        #expect(model.isPairing)
     }
 
     @Test func aCodeOpenBeforeTheModelReadsItIsAMembers() async {
@@ -784,7 +822,7 @@ struct RemoteMemberCodeTests {
         fake.openMemberPairing(code: Self.membersCode)
         let model = RemoteModel(service: fake, store: nil)
         model.load()
-        #expect(Self.code(model.pairing) == Self.membersCode)
+        #expect(model.pairing == .openForMember)
         #expect(model.pairingIsForMember)
     }
 
@@ -797,12 +835,13 @@ struct RemoteMemberCodeTests {
         fake.openMemberPairing(code: Self.membersCode)
         model.endPairing()
         #expect(!model.isPairing)
-        #expect(Self.code(fake.pairingState) == Self.membersCode)
+        #expect(fake.pairingState == .openForMember)
+        #expect(fake.memberIsPairing)
 
         // The sheet's own code is still withdrawn when it closes.
-        #expect(await eventually { Self.code(model.pairing) == Self.membersCode })
-        model.beginPairing()
-        #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == FakeRemoteControl.demoCode })
+        #expect(await eventually { model.pairingIsForMember })
+        model.beginPairing(replacingMembers: true)
+        #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == fake.lastCodeOpened })
         model.endPairing()
         #expect(fake.pairingState == .closed)
     }
@@ -811,14 +850,40 @@ struct RemoteMemberCodeTests {
         let fake = FakeRemoteControl()
         let model = RemoteModel(service: fake, store: nil)
         fake.openMemberPairing(code: Self.membersCode)
-        await #expect(throws: RemoteRefusal(RemoteModel.memberIsPairing)) {
+        let refusal = RemoteServerError.memberIsPairing.localizedDescription
+        await #expect(throws: RemoteRefusal(refusal)) {
             try await model.startBrowserPairing(network: true)
         }
-        #expect(!RemoteModel.memberIsPairing.contains("Settings"))
+        #expect(!refusal.contains("Settings"))
         #expect(fake.pairingsOpened == 0)
-        #expect(Self.code(fake.pairingState) == Self.membersCode)
+        #expect(fake.pairingState == .openForMember)
         // Refused before anything was turned on.
         #expect(!model.isEnabled)
         #expect(!model.browserNetworkForThisRun)
+    }
+
+    @Test func anAgentReplacesAMembersCodeNoLongerFresh() async throws {
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil)
+        fake.openMemberPairing(code: Self.membersCode)
+        fake.freshPairingCode = .zero
+        let pairing = try await model.startBrowserPairing()
+        #expect(fake.pairingsOpened == 1)
+        #expect(pairing.code == fake.lastCodeOpened)
+        #expect(Self.code(fake.pairingState) == pairing.code)
+    }
+
+    @Test func openInBrowserLeavesAFreshMembersCode() async {
+        let opened = OpenedURLs()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil, openURL: { opened.add($0) })
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        fake.openMemberPairing(code: Self.membersCode)
+        model.openInBrowser()
+        #expect(opened.urls.isEmpty)
+        #expect(model.browserFailure == "Could not open the browser: \(RemoteServerError.memberIsPairing.localizedDescription)")
+        #expect(fake.pairingsOpened == 0)
+        #expect(fake.pairingState == .openForMember)
     }
 }
