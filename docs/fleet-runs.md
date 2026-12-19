@@ -18,8 +18,9 @@ on `POST /api/v1/runs`. After the hub echoes the flag, the CLI sends
 every 30 seconds, plus request time. The hub gives the runner 180 seconds
 from creation or the last successful heartbeat. Late results and heartbeats
 receive HTTP 409. The hub checks deadlines at startup and every ten
-maintenance ticks (normally about ten seconds). It marks expired runs
-**Aborted** with an environment failure and retires their Watch feeds.
+maintenance ticks (normally about ten seconds). It ends expired runs with an
+environment failure, shows them as **Cancelled** (status `aborted` in the
+API) and retires their Watch feeds.
 Runs created without negotiation retain the older 24-hour inactivity
 threshold checked during pruning.
 
@@ -59,7 +60,7 @@ updates, with a two-minute grace period for [video uploads](run-videos.md).
 Replacing a result clears its old image. A failed image replacement leaves a good image intact.
 
 Open the CI job or related build from the report when available. Running reports update every
-five seconds. An unfinished report with no update for a day is marked cancelled at cleanup.
+five seconds. An unfinished report with no update for a day is shown as **Cancelled** after cleanup.
 Reports without a build are kept for seven days after finishing. Others last until build deletion.
 
 ## Play a flow video

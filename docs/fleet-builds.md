@@ -27,7 +27,7 @@ builds and recordings have no displayed uploader because the old rows stored onl
 a name. Comments already have IDs. The migration preserves the older strings in
 private storage. Protect backups and restore the database and roster together.
 A snapshot taken before removal can restore the former member and their access.
-Review the [restore checklist](fleet-hub.md#running-the-hub) before reconnecting.
+Read [Back up and restore](fleet-operations.md#back-up-and-restore) before reconnecting.
 
 ## Finding and testing builds
 

@@ -151,7 +151,7 @@ Each is followed by "Run tether-fleet doctor android to see everything Android n
 | "… may not record runs. Use a Build write token …" | The token is of another kind. | Use a Build write token. |
 | "--share-video requires fleet reporting with TETHER_HUB_RUN_TOKEN" | Sharing video needs the recording token. | Set the variable. |
 | The run waits in a queue | A device is held by someone else. `--queue-seconds` (1 to 300) and `--admission-timeout` (600 seconds unless changed) decide how long the run waits. | Raise the waits, add devices, or run fewer in parallel. See [Hold a device from an agent](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release). |
-| A run shows as aborted | The runner did not report for 180 seconds ("Runner heartbeat expired. Device cleanup is unconfirmed.") or for 24 hours ("The runner stopped reporting."). | Run it again. Cleanup is unconfirmed, so also check the device: see the row below. See [Flow runs](fleet-runs.md). |
+| A run shows as Cancelled (status `aborted` in the API) | The runner did not report for 180 seconds ("Runner heartbeat expired. Device cleanup is unconfirmed.") or for 24 hours ("The runner stopped reporting."). | Run it again. Cleanup is unconfirmed, so also check the device: see the row below. See [Flow runs](fleet-runs.md). |
 | A device is left in a bad state after an interrupted run | The worker did not clean up. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) and `tether-fleet doctor worker`. |
 
 ## Collect diagnostics

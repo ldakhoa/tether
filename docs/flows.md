@@ -386,7 +386,9 @@ runners. An upload failure stops the action; check the library before retrying.
 The job log never shows the client's own diagnostics, which can name the hub or the flows.
 Each failure ends instead with a fixed sentence that names the input to fix: a refused
 `control-token` or `writer-token`, a token without the right access, a hub the runner cannot
-reach, or a certificate it does not trust. The last line always says whether the flows passed.
+reach, or a certificate it does not trust. Once the flows have run, the last line says whether
+they passed. An input the action rejects ends with one `Fleet: …` line and exit code 2, before
+any flow runs.
 
 When the hub does not record the run (the writer token is refused, may not record runs, or the
 hub cannot be reached), the action adds a **Fleet run not recorded** annotation that says why
