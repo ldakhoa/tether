@@ -119,10 +119,11 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Boots the simulator and waits until its UI can take input.
     ///
-    /// With `options.slim` (or when the backend's `bootsSlim` says so), on an iOS or iPadOS simulator that supports it (`SimulatorSlimBoot.supports`:
-    /// 18.5 or later), the boot leaves the services in `SimulatorSlimBoot.disabledServices` off (see `SimulatorSlimBoot`
-    /// for how). The choice lasts for this boot only: the next boot, by Tether, Xcode or
-    /// Simulator.app, runs every service unless it asks for slim again. The boot is recorded as
+    /// With `options.slim` (or when the backend's `bootsSlim` says so, unless `options.slimChoice`
+    /// says otherwise), on an iOS or iPadOS simulator that supports it (`SimulatorSlimBoot.supports`:
+    /// 18.5 or later), the boot leaves the services in `SimulatorSlimBoot.disabledServices` off (see
+    /// `SimulatorSlimBoot` for how). The choice lasts for this boot only: the next boot, by Tether,
+    /// Xcode or Simulator.app, runs every service unless it asks for slim again. The boot is recorded as
     /// slim only when the simulator's launchd confirms it, so every Tether process reports
     /// `isSlim` until the device shuts down. A device that is already booted is left as it is.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
@@ -133,7 +134,7 @@ public final class SimulatorBackend: DeviceBackend {
             runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier, productFamily: info.productFamily)
         let version = info.runtimeVersion ?? SimulatorMapping.osVersion(fromRuntimeIdentifier: info.runtimeIdentifier)
         let tier = SimulatorServiceTier.supports(platform: platform, version: version) ? options.serviceTier : nil
-        let slim = (options.slim || bootsSlim()) && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
+        let slim = (options.slimChoice ?? (options.slim || bootsSlim())) && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
         let services = tier.map(SimulatorSlimBoot.services) ?? (slim ? SimulatorSlimBoot.disabledServices : [])
         var startedSlim = false
         switch SimulatorMapping.state(raw: info.state) {
@@ -365,6 +366,13 @@ public final class SimulatorBackend: DeviceBackend {
         state.withLock { $0.pollTask = task }
     }
 
+    /// Reads the device list again soon, for a change CoreSimulator does not announce (a shared
+    /// cache built for a runtime).
+    func refreshSoon() async {
+        guard let connection = try? await connectionOrThrow() else { return }
+        scheduleSnapshot(connection.deviceSet)
+    }
+
     private func scheduleSnapshot(_ deviceSet: TSBDeviceSet) {
         let alreadyPending = snapshotPending.withLock { pending -> Bool in
             defer { pending = true }
@@ -406,8 +414,19 @@ public final class SimulatorBackend: DeviceBackend {
             mainScreenScale: info.mainScreenScale,
             isSlim: boot?.slim ?? false,
             serviceTier: boot?.serviceTier,
-            isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid)
+            isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid),
+            sharedCache: sharedCache(of: info)
         )
+    }
+
+    /// The runtime's shared cache as this simulator sees it: present, missing, restart-needed
+    /// when it was built after the simulator started, or nil when it cannot be told.
+    private static func sharedCache(of info: TSBDeviceInfo) -> SharedCacheStatus? {
+        let finding = SharedCacheFindings.shared.finding(
+            for: .init(runtimeRoot: info.runtimeRoot, runtimeIdentifier: info.runtimeIdentifier, runtimeBuild: info.runtimeBuild))
+        let state = SimulatorMapping.state(raw: info.state)
+        let bootedAt = state == .booted || state == .booting ? SimulatorSharedCache.bootDate(dataPath: info.dataPath) : nil
+        return SimulatorSharedCache.status(of: finding, state: state, bootedAt: bootedAt)
     }
 
     /// Whether the device's current boot was a slim one, from the record `boot(_:options:)`

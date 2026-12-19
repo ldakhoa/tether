@@ -1,21 +1,26 @@
 # Tether tool reference
 
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
-exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models` and
-`create_simulator` take none, and `boot_device`, `shutdown_device`, `restart_device` and
-`erase_device` require it. Arguments marked * are required. An argument spelled like one of the
-tool's in other case or punctuation, such as deviceId or bundleId, is refused before anything is
-done, and the error names the right one. Ask `tools/list` (or
+exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models`,
+`list_simulator_runtimes` and `create_simulator` take none, and `boot_device`, `shutdown_device`,
+`restart_device` and `erase_device` require it. Arguments marked * are required. An argument
+spelled like one of the tool's in other case or punctuation, such as deviceId or bundleId, is
+refused before anything is done, and the error names the right one. Ask `tools/list` (or
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
 
 ## Devices
 
-- `list_devices`: `state` (`booted` | `all`).
+- `list_devices`: `state` (`booted` | `all`), `format` (`text` | `json`). Under the table, a
+  note names the simulators whose runtime has no shared cache and those that need a restart to
+  use one just built. In JSON, a simulator's entry adds slim and slim_offered (when true),
+  runtime, service_tier (a fleet run's) and shared_cache (present, missing or restart_needed;
+  left out when Tether can't tell).
 - `boot_device`: `device`*, `cold_boot` (Android emulators only: start without the state saved
   when it last shut down; refused while it runs).
 - `shutdown_device`: `device`*.
-- `restart_device`: `device`*. A running simulator or Android emulator, off and on again; an
+- `restart_device`: `device`*, `slim` (Apple simulators: true starts it slim, false full; left
+  out, it starts as it ran). A running simulator or Android emulator, off and on again; an
   emulator starts from cold. Apps and data stay. Returns when it is running again.
 - `erase_device`: `device`*. Erases every app and all the data on a simulator or Android emulator,
   never a real device, and asks the person. A running one is running again afterwards, a stopped
@@ -25,6 +30,16 @@ Tether may offer more tools than this file lists.
   is shut down.
 - `clone_simulator`: `device`* and `name`* to copy a shut-down Apple simulator with its apps and data.
 - `erase_simulator`: `device`* to reset a shut-down Apple simulator after approval.
+- `describe_simulator`: `device`, `format` (`text` | `json`). Whether an Apple simulator runs
+  slim, whether a slim start is offered for its runtime, and its runtime's shared cache.
+- `list_simulator_runtimes`: `format`. Every installed simulator runtime with whether it has a
+  shared cache on this Mac.
+- `build_shared_cache`: `runtime` (an id, a name such as `iOS 26.3`, or a version) or `device`
+  (its runtime), not both. Builds the runtime's shared cache, after approval: without one every
+  process of the simulator loads its own copy of the system libraries, so it uses several times
+  the memory and starts more slowly. Takes a few minutes and about 4 GB, once per runtime for
+  this macOS version. A second request for the same runtime waits for the first. Running
+  simulators use the cache after `restart_device`.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
   such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
   (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other
@@ -582,6 +597,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether tap @eN`, `tether double-tap @eN`, `tether long-press @eN` (each accepts `--settle [--timeout <ms>]`) | `tap`, `double_tap`, `long_press` |
 | `tether picker @e2 --value 9 --return-ui` | `set_picker_value` |
 | `tether assert`, `tether slider`, `tether gesture`, `tether fold --keyframes`, `tether key-sequence` | `assert_ui`, `set_slider`, `gesture`, `fold_timeline`, `press_key` |
+| `tether sim-info [device] [--json]`, `tether sim-cache [--json]`, `tether sim-cache build <runtime or device>`, `tether restart <device> [--slim \| --full]` | `describe_simulator`, `list_simulator_runtimes`, `build_shared_cache`, `restart_device` |
 | `tether sim-clone`, `tether sim-erase`, `tether biometric`, `tether radio`, `tether timezone`, `tether split-view` | `clone_simulator`, `erase_simulator`, `simulate_biometric`, `set_radio`, `set_time_zone`, `split_view` |
 | `tether contacts`, `tether photos clear`, `tether notifications`, `tether media-feed` | `list_contacts`, `import_contacts`, `clear_contacts`, `clear_photos`, `list_notifications`, `clear_notifications`, `simulate_media` |
 | `tether replay - --stream` | Stream trusted newline-terminated tool calls on stdin. Each executes immediately after validation. Read one JSON result per line. Earlier calls can already have run if a later line fails. |

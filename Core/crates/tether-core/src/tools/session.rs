@@ -826,7 +826,7 @@ impl ToolSession {
         }
         // A restart and an erase keep the turn in a task of their own, which finishes what it
         // started even when this call is cancelled.
-        if matches!(call, ToolCall::RestartDevice | ToolCall::EraseDevice)
+        if matches!(call, ToolCall::RestartDevice { .. } | ToolCall::EraseDevice)
             && let Some(device) = device
         {
             let turn = if holds_turn {
@@ -835,8 +835,8 @@ impl ToolSession {
                 Some(unless_cancelled(self.host.locks.lock(&device.id)).await?)
             };
             let (host, id) = (self.host.clone(), device.id.clone());
-            return if matches!(call, ToolCall::RestartDevice) {
-                super::lifecycle::restart(host, id, turn, start).await
+            return if let ToolCall::RestartDevice { slim } = call {
+                super::lifecycle::restart(host, id, *slim, turn, start).await
             } else {
                 super::lifecycle::erase(host, id, turn, start).await
             };
@@ -1256,9 +1256,26 @@ impl ToolSession {
             note("deleted without asking: this connection made it as temporary".into());
             return Ok(());
         }
-        let approval = match device {
-            Some(device) => self.approval(call, device)?,
-            None => self.approval_without_device(call).await?,
+        let approval = match (call, device) {
+            // A runtime is looked up first: one that is not installed is refused, and one whose
+            // cache is already built needs no question, before anybody is asked.
+            (
+                ToolCall::Simulators(super::simulators::SimulatorsCall::BuildSharedCache {
+                    ..
+                }),
+                _,
+            ) => {
+                let client = locked(&self.client).name.clone();
+                super::simulators::build_question(&self.host, &client, call, device)
+                    .await?
+                    .map(|(title, detail, what)| Approval {
+                        title,
+                        detail,
+                        what,
+                    })
+            }
+            (_, Some(device)) => self.approval(call, device)?,
+            (_, None) => self.approval_without_device(call).await?,
         };
         let Some(approval) = approval else {
             return Ok(());
@@ -1975,7 +1992,9 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
             device.state,
             DeviceState::Shutdown | DeviceState::ShuttingDown
         ),
-        ToolCall::RestartDevice | ToolCall::EraseDevice => device.state == DeviceState::Booted,
+        ToolCall::RestartDevice { .. } | ToolCall::EraseDevice => {
+            device.state == DeviceState::Booted
+        }
         _ => false,
     }
 }

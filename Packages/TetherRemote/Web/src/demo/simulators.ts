@@ -24,6 +24,22 @@ export function rename(device: ToolDevice, args: Record<string, unknown>): ToolO
   return said(`Renamed the ${what(device)} "${old}" (${device.spec.id}) to "${name}". Its id stays the same.`);
 }
 
+/** The demo's simulators run full, and their runtimes have a shared cache, so the Info tab
+ * shows no warning. */
+export function describe(device: ToolDevice): ToolOutput {
+  if (device.spec.kind !== 'simulator') {
+    return refused(`describe_simulator works on Apple simulators only, and ${device.name} is an Android emulator. Nothing was changed.`);
+  }
+  return said(json({ id: device.spec.id, name: device.name, slim: false, slim_offered: false, shared_cache: 'present' }));
+}
+
+export function buildSharedCache(device: ToolDevice): ToolOutput {
+  if (device.spec.kind !== 'simulator') {
+    return refused(`build_shared_cache works on Apple simulators only, and ${device.name} is an Android emulator. Nothing was changed.`);
+  }
+  return said(`The runtime of ${device.name} already has its shared cache. Nothing was built.`);
+}
+
 export function remove(device: ToolDevice): ToolOutput {
   return refused(`The demo keeps its three devices, so ${device.name} cannot be deleted.`);
 }

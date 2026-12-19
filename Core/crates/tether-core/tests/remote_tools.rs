@@ -713,6 +713,7 @@ fn with_an_emulator() -> Harness {
         state: DeviceState::Shutdown,
         backend_id: "fake".into(),
         unavailability_reason: None,
+        simulator: Default::default(),
     });
     let backend = Arc::new(FakeBackend::with_devices("fake", devices));
     let approvals = ScriptedApprovals::new(vec![]);
@@ -1053,6 +1054,8 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "shutdown_device",
             "boot_device",
             "restart_device",
+            "describe_simulator",
+            "build_shared_cache",
             "erase_device",
             "edit_emulator",
             "clone_simulator",
@@ -1846,6 +1849,7 @@ fn with_running_emulator(h: &Harness) {
         state: DeviceState::Booted,
         backend_id: "fake".into(),
         unavailability_reason: None,
+        simulator: Default::default(),
     });
     h.backend.set_devices(devices);
     h.backend

@@ -93,6 +93,17 @@ pub trait FfiDeviceHost: Send + Sync {
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// Erases a stopped Android emulator's apps and data, keeping the emulator and its settings.
     async fn wipe_device_data(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    /// Starts a stopped simulator after a restart: slim or full as `slim` says, or, `None`, the
+    /// way it ran before (the same slim choice or service tier).
+    async fn boot_as(&self, device_id: String, slim: Option<bool>) -> Result<(), FfiDeviceError>;
+    /// The installed simulator runtime images and their shared caches. Reads only.
+    async fn simulator_runtimes(&self) -> Result<Vec<FfiSimulatorRuntimeCache>, FfiDeviceError>;
+    /// Builds a runtime's shared cache and returns its state after. One build per runtime runs
+    /// at a time; a second call waits for it.
+    async fn build_shared_cache(
+        &self,
+        runtime_id: String,
+    ) -> Result<FfiSimulatorRuntimeCache, FfiDeviceError>;
     /// The device types and runtimes `create_simulator` can use, Android's profiles and system
     /// images among them when the Mac has an Android SDK. Reads only.
     async fn simulator_catalog(&self) -> Result<FfiSimulatorCatalog, FfiDeviceError>;
@@ -584,6 +595,28 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
         Ok(self.0.simulator_catalog().await?.into())
+    }
+
+    async fn boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {
+        Ok(self.0.boot_as(id.to_owned(), slim).await?)
+    }
+
+    async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
+        Ok(self
+            .0
+            .simulator_runtimes()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    async fn build_shared_cache(&self, runtime_id: &str) -> DeviceResult<SimulatorRuntimeCache> {
+        Ok(self
+            .0
+            .build_shared_cache(runtime_id.to_owned())
+            .await?
+            .into())
     }
 
     async fn emulator_configuration(&self, id: &str) -> DeviceResult<EmulatorConfiguration> {

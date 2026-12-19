@@ -95,8 +95,8 @@ impl Executor<'_> {
         let call = &parsed.call;
         let observation = parsed.observation.as_deref();
         match call {
-            ToolCall::ListDevices { booted_only } => {
-                return Ok(self.list_devices(*booted_only).await);
+            ToolCall::ListDevices { booted_only, json } => {
+                return Ok(self.list_devices(*booted_only, *json).await);
             }
             ToolCall::ListSchemes { project } => {
                 let schemes = self
@@ -148,7 +148,7 @@ impl Executor<'_> {
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
             | ToolCall::RunGoal { .. }
-            | ToolCall::RestartDevice
+            | ToolCall::RestartDevice { .. }
             | ToolCall::EraseDevice => {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
             }
@@ -981,7 +981,7 @@ impl Executor<'_> {
             | ToolCall::ListSchemes { .. }
             | ToolCall::BootDevice { .. }
             | ToolCall::ShutdownDevice
-            | ToolCall::RestartDevice
+            | ToolCall::RestartDevice { .. }
             | ToolCall::EraseDevice
             | ToolCall::ReleaseDevice
             | ToolCall::RequestUser { .. }
@@ -1484,12 +1484,15 @@ impl Executor<'_> {
         })
     }
 
-    async fn list_devices(&self, booted_only: bool) -> ToolOutput {
+    async fn list_devices(&self, booted_only: bool, json: bool) -> ToolOutput {
         let all = self.host.registry.devices(true).await;
         let devices: Vec<&DeviceDescriptor> = all
             .iter()
             .filter(|d| !booted_only || d.is_booted())
             .collect();
+        if json {
+            return ToolOutput::text(super::device_list::devices_json(&devices).to_string());
+        }
         if devices.is_empty() {
             return ToolOutput::text(if booted_only {
                 "No device is booted."
@@ -1498,7 +1501,7 @@ impl Executor<'_> {
             });
         }
         let mut lines = vec!["id | name | kind | platform | os | state".to_owned()];
-        for device in devices {
+        for device in &devices {
             let mut state = device.state.as_str().to_owned();
             if let Some(reason) = &device.unavailability_reason {
                 state.push_str(&format!(" ({reason})"));
@@ -1512,6 +1515,7 @@ impl Executor<'_> {
                 device.os_version
             ));
         }
+        lines.extend(super::device_list::shared_cache_notes(&devices));
         ToolOutput::text(lines.join("\n"))
     }
 

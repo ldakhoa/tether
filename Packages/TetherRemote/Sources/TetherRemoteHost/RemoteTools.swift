@@ -151,10 +151,14 @@ public enum RemoteToolLimits {
     public static let installTimeout: Duration = .seconds(15 * 60)
     /// The tools that start a device and answer once it is ready.
     public static let bootingTools: Set<String> = ["boot_device", "restart_device", "erase_device"]
+    /// How long building a simulator runtime's shared cache may take: minutes on a busy Mac. The
+    /// build goes on when the call is stopped.
+    public static let sharedCacheTimeout: Duration = .seconds(30 * 60)
 
     /// How long the call to `tool` may run, `asks` being whether the person is asked about it.
     public static func limit(for tool: String, asks: Bool) -> Duration {
         if bootingTools.contains(tool) { return bootTimeout }
+        if tool == "build_shared_cache" { return sharedCacheTimeout }
         return asks ? askingTimeout : timeout
     }
 

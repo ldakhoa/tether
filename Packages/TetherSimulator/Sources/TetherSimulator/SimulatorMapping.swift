@@ -23,6 +23,8 @@ struct SimulatorRecord: Hashable, Sendable {
     var serviceTier: SimulatorServiceTier?
     /// An agent made this simulator for its own session (recorded by Tether).
     var isTemporary: Bool = false
+    /// Whether its runtime has a shared cache, or `.restartNeeded` (`SimulatorSharedCache`).
+    var sharedCache: SharedCacheStatus?
 }
 
 /// Pure conversions between CoreSimulator's vocabulary and TetherCore's.
@@ -71,12 +73,13 @@ enum SimulatorMapping {
             )
         else { return nil }
         let state = state(raw: record.state)
+        let osVersion = record.runtimeVersion ?? osVersion(fromRuntimeIdentifier: record.runtimeIdentifier) ?? ""
         return DeviceDescriptor(
             id: DeviceID(record.udid),
             name: record.name,
             kind: .simulator,
             platform: platform,
-            osVersion: record.runtimeVersion ?? osVersion(fromRuntimeIdentifier: record.runtimeIdentifier) ?? "",
+            osVersion: osVersion,
             modelName: record.deviceTypeName ?? record.name,
             modelIdentifier: record.modelIdentifier.flatMap { $0.isEmpty ? nil : $0 },
             state: state,
@@ -84,6 +87,9 @@ enum SimulatorMapping {
             unavailabilityReason: state == .unavailable ? "The simulator is being created." : nil,
             isSlim: record.isSlim && (state == .booted || state == .booting),
             serviceTier: state == .booted || state == .booting ? record.serviceTier : nil,
+            slimOffered: SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: osVersion),
+            sharedCache: record.sharedCache,
+            runtimeID: record.runtimeIdentifier,
             isTemporary: record.isTemporary,
             inventoryCapabilities: inventoryCapabilities(for: platform)
         )

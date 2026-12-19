@@ -63,6 +63,14 @@ public protocol DeviceBackend: AnyObject, Sendable {
         _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> DeviceDescriptor
 
+    // MARK: Shared caches
+
+    /// The installed simulator runtime images and whether each has a shared cache on this Mac.
+    func simulatorRuntimes() async throws -> [SimulatorRuntimeCache]
+    /// Builds the shared cache of the runtime `runtimeID` names, or waits for the build already
+    /// running for it, and returns the runtime's state after. Takes minutes.
+    func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache
+
     // MARK: Pairing
 
     /// Makes this Mac stop trusting a real device: it lists as not paired afterwards, and using it
@@ -133,5 +141,13 @@ extension DeviceBackend {
 
     public func unpairDevice(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("unpairing")
+    }
+
+    public func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        throw DeviceError.unsupported("simulator runtimes")
+    }
+
+    public func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
+        throw DeviceError.unsupported("building a shared cache")
     }
 }

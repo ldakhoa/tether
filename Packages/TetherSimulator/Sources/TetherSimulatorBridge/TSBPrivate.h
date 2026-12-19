@@ -38,6 +38,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)identifier;
 - (NSString *)versionString;
 - (NSString *)platformIdentifier;
+- (NSString *)buildVersionString;
+/// The runtime's root folder, as a path or a file URL.
+- (id)root;
 @end
 
 @protocol TSBSimDevice <NSObject>

@@ -118,6 +118,7 @@ pub(super) async fn start_with_services(
 pub(super) async fn restart(
     host: Arc<ToolHost>,
     id: String,
+    slim: Option<bool>,
     turn: Option<OwnedMutexGuard<()>>,
     start: Option<StartTurn>,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -129,6 +130,7 @@ pub(super) async fn restart(
         // Read again with the turn held: another call may have stopped it meanwhile.
         let device = host.registry.resolve(Some(&id)).await?;
         check_restart(&device)?;
+        check_slim_choice(&device, slim)?;
         let name = &device.name;
         host.registry.shutdown(&id).await.map_err(|error| {
             failed(
@@ -137,10 +139,12 @@ pub(super) async fn restart(
             )
         })?;
         retire_refs(&host, &id);
-        let started = if device.kind == DeviceKind::Emulator {
-            host.registry.cold_boot(&id).await
-        } else {
-            host.registry.boot(&id).await
+        // A simulator starts again the way it ran (slim or full, its service tier) unless the
+        // call chose; `boot` alone would start every simulator full.
+        let started = match device.kind {
+            DeviceKind::Emulator => host.registry.cold_boot(&id).await,
+            DeviceKind::Simulator => host.registry.boot_as(&id, slim).await,
+            DeviceKind::Physical => host.registry.boot(&id).await,
         };
         started.map_err(|error| {
             failed(
@@ -148,13 +152,38 @@ pub(super) async fn restart(
                 error,
             )
         })?;
+        let how = match slim {
+            Some(true) => " as a slim simulator",
+            Some(false) => " as a full simulator",
+            None => "",
+        };
         Ok(ToolOutput::text(noted(
-            format!("Restarted {name}. It is running again."),
+            format!("Restarted {name}{how}. It is running again."),
             note.as_deref(),
         ))
         .with_summary(format!("Restart {name}")))
     })
     .await
+}
+
+/// `slim` is for Apple simulators, and starting slim only where the host offers it. Checked
+/// before anything stops.
+fn check_slim_choice(device: &DeviceDescriptor, slim: Option<bool>) -> Result<(), ToolFailure> {
+    let Some(slim) = slim else {
+        return Ok(());
+    };
+    let name = &device.name;
+    if device.kind != DeviceKind::Simulator || device.platform == DevicePlatform::Android {
+        return Err(ToolFailure::Invalid(format!(
+            "restart_device: slim is for Apple simulators, and {name} is not one. Nothing was restarted."
+        )));
+    }
+    if slim && !device.simulator.can_start_slim {
+        return Err(ToolFailure::Failed(format!(
+            "{name} cannot start slim: its runtime does not offer it. Nothing was restarted."
+        )));
+    }
+    Ok(())
 }
 
 /// Erases the simulator or Android emulator `id`. A running one is shut down first and started

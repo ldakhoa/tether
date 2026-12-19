@@ -54,6 +54,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "network_start",
     "request_user",
     "start_browser_pairing",
+    "build_shared_cache",
 ];
 
 pub struct Session {

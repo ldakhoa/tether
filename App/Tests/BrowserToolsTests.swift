@@ -18,7 +18,8 @@ struct BrowserToolsTests {
     /// The tools the browser panel uses. Each must stay a tool of the core's catalog.
     static let listed = [
         "describe_ui", "accessibility_audit", "assert_ui", "set_slider", "scroll", "drag", "press_key", "type_text",
-        "shutdown_device", "boot_device", "restart_device", "erase_device", "edit_emulator", "clone_simulator", "erase_simulator",
+        "shutdown_device", "boot_device", "restart_device", "describe_simulator", "build_shared_cache", "erase_device", "edit_emulator",
+        "clone_simulator", "erase_simulator",
         "simulate_biometric", "set_radio", "set_time_zone", "split_view", "clear_app_data",
         "list_notifications", "clear_notifications", "gesture", "fold_timeline", "duplicate_emulator",
         "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "press_button", "system_action", "rotate_crown",

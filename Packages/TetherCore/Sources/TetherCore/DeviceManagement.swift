@@ -10,11 +10,15 @@ public struct BootOptions: Hashable, Sendable, Codable {
     /// restart. Other devices have no saved state and ignore it.
     public var coldBoot: Bool
     public var serviceTier: SimulatorServiceTier?
+    /// A choice someone made for this boot, such as Restart as Full Simulator: `true` is slim and
+    /// `false` full, whatever `slim` and the backend's own default say. Nil leaves those to decide.
+    public var slimChoice: Bool?
 
-    public init(slim: Bool = false, coldBoot: Bool = false, serviceTier: SimulatorServiceTier? = nil) {
+    public init(slim: Bool = false, coldBoot: Bool = false, serviceTier: SimulatorServiceTier? = nil, slimChoice: Bool? = nil) {
         self.slim = slim
         self.coldBoot = coldBoot
         self.serviceTier = serviceTier
+        self.slimChoice = slimChoice
     }
 
     public init(from decoder: any Decoder) throws {
@@ -22,6 +26,7 @@ public struct BootOptions: Hashable, Sendable, Codable {
         slim = try container.decodeIfPresent(Bool.self, forKey: .slim) ?? false
         coldBoot = try container.decodeIfPresent(Bool.self, forKey: .coldBoot) ?? false
         serviceTier = try container.decodeIfPresent(SimulatorServiceTier.self, forKey: .serviceTier)
+        slimChoice = try container.decodeIfPresent(Bool.self, forKey: .slimChoice)
     }
 }
 
