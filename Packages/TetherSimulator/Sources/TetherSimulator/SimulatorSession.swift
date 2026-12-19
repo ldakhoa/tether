@@ -40,6 +40,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     private let readRemoteContent = Mutex(false)
     /// What the last read returned. Only ever a reason to read again (see `tree(after:on:forTarget:)`).
     private let lastTree = Mutex<UIElement?>(nil)
+    /// What the last read before the last touch returned, and when that touch ended. Every read
+    /// after the touch compares with it: a read made after the touch, such as the one that confirmed
+    /// a tap, has already replaced `lastTree` with what the touch did.
+    private let treeBeforeTouch = Mutex<(ended: ContinuousClock.Instant, root: UIElement?)?>(nil)
     /// When the last read of the whole screen began.
     private let lastReadBegan = Mutex<ContinuousClock.Instant?>(nil)
     /// The app the last read was of, and a process of the simulator to find its others by.
@@ -601,7 +605,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard !touches.isEmpty else { return }
         defer {
             if tracksTouchResponse, touches.contains(where: { $0.phase == .ended }) {
-                simulatorDisplay.touchEnded(at: touches.count == 1 ? touches.first?.location : nil)
+                let before = lastTree.withLock { $0 }
+                let ended = simulatorDisplay.touchEnded(at: touches.count == 1 ? touches.first?.location : nil)
+                treeBeforeTouch.withLock { $0 = (ended, before) }
             }
         }
         let pointSize = simulatorDisplay.info.pointSize
@@ -1075,12 +1081,13 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// shows how the touch left the screen. A screen that never rests is read once its time is over.
     ///
     /// The elements can change later than the picture: a web page tells its accessibility tree
-    /// about a change after it has drawn it. So a read that finds the same elements as before the
-    /// touch, although the picture around the control has changed, is repeated for a while.
+    /// about a change after it has drawn it. So a read that finds the same elements as the last read
+    /// before the touch, although the picture around the control has changed, is repeated for a while.
     private func tree(after touch: TouchFollower, on display: SimulatorDisplay, forTarget: Bool) async throws -> AccessibilitySnapshot {
         var follower = touch
         var last: AccessibilitySnapshot?
-        let before = lastTree.withLock { $0 }
+        let saved = treeBeforeTouch.withLock { $0 }
+        let before = saved?.ended == touch.ended ? saved?.root : lastTree.withLock { $0 }
         while true {
             let remote = last?.hasRemoteContent ?? readRemoteContent.withLock { $0 }
             let rest = remote ? TouchResponse.restBeforeWebRead : TouchResponse.restBeforeRead
@@ -1101,7 +1108,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             guard follower.version == version, !tree.hasRemoteContent || rested else { continue }
             try await display.follow(&follower) { $0.version != version || $0.settled(at: .now) }
             guard follower.version == version else { continue }
-            guard follower.answered, tree.root == before, ContinuousClock.now - follower.ended < TouchResponse.silence else { return tree }
+            guard follower.awaitsElements(found: tree.root, before: before, at: .now) else { return tree }
             try await Task.sleep(for: TouchResponse.restBeforeWebRead)
             display.sample(&follower)
         }

@@ -76,6 +76,65 @@ struct TouchResponseTests {
         #expect(!follower.settled(at: after(210)))
     }
 
+    /// A tap confirmed by a read that did not follow it: its label changed 40 ms after the touch,
+    /// and the first read that follows the touch asks at 150 ms.
+    @Test func anAnswerDrawnBeforeTheFirstReadCounts() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        follower.sample(8, lastFrame: after(40), at: after(150))
+        #expect(follower.answered)
+        #expect(follower.since == after(40), "the picture has rested since the frame that changed it")
+        #expect(follower.readable(at: after(150), for: TouchResponse.restBeforeRead))
+        #expect(follower.settled(at: after(150)))
+    }
+
+    /// The picture as the touch left it is still what the reads see: the touch may yet take effect.
+    @Test func aTouchWithNoEffectWaitsOutTheSilence() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        for time in stride(from: 150, through: 490, by: 10) { follower.sample(7, lastFrame: nil, at: after(time)) }
+        #expect(!follower.answered)
+        #expect(!follower.readable(at: after(349), for: TouchResponse.restBeforeRead))
+        #expect(follower.readable(at: after(350), for: TouchResponse.restBeforeRead))
+        #expect(!follower.settled(at: after(499)))
+        #expect(follower.settled(at: after(500)))
+    }
+
+    /// A control that only highlights has no effect either, though its frames are drawn after the touch.
+    @Test func aHighlightAfterTheTouchIsNotAnAnswer() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        for time in stride(from: 20, through: 200, by: 16) { follower.sample(7, lastFrame: after(time), at: after(time)) }
+        #expect(!follower.answered)
+        #expect(!follower.settled(at: after(299)))
+        #expect(follower.settled(at: after(300)))
+    }
+
+    /// A switch that changes 290 ms after the touch: the reads before it wait, and then the change rests.
+    @Test func anEffectThatStartsLateIsWaitedFor() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        follower.sample(7, lastFrame: nil, at: after(100))
+        #expect(!follower.readable(at: after(100), for: TouchResponse.restBeforeRead))
+        follower.sample(8, lastFrame: after(290), at: after(300))
+        #expect(follower.answered)
+        #expect(follower.since == after(290))
+        #expect(!follower.settled(at: after(369)))
+        #expect(follower.settled(at: after(370)))
+        follower.sample(9, lastFrame: after(380), at: after(385))
+        #expect(!follower.settled(at: after(459)))
+        #expect(follower.settled(at: after(460)))
+    }
+
+    /// A read after a confirmed tap compares with the elements from before the tap, not with what
+    /// the confirming read found, which already showed the answer.
+    @Test func elementsAreAwaitedOnlyWhileTheyAreThoseFromBeforeTheTouch() {
+        let before = UIElement(role: "Application", frame: .zero, children: [UIElement(role: "StaticText", label: "Step 1", frame: .zero)])
+        let after = UIElement(role: "Application", frame: .zero, children: [UIElement(role: "StaticText", label: "Step 2", frame: .zero)])
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        #expect(!follower.awaitsElements(found: before, before: before, at: self.after(100)), "nothing has answered")
+        follower.sample(8, lastFrame: self.after(40), at: self.after(100))
+        #expect(follower.awaitsElements(found: before, before: before, at: self.after(100)))
+        #expect(!follower.awaitsElements(found: after, before: before, at: self.after(100)))
+        #expect(!follower.awaitsElements(found: before, before: before, at: self.after(500)), "the silence is over")
+    }
+
     /// Without a control to leave out, its highlight cannot be told from the effect.
     @Test func framesOfAnUnknownControlAreNotItsEffect() {
         var follower = TouchFollower(ended: start, leavesControlOut: false, since: start)

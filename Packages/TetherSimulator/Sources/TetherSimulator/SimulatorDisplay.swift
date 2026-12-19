@@ -37,9 +37,11 @@ struct TouchResponse {
     /// long after everything else on the screen is final.
     var control: CGRect?
     var lastFrame: ContinuousClock.Instant?
-    /// The screen has changed around the control since.
+    /// The screen has changed around the control since the touch ended.
     var answered = false
-    /// The picture around the control, and since when it has been the same.
+    /// The picture around the control, and since when it has been the same. Taken when the touch
+    /// ends, then each time a read follows the touch, so a change drawn while no read was following
+    /// it (the app can answer a tap before the next read asks) still counts as its answer.
     var surroundings: (version: UInt64, since: ContinuousClock.Instant)?
 
     /// How long a screenshot still waits: for a first frame, then for a rest. A tap in empty
@@ -62,14 +64,15 @@ struct TouchFollower {
     let leavesControlOut: Bool
     private(set) var version: UInt64?
     private(set) var since: ContinuousClock.Instant
-    /// Something other than the touched control has changed since the touch.
+    /// Something other than the touched control has changed since the touch: a sample differs from
+    /// the one before it, the first of which can be the picture as the touch left it.
     private(set) var answered = false
     private var highlighted = false
     /// The frame `version` was taken from.
     fileprivate var frame: UInt64 = 0
 
     /// `since` is when the picture last changed. `version` is the last sample taken after the
-    /// same touch, if there was one.
+    /// same touch, if there was one, or the one taken when it ended.
     init(ended: ContinuousClock.Instant, leavesControlOut: Bool, answered: Bool = false, version: UInt64? = nil, since: ContinuousClock.Instant) {
         self.ended = ended
         self.leavesControlOut = leavesControlOut
@@ -85,8 +88,13 @@ struct TouchFollower {
         highlighted = highlighted || lastFrame != nil
         if let version, version == self.version { return }
         if self.version != nil, version != nil { answered = answered || leavesControlOut }
-        // Frames drawn before the first sample are in `since` already.
-        if self.version != nil || version == nil { since = now }
+        if version == nil {
+            since = now
+        } else if self.version != nil {
+            // The change is in the last frame drawn, or in one being drawn now. Frames drawn before
+            // the first sample are in `since` already.
+            since = max(since, min(lastFrame ?? now, now))
+        }
         self.version = version ?? self.version.map { ~$0 }
     }
 
@@ -105,6 +113,12 @@ struct TouchFollower {
     /// Whether what a read found, with no change since it began, is how the touch left the screen.
     func settled(at now: ContinuousClock.Instant) -> Bool {
         rested(at: now, for: TouchResponse.rest) && (answered || now - ended >= silence)
+    }
+
+    /// Whether to read again because the picture answered the touch but the elements `found` are
+    /// still those of the last read `before` the touch, which a web page can be slow to update.
+    func awaitsElements(found: UIElement, before: UIElement?, at now: ContinuousClock.Instant) -> Bool {
+        answered && found == before && now - ended < TouchResponse.silence
     }
 }
 
@@ -153,6 +167,9 @@ public final class SimulatorDisplay: DeviceDisplay {
 
         /// Where the last read found controls small enough to highlight on their own.
         var controls: [CGRect] = []
+
+        /// The version of a picture that is not being drawn on, 0 when it may be.
+        var restingVersion: UInt64 { sequence != nil && seed == surface.seed ? version : 0 }
 
         mutating func touchEnded(at now: ContinuousClock.Instant, point: CGPoint? = nil) {
             version &+= 1
@@ -241,7 +258,7 @@ public final class SimulatorDisplay: DeviceDisplay {
 
     /// Also check the live seed in case a write reached the surface before its callback.
     var frameVersion: UInt64 {
-        state.withLock { $0.sequence != nil && $0.seed == $0.surface.seed ? $0.version : 0 }
+        state.withLock { $0.restingVersion }
     }
 
     /// A control that fades after a touch moves nothing. Until the touch has had its effect the
@@ -274,8 +291,32 @@ public final class SimulatorDisplay: DeviceDisplay {
         }
     }
 
-    func touchEnded(at point: CGPoint?) {
-        state.withLock { $0.touchEnded(at: .now, point: point) }
+    /// Returns when the touch ended. Also samples the picture around the touched control as the
+    /// touch left it (about a millisecond, outside the lock), so the first read after the touch
+    /// sees an answer the app has drawn before that read.
+    @discardableResult
+    func touchEnded(at point: CGPoint?) -> ContinuousClock.Instant {
+        let ended = ContinuousClock.now
+        let (control, surface, scale, frame) = state.withLock { state in
+            state.touchEnded(at: ended, point: point)
+            return (state.touch?.control, state.surface, state.info.scale, state.restingVersion)
+        }
+        guard let control, frame != 0 else { return ended }
+        let outside = Self.surroundingsVersion(surface: surface, scale: scale, control: control, touch: ended)
+        guard outside != 0 else { return ended }
+        state.withLock { state in
+            // A frame drawn while the sample was taken may be in it in part.
+            guard state.touch?.ended == ended, state.touch?.surroundings == nil, state.restingVersion == frame else { return }
+            state.touch?.surroundings = (outside, state.changed)
+        }
+        return ended
+    }
+
+    /// The picture around `control`, in points, and outside the scroll indicator's strip.
+    static func surroundingsVersion(surface: IOSurface, scale: CGFloat, control: CGRect, touch: ContinuousClock.Instant) -> UInt64 {
+        let pixels = control.applying(CGAffineTransform(scaleX: scale, y: scale))
+        let strip = Int((TouchResponse.indicatorStrip * scale).rounded())
+        return outsideVersion(surface: surface, excluding: pixels, strip: strip, touch: touch)
     }
 
     /// Covers every pixel in the first coarse row, rounded outwards at fractional scales.
@@ -386,7 +427,7 @@ public final class SimulatorDisplay: DeviceDisplay {
 
     func sample(_ follower: inout TouchFollower) {
         let (surface, scale, touch, frame) = state.withLock { state in
-            (state.surface, state.info.scale, state.touch, state.sequence != nil && state.seed == state.surface.seed ? state.version : 0)
+            (state.surface, state.info.scale, state.touch, state.restingVersion)
         }
         // After another touch, what this one did can no longer be told apart.
         let current = touch?.ended == follower.ended ? touch : nil
@@ -395,9 +436,7 @@ public final class SimulatorDisplay: DeviceDisplay {
             if frame != 0, frame == follower.frame {
                 version = follower.version
             } else {
-                let pixels = control.applying(CGAffineTransform(scaleX: scale, y: scale))
-                let strip = Int((TouchResponse.indicatorStrip * scale).rounded())
-                let outside = Self.outsideVersion(surface: surface, excluding: pixels, strip: strip, touch: follower.ended)
+                let outside = Self.surroundingsVersion(surface: surface, scale: scale, control: control, touch: follower.ended)
                 version = outside == 0 ? nil : outside
             }
         }
