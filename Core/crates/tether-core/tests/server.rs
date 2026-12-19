@@ -720,6 +720,10 @@ async fn a_host_with_nobody_asks_the_callers_terminal_over_the_wire() {
                 json!({"name": "open_url", "arguments": {"url": "https://example.com"}}),
             )
             .await;
+        // The caller is told a question went out, then the host's "nobody here" sends it on.
+        let notice = cli.next_message().await;
+        assert_eq!(notice["method"], tether_core::terminal::ASKING);
+        assert!(notice.get("id").is_none());
         let question = cli.next_message().await;
         assert_eq!(question["method"], tether_core::terminal::METHOD);
         assert_eq!(question["params"]["kind"], "approve");
@@ -735,7 +739,7 @@ async fn a_host_with_nobody_asks_the_callers_terminal_over_the_wire() {
         assert_eq!(text_of(&cli.response(id).await), expected);
     }
 
-    // An agent's client, even one that shows MCP forms, did not declare a terminal: nothing is
+    // An agent's client, even one that shows MCP forms, did not declare a terminal: no question is
     // sent to it, and it is told nobody was there.
     let mut agent = Client::handshake_with(&s.path, json!({"elicitation": {}})).await;
     let refused = agent

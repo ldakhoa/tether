@@ -29,7 +29,7 @@ use crate::host::{
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform, UiElement};
 use crate::review::{ReviewHostOutcome, ReviewRequest, build_review_tool_output};
 use crate::settings::{DeviceSetting, SettingKey};
-use crate::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
+use crate::terminal::{CallerNotice, CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
 use crate::window::WindowAction;
 
 #[derive(Default)]
@@ -69,6 +69,8 @@ pub struct ToolSession {
     /// for an agent connection whose client declared one ([`crate::terminal`]); never for a
     /// paired browser.
     terminal: Mutex<Option<Arc<dyn CallerTerminal>>>,
+    /// Told when a question about one of this connection's calls goes to the host's person.
+    notice: Mutex<Option<Arc<dyn CallerNotice>>>,
     /// This connection's runs of `watch_frame` calls, each one activity entry.
     watching: WatchRuns,
     /// Set by [`ToolSession::installs_sent_file`].
@@ -183,6 +185,7 @@ impl ToolSession {
             network_since: OnceLock::new(),
             virtual_only: false,
             terminal: Mutex::new(None),
+            notice: Mutex::new(None),
             watching,
             sent_file: OnceLock::new(),
             keeps_holds: AtomicBool::new(false),
@@ -383,6 +386,12 @@ impl ToolSession {
     /// [`crate::terminal::CAPABILITY`].
     pub fn attach_terminal(&self, terminal: Arc<dyn CallerTerminal>) {
         *locked(&self.terminal) = Some(terminal);
+    }
+
+    /// Tells the MCP connection when a question about one of its calls goes out
+    /// ([`crate::terminal::ASKING`]).
+    pub fn attach_notice(&self, notice: Arc<dyn CallerNotice>) {
+        *locked(&self.notice) = Some(notice);
     }
 
     /// Whether a caller's terminal is attached.
@@ -1321,6 +1330,10 @@ impl ToolSession {
             detail: Some(approval.detail),
             erases_data: request.erases_data,
         };
+        let notice = locked(&self.notice).clone();
+        if let Some(notice) = notice {
+            notice.asking().await;
+        }
         let timeout = self.host.approval_timeout;
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.
         let answer = unless_cancelled(tokio::time::timeout(
