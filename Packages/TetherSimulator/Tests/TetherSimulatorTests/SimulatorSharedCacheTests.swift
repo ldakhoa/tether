@@ -197,6 +197,7 @@ struct SimulatorSharedCacheTests {
         let layout = try Layout()
         defer { layout.remove() }
         // The root does not exist yet: the watcher watches its parent and counts only the root.
+        try layout.makeFolder(layout.cacheRoot)
         let root = layout.cacheRoot.appending(path: "not-yet")
         let (changes, changed) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let watcher = SharedCacheWatcher(roots: [root], coalescing: 0.1) { changed.yield() }
@@ -216,6 +217,22 @@ struct SimulatorSharedCacheTests {
             return first
         }
         #expect(arrived)
+    }
+
+    @Test func theWatcherClimbsNoHigherThanARootsParent() throws {
+        let layout = try Layout()
+        defer { layout.remove() }
+        let caches = SharedCacheWatcher.realPath(layout.folder.appending(path: "CoreSimulator/Caches"))
+        let root = caches + "/dyld"
+        // Neither the root nor its parent: nothing is watched, not CoreSimulator or above.
+        try layout.makeFolder(layout.folder.appending(path: "CoreSimulator/Devices"))
+        #expect(SharedCacheWatcher.watchedFolders(for: [root]).isEmpty)
+        // The parent only: the parent.
+        try layout.makeFolder(URL(filePath: caches))
+        #expect(SharedCacheWatcher.watchedFolders(for: [root]) == [caches])
+        // The root: the root, once however often it is given.
+        try layout.makeFolder(URL(filePath: root))
+        #expect(SharedCacheWatcher.watchedFolders(for: [root, root + "/"]) == [root])
     }
 
     @Test func installedRuntimesAreReadFromSimctlsListing() throws {

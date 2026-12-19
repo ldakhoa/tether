@@ -6,8 +6,12 @@ import Foundation
 /// in a terminal or by Xcode, or one deleted. Without it a status stays as read for up to the
 /// lifetime of `SharedCacheFindings`.
 ///
-/// A root that does not exist yet is watched through its nearest folder that does, and only
-/// changes inside the root count. Changes within `coalescing` of each other call `changed` once.
+/// A root that does not exist yet is watched through its parent (`.../CoreSimulator/Caches`), and
+/// only changes inside the root count. When the parent does not exist either, that root is not
+/// watched: climbing further would reach `.../CoreSimulator`, whose `Devices` folder changes all
+/// the time while simulators run. A build by Tether refreshes the list by itself, and the
+/// findings' lifetime covers a cache built elsewhere there. Changes within `coalescing` of each
+/// other call `changed` once.
 final class SharedCacheWatcher: @unchecked Sendable {
     private let roots: [String]
     private let changed: @Sendable () -> Void
@@ -66,18 +70,24 @@ final class SharedCacheWatcher: @unchecked Sendable {
         return ([base.hasSuffix("/") ? String(base.dropLast()) : base] + rest).joined(separator: "/")
     }
 
-    /// The nearest existing folder of each root, without repeats.
+    /// The folder to watch for each root: the root itself, or its parent while the root does not
+    /// exist yet; none when neither exists. Without repeats.
     static func watchedFolders(for roots: [String]) -> [String] {
         var folders: [String] = []
         for root in roots {
-            var url = URL(filePath: root, directoryHint: .isDirectory)
-            while !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)), url.pathComponents.count > 1 {
-                url.deleteLastPathComponent()
-            }
-            let folder = url.path(percentEncoded: false)
+            let url = URL(filePath: root, directoryHint: .isDirectory)
+            let candidates = [url, url.deletingLastPathComponent()]
+            guard let existing = candidates.first(where: { Self.isFolder($0.path(percentEncoded: false)) }) else { continue }
+            var folder = existing.path(percentEncoded: false)
+            if folder.count > 1, folder.hasSuffix("/") { folder.removeLast() }
             if !folders.contains(folder) { folders.append(folder) }
         }
         return folders
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// What the stream's callback reads; the stream holds its own reference, so a callback that
