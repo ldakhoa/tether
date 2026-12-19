@@ -1564,8 +1564,10 @@ redacted.** The hub and anyone signed in to this fleet with the link can see wha
 including notifications. Any secret step, even in a skipped file, disables live sharing for the
 entire run. The CLI does not share physical devices.
 
-Open the watch link printed on stderr or choose **Watch** on the running report. Each parallel
-device gets its own link. In CI, links stay out of the log but the report still offers Watch.
+Open the watch link printed on stderr or choose **Watch** on the running report. Each of the
+first six parallel devices gets its own link. With `--parallel` above six, the further devices
+run without one and the CLI says "could not open live sharing" for each. In CI, links stay out
+of the log but the report still offers Watch.
 Once the hub links the device to a run, **Open Run** opens its report in a new tab.
 The link stays available in the current tab after sharing ends. Reopening an expired
 watch link cannot recover the report. Use **Runs** to find it again.

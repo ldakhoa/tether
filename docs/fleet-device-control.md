@@ -276,7 +276,7 @@ tether mcp fleet https://hub.example.com --allow-devices --share-live
 uses the hub's public HTTPS address if configured, otherwise the address given to the CLI.
 A loopback address only works on the computer running the CLI. The dashboard doesn't list
 these links. Any signed-in teammate with the link, including a Viewer, can watch. Up to four
-tabs can watch at once. The page has no sound or controls.
+people can watch at once, each in at most two tabs. The page has no sound or controls.
 
 The hub checks Watch credentials every second, even while a publisher is idle.
 Revoking a device token or the linked run's writer token ends its Watch for all

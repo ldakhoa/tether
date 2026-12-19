@@ -228,8 +228,8 @@ isolated and complete these checks.
 ### Rehearse a restore
 
 Rehearse a restore on a disposable loopback hub from a macOS checkout after
-`make standalone` and `make fleet-cli` (the test runs the Fleet CLI that the
-second one builds). Use Node 24 or newer with `sqlite3` and `zip` installed.
+`make standalone` (the test starts only the hub it builds). Use Node 24 or
+newer with `sqlite3` and `zip` installed.
 
 ```sh
 Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
