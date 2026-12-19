@@ -83,8 +83,9 @@ What joining grants:
   and to try again in a few seconds, so members who keep asking cannot keep the Mac's own
   requests out. The Mac app's pairing sheet says that a hub member is pairing a browser with this
   Mac instead of showing a code, and shows a code of its own once the member's is used, ends or
-  has gone unused for 20 seconds; **Show a New Code** replaces it at once, which stops the
-  member's from working.
+  has gone unused for 20 seconds. Meanwhile it asks again every second, so the next code stays
+  held for it. **Show a New Code** replaces the member's code at once, which stops it from
+  working.
 
 The Mac's devices reach the fleet page as they change: a device that boots, shuts down, appears or
 goes away shows there without a reload.

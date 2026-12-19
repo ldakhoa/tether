@@ -273,23 +273,20 @@ final class RemoteModel {
         }
     }
 
-    /// While the sheet waits for a member's code that is still fresh, looks again every second,
-    /// and opens the sheet's own code once the member's is no longer fresh. A code that is used
-    /// or ends before then changes the published state, and `apply` opens the sheet's code. The
-    /// refusal that started the wait holds the server's next code for the Mac
-    /// (`RemoteServerError.heldForTheMac`), so a member who asks again as soon as theirs is no
-    /// longer fresh does not get it before the sheet.
+    /// While the sheet waits for a member's code that is still fresh, asks for its own code again
+    /// a second later, and so opens it about a second after the member's is no longer fresh. Each
+    /// request refused while the member's code is fresh starts this wait again, and holds the
+    /// server's next code for the Mac for as long as a code stays fresh
+    /// (`RemoteServerError.heldForTheMac`): asking every second keeps that hold in place, so a
+    /// member who asks again as soon as theirs is no longer fresh does not get the code before
+    /// the sheet. A code that is used or ends before then changes the published state, and
+    /// `apply` opens the sheet's code.
     private func openSheetCodeOnceMembersIsStale() {
         membersCodeWatch?.cancel()
         membersCodeWatch = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, !Task.isCancelled, self.isPairing, self.pairing == .openForMember else { return }
-                if !self.service.memberIsPairing {
-                    self.openSheetCode(replacingMembers: false)
-                    return
-                }
-            }
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled, self.isPairing, self.pairing == .openForMember else { return }
+            self.openSheetCode(replacingMembers: false)
         }
     }
 

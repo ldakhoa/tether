@@ -361,6 +361,8 @@ final class FakeRemoteControl: RemoteControlService {
         var membersCodeOpenedAt: ContinuousClock.Instant?
         var membersCodeIsOpen = false
         var freshPairingCode = RemoteControlServer.freshPairingCode
+        /// When this Mac was last refused a code because a member's was fresh, until it opens one.
+        var macRefusedAt: ContinuousClock.Instant?
     }
 
     private let state: Mutex<State>
@@ -518,13 +520,17 @@ final class FakeRemoteControl: RemoteControlService {
     @discardableResult
     func beginPairing(minutes: UInt32, replacingMembers: Bool) throws -> RemotePairingState {
         guard state.withLock({ $0.listening }) else { throw RemoteServerError.notRunning }
-        if !replacingMembers, memberIsPairing { throw RemoteServerError.memberIsPairing }
+        if !replacingMembers, memberIsPairing {
+            state.withLock { $0.macRefusedAt = .now }
+            throw RemoteServerError.memberIsPairing
+        }
         let (code, afterOpening) = state.withLock { state in
             let code = Self.code(opening: state.pairingsOpened)
             state.pairingsOpened += 1
             state.lastCodeOpened = code
             state.membersCodeOpenedAt = nil
             state.membersCodeIsOpen = false
+            state.macRefusedAt = nil
             defer { state.afterOpening = nil }
             return (code, state.afterOpening)
         }
@@ -534,10 +540,28 @@ final class FakeRemoteControl: RemoteControlService {
         return pairing
     }
 
+    /// Asks for a code for a hub member, as the hub does when a member's browser asks. Refused,
+    /// as the server refuses it, while the next code is held for this Mac: within
+    /// `freshPairingCode` of a request at this Mac that was refused because a member's code was
+    /// fresh (`RemoteServerError.heldForTheMac`). Otherwise opens one as `openMemberPairing` does.
+    @discardableResult
+    func requestMemberPairing(code: String = "517204") throws -> RemotePairingState {
+        if nextCodeIsHeldForTheMac { throw RemoteServerError.heldForTheMac }
+        return openMemberPairing(code: code)
+    }
+
+    /// Whether the next code is held for this Mac, so that `requestMemberPairing` is refused.
+    var nextCodeIsHeldForTheMac: Bool {
+        state.withLock { state in
+            guard let refused = state.macRefusedAt else { return false }
+            return ContinuousClock.now - refused < state.freshPairingCode
+        }
+    }
+
     /// Opens a code for a hub member in place of the open one, as a member asking the hub for a
-    /// browser pairing would, and returns it with its code, as the hub is given it. The Mac is
-    /// told only `openForMember`. Not counted in `pairingsOpened`, which counts this Mac's own
-    /// codes.
+    /// browser pairing would when nothing is held for this Mac (see `requestMemberPairing`), and
+    /// returns it with its code, as the hub is given it. The Mac is told only `openForMember`.
+    /// Not counted in `pairingsOpened`, which counts this Mac's own codes.
     @discardableResult
     func openMemberPairing(code: String = "517204") -> RemotePairingState {
         state.withLock { state in

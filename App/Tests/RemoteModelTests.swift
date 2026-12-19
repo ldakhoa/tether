@@ -804,7 +804,7 @@ struct RemoteMemberCodeTests {
 
     @Test func aMembersCodeThatReplacedTheSheetsGivesWayToTheSheetOnceItIsNoLongerFresh() async {
         let fake = FakeRemoteControl()
-        fake.freshPairingCode = .milliseconds(500)
+        fake.freshPairingCode = .seconds(1)
         let model = RemoteModel(service: fake, store: nil)
         model.setEnabled(true)
         model.beginPairing()
@@ -814,6 +814,38 @@ struct RemoteMemberCodeTests {
         #expect(await eventually { model.pairingIsForMember })
         // The member's code goes unused too: the sheet shows a code of its own again.
         #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == fake.lastCodeOpened })
+        #expect(!model.pairingIsForMember)
+        #expect(model.isPairing)
+        #expect(model.failure == nil)
+    }
+
+    @Test func aMemberWhoKeepsAskingCannotTakeTheCodeTheSheetIsWaitingFor() async throws {
+        let fake = FakeRemoteControl()
+        // Longer than the sheet's one-second wait, and not a whole number of seconds: a sheet
+        // that only looked, and did not ask, would leave the next code free for half a second
+        // before it asked.
+        fake.freshPairingCode = .milliseconds(2500)
+        let model = RemoteModel(service: fake, store: nil)
+        model.setEnabled(true)
+        model.beginPairing()
+        #expect(await eventually { Self.code(model.pairing) == FakeRemoteControl.demoCode })
+        // The hub opens a member's code in place of the sheet's. The sheet asks for its own
+        // again, and is refused: the next code is held for the Mac.
+        fake.openMemberPairing(code: Self.membersCode)
+        #expect(await eventually { model.pairingIsForMember && fake.nextCodeIsHeldForTheMac })
+        // The member asks for a code again and again until the sheet has one of its own.
+        var membersCodes = 0
+        let deadline = ContinuousClock.now + .seconds(6)
+        while fake.pairingsOpened < 2, ContinuousClock.now < deadline {
+            do {
+                try fake.requestMemberPairing(code: Self.membersCode)
+                membersCodes += 1
+            } catch RemoteServerError.heldForTheMac {}
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(membersCodes == 0)
+        #expect(fake.pairingsOpened == 2)
+        #expect(await eventually { Self.code(model.pairing) == fake.lastCodeOpened })
         #expect(!model.pairingIsForMember)
         #expect(model.isPairing)
         #expect(model.failure == nil)
