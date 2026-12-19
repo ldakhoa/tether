@@ -220,7 +220,12 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   gives the app at least 50 ms to respond. If the display is streaming, it also waits for a
   new frame, up to 120 ms total. This adds no delay between consecutive input events. For
   delayed updates use a condition on the expected state. Web views need two complete walks
-  with matching layouts. The reader releases UiAutomation after 1.8 seconds without a read
+  with matching layouts. The same stream answers the touch map behind hit testing (which
+  element holds a point, and which windows lie above the active one), so a tap by ref does not
+  release the reader for a one-shot `TouchMap` process. The reader asks for every interactive
+  window during that request only and reads the next hierarchy as if it had just attached. A
+  touch-map request that fails ends the stream; the host then answers with the one-shot process
+  and reattaches on the next read. The reader releases UiAutomation after 1.8 seconds without a read
   and has its own expiry timer if the host disappears. It also yields to Tether's lock
   screen check, which runs a separate dump. Android allows a single UiAutomation connection.
   If another tool owns it, finish that session and retry. For clients that need

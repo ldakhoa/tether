@@ -146,15 +146,12 @@ actor AndroidHierarchyReader {
                 }
                 try checkActive()
                 if let channel {
-                    let xml = try await channel.read(timeout: timeout)
+                    let xml = try await channel.request(.hierarchy, timeout: timeout)
                     try checkActive()
                     let result = try AndroidAccessibility.tree(fromDump: xml, geometry: geometry)
                     guard !result.children.isEmpty else { throw DeviceError.operationFailed("Empty Android hierarchy.") }
                     currentStatus.withLock { $0 = .agent }
-                    expiry = Task { [weak self, idleTime] in
-                        do { try await Task.sleep(for: idleTime) } catch { return }
-                        await self?.expire()
-                    }
+                    scheduleExpiry()
                     return result
                 }
             } catch {
@@ -175,6 +172,58 @@ actor AndroidHierarchyReader {
             }
         }
         return try await dump(over: adb, geometry: geometry)
+    }
+
+    /// The touch map behind accessibility hit testing: the active window's nodes and the windows
+    /// above it. The warm reader answers it on its own UiAutomation connection, so the next read
+    /// needs no reconnect. When the reader is off, another client holds UiAutomation, or the
+    /// request fails (an agent too old to know it, a broken stream, a reply `decode` rejects),
+    /// the reader lets go and `fallback`, which starts a client of its own, answers instead.
+    func touchMap<Value: Sendable>(
+        over adb: any AdbTransport, decode: @Sendable (Data) throws -> Value,
+        fallback: @Sendable () async throws -> Value
+    ) async throws -> Value {
+        await acquire()
+        defer { advance() }
+        try checkActive()
+        expiry?.cancel()
+        if let dexURL {
+            do {
+                if channel == nil {
+                    try await checkAvailability(adb)
+                    if !installed {
+                        try await AndroidAgentClient.deployIfNeeded(dexURL: dexURL, over: adb)
+                        installed = true
+                    }
+                    try checkActive()
+                    channel = try await Channel.open(over: adb)
+                }
+                try checkActive()
+                if let channel {
+                    let reply = try await channel.request(.touchMap, timeout: timeout)
+                    try checkActive()
+                    let value = try decode(reply)
+                    scheduleExpiry()
+                    return value
+                }
+            } catch {
+                // Nothing of a failed request is used. The stream is closed before another
+                // client starts, so no late bytes can reach a later request.
+                await disconnect()
+                installed = false
+                try checkActive()
+            }
+        }
+        await disconnect()
+        try checkActive()
+        return try await fallback()
+    }
+
+    private func scheduleExpiry() {
+        expiry = Task { [weak self, idleTime] in
+            do { try await Task.sleep(for: idleTime) } catch { return }
+            await self?.expire()
+        }
     }
 
     private func checkActive() throws {
@@ -234,10 +283,25 @@ actor AndroidHierarchyReader {
             return Self(stream: stream, replies: replies)
         }
 
-        func read(timeout: Duration) async throws -> Data {
+        /// What the agent's HierarchyReader is asked for: one byte on the stream.
+        enum Request: UInt8 {
+            /// The active window as `uiautomator dump` XML.
+            case hierarchy = 0x52  // R
+            /// The touch map, the JSON that `TouchMap` prints.
+            case touchMap = 0x54  // T
+
+            var operation: String {
+                switch self {
+                case .hierarchy: "reading the Android UI"
+                case .touchMap: "checking the Android touch target"
+                }
+            }
+        }
+
+        func request(_ request: Request, timeout: Duration) async throws -> Data {
             let pending = try replies.begin()
-            try await stream.write(Data("R".utf8))
-            return try await pending.value(timeout: timeout, operation: "reading the Android UI") { stream.close() }
+            try await stream.write(Data([request.rawValue]))
+            return try await pending.value(timeout: timeout, operation: request.operation) { stream.close() }
         }
 
         func close() async {
@@ -248,7 +312,8 @@ actor AndroidHierarchyReader {
         }
     }
 
-    /// The adb callback may split either the four-byte big-endian length or the UTF-8 payload.
+    /// The adb callback may split either the four-byte big-endian length or the UTF-8 payload
+    /// (XML for a hierarchy, JSON for a touch map).
     /// There is at most one outstanding request and unsolicited bytes invalidate the stream.
     private final class Replies: Sendable {
         private struct State {

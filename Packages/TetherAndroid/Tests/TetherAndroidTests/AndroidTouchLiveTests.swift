@@ -27,6 +27,36 @@ struct AndroidTouchLiveTests {
         Issue.record("The isolated emulator did not finish booting.")
     }
 
+    /// A touch map read between two hierarchy reads of a still screen leaves the second read as
+    /// it would have been without it.
+    private func checkTouchMapKeepsTheHierarchy(_ session: AndroidSession, at point: CGPoint) async throws {
+        var before = try await session.uiTree()
+        for _ in 0..<20 {
+            let again = try await session.uiTree()
+            if again == before { break }
+            before = again
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        for _ in 0..<3 {
+            _ = try await session.accessibilityHit(at: point)
+            #expect(try await session.uiTree() == before)
+        }
+    }
+
+    /// A row under the notification shade is hit as something else that holds the point, which
+    /// the tools refuse as covered.
+    private func checkCoveredRow(_ session: AndroidSession, _ row: UIElement) async throws {
+        _ = try await session.adb.shell("cmd statusbar expand-notifications", timeout: .seconds(5))
+        defer { Task { _ = try? await session.adb.shell("cmd statusbar collapse", timeout: .seconds(5)) } }
+        try await Task.sleep(for: .seconds(1.5))
+        _ = try await session.uiTree()
+        let hit = try #require(try await session.accessibilityHit(at: row.center))
+        #expect(hit.frame.contains(row.center))
+        #expect(hit.label != row.label || hit.frame != row.frame)
+        _ = try await session.adb.shell("cmd statusbar collapse", timeout: .seconds(5))
+        try await Task.sleep(for: .seconds(1))
+    }
+
     private func checkSettings(_ session: AndroidSession) async throws {
         func row(_ label: String, atRest: Bool = false) async throws -> UIElement {
             let deadline = ContinuousClock.now + .seconds(20)
@@ -48,13 +78,24 @@ struct AndroidTouchLiveTests {
         let hit = try #require(try await session.accessibilityHit(at: network.center))
         try #require(hit.label == network.label && hit.identifier == network.identifier)
         try #require(hit.frame == network.frame)
+        try await checkTouchMapKeepsTheHierarchy(session, at: network.center)
+        try await checkCoveredRow(session, network)
+        _ = try await row("Network & internet", atRest: true)
         try await session.tap(at: network.center)
         _ = try await row("Airplane mode")
         try await session.press(.back)
         _ = try await row("Network & internet")
         try await session.setOrientation(.landscapeLeft)
         let turned = try await row("Network & internet", atRest: true)
-        let landscape = try #require(try await session.accessibilityHit(at: turned.center))
+        // The touch map shows windows as drawn, so during the rotation animation it can see the
+        // row scaled while the hierarchy already has its final frame. Wait for it to settle.
+        var landscape = try #require(try await session.accessibilityHit(at: turned.center))
+        let settle = ContinuousClock.now + .seconds(2)
+        while landscape.frame != turned.frame, ContinuousClock.now < settle {
+            try await Task.sleep(for: .milliseconds(100))
+            _ = try await session.uiTree()
+            landscape = try #require(try await session.accessibilityHit(at: turned.center))
+        }
         try #require(landscape.label == turned.label)
         try #require(landscape.identifier == turned.identifier)
         try #require(landscape.frame == turned.frame)

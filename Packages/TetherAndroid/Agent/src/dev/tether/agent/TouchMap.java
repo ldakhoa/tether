@@ -20,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 public final class TouchMap {
+    static final int MAX_BYTES = 2 * 1024 * 1024;
+
     private final JSONArray nodes = new JSONArray();
     private final JSONArray covers = new JSONArray();
     private int characters;
@@ -44,7 +46,7 @@ public final class TouchMap {
                         | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
                 automation.setServiceInfo(info);
                 if (args.length == 0) {
-                    bytes = new TouchMap().read(automation).toString().getBytes(StandardCharsets.UTF_8);
+                    bytes = encode(automation);
                 } else if (args.length == 1 && "--keyboard".equals(args[0])) {
                     bytes = KeyboardArea.read(automation).toString().getBytes(StandardCharsets.US_ASCII);
                 } else {
@@ -53,7 +55,7 @@ public final class TouchMap {
             } finally {
                 UiAutomation.class.getMethod("disconnect").invoke(automation);
             }
-            if (bytes.length <= 2 * 1024 * 1024) {
+            if (bytes.length <= MAX_BYTES) {
                 System.out.write(bytes);
                 System.out.flush();
                 result = 0;
@@ -64,6 +66,17 @@ public final class TouchMap {
             callbacks.quitSafely();
         }
         System.exit(result);
+    }
+
+    /**
+     * The touch map of the active window as UTF-8 JSON: its nodes, and the regions of the
+     * windows above it. The automation must have FLAG_RETRIEVE_INTERACTIVE_WINDOWS set. Both
+     * this program and the persistent HierarchyReader answer with these bytes.
+     */
+    static byte[] encode(UiAutomation automation) throws Exception {
+        byte[] bytes = new TouchMap().read(automation).toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BYTES) throw new IllegalStateException();
+        return bytes;
     }
 
     static AccessibilityNodeInfo activeRoot(UiAutomation automation) throws Exception {
