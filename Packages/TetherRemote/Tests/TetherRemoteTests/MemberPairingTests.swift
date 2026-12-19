@@ -356,9 +356,11 @@ struct MemberPairingTests {
         defer { listening.cancel() }
         let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
             // The gate has closed the code it paired with; the server polls it twice before it
-            // records the pairing.
+            // records the pairing, or gives up on it, which the states heard show.
             let polls = server.pairingPolls
-            try await eventually("two polls of the used code") { server.pairingPolls >= polls + 2 }
+            try await eventually("two polls of the used code") {
+                server.pairingPolls >= polls + 2 || server.pairingState == .closed
+            }
         }
         defer { session?.close() }
         await listening.value
