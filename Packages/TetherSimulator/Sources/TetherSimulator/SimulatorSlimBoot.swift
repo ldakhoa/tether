@@ -31,7 +31,7 @@ public enum SimulatorSlimBoot {
     }
 
     // The service list comes from simslim (https://github.com/MobAI-App/simslim, profiles.go at
-    // 7c52e89), used under the MIT License:
+    // 2af7893), used under the MIT License:
     //
     //   Copyright (c) 2026 Interlap
     //
@@ -55,8 +55,8 @@ public enum SimulatorSlimBoot {
     // the App Store (storekitd, itunesstored, appstored, the AMS daemons, passd, financed),
     // universal links (swcd), the Photos, Contacts and Calendar pickers (assetsd, contactsd,
     // calaccessd), and the Home Screen's wallpaper and widgets (PosterBoard, chronod,
-    // liveactivitiesd, navd).
-    /// The launchd labels a slim boot leaves off.
+    // liveactivitiesd, navd, and linkd, which runs the App Intent behind a widget's button).
+    /// The launchd labels a slim boot leaves off. None of them is in `neverDisabled`.
     static let disabledServices: [String] = [
         "com.apple.ClipServices.clipserviced", "com.apple.FamilyControlsAgent", "com.apple.GameController.gamecontrollerd",
         "com.apple.MapKit.SnapshotService", "com.apple.Maps.geocorrectiond", "com.apple.Maps.mapspushd",
@@ -84,7 +84,7 @@ public enum SimulatorSlimBoot {
         "com.apple.imcore.imtransferagent", "com.apple.imdpersistence.IMDPersistenceAgent", "com.apple.ind",
         "com.apple.intelligencecontextd", "com.apple.intelligenceflowd", "com.apple.intelligenceplatformd",
         "com.apple.intelligencetasksd", "com.apple.itunescloudd", "com.apple.jetpackassetd", "com.apple.knowledgeconstructiond",
-        "com.apple.linkd", "com.apple.managedassetsd", "com.apple.managedconfiguration.passcodenagd",
+        "com.apple.managedassetsd", "com.apple.managedconfiguration.passcodenagd",
         "com.apple.maps.destinationd", "com.apple.mediaanalysisd", "com.apple.mediaanalysisd.service",
         "com.apple.medialibraryd", "com.apple.mediastream.mstreamd", "com.apple.merchantd", "com.apple.mlhostd",
         "com.apple.mlruntimed", "com.apple.mobileassetd", "com.apple.modelcatalogd", "com.apple.modelmanagerd",
@@ -102,6 +102,11 @@ public enum SimulatorSlimBoot {
         "com.apple.voicebankingd", "com.apple.voiced", "com.apple.wcd", "com.apple.weatherd", "com.apple.webkit.adattributiond",
         "com.apple.webkit.webpushd", "com.apple.webprivacyd",
     ]
+
+    /// Services no boot turns off, whatever the tier or the features kept: `sharingd` runs the
+    /// system share sheets, `assistantd` hosts dictation (without it the system Spotlight app
+    /// leaks memory), and `gamed` is what an XCUITest app launch waits for (DTServiceHub, GameKit).
+    static let neverDisabled: Set<String> = ["com.apple.sharingd", "com.apple.assistantd", "com.apple.gamed"]
 
     /// A service whose override is read back after boot to confirm the boot really is slim.
     static let canary = "com.apple.triald"
@@ -126,7 +131,7 @@ public enum SimulatorSlimBoot {
             }
             entries = dictionary
         }
-        for label in services { entries[label] = true }
+        for label in services where !neverDisabled.contains(label) { entries[label] = true }
         return try PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
     }
 

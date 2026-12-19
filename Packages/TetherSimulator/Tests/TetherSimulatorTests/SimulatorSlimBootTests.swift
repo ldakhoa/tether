@@ -131,6 +131,33 @@ struct SimulatorSlimBootTests {
         #expect(!slim.contains("com.apple.SpringBoard"))
     }
 
+    @Test func servicesThatMustStayOnAreNeverDisabled() {
+        let never = SimulatorSlimBoot.neverDisabled
+        #expect(never == ["com.apple.sharingd", "com.apple.assistantd", "com.apple.gamed"])
+        #expect(never.isDisjoint(with: SimulatorSlimBoot.disabledServices))
+        var tiers: [SimulatorServiceTier] = SimulatorServiceTier.Name.allCases.map { .init($0) }
+        for name in SimulatorServiceTier.Name.allCases {
+            tiers += SimulatorServiceTier.Feature.allCases.map { .init(name, keep: [$0]) }
+            tiers.append(.init(name, keep: Set(SimulatorServiceTier.Feature.allCases)))
+        }
+        for tier in tiers {
+            #expect(never.isDisjoint(with: SimulatorSlimBoot.services(for: tier)), "\(tier)")
+        }
+        // Even a caller that passes them gets a store that leaves them on.
+        let store = try? PropertyListSerialization.propertyList(
+            from: SimulatorSlimBoot.slimmed(nil, services: Array(never) + ["com.apple.triald"]), format: nil) as? [String: Bool]
+        #expect(store == ["com.apple.triald": true])
+    }
+
+    @Test func widgetButtonsKeepLinkdOn() {
+        let linkd = "com.apple.linkd"
+        #expect(!SimulatorSlimBoot.disabledServices.contains(linkd))
+        #expect(!SimulatorSlimBoot.services(for: .init(.lean)).contains(linkd))
+        #expect(SimulatorSlimBoot.services(for: .init(.slim)).contains(linkd))
+        #expect(!SimulatorSlimBoot.services(for: .init(.slim, keep: [.widgets])).contains(linkd))
+        #expect(!SimulatorSlimBoot.services(for: .init(.slim, keep: [.siri])).contains(linkd))
+    }
+
     @Test func preparingAnotherProfileAfterInterruptionUsesTheOriginalStore() throws {
         let root = try temporaryDirectory(), pending = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
