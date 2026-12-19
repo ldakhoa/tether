@@ -194,7 +194,8 @@ actor HostClientSession {
     private func handle(_ event: HostEvent) async {
         switch event {
         case .clientPaired(let client):
-            server.clientPaired(client, browser: isBrowser)
+            await server.beforeRecordingPairing?()
+            server.clientPaired(client, browser: isBrowser, generation: link.pairedGeneration)
         case .established(let clientID, let clientName, let version):
             self.clientID = clientID
             self.clientName = clientName

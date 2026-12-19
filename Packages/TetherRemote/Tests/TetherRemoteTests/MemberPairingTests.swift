@@ -25,6 +25,33 @@ struct MemberPairingTests {
         return (session, credentials)
     }
 
+    /// Pairs a new browser with `code`, and holds the server after the gate has spent the code and
+    /// before it records the pairing while `meanwhile` runs. Returns the browser's credentials and
+    /// its session, if the session came up.
+    private static func pairHeld(
+        code: String, with loop: Loopback, meanwhile: () throws -> Void
+    ) async throws -> (ClientCredentials, RemoteSession?) {
+        let (reached, reachedNow) = AsyncStream<Void>.makeStream()
+        let (release, releaseNow) = AsyncStream<Void>.makeStream()
+        loop.server.beforeRecordingPairing = {
+            reachedNow.yield()
+            for await _ in release { return }
+        }
+        defer { loop.server.beforeRecordingPairing = nil }
+        let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Browser")
+        let pairing = Task { try await RemoteSession.pair(code: code, at: loop.endpoint, credentials: credentials) }
+        var arrivals = reached.makeAsyncIterator()
+        _ = await arrivals.next()
+        try meanwhile()
+        releaseNow.finish()
+        return (credentials, try? await pairing.value)
+    }
+
+    private static func code(_ state: RemotePairingState) throws -> String {
+        guard case .open(let code, _, _, _) = state else { throw TestFailure("pairing did not open: \(state)") }
+        return code
+    }
+
     private static func closed(_ session: RemoteSession) async -> RemoteCloseReason? {
         var states = session.stateUpdates().makeAsyncIterator()
         while let state = await states.next() {
@@ -98,6 +125,96 @@ struct MemberPairingTests {
         defer { loop.server.stop() }
         #expect(loop.server.pairedClients == [atTheMac])
         #expect(try store.codable([PairedClient].self, for: HostCredentials.clientsAccount) == [atTheMac])
+    }
+
+    @Test func aCodeOpenedForAMemberNeverPairsSomeoneAtTheMac() async throws {
+        let store = MemorySecureStore()
+        let loop = try await Loopback(store: store, deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let code = try Self.code(loop.server.beginPairing(member: Self.ana))
+        // The browser has spent Ana's code; the Mac leaves the hub before the pairing is recorded.
+        let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
+            loop.server.forgetMemberPairings()
+        }
+        if let session { #expect(await Self.closed(session) == .revoked) }
+        #expect(!loop.server.pairedClients.contains { $0.id == credentials.clientID })
+        #expect(try store.codable([PairedClient].self, for: HostCredentials.clientsAccount) ?? [] == [])
+
+        // Closing the code instead, as the person at the Mac may, keeps the pairing Ana's.
+        let again = try Self.code(loop.server.beginPairing(member: Self.ana))
+        let (kept, keptSession) = try await Self.pairHeld(code: again, with: loop) { loop.server.cancelPairing() }
+        defer { keptSession?.close() }
+        try await eventually("Ana's pairing") { loop.server.pairedClients.contains { $0.id == kept.clientID } }
+        #expect(loop.server.pairedClients.first { $0.id == kept.clientID }?.member == Self.ana)
+    }
+
+    @Test func aCodeOpenedAtTheMacStaysSomeoneAtTheMacWhenAHubOpensAnotherMeanwhile() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let code = try Self.code(loop.server.beginPairing())
+        let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
+            _ = try loop.server.beginPairing(member: Self.ana)
+        }
+        defer { session?.close() }
+        try await eventually("the pairing") { loop.server.pairedClients.contains { $0.id == credentials.clientID } }
+        let paired = try #require(loop.server.pairedClients.first { $0.id == credentials.clientID })
+        #expect(paired.member == nil)
+        #expect(loop.server.sessionPerson(forClient: credentials.clientID)?.memberID == nil)
+    }
+
+    @Test func aCodeOpenedForOneMemberPairsThatMemberWhenAnotherAsksMeanwhile() async throws {
+        let ben = FleetMember(id: "member-b", name: "Ben")
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let code = try Self.code(loop.server.beginPairing(member: Self.ana))
+        let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
+            _ = try loop.server.beginPairing(member: ben)
+        }
+        defer { session?.close() }
+        try await eventually("the pairing") { loop.server.pairedClients.contains { $0.id == credentials.clientID } }
+        #expect(loop.server.pairedClients.first { $0.id == credentials.clientID }?.member == Self.ana)
+    }
+
+    @Test func aBrowserLinkReplacesAMembersCodeWithOneForSomeoneAtTheMac() async throws {
+        let loop = try await Loopback(browser: true, deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        try await eventually("the browser endpoints") { loop.server.browserPageURL != nil }
+        let memberCode = try Self.code(loop.server.beginPairing(member: Self.ana))
+        let token = try loop.server.beginBrowserSession()
+
+        let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Browser")
+        let session = try await RemoteSession.pair(code: token, at: loop.endpoint, credentials: credentials)
+        defer { session.close() }
+        try await eventually("the pairing") { loop.server.pairedClients.contains { $0.id == credentials.clientID } }
+        #expect(loop.server.pairedClients.first { $0.id == credentials.clientID }?.member == nil)
+        // Ana's code no longer opens anything.
+        await expectRejection(.wrongCode) {
+            let other = try ClientCredentials(store: MemorySecureStore(), deviceName: "Other Browser")
+            _ = try await RemoteSession.pair(code: memberCode, at: loop.endpoint, credentials: other)
+        }
+    }
+
+    @Test func aRosterThatNoLongerListsAMemberForgetsTheirPairingsAndOpenCode() async throws {
+        let ben = FleetMember(id: "member-b", name: "Ben")
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let local = try await loop.pair()
+        defer { local.close() }
+        let (anaSession, _) = try await Self.pairMember(Self.ana, with: loop)
+        let (benSession, benCredentials) = try await Self.pairMember(ben, with: loop)
+        defer { benSession.close() }
+        _ = try loop.server.beginPairing(member: Self.ana)
+
+        async let ended = Self.closed(anaSession)
+        loop.server.forgetMemberPairings(notIn: [ben.id])
+        #expect(await ended == .revoked)
+        #expect(loop.server.pairingState == .closed)
+        #expect(Set(loop.server.pairedClients.map(\.id)) == [loop.credentials.clientID, benCredentials.clientID])
+
+        // A code opened for a member the roster still lists stays open.
+        _ = try loop.server.beginPairing(member: ben)
+        loop.server.forgetMemberPairings(notIn: [ben.id])
+        #expect(loop.server.pairingState != .closed)
     }
 
     @Test func leavingTheHubForgetsMembersPairingsAndKeepsThoseMadeAtTheMac() async throws {

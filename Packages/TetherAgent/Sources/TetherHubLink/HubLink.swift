@@ -55,7 +55,8 @@ public enum HubLinkEvent: Sendable, Equatable {
 /// A pairing through the hub always belongs to the member the hub names, who must be in the
 /// roster the hub sent last over the current link. A request that names nobody, or comes on a Mac
 /// that does not keep sessions, is refused: the pairing would be someone at the Mac. The server
-/// never stores a member's pairing, and `stop()` makes it forget them.
+/// never stores a member's pairing; it forgets those of a member a new roster leaves out, and
+/// `stop()` makes it forget them all.
 ///
 /// On such a Mac the hub also sets the load limit and the agents' cap for the fleet, is told when
 /// a device waits for its turn to start, and may end a member's session for them (the fleet
@@ -226,6 +227,10 @@ public final class HubLink: Sendable {
     }
 
     fileprivate var offersManagement: Bool { server.offersBrowserTools }
+
+    fileprivate func forgetPairings(ofMembersNotIn members: Set<String>) {
+        server.forgetMemberPairings(notIn: members)
+    }
 
     func membershipCheck(generation: Int) -> @Sendable () -> Bool {
         let connection = state.withLock { $0.connection }
@@ -557,6 +562,10 @@ final class LinkHost: FfiHubLinkHost {
         guard let owner, owner.isCurrent(generation: generation) else { return }
         await sessions?.endSessions(ofMembersNotIn: Set(ids), administrators: Set(administrators),
                                     requiresConfirmation: confirm, current: owner.membershipCheck(generation: generation))
+        // A member the hub no longer lists left the fleet: their browsers' pairings go too. Only a
+        // roster does this, never a lost connection.
+        guard owner.isCurrent(generation: generation) else { return }
+        owner.forgetPairings(ofMembersNotIn: Set(ids))
     }
 
     func confirmedSessions(sessions rows: [FfiConfirmedSession]) async {

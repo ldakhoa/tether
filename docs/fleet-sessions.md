@@ -259,7 +259,8 @@ for browser permissions and the additional simulator setup.
   it, since the hub already decides who may reach the Mac at all.
 - **Removing an invite** ends the sessions of everyone who joined with it at once: the hub tells
   each Mac which members it still has whenever the fleet changes, and a Mac ends the sessions of
-  members no longer listed.
+  members no longer listed, forgets their pairings and disconnects their browsers. A member who
+  is let in again pairs anew the next time they open a device on that Mac.
 - **One grace period per fleet.** The hub sends its grace period (`--session-grace`) to each Mac
   when the Mac connects, and the Mac uses it instead of its own option. A Mac that is not joined
   uses `tether serve --session-grace`.

@@ -16,7 +16,8 @@ public struct PairedClient: Identifiable, Hashable, Sendable, Codable {
     /// The fleet member the pairing was made for, when a hub asked for it. Every pairing of one
     /// member is one person to `DeviceSessions`; a pairing made at the Mac is a person of its own.
     /// A member's pairing is never stored: it lasts only while the server that made it runs, and
-    /// until the Mac leaves the hub (`RemoteControlServer.forgetMemberPairings()`).
+    /// until the Mac leaves the hub or the hub's roster no longer lists the member
+    /// (`RemoteControlServer.forgetMemberPairings(notIn:)`).
     public var member: FleetMember?
 
     public init(

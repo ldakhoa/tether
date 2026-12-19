@@ -132,6 +132,17 @@ impl PairingGate {
         state.spent = false;
     }
 
+    /// Which opening of the gate the current code belongs to: every `open`, `open_for` and
+    /// `open_session` starts a new one, and closing does not. A client that pairs reports the
+    /// generation of the code it used ([`HostConnection::paired_generation`]), so a host can tell
+    /// who that code was opened for. A host that opens the gate from several threads reads this
+    /// under the same lock as the opening.
+    ///
+    /// [`HostConnection::paired_generation`]: crate::connection::HostConnection::paired_generation
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
     pub fn status(&self) -> PairingStatus {
         self.status_at(Instant::now())
     }
@@ -240,6 +251,12 @@ impl PairingGate {
 impl PairingTicket {
     pub fn code(&self) -> &str {
         &self.code
+    }
+
+    /// The gate's generation when this attempt began. The attempt succeeds only if the gate has
+    /// not been opened again since.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn succeeded(mut self) -> bool {
@@ -511,6 +528,23 @@ mod tests {
             now += MAX_DELAY;
         }
         assert_eq!(gate.status_at(now), PairingStatus::Spent);
+    }
+
+    #[test]
+    fn each_opening_is_a_generation_that_closing_keeps() {
+        let gate = Arc::new(PairingGate::new());
+        gate.open();
+        let first = gate.generation();
+        let ticket = gate.begin(Instant::now()).unwrap();
+        assert_eq!(ticket.generation(), first);
+        assert!(ticket.succeeded());
+        gate.close();
+        assert_eq!(gate.generation(), first);
+        gate.open_session();
+        assert_ne!(gate.generation(), first);
+        let session = gate.generation();
+        gate.open();
+        assert_ne!(gate.generation(), session);
     }
 
     #[test]

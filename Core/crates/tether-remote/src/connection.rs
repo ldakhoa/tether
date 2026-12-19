@@ -556,6 +556,8 @@ pub struct HostConnection {
     gate: Arc<PairingGate>,
     /// Holds the gate's attempt slot from the client hello to the end of the handshake.
     attempt: Option<PairingTicket>,
+    /// The gate's generation of the code the client paired with, once it has.
+    paired_generation: Option<u64>,
     phase: HostPhase,
     decoder: FrameDecoder,
     outgoing: Vec<u8>,
@@ -575,6 +577,7 @@ impl HostConnection {
             trusted,
             gate,
             attempt: None,
+            paired_generation: None,
             phase: HostPhase::AwaitClientHello,
             decoder: FrameDecoder::default(),
             outgoing: Vec::new(),
@@ -593,6 +596,13 @@ impl HostConnection {
     /// The client's identifier once its hello arrived.
     pub fn client_id(&self) -> Option<&str> {
         self.client_id.as_deref()
+    }
+
+    /// Which opening of the pairing gate the client paired through, once
+    /// [`HostEvent::ClientPaired`] has been reported: the gate's [`PairingGate::generation`] when
+    /// the code it used was opened. None for a client that reconnected with its stored keys.
+    pub fn paired_generation(&self) -> Option<u64> {
+        self.paired_generation
     }
 
     pub fn take_outgoing(&mut self) -> Vec<u8> {
@@ -711,10 +721,12 @@ impl HostConnection {
                         .get_remote_static()
                         .map(<[u8]>::to_vec)
                         .ok_or(ProtocolError::InvalidKey)?;
+                    let generation = self.attempt.as_ref().map(PairingTicket::generation);
                     if !self.attempt.take().is_some_and(PairingTicket::succeeded) {
                         self.reject(Rejection::PairingNotOpen, events);
                         return Ok(());
                     }
+                    self.paired_generation = generation;
                     events.push(HostEvent::ClientPaired(TrustedClient {
                         client_id: client_id.clone(),
                         client_name: client_name.clone(),
@@ -988,6 +1000,30 @@ mod tests {
     }
 
     #[test]
+    fn the_host_says_which_opening_of_the_gate_a_client_paired_through() {
+        let host_key = generate_keypair();
+        let gate = Arc::new(PairingGate::new());
+        let code = gate.open().code;
+        let opened = gate.generation();
+        // Closing after the code was spent does not change which opening it was.
+        let pair = pair(&code, &gate, &host_key, &generate_keypair());
+        gate.close();
+        assert!(pair.host.is_established());
+        assert_eq!(pair.host.paired_generation(), Some(opened));
+        // A later opening is another generation, and so is the client paired through it.
+        let code = gate.open().code;
+        let later = pair_generation(&code, &gate, &host_key);
+        assert_eq!(later, Some(gate.generation()));
+        assert_ne!(later, Some(opened));
+    }
+
+    fn pair_generation(code: &str, gate: &Arc<PairingGate>, host_key: &KeyPair) -> Option<u64> {
+        pair(code, gate, host_key, &generate_keypair())
+            .host
+            .paired_generation()
+    }
+
+    #[test]
     fn reconnecting_uses_the_stored_keys() {
         let (host_key, client_key, paired, trusted) = paired_once();
         let client = ClientConnection::connect(client_config(&client_key), paired).unwrap();
@@ -1005,6 +1041,7 @@ mod tests {
         };
         pair.pump().unwrap();
         assert!(pair.client.is_established() && pair.host.is_established());
+        assert_eq!(pair.host.paired_generation(), None);
         assert!(
             !pair
                 .client_events

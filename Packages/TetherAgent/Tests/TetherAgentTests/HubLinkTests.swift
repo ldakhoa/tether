@@ -571,7 +571,8 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await link.stop()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aRequestWaitingWhenTheLinkStopsOpensNoCode() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: ["stopped", "reconnected"])
+    func aRequestWaitingWhenTheLinkChangesOpensNoCode(change: String) async throws {
         let sessions = DeviceSessions { _ in }
         let server = try await makeServer(sessions: sessions)
         defer { server.stop() }
@@ -582,11 +583,17 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await host.members(ids: ["m_1", "m_2"], administrators: [], confirm: false)
         _ = try await askForPairing(host, member: "m_1").get()
 
-        // The second member waits for the first code to be used; the Mac leaves the hub meanwhile,
-        // which closes the first code.
+        // The second member waits for the first code to be used. Meanwhile the Mac leaves the hub,
+        // which closes the first code, or the link drops and comes back before it is used.
         let waiting = Task { await askForPairing(host, member: "m_2") }
         try await Task.sleep(for: .milliseconds(200))
-        await link.stop()
+        if change == "stopped" {
+            await link.stop()
+        } else {
+            host.statusChanged(status: .connecting)
+            host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+            server.cancelPairing()
+        }
         let answer = await waiting.value
         #expect(throws: (any Error).self) { try answer.get() }
         if case .failure(let error) = answer {
@@ -595,6 +602,31 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
             #expect(description.contains(PairingDesk.linkChanged))
         }
         #expect(server.pairingState == .closed)
+        if change != "stopped" { await link.stop() }
+        await sessions.endAll()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRosterThatLeavesAMemberOutClosesTheirCodeButALostConnectionDoesNot() async throws {
+        let sessions = DeviceSessions { _ in }
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
+        let host = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: sessions, registry: nil)
+        func codeIsOpen() -> Bool { if case .open = server.pairingState { true } else { false } }
+        host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        await host.members(ids: ["m_1"], administrators: [], confirm: false)
+        _ = try await askForPairing(host, member: "m_1").get()
+
+        // The connection drops and comes back with the same roster: nobody is forgotten.
+        host.statusChanged(status: .connecting)
+        #expect(codeIsOpen())
+        host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        await host.members(ids: ["m_1"], administrators: [], confirm: false)
+        #expect(codeIsOpen())
+        // The member left the fleet: the code opened for them closes.
+        await host.members(ids: ["m_2"], administrators: [], confirm: false)
+        #expect(server.pairingState == .closed)
+        await link.stop()
         await sessions.endAll()
     }
 

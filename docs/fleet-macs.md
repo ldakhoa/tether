@@ -56,7 +56,9 @@ What joining grants:
   the Mac is joined.** The Mac opens a code only for a member the hub names and lists among its
   current members, and refuses a request that names nobody. It keeps such a pairing in memory
   only: when the Mac leaves the hub or `tether serve` stops, the pairing ends, the browser says
-  the link is no longer available, and choosing the device again in Devices pairs it anew.
+  the link is no longer available, and choosing the device again in Devices pairs it anew. When
+  the hub's list of members no longer names the member, the Mac also forgets their pairings and
+  disconnects their browsers; a connection to the hub that drops and comes back forgets nobody.
   Pairings made at the Mac itself are kept as before.
 - What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
   `--allow` approves them for the run.
