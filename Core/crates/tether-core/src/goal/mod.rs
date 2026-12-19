@@ -2,8 +2,10 @@
 //! with a small, fast model writing the commands of [`step_text`](crate::tools::step_text).
 //!
 //! No vendor API key is involved. The model is reached through the command-line program of the
-//! agent that is calling, logged in as the person already is, and run as a plain text model: no
-//! tools, no MCP servers, none of the person's settings, in an empty working folder. Which
+//! agent that is calling, logged in as the person already is, in an empty working folder, and
+//! asked to answer in text alone: no tools, no MCP servers. How far each program can be held to
+//! that differs, and each driver's comment says how far ([`claude`] checks it has no tools;
+//! [`codex`] turns off what it can name; [`antigravity`] stops at the first tool call). Which
 //! program follows from the name the agent gives when it connects
 //! ([`ModelSource::for_client`]); an agent Tether does not recognise is not offered the tool.
 //!
