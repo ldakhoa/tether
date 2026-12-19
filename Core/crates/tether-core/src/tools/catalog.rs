@@ -2559,7 +2559,7 @@ impl Tool {
                     (
                         "save",
                         string(
-                            "An absolute path of a file to write the commands of a goal that ends done to, one per line, for run_steps to run again.",
+                            "An absolute path ending in .steps to write the commands of a goal that ends done to, one per line, for run_steps to run again. The file holds whatever the commands typed, so it is created readable only by its owner; an existing file is replaced only if it is a private regular file of the owner's (mode 0600), and a symbolic link is never followed.",
                         ),
                     ),
                 ])),

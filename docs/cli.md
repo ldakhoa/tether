@@ -290,15 +290,18 @@ tether goal "Sign in as someone@example.com with password example-password and o
 tether steps flows/sign-in.steps
 ```
 
-The file holds the commands as they ran, whatever they typed included, with the app's launch
-first and a `wait` for the new page's title (or another element only it has) wherever the model
-went on from a page a command had just opened, to another app included. A ref is written as its
-element's identifier or label. `tether steps` stops, without an error, where a screen is not
-what it was that time; hand the goal to the model again from there. It repeats the actions,
-not the answer: read what the model reported from the result of `tether steps`, which tells
-what each page the run passed showed and returns the screen it ends on. Nothing is written for a
-goal that ended another way, or when a command named its element by a ref that no identifier or
-label stands for.
+The file name must end in `.steps`. The file holds the commands as they ran, whatever they typed
+included, passwords too, so Tether creates it readable only by you (mode 0600). An existing file is
+replaced only when it is a regular file of yours with no other name and no permission for anyone
+else; a symbolic link is never followed, and a file others could read is refused before the model
+starts. The commands are written with the app's launch first and a `wait` for the new page's title
+(or another element only it has) wherever the model went on from a page a command had just opened,
+to another app included. A ref is written as its element's identifier or label. `tether steps`
+stops, without an error, where a screen is not what it was that time; hand the goal to the model
+again from there. It repeats the actions, not the answer: read what the model reported from the
+result of `tether steps`, which tells what each page the run passed showed and returns the screen it
+ends on. Nothing is written for a goal that ended another way, or when a command named its element
+by a ref that no identifier or label stands for.
 
 It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ Goals ▸ "Let Agents
 Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸

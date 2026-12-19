@@ -5472,7 +5472,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             Opt::value(
                 "save",
                 "file",
-                "Write the commands that reached the goal to this file, for tether steps to run again without the model.",
+                "Write the commands that reached the goal to this .steps file, for tether steps to run again without the model. Only you can read it; an existing file must be a private regular file of yours (mode 0600).",
             ),
             Opt::value(
                 "agent",

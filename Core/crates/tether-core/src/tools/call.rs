@@ -1921,11 +1921,20 @@ impl ToolCall {
                 let max_steps = args
                     .int("max_steps", 1, most)?
                     .map_or(crate::goal::DEFAULT_STEPS, |steps| steps as usize);
+                // The file holds whatever the commands typed: a name of its own keeps it from
+                // replacing a file meant for something else.
+                let save = path_arg("save")?;
+                if save
+                    .as_ref()
+                    .is_some_and(|path| path.extension().and_then(|e| e.to_str()) != Some("steps"))
+                {
+                    return Err(invalid("run_goal: \"save\" must end in .steps.".into()));
+                }
                 Self::RunGoal {
                     goal,
                     app,
                     max_steps,
-                    save: path_arg("save")?,
+                    save,
                 }
             }
         })
@@ -2596,6 +2605,25 @@ mod tests {
             parse("save_screenshot", json!({"path": "/tmp/x.gif"})).unwrap_err(),
             "save_screenshot: \"path\" must end in .png, .jpg or .jpeg, or be a folder."
         );
+        for save in [
+            "/Users/someone/flows/pay.txt",
+            "/Users/someone/flows/pay",
+            "/Users/someone/.ssh/config",
+        ] {
+            assert_eq!(
+                parse("run_goal", json!({"goal": "Pay", "save": save})).unwrap_err(),
+                "run_goal: \"save\" must end in .steps."
+            );
+        }
+        assert!(matches!(
+            parse(
+                "run_goal",
+                json!({"goal": "Pay", "save": "/Users/someone/flows/pay.steps"})
+            )
+            .unwrap()
+            .call,
+            ToolCall::RunGoal { save: Some(_), .. }
+        ));
         assert_eq!(
             parse("system_action", json!({"action": "Control_Center"}))
                 .unwrap()

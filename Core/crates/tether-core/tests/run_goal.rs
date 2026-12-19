@@ -490,12 +490,21 @@ async fn a_finished_goal_returns_its_commands_for_run_steps_to_repeat() {
         "{all}"
     );
     assert!(
-        all.contains(&format!("Saved the commands below to {}.", file.display())),
+        all.contains(&format!(
+            "Saved the commands below to {}. Only its owner can read the file: it holds whatever the commands typed.",
+            file.display()
+        )),
         "{all}"
     );
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         format!("{script}\n")
+    );
+    // The commands may hold a password: nobody else on the Mac can read them.
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
     );
 
     // run_steps takes them as they are, and runs every line.
@@ -623,6 +632,77 @@ async fn a_goal_that_does_not_finish_returns_and_saves_no_commands() {
         "{all}"
     );
     assert!(!file.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_save_file_others_could_read_is_refused_before_the_model_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = scratch("not-private");
+    std::fs::create_dir_all(&folder).unwrap();
+    let shared = folder.join("shared.steps");
+    std::fs::write(&shared, "kept\n").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let target = folder.join("target.steps");
+    std::fs::write(&target, "kept\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = folder.join("link.steps");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for file in [&shared, &link] {
+        let (h, script) = harness(vec![Reply::Pieces(vec!["done \"Chosen\""])]);
+        h.phone().set_ui_tree(first_page());
+        let refused = h
+            .call(
+                "run_goal",
+                json!({"goal": "Choose monthly", "save": file.to_str().unwrap()}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!(
+                "run_goal: cannot save to {}: use a private regular file you own (mode 0600). Nothing was done.",
+                file.display()
+            )),
+            "{refused}"
+        );
+        assert!(script.sent().is_empty(), "the model was asked");
+        assert_eq!(taps(&h), 0);
+    }
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "kept\n");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept\n");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_private_save_file_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, _) = harness(vec![
+        Reply::Pieces(vec!["tap \"Monthly\"\n"]),
+        Reply::Pieces(vec!["done \"Chosen\""]),
+    ]);
+    h.phone().set_ui_tree(first_page());
+    let folder = scratch("private");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plan.steps");
+    std::fs::write(&file, "an older run that was longer than this one\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let output = goal(
+        &h,
+        json!({"goal": "Choose monthly", "save": file.to_str().unwrap()}),
+    )
+    .await;
+    let all = output.joined_text();
+    assert!(all.starts_with("Status: done"), "{all}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{}\n", script_of(&all)),
+        "{all}"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[tokio::test(start_paused = true)]

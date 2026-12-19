@@ -279,7 +279,9 @@ Tether may offer more tools than this file lists.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
-  path to write the commands of a goal that ends done to), `device`. Listed only
+  path ending in `.steps` to write the commands of a goal that ends done to; the file is made
+  readable only by its owner, an existing one is replaced only if it is a private regular file
+  of the owner's with mode 0600, and a symbolic link is never followed), `device`. Listed only
   when the person turned it on (Settings ▸ Agents in the app or on the browser page of
   `tether serve`, or `tether serve --run-goal`) and only for
   Claude Code, Codex and Gemini in Antigravity. Tether reads the screen and asks a small, fast

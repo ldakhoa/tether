@@ -14,7 +14,8 @@
 //!
 //! A goal that ends with `done` also returns the commands that ran as one text for `run_steps`
 //! (see [`Script`]), so the same steps can be done again without the model; `save` writes that
-//! text to a file.
+//! text to a `.steps` file only its owner can read, since it holds whatever the commands typed
+//! (see [`save_privately`]).
 //!
 //! A reply that stops being commands stops running there; the model is told which line was not
 //! one. `done` is taken only alone in a reply, so the answer always rests on a screen the model
@@ -22,6 +23,9 @@
 //! declined approval, two replies in a row with nothing to run, a model that fails, or a cancelled
 //! call (which stops the model's program at once).
 
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -389,6 +393,15 @@ impl ToolSession {
     ) -> Result<ToolOutput, ToolFailure> {
         let device =
             device.ok_or_else(|| ToolFailure::Invalid("run_goal needs a device.".into()))?;
+        // Refused before the model writes a reply; `save_privately` checks again when it writes.
+        if let Some(path) = save
+            && let Err(why) = check_save(path)
+        {
+            return Err(ToolFailure::Invalid(format!(
+                "run_goal: cannot save to {}: {why}. Nothing was done.",
+                path.display()
+            )));
+        }
         let source = self.goal_source().map_err(ToolFailure::Failed)?;
         let setup = ModelSetup {
             source: source.source,
@@ -633,17 +646,17 @@ impl GoalLog {
             self.lines.push(String::new());
         }
         if let Some(path) = save {
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(path, format!("{text}\n")));
-            self.lines.push(match written {
-                Ok(()) => format!("Saved the commands below to {}.", path.display()),
-                Err(error) => format!(
-                    "Could not save the commands below to {}: {error}.",
-                    path.display()
-                ),
-            });
+            self.lines
+                .push(match save_privately(path, &format!("{text}\n")) {
+                    Ok(()) => format!(
+                        "Saved the commands below to {}. Only its owner can read the file: it holds whatever the commands typed.",
+                        path.display()
+                    ),
+                    Err(error) => format!(
+                        "Could not save the commands below to {}: {error}.",
+                        path.display()
+                    ),
+                });
         }
         // Last, so the commands end where the log does.
         self.lines.push(
@@ -707,5 +720,159 @@ impl GoalLog {
             summary: Some(summary),
             is_error: !matches!(status, Status::Done(_) | Status::Handoff(_)),
         }
+    }
+}
+
+/// Why an existing file is not taken for `save`.
+const NOT_PRIVATE: &str = "use a private regular file you own (mode 0600)";
+
+/// Whether a file is one `save` may replace: a regular file of this user's alone, with no other
+/// name and no permission for anyone else.
+fn is_private(metadata: &std::fs::Metadata) -> bool {
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    metadata.is_file()
+        && metadata.nlink() == 1
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.mode() & 0o077 == 0
+}
+
+/// Refuses a `save` path whose file exists and could not be replaced, before the goal starts.
+/// A missing file is fine. Only a hint: [`save_privately`] checks the file it opens.
+fn check_save(path: &Path) -> Result<(), &'static str> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !is_private(&metadata) => Err(NOT_PRIVATE),
+        _ => Ok(()),
+    }
+}
+
+/// Writes `text` to `path` so that only its owner can read it: the commands of a goal hold
+/// whatever they typed, passwords included. Missing folders are made, and a new file is created
+/// with mode 0600. An existing file is opened without following a symbolic link and replaced only
+/// when [`is_private`]; anything else is left as it was.
+fn save_privately(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => existing_private(path)?,
+        Err(error) => return Err(error),
+    };
+    file.write_all(text.as_bytes())
+}
+
+/// Opens the file already at `path` for replacing, if it is private, and empties it.
+fn existing_private(path: &Path) -> io::Result<File> {
+    // O_NOFOLLOW refuses a symbolic link; O_NONBLOCK keeps a named pipe from blocking the open.
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP | libc::ENXIO | libc::EISDIR) => io::Error::other(NOT_PRIVATE),
+            _ => error,
+        })?;
+    if !is_private(&file.metadata()?) {
+        return Err(io::Error::other(NOT_PRIVATE));
+    }
+    file.set_len(0)?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    /// An empty folder of this test's own; the test removes it.
+    fn scratch(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("tether-goal-save-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_file_is_made_with_its_folders_and_only_its_owner_can_read_it() {
+        let folder = scratch("new");
+        let file = folder.join("flows/pay.steps");
+        save_privately(&file, "tap \"Next\"\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "tap \"Next\"\n");
+        assert_eq!(mode(&file), 0o600);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_private_file_is_replaced() {
+        let folder = scratch("private");
+        let file = folder.join("pay.steps");
+        std::fs::write(&file, "an older and longer text\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(check_save(&file), Ok(()));
+        save_privately(&file, "back\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "back\n");
+        assert_eq!(mode(&file), 0o600);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_others_can_read_is_left_as_it_was() {
+        let folder = scratch("shared");
+        let file = folder.join("pay.steps");
+        std::fs::write(&file, "kept\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(check_save(&file), Err(NOT_PRIVATE));
+        let error = save_privately(&file, "secret\n").unwrap_err();
+        assert_eq!(error.to_string(), NOT_PRIVATE);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept\n");
+        assert_eq!(mode(&file), 0o644);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_symbolic_link_is_not_followed() {
+        let folder = scratch("link");
+        let target = folder.join("target.steps");
+        std::fs::write(&target, "kept\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = folder.join("pay.steps");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(check_save(&link), Err(NOT_PRIVATE));
+        let error = save_privately(&link, "secret\n").unwrap_err();
+        assert_eq!(error.to_string(), NOT_PRIVATE);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept\n");
+        // A link to nowhere is not followed either: nothing is made where it points.
+        let nowhere = folder.join("nowhere.steps");
+        let dangling = folder.join("dangling.steps");
+        std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+        assert!(save_privately(&dangling, "secret\n").is_err());
+        assert!(!nowhere.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_a_second_name_is_left_as_it_was() {
+        let folder = scratch("hard-link");
+        let file = folder.join("pay.steps");
+        std::fs::write(&file, "kept\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::hard_link(&file, folder.join("other.steps")).unwrap();
+        assert_eq!(
+            save_privately(&file, "secret\n").unwrap_err().to_string(),
+            NOT_PRIVATE
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept\n");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
