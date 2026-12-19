@@ -3,11 +3,33 @@ use std::process::ChildStdin;
 use std::sync::mpsc::Receiver;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use tether_hub_link::WsByteStream;
 
 use super::*;
 
 const RUN: &str = "00000000-0000-0000-0000-00000000a001";
 const HUB_TOKEN: &str = "fleet-test-reader";
+
+/// Accepts the next device connection. The MCP server also asks the hub for the device list once
+/// at start, on the same address in these tests; that plain request is answered and skipped.
+async fn accept_device(listener: &tokio::net::TcpListener) -> WsByteStream<tokio::net::TcpStream> {
+    use tokio::io::AsyncWriteExt;
+    loop {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = [0; 24];
+        let read = socket.peek(&mut head).await.unwrap();
+        if head[..read].starts_with(b"GET /api/v1/devices ") {
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]",
+                )
+                .await
+                .unwrap();
+            continue;
+        }
+        return WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+    }
+}
 
 fn reports(listener: TcpListener, large: bool) -> Vec<String> {
     let mut paths = Vec::new();
@@ -671,10 +693,7 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
 
 #[test]
 fn fleet_connection_loss_requires_reconnecting_before_another_action() {
-    use tether_hub_link::{
-        WsByteStream,
-        agent::{self, Reply, Request},
-    };
+    use tether_hub_link::agent::{self, Reply, Request};
     let world = allow();
     let listener = world
         .runtime
@@ -690,9 +709,7 @@ fn fleet_connection_loss_requires_reconnecting_before_another_action() {
             "check_flow",
             "go_back",
         ] {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut stream =
-                WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+            let mut stream = accept_device(&listener).await;
             agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
                 .await
                 .unwrap();
@@ -758,10 +775,7 @@ fn fleet_connection_loss_requires_reconnecting_before_another_action() {
 
 #[test]
 fn fleet_mcp_recordings_are_private_scoped_and_only_keep_complete_clips() {
-    use tether_hub_link::{
-        WsByteStream,
-        agent::{self, Reply, Request},
-    };
+    use tether_hub_link::agent::{self, Reply, Request};
     for scenario in ["complete", "broken", "disconnect", "cancel"] {
         let world = allow();
         let folder = world.folder().join("clips");
@@ -773,9 +787,7 @@ fn fleet_mcp_recordings_are_private_scoped_and_only_keep_complete_clips() {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (reading, started) = std::sync::mpsc::channel();
         let host = world.runtime.spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut stream =
-                WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+            let mut stream = accept_device(&listener).await;
             agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
                 .await
                 .unwrap();

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname } from 'node:path'
 import { existsSync, rmdirSync } from 'node:fs'
+import { simulatorBootStages } from './fleet-diagnostics.mjs'
 
 function simulatorState({ deviceSet, liveName }) {
     const inventory = JSON.parse(execFileSync('xcrun', [
@@ -22,16 +23,56 @@ export function confirmNativeShutdown(native) {
     assert.ok(stopped(native), 'native device still running')
 }
 
-export async function waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until }) {
+// Whether the Mac's last boot in `stages` is still under way: it started and has not reported ready.
+function bootUnderWay(stages) {
+    const started = stages.lastIndexOf('starting')
+    return started >= 0 && !stages.slice(started).includes('ready')
+}
+
+// Whether an interruption now lands inside the Mac's boot of a shared simulator.
+// CoreSimulator reports Booted long before the Mac's boot ends: the Mac still waits for
+// bootstatus, the first frame and SpringBoard. A simulator that has booted before can pass
+// through Booting faster than one inventory read, so Booted counts while the daemon's last
+// boot has not reported ready. Returns undefined while the native boot has not started.
+export function simulatorBootWindow(state, stages) {
+    if (state === 'Booting') return 'Booting'
+    if (state !== 'Booted') return
+    assert.ok(bootUnderWay(stages), 'missed simulator boot window')
+    return 'Booted, Mac at ' + stages.at(-1)
+}
+
+// The boot stages the daemon has reported since `since` of them. A blocking inventory read, or
+// an interruption that has only just returned, leaves the daemon's latest records unread until
+// this process handles its input again, so wait for that first.
+async function bootStagesSince(daemon, since) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    return simulatorBootStages(daemon.output).slice(since)
+}
+
+// How many boot stages the daemon has reported, to pass as `since` before asking for a boot:
+// an earlier boot on the same daemon then cannot stand in for the one being interrupted.
+export function bootStageCount(daemon) {
+    return simulatorBootStages(daemon.output).length
+}
+
+// The window is checked a moment before the interruption, and a boot can finish in that moment.
+// Call this once the interruption has happened: the Mac's boot must still have been under way.
+export async function confirmBootInterrupted({ android, daemon, since = 0 }) {
+    if (android) return
+    const stages = await bootStagesSince(daemon, since)
+    assert.ok(bootUnderWay(stages), 'simulator boot finished before the interruption: ' + stages.join(', '))
+}
+
+export async function waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since = 0 }) {
     if (android) {
         const { guestPID } = await import('./fleet-host-loss.mjs')
         return until('native emulator launch', () => guestPID(daemon.pid, target.name, { launching: true }))
     } else {
-        await until('native simulator boot', () => {
+        const window = await until('native simulator boot', async () => {
             const state = simulatorState({ deviceSet, liveName })
-            assert.notEqual(state, 'Booted', 'missed simulator boot window')
-            return state === 'Booting'
+            return simulatorBootWindow(state, await bootStagesSince(daemon, since))
         })
+        progress?.('Native simulator boot window: ' + window)
     }
 }
 
@@ -48,11 +89,14 @@ async function checkShutdown(start, marker, fenced) {
     assert.equal(existsSync(marker), fenced)
 }
 
-export async function verifyQuarantine({ start, daemon, marker, pending, challenger, inventoryRows, restart, until, progress }) {
+// `boot`, for an interruption meant to land inside a boot: { android, since } as for
+// confirmBootInterrupted.
+export async function verifyQuarantine({ start, daemon, marker, pending, challenger, inventoryRows, restart, until, progress, boot }) {
     assert.ok(existsSync(marker), 'missed the pending operation window')
     assert.ok(daemon.kill('SIGKILL'))
     await daemon.done
     assert.equal(daemon.signalCode, 'SIGKILL')
+    if (boot) await confirmBootInterrupted({ ...boot, daemon })
     assert.ok(existsSync(marker), 'original daemon cleared the marker before exit')
 
     const row = async () => (await inventoryRows()).find(item => item.sessionId === pending.sessionId)

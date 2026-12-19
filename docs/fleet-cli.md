@@ -71,7 +71,7 @@ without opening markers or reporting device identifiers. Active sessions can
 hold markers. A clear snapshot cannot prove that the guest stopped or that
 you selected the correct state directory.
 
-For a [local capacity pool](fleet.md#limit-simultaneous-disposable-workers),
+For a [local capacity pool](fleet-disposable-workers.md#limit-simultaneous-disposable-workers),
 match the worker generation in your daemon log to its numbered slot.
 For example, if `pool_slot` was `1`, include the slot in the same check.
 
@@ -101,7 +101,7 @@ state directory.
 The check reads directory metadata and simulator entry names only.
 It does not contact the hub, take a lock or invoke device tools. Exit 0
 means no such markers were observed at that instant. Verify process exit,
-device inventory and ownership [before recovery](fleet.md). The daemon
+device inventory and ownership [before recovery](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown). The daemon
 rechecks its own admission conditions independently.
 
 `tether-fleet doctor ios` checks the system Xcode selection, first launch, `simctl` and the
@@ -194,8 +194,9 @@ require confirmation at that Mac and can briefly interrupt connections.
 
 Choose **Settings → Tokens → New token** on the hub. Viewers can create read-only tokens.
 Developers, QA and administrators can also choose build write or device control. Only
-administrators can connect a Mac. The default is read-only for 30 days. Filter by name or
-expiration to review tokens due within seven days. Revoking a Mac token disconnects that Mac.
+administrators can connect a Mac. The form starts at read-only and 30 days; a token can last 1 to
+365 days or not expire. Filter by name or expiration to review tokens due within seven days.
+Revoking a Mac token disconnects that Mac.
 
 Supply the API token as `TETHER_HUB_API_TOKEN`
 through a secret manager or masked job variable. Never put a token in arguments or a URL.
@@ -260,7 +261,7 @@ local Mac, `TETHER_DEVICE`, a local MCP socket or a `tether connect` profile.
 | --- | --- |
 | Login, list builds or runs, read-only MCP | View access |
 | Upload a build | Build-write access |
-| List eligible devices, run flows or use MCP device tools | Device control, with [Mac opt-in](fleet.md#control-a-virtual-device-from-an-agent) |
+| List eligible devices, run flows or use MCP device tools | Device control, with [Mac opt-in](fleet-device-control.md#control-a-virtual-device-from-an-agent) |
 | Check or import flows offline | None |
 
 ## Upload a build
@@ -295,11 +296,13 @@ ID, not version numbers. A completed review still needs reopening before a test 
 ## Run and inspect tests
 
 In the test job, supply a **device control** token. To publish reports, set a separate write
-token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. The run
-still produces local results if the hub cannot store the report: it says why on standard error
-and in the summary, keeps its exit code, and sets the JSON report's `reporting` field (see
-[reporting](flows.md#run-on-a-fleet)). For local validation use
-`flow check` without `--hub`.
+token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. Without the
+token the run is not recorded, and before it starts the command says so on standard error (one
+line that names `TETHER_HUB_RUN_TOKEN`; `--no-record` leaves it out); standard output and the
+exit code do not change. The run still produces local results if the hub cannot store the
+report: it says why on standard error and in the summary, keeps its exit code, and sets the
+JSON report's `reporting` field (see [reporting](flows.md#run-on-a-fleet)). For local
+validation use `flow check` without `--hub`.
 
 ```sh
 tether-fleet flow check ./flows --json
@@ -355,7 +358,7 @@ tether-fleet flow run flows/*.yaml --parallel 2 --platform android --capabilitie
 Both filters require an updated Mac and hub that advertise the policy and
 a device revision. A Mac switching modes must reconnect, invalidating the
 old revision. These are operator-reported policies. They do not attest to
-the Mac's integrity or restrict who can claim a worker. Configure [device pools](fleet.md#restrict-device-control-by-pool) to limit
+the Mac's integrity or restrict who can claim a worker. Configure [device pools](fleet-device-control.md#restrict-device-control-by-pool) to limit
 each credential. Without a filter, all compatible targets permitted by the hub remain eligible. A single lease
 can run several files. Use separate invocations for isolation between files.
 
@@ -624,7 +627,7 @@ competing claim fails. A replacement daemon must deny access even after
 the simulator or emulator stops. The test then stops the replacement,
 checks the native state again and removes only the matching test marker.
 A fresh daemon must be able to run the second command on that same device.
-See [shared device recovery](fleet.md#recover-a-shared-device-after-interrupted-shutdown)
+See [shared device recovery](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown)
 for the manual procedure on a real host.
 
 To test daemon loss while a native command is running, use a disposable
@@ -657,7 +660,7 @@ A shared emulator can continue running after daemon loss. The Android
 test checks quarantine for up to 30 seconds while the emulator runs and
 verifies process exit after the test wrapper cleans up. That final check
 does not prove autonomous recovery. For a shared Mac, follow the
-[manual recovery procedure](fleet.md#recover-a-shared-device-after-interrupted-shutdown).
+[manual recovery procedure](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown).
 
 To interrupt a shared Fleet agent boot before command dispatch, run
 either of these separately from the shutdown drills.
@@ -715,7 +718,7 @@ daemon and checks that the replacement reports the device as unavailable,
 retains the shutdown marker and refuses a competing MCP claim. This drill
 does not authorize clearing markers on a production host.
 
-To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
+To verify [pool lease expiry](fleet-device-control.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.
 
 ```sh
@@ -730,6 +733,32 @@ and receive its own image while the first can no longer issue commands.
 The reported duration includes the initial claim and polling for release.
 This case uses a shared host and runs separately from contention, restart,
 HTTPS and timing checks.
+
+To watch a hub, a joined Mac and an emulator under sustained shared use, give an
+Android frame run a length in seconds (30 to 14400) and a folder for its ledger.
+
+```sh
+TETHER_SUSTAINED_SECONDS=1800 TETHER_SUSTAINED_DIR=/path/to/ledger FLOW_ANDROID_API=35 \
+  bash Scripts/test-flow-live.sh android-frame
+```
+
+Three MCP clients on separate tokens queue for the one device, each holding it for a few
+seconds with a Watch open while it taps, swipes and reads the UI tree, then releasing it, until
+the time is up. The run then makes three rounds of faults. Each ends clients with SIGKILL (once
+with a waiter queued, once with none, once in the middle of input), stops the hub while a client
+holds the device and restarts it, kills the hub and restarts it, and kills the Mac's daemon and
+starts it again. After each, a client that never held the device must take it, and the run records
+how long that took from the fault. It passes only if no turn, queued request or input failed
+during the shared use, every one of those takes succeeds and the hub then shows the device free.
+Like the other live cases it keeps the device slot and the build lock for its whole length, so on
+a Mac that others share keep it to half an hour.
+
+The ledger folder holds what a sampler outside the run needs: `pids.txt` (a role and a process
+id per line, rewritten when the hub or the daemon restarts), `phase.txt` (`sustained`,
+`interruption` or `final`), `clients.txt`, `hub-state.txt` (the hub's state folder, for
+`tether hub status`) and `events.csv`, one line per recovery with its times. The run keeps no
+samples itself. This case needs a loopback hub, so it does not combine with HTTPS, keyboard,
+handoff or resource sampling.
 
 To check iOS reinstall behavior, repeat the cold suite on fresh simulators.
 
@@ -788,7 +817,7 @@ report. Both native jobs must receive distinct UDIDs, use the private set,
 pass the sandbox, Keychain and permission checks above, receive a Watch frame
 and reject a competing command. Each retirement must clear the provisioning
 marker and leave no simulator UUID entries. If cleanup is uncertain, inspect
-the retained test directory using the [worker recovery instructions](fleet.md).
+the retained test directory using the [worker recovery instructions](fleet-disposable-workers.md#disposable-workers).
 
 To interrupt the first private iOS command after login checks, Watch
 and contention, run the same command with `TETHER_TEST_PRIVATE_COMMAND_LOSS=1`.
@@ -869,7 +898,7 @@ The test verifies that both file writes and directory creation return
 `ENOSPC`. A cold flow must stop before its first step with a storage error.
 After space returns, the device stays unavailable until the demo daemon
 restarts. This case covers refusal before boot. A pending shutdown marker
-on an actual host still requires [operator recovery](fleet.md#recover-a-shared-device-after-interrupted-shutdown).
+on an actual host still requires [operator recovery](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown).
 
 To test free space changing after provisioning, run
 
@@ -1017,7 +1046,7 @@ checks that the original session and revision cannot claim the replacement
 and runs the normal cold suites. The dedicated CI workflow includes this case.
 
 The test uses disposable storage and never boots the interrupted AVD.
-For an operational worker, follow the [private AVD recovery guidance](fleet.md)
+For an operational worker, follow the [private AVD recovery guidance](fleet-disposable-workers.md#disposable-workers)
 before restarting. A missing hub entry alone cannot establish that a running
 emulator has stopped.
 
@@ -1072,8 +1101,11 @@ Set the MCP client's command to `tether-fleet` with arguments `mcp --hub https:/
 Pass a view-only token in the client's private environment. This starts a stdio server, not an
 HTTP listener. It exposes read-only reports by default. Use a device token and `--allow-devices`
 only with permission. Reading local flow files, requesting installs or app data clears, live
-sharing and screenshots have separate switches. See [Fleet MCP](fleet.md#control-a-virtual-device-from-an-agent)
-and `tether-fleet mcp --help`. Do not add `--json` to the MCP command.
+sharing and screenshots have separate switches. See [Fleet MCP](fleet-device-control.md#control-a-virtual-device-from-an-agent)
+and `tether-fleet mcp --help`. Do not add `--json` to the MCP command. With `--allow-devices`
+the command asks the hub once at the start whether the token may control devices; if the hub
+refuses the token, the same sentence as for `devices list` goes to standard error, which an MCP
+client usually shows in its server log.
 
 For [flow authoring](flows.md#author-a-flow-from-an-agent), `--allow-devices` offers the
 `author_flow` prompt. Add `--allow-save-flows` only in a trusted project to allow local
@@ -1084,6 +1116,6 @@ to `--allow-devices`. This exposes the whole screen in a local file, independent
 `--allow-screenshots` and `--share-live`. Never use it on private data.
 
 `--share-live` exposes the device screen and a redacted timeline. For captures, the
-[Watch page](fleet.md#watch-a-fleet-agent) shows verification attempts. Sharing flow names
+[Watch page](fleet-device-control.md#watch-a-fleet-agent) shows verification attempts. Sharing flow names
 and verified YAML requires `--share-verified-flows` in addition to `--allow-devices`,
 `--allow-clear-state` and `--share-live`. Use only synthetic data safe for the whole team.

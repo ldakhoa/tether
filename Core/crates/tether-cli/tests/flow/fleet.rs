@@ -2119,6 +2119,32 @@ fn a_refused_run_token_is_never_taken_for_a_recorded_run_and_leaves_the_result_a
 }
 
 #[test]
+fn a_run_without_a_run_token_says_it_is_not_recorded_unless_asked_not_to_record() {
+    let world = allow();
+    file(&world, "next.yml", "steps: [back]");
+    let note = "this run is not recorded on the hub because TETHER_HUB_RUN_TOKEN is not set";
+    for (args, env, said) in [
+        (vec!["next.yml"], vec![], true),
+        (vec!["next.yml", "--no-record"], vec![], false),
+        (
+            vec!["next.yml"],
+            vec![("TETHER_HUB_RUN_TOKEN", REPORT)],
+            false,
+        ),
+    ] {
+        let (ran, trace) = Hub::default().run(&world, &args, &env);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert_eq!(ran.stderr.contains(note), said, "{args:?}: {}", ran.stderr);
+        assert!(!ran.stdout.contains("not recorded"), "{}", ran.stdout);
+        assert!(trace.actions().contains(&"A:go_back"));
+        if said {
+            assert!(ran.stderr.contains("--no-record"), "{}", ran.stderr);
+            assert!(!trace.paths().contains(&"/api/v1/runs"));
+        }
+    }
+}
+
+#[test]
 fn secret_inputs_are_bounded_and_disable_all_capture_for_every_file() {
     let world = allow();
     file(

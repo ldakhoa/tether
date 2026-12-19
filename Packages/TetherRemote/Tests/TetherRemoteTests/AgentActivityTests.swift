@@ -19,13 +19,15 @@ private func call(
     )
 }
 
-/// Waits until `feed` has recorded `count` calls; the feed reads the server on tasks of its own.
-private func settle(_ feed: AgentActivityFeed, count: Int) async throws {
+/// Waits until `feed` has recorded `count` calls, the newest of them `newest` when given; the feed
+/// reads the server on tasks of its own. A feed at its capacity holds the same number of calls
+/// before and after the last one arrives, so a test that fills it names the call it waits for.
+private func settle(_ feed: AgentActivityFeed, count: Int, newest: String? = nil) async throws {
     for _ in 0..<500 {
-        if feed.entries.count == count { return }
+        if feed.entries.count == count, newest == nil || feed.entries.first?.activity.tool == newest { return }
         try await Task.sleep(for: .milliseconds(5))
     }
-    throw TestFailure("the feed has \(feed.entries.count) calls, not \(count)")
+    throw TestFailure("the feed has \(feed.entries.map(\.activity.tool)), not \(count) calls with \(newest ?? "any") newest")
 }
 
 /// The next message on `updates` (the suite's time limit stops a test that waits for ever).
@@ -44,7 +46,7 @@ struct AgentActivityTests {
         let first = call("tap", on: "FAKE-IPHONE", outcome: .running)
         server.emit(first)
         for tool in ["swipe", "type_text", "screenshot"] { server.emit(call(tool, on: "FAKE-IPHONE")) }
-        try await settle(feed, count: 3)
+        try await settle(feed, count: 3, newest: "screenshot")
         #expect(feed.entries.map(\.activity.tool) == ["screenshot", "type_text", "swipe"])
 
         let finished = AgentActivity(id: feed.entries[0].activity.id, client: agent, tool: "screenshot", summary: "done", outcome: .denied)
@@ -93,6 +95,31 @@ struct AgentActivityTests {
         // The agent's tap still counts on the iPhone, though the browser's call came after it.
         #expect(feed.driving(excluding: [browser.id], now: now) == ["FAKE-IPHONE"])
         #expect(feed.driving(excluding: [], now: now) == ["FAKE-IPAD", "FAKE-IPHONE"])
+    }
+
+    @Test func aFinishedCallsExpiryIsLetGoOnceItFires() async throws {
+        let feed = AgentActivityFeed(
+            server: FakeAgentServer(), address: nil, helper: helper, environment: [:], capacity: 10, window: .milliseconds(50)
+        )
+        for index in 0..<200 { feed.record(call("tap", on: "FAKE-DEVICE-\(index % 4)")) }
+        var remaining = feed.pendingExpiryCount
+        for _ in 0..<500 where remaining > 0 {
+            try await Task.sleep(for: .milliseconds(10))
+            remaining = feed.pendingExpiryCount
+        }
+        #expect(remaining == 0)
+    }
+
+    @Test func expiriesAreKeptOnlyInsideTheWindowAndOnlyForCallsThatGetOne() {
+        let feed = AgentActivityFeed(
+            server: FakeAgentServer(), address: nil, helper: helper, environment: [:], capacity: 10, window: .seconds(60)
+        )
+        for device in ["FAKE-IPHONE", "FAKE-IPAD", "FAKE-WATCH"] { feed.record(call("tap", on: device)) }
+        #expect(feed.pendingExpiryCount == 3)
+        feed.record(call("swipe", on: "FAKE-IPHONE", outcome: .running))
+        feed.record(call("watch_frame", on: "FAKE-IPAD"))
+        feed.record(call("list_devices", on: nil))
+        #expect(feed.pendingExpiryCount == 3)
     }
 
     @Test func describesTheServerAndHowToConnectAnAgent() async throws {

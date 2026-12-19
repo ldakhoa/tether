@@ -57,6 +57,8 @@ Tether 是一款免费、开源的 Mac 一站式设备应用。它把设备的�
 在自己的 Mac 上，Tether 可以作为 Xcode Device Hub 的替代品，你的智能体也能使用同一批设备。在智能体构建和测试应用的
 云端 Mac 上，`tether serve` 不需要 Mac 应用也能运行：通过 Tailscale 或 SSH 隧道，在笔记本电脑的浏览器里打开它的
 设备，不必把分支拉到本地再构建一次（见[独立 CLI 与浏览器](README.md#standalone-cli-and-browser-ui-without-the-mac-app)）。
+对于团队协作，自托管的 [Tether Fleet](#tether-fleet) 可将一台或多台 Mac 聚合到一个浏览器地址下，提供构建上传、审阅、
+实时设备会话和 [YAML 测试流程](#yaml-测试流程)。
 
 > Tether 还很年轻。模拟器的功能最完整；真机和 Android 模拟器支持的功能少一些
 > （见 [各类设备支持情况](README.md#what-works-where)）。
@@ -101,11 +103,13 @@ tether serve
 
 ### 为编程智能体而生
 
-- **面向 iOS 模拟器、Android 模拟器和真机的 MCP 服务器，在 main 分支提供 140 多个工具。** 智能体以文本形式的无障碍树读取
-  屏幕（`describe_ui`），按标签或标识符点按而不是猜坐标，等待元素出现而不是盲目休眠（`wait_for`）。它填写表单，
-  批量执行多个步骤，在你于设置或浏览器页面中允许后把用文字描述的目标交给它自己的小模型完成，构建并运行工程，读取日志和崩溃报告，抓取网络流量，检查网页视图和运行中的 UIKit 视图，把
-  图片、视频或 Mac 摄像头的画面送进模拟器的相机，折叠 iPhone Duo，以及设置位置、语言和设备设置。
-  [工具参考](Core/crates/tether-cli/skill/tether/reference.md)列出了全部工具。
+- **面向 iOS 模拟器、Android 模拟器和真机的 MCP 服务器，提供 150 多个工具。** 智能体以文本形式的无障碍树读取
+  屏幕（`describe_ui`），按标签或标识符点按而不是猜坐标，等待元素出现而不是盲目休眠（`wait_for`）。精确的标签和
+  标识符在本地直接解析；在独立 Mac 上，还可以按需开启 [Jev 点击路由](Core/README.md#tap-routing)（默认关闭），在
+  iOS 模拟器上根据单个意图（`intent`）匹配可见按钮。它填写表单，批量执行多个步骤，在你于设置或浏览器页面中允许后
+  把用文字描述的目标交给它自己的小模型完成，构建并运行工程，读取日志和崩溃报告，抓取网络流量，检查网页视图和
+  运行中的 UIKit 视图，把图片、视频或 Mac 摄像头的画面送进模拟器的相机，折叠 iPhone Duo，以及设置位置、语言和
+  设备设置。[工具参考](Core/crates/tether-cli/skill/tether/reference.md)列出了全部工具。
 - **主动权在你手里。** 服务器默认关闭，由你打开；它监听 Mac 上的 Unix 套接字，不监听网络。安装或移除应用、
   删除模拟器、打开 URL、在网页中运行脚本、写入应用的文件等类似操作都会先征求你的同意。遇到必须由人完成的步骤
   （Face ID、密码、登录、购买）时，智能体会把设备交还给你并等待。两个智能体使用同一台设备时会轮流操作。
@@ -170,14 +174,32 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 可以批准，脚本因此可以停下而不是反复重试。`tether tunnel` 可以从另一台机器使用同样的工具。
 [`tether` 命令](docs/cli.md)介绍了更多命令、退出状态码，以及在终端中如何请求批准。
 
-可以[离线导入现有测试](docs/flows.md#import-a-mobile-yaml-suite)，也可以在测试设备上运行 [YAML 流程](docs/flows.md)。获得批准后，流程可以在模拟器上[清除单个应用的数据](docs/flows.md#clearing-one-app)。
-可以[在集群中并行测试同一个构建](docs/flows.md#run-on-a-fleet)，将流程分配给多台模拟器，并在 Mac 繁忙时等待可用资源。
-在 iOS 和 iPadOS 18.5 或更高版本上，可以为每次运行选择模拟器启动的后台服务。更改选择会重启模拟器。
-还可以通过[自托管的设备集群](docs/fleet.md)与团队共享报告和只读实时画面，或[录制无声的流程视频并按步骤回放](docs/fleet.md#play-a-flow-video)。
-你也可以允许[集群中的智能体](docs/fleet.md#control-a-virtual-device-from-an-agent)控制 iOS 模拟器和 Android 模拟器。
-手动测试时，可以从 Mac 应用中[逐台共享通过 USB 连接的真机](docs/fleet.md#real-devices)。
-还可以[记录智能体的操作](docs/flows.md#capture-a-fleet-agents-steps)，实时查看验证过程，并选择是否与观看者共享已通过验证的 YAML 文件。
-在 Linux 或 macOS 的 CI 环境中，[安装 `tether-fleet`](docs/fleet-cli.md) 即可上传构建、运行流程并提供集群 MCP 服务，无需安装 Mac 主机程序。
+### YAML 测试流程
+
+- **声明式移动端流程**：编写并运行 [YAML 流程](docs/flows.md)（`tether flow check`、`tether flow run`），支持
+  具名动作、元素校验以及经批准后[清除单个应用的数据](docs/flows.md#clearing-one-app)，也可以
+  [离线导入现有的移动端 YAML 测试套件](docs/flows.md#import-a-mobile-yaml-suite)。
+- **录制与验证**：[在浏览器中录制流程](docs/flows.md#capture-a-flow-in-the-browser)或
+  [记录集群智能体的操作](docs/flows.md#capture-a-fleet-agents-steps)，实时查看验证过程，并选择是否与观看者共享已验证
+  的 YAML 文件。
+- **集群并行运行**：[在集群中并行测试同一个构建](docs/flows.md#run-on-a-fleet)，将流程分配给多台 iOS 模拟器或
+  Android 模拟器，在 Mac 繁忙时自动等待资源；在 iOS 和 iPadOS 18.5 或更高版本上，可为每次运行选择模拟器启动的后台服务
+  （更改选择会重启模拟器）。
+- **报告与视频**：通过集群与团队共享运行报告和只读实时画面，或[录制无声的流程视频](docs/run-videos.md)并
+  [按步骤回放](docs/fleet-runs.md#play-a-flow-video)。
+
+### Tether Fleet
+
+- **团队自托管中心**：运行 `tether-hub`（或 `tether hub`，支持 macOS 与 Linux），团队成员打开一个地址即可上传构建、
+  审阅结果，并在浏览器中打开模拟器（一机一人，端到端加密远程会话）。详见[与团队共享模拟器](docs/team-simulators.md)与
+  [集群工作原理](docs/fleet.md)。
+- **穿透防火墙接入 Mac**：Mac 通过 **Settings ▸ Remote** 或 `tether serve --hub` 主动连向中心，上报负载并执行准入
+  限制。手动测试时，可从 Mac 应用中[逐台共享通过 USB 连接的真机](docs/fleet-macs.md#real-devices)。
+- **智能体、CI 与一次性工作节点**：签发权限受控的令牌，允许
+  [集群中的智能体](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent)操控虚拟设备，运行
+  [一次性专用工作节点](docs/fleet-disposable-workers.md)，并发送[审阅 Webhook](docs/review-hooks.md)。
+- **Linux / macOS CI 轻量客户端**：[安装 `tether-fleet`](docs/fleet-cli.md) 即可上传构建、运行流程并提供集群 MCP 服务，
+  无需安装 Mac 主机程序。
 
 ### 镜像与操控
 
@@ -235,6 +257,7 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 | App Actions | 发送推送通知（iOS 模拟器）、授予或撤销运行时权限、覆盖状态栏、重置钥匙串（iOS 模拟器）。 |
 | Accessibility | 检查屏幕上缺失的标签、过小的触控目标、对比度过低的文字、没有标签的图片和重复的标签，在最大字号下也会检查；按 VoiceOver 的朗读顺序逐一走查屏幕，为每个元素描边、点按并朗读出来。 |
 | Agent | MCP 服务器的开关、已连接的智能体，以及它们在这台设备上做过的事。 |
+| Review | 在冻结的屏幕上为智能体画出的批注（Device ▸ Review Screen，⇧⌘A），以及仍有未解决批注的已保存审阅。 |
 
 ### 检查视图和网页
 
@@ -255,7 +278,7 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
   模拟器或 Android 模拟器的声音。它用配对码配对，可以从另一台
   机器通过本地网络、SSH 转发或隧道打开。
 - **配套的 iPhone 和 iPad 应用**（位于 [`iOS/`](iOS)）通过网络镜像并操控 Mac 上的设备。用配对码、二维码或
-  链接配对。
+  链接配对，也可以不用 Mac 直接体验内置演示。
 
 [远程控制](docs/remote.md)介绍了该页面的全部功能和访问它的各种方式。
 

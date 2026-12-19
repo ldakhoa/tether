@@ -41,9 +41,17 @@ public final class AgentActivityFeed: Sendable {
         var status: AgentServerStatus
     }
 
+    /// The timers waiting to say a device's window has passed, each under its own number.
+    private struct Expiries {
+        var nextID = 0
+        var pending: [Int: Task<Void, Never>] = [:]
+    }
+
     private let state: Mutex<State>
     private let changes = Broadcaster<Change>(delivery: .everyValue, replaysLatest: false)
-    private let tasks = Mutex<[Task<Void, Never>]>([])
+    /// The tasks that follow the server's status and activity for as long as the feed lives.
+    private let followers = Mutex<[Task<Void, Never>]>([])
+    private let expiries = Mutex(Expiries())
     private let capacity: Int
     private let window: Duration
     /// The server's socket, with the home folder shortened to "~", as the Mac's server row shows it.
@@ -76,7 +84,7 @@ public final class AgentActivityFeed: Sendable {
         // Subscribed before this returns, so nothing the server sends from now on is missed.
         let statuses = server.statusUpdates()
         let activities = server.activity()
-        tasks.withLock { tasks in
+        followers.withLock { tasks in
             tasks.append(Task { [weak self] in
                 for await status in statuses {
                     guard let self else { return }
@@ -94,10 +102,15 @@ public final class AgentActivityFeed: Sendable {
     }
 
     deinit {
-        for task in tasks.withLock({ $0 }) { task.cancel() }
+        for task in followers.withLock({ $0 }) { task.cancel() }
+        for task in expiries.withLock({ $0.pending.values }) { task.cancel() }
     }
 
     var status: AgentServerStatus { state.withLock { $0.status } }
+
+    /// How many expiry timers are waiting. A timer is let go as soon as it fires, so this is the
+    /// number of finished calls on a device still inside the window.
+    var pendingExpiryCount: Int { expiries.withLock { $0.pending.count } }
 
     /// The calls kept, newest first.
     var entries: [Entry] { state.withLock { $0.entries } }
@@ -119,14 +132,19 @@ public final class AgentActivityFeed: Sendable {
         // A finished call keeps its device driving for the window; say when that has passed.
         guard activity.deviceID != nil, activity.outcome != .running, !activity.isWatchingScreen else { return }
         let window = self.window
-        let expiry = Task { [weak self] in
-            try? await Task.sleep(for: window)
-            guard !Task.isCancelled else { return }
-            self?.changes.send(.expired)
-        }
-        tasks.withLock { tasks in
-            tasks.removeAll { $0.isCancelled }
-            tasks.append(expiry)
+        // Each timer lets go of its own entry when it ends, cancelled or not: a task that has
+        // finished is never "cancelled", so nothing else would ever remove it, and the feed lives
+        // as long as the host. It is made while the lock is held, so it cannot look for its entry
+        // before the entry is there.
+        expiries.withLock { expiries in
+            let id = expiries.nextID
+            expiries.nextID += 1
+            expiries.pending[id] = Task { [weak self] in
+                try? await Task.sleep(for: window)
+                self?.expiries.withLock { $0.pending[id] = nil }
+                guard !Task.isCancelled else { return }
+                self?.changes.send(.expired)
+            }
         }
     }
 

@@ -326,6 +326,27 @@ impl HttpClient {
             .block_on(self.get_hub_async(path, accept, limit))
     }
 
+    /// Asks the hub once for its device list, to learn whether the token may control devices. The
+    /// sentence the hub's answer deserves when it refuses the token (HTTP 401 or 403), and
+    /// nothing for any other outcome: an unreachable or busy hub is not a verdict on the token.
+    pub fn device_token_refusal(&self) -> Option<String> {
+        let request = HubRequest {
+            path: "/api/v1/devices",
+            mime: "application/json",
+            accept: "application/json",
+            limit: 2 * 1024 * 1024,
+            upload_length: None,
+            video_chunk: None,
+        };
+        match self.request_hub(Method::GET, full(Bytes::new()), StatusCode::OK, request) {
+            Err(HubError {
+                status: Some(401 | 403),
+                message,
+            }) => Some(message),
+            _ => None,
+        }
+    }
+
     pub(crate) async fn get_hub_async(
         &self,
         path: &str,

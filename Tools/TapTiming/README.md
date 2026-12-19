@@ -135,3 +135,9 @@ Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/teth
 
 This tests one local page. For network responses or later updates, use a postcondition
 on the new value or element before continuing.
+
+## Results
+
+The latest numbers, each with its p95 and how many taps succeeded, are in
+[Benchmarks](../../docs/benchmarks.md#one-confirmed-tap). Earlier runs on this fixture, among them
+other MCP servers, are in [PR #5](https://github.com/ldakhoa/tether/pull/5).

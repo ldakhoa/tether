@@ -93,7 +93,7 @@ install one. Older Macs and Macs that cannot report a catalog omit this section.
 1. Ask the hub administrator to run `tether hub host add "Studio Mac"` and give you this Mac’s
    host token privately. This is not a member invitation or an API token. Before copying it,
    turn off **Edit ▸ Automatically Sync Pasteboard** in Simulator so a member cannot paste
-   [your Mac’s clipboard](fleet.md#simulators-and-the-macs-clipboard) in a shared simulator.
+   [your Mac’s clipboard](fleet-sessions.md#simulators-and-the-macs-clipboard) in a shared simulator.
 2. In the Mac app, open **Settings ▸ Remote** and turn on **Allow Remote Control**. An agent
    turning it on for this run does not count. You need neither **Allow on This Network** nor
    **Allow over Tailscale** for the hub.
@@ -105,18 +105,18 @@ install one. Older Macs and Macs that cannot report a catalog omit this section.
 **Join only a hub you trust.** Every member can pair a browser without asking you. Members see
 the Mac’s load and its simulators and emulators. Real devices are private by default. The browser permissions
 in Remote still apply: check the debugging tools, network capture (which can reveal credentials),
-device sound and browser microphones before joining. [One person per device](fleet.md#one-person-per-device) applies
+device sound and browser microphones before joining. [One person per device](fleet-sessions.md#one-person-per-device) applies
 to these remote clients and local agents. Switching fleet access on or off disconnects remote
 clients. While it’s on, even direct remote connections use the fleet’s device list and separate,
 temporary pairings. Turning it off restores the usual paired devices.
 
-To [share a real device](fleet.md#real-devices), connect it by USB, leave **Allow Fleet Agents**
+To [share a real device](fleet-macs.md#real-devices), connect it by USB, leave **Allow Fleet Agents**
 off and choose **Share…** next to that device in **Fleet**. Check the hub and device before
 confirming. Members can capture the whole screen, including notifications, and control the device
 where supported. **Stop Sharing** ends access immediately. Unplugging, switching to Wi-Fi,
 disconnecting from the hub or quitting also ends sharing. You must opt in again after reconnecting.
 
-**Allow Fleet Agents** separately lets [agents with device control tokens](fleet.md#control-a-virtual-device-from-an-agent)
+**Allow Fleet Agents** separately lets [agents with device control tokens](fleet-device-control.md#control-a-virtual-device-from-an-agent)
 read virtual device screens, send input and request installs from the fleet library. Normal
 install approval rules apply. Changing the switch reconnects the hub. It starts
 off and turns off when you disable browser debugging tools, pause fleet access or quit.
@@ -390,7 +390,7 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
 
 ### One person per device
 
-A Mac joined to a [fleet hub](fleet.md#one-person-per-device), or one started with `tether serve
+A Mac joined to a [fleet hub](fleet-sessions.md#one-person-per-device), or one started with `tether serve
 --device-sessions` ([standalone](standalone.md#one-person-per-device)), keeps each device for one
 person at a time. Without either, nothing here shows and every browser can use every device.
 
@@ -437,7 +437,12 @@ person at a time. Without either, nothing here shows and every browser can use e
   Copy Screen, a screenshot or Reconnect, stays.
 - **Your own device** has a line above it with End Session, which frees it at once; a simulator or
   emulator your session started is then shut down, and one that was already running keeps
-  running.
+  running. The page then says the session ended and offers Use Again; it does not take the
+  device again by itself, not even after someone else has used it and freed it. The same holds
+  for a session the Mac or the hub ended while you were connected (the page says why and offers
+  Try Again), and when the network drops and comes back, or the hub restarts, in between: the
+  tab says what it said before. A picture that was running when the connection dropped starts
+  again by itself when it is back.
 - **Leaving** keeps the device for you for the grace period: closing the tab, reloading, a minute
   of sleep or a dropped network, and on the canvas each of its devices you leave alone, all only
   start the wait. Coming back within it, from any browser you joined with or from the device's
@@ -490,7 +495,7 @@ person at a time. Without either, nothing here shows and every browser can use e
   inactivity use the hub's `--session-grace`. **Use hub default** removes the override.
 - **A busy Mac** gives no free device while it is over its load limit, and says why in the
   device's place; it starts one device at a time, so a device you start may first say "Another
-  device is starting on this Mac; yours is next." ([When a Mac is full](fleet.md#when-a-mac-is-full)).
+  device is starting on this Mac; yours is next." ([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)).
 - **The Grid** draws only your own devices and those an agent drives, so opening it takes no
   free device; Focus opens one.
 - Hosts and pages from before protocol version 10 do none of this: an older page is refused
@@ -682,7 +687,7 @@ browser also shares the recording with the team for 72 hours. Keep the page open
 finishes. A failed upload doesn't prevent a local download. Stop before leaving the session:
 losing access to the device discards an unfinished capture. Choose **Build Review → Recordings**
 to download a shared recording, or **Comments** to leave a note or image for the team without
-leaving the device. See [Builds and reviews](fleet.md#builds-and-reviews).
+leaving the device. See [Builds and reviews](fleet-builds.md#builds-and-reviews).
 
 The page has a Settings window of its own (More Actions ▸ Settings…, or ⌘,) with panes like the
 Mac app's: the device frame, touches and stream codec, its appearance and colour theme (the Mac
@@ -701,7 +706,7 @@ The mirror normally adapts to its displayed size, requesting no more than 2,560 
 longer side (576 in the Grid). Fleet recordings can request more on iPhone, iPad and Android.
 The mirror resumes adapting to the window when you stop or cancel.
 The encoder never enlarges a smaller screen. A fleet hub can suggest a
-[lower limit for the connection](fleet.md#live-picture-quality).
+[lower limit for the connection](fleet-sessions.md#live-picture-quality).
 
 In a live Fleet session, three consecutive seconds of delayed frames, slow decoding or
 decoder backlog can lower the requested frame rate to 24 and then 15 fps. If the problem

@@ -223,7 +223,7 @@ function button(label, enabled, action, key) {
 // MARK: The Macs
 
 const NO_PAGE = 'This hub was started without Tether’s browser page, so it cannot open a Mac. '
-  + 'Whoever runs the hub can give it the page with --web-root (see the fleet guide).';
+  + 'Whoever runs the hub can give it the page with --web-root (see the guide to running the hub).';
 
 const STATES = {
   booted: 'On', booting: 'Starting', shutdown: 'Off', shuttingDown: 'Shutting down', unavailable: 'Unavailable',

@@ -331,7 +331,7 @@ pub trait FfiHubLinkHost: Send + Sync {
     /// Opens a pairing for one browser and returns its code. `requester` names the member and
     /// their browser as the hub reports them, such as "Test team (Chrome on Mac)". `member` is
     /// who the member is, to keep with the pairing; a hub from before sessions gives none, and
-    /// the pairing is then a person of its own.
+    /// the Mac then refuses the pairing.
     async fn start_pairing(
         &self,
         requester: String,

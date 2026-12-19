@@ -118,15 +118,18 @@ final class TestDaemon {
         let deadline = ContinuousClock.now + timeout
         var content = ""
         repeat {
+            // Asked before reading: what a daemon writes just before it exits is then in the log.
+            let running = process.isRunning || outlivesProcess
             content = try String(contentsOf: log, encoding: .utf8)
             for line in content.split(separator: "\n") {
                 guard let event = try? JSONDecoder().decode([String: String].self, from: Data(line.utf8)) else { continue }
                 if event["event"] == name { return event }
             }
-            if !process.isRunning && !outlivesProcess { break }
+            if !running { break }
             try await Task.sleep(for: .milliseconds(25))
         } while .now < deadline
-        throw TestFailure("Missing \(name) event in daemon output: \(content)")
+        let status = process.isRunning ? "still running" : "exit status \(process.terminationStatus)"
+        throw TestFailure("Missing \(name) event in daemon output (\(status)): \(content)")
     }
 
     /// Everything the daemon wrote to its standard output so far.

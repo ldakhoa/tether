@@ -15,6 +15,9 @@ public struct PairedClient: Identifiable, Hashable, Sendable, Codable {
     public var lastConnectedAt: Date?
     /// The fleet member the pairing was made for, when a hub asked for it. Every pairing of one
     /// member is one person to `DeviceSessions`; a pairing made at the Mac is a person of its own.
+    /// A member's pairing is never stored: it lasts only while the server that made it runs, and
+    /// until the Mac leaves the hub or the hub's roster no longer lists the member
+    /// (`RemoteControlServer.forgetMemberPairings(notIn:)`).
     public var member: FleetMember?
 
     public init(
@@ -79,12 +82,20 @@ struct HostCredentials: Sendable {
         }
     }
 
+    /// The pairings made at this Mac. A fleet member's pairing that an earlier version stored is
+    /// dropped, and the store rewritten without it.
     func loadClients() throws -> [PairedClient] {
-        try store.codable([PairedClient].self, for: Self.clientsAccount) ?? []
+        let stored = try store.codable([PairedClient].self, for: Self.clientsAccount) ?? []
+        let kept = stored.filter { $0.member == nil }
+        if kept.count != stored.count { try? saveClients(kept) }
+        return kept
     }
 
+    /// Stores the pairings made at this Mac and leaves out those made for fleet members. A
+    /// member's pairing belongs to the hub link that asked for it: a later run of the same store
+    /// may not be joined to that hub, or to any, and must not let its browser in.
     func saveClients(_ clients: [PairedClient]) throws {
-        try store.setCodable(clients, for: Self.clientsAccount)
+        try store.setCodable(clients.filter { $0.member == nil }, for: Self.clientsAccount)
     }
 }
 #endif

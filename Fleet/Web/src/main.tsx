@@ -18,7 +18,7 @@ import { Choice, FilterShortcuts, SearchField } from './Filters.tsx';
 import { recoverListFocus } from './listKeys.ts';
 import { Keys, ShortcutGuide } from './ShortcutGuide.tsx';
 import { pageKey } from './shortcuts.ts';
-import { commands, destinations, roleName } from './dashboard.ts';
+import { commands, destinations, navigationNames, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
 import { SessionReminder, Sessions } from './Sessions.tsx';
@@ -32,6 +32,8 @@ import { Profile } from './Profile.tsx';
 import { mountActivity } from './WatchActivity.tsx';
 import { installHubLink } from './hubLink.ts';
 import { HubBanner } from './HubStatus.tsx';
+import { pathLink } from './routeLinks.ts';
+import { keepDialogOpeners } from './dialogFocus.ts';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
@@ -48,10 +50,10 @@ const navigationIcons: Record<string, LucideIcon> = {
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
 };
 
-function NavigationItem({ href, label, active, count }: Destination) {
+function NavigationItem({ href, label, active, count, compact }: Destination & { compact: boolean }) {
   const Symbol = navigationIcons[href] ?? Settings;
   return (
-    <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} title={label} aria-label={label}>
+    <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} {...navigationNames(label, compact)}>
       <Symbol size={16} strokeWidth={1.85} aria-hidden /><span>{label}</span>
       {count !== undefined && <span className="ml-auto hidden text-xs tabular-nums opacity-70 md:block">{count}</span>}
     </a>
@@ -185,24 +187,24 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
       <ShortcutGuide links={links} workspace={model.view !== 'settings'} open={help} show={showShortcuts}
         close={() => setHelp(false)} enabled={enabled} toggle={toggle} />
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
-        {links.filter(link => link !== settings).map(link => <NavigationItem key={link.href} {...link} />)}
+        {links.filter(link => link !== settings).map(link => <NavigationItem key={link.href} {...link} compact={compact} />)}
       </div>
       {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
       <div className="mt-auto hidden min-w-0 flex-col gap-2 md:flex">
-        {settings && <NavigationItem {...settings} />}
+        {settings && <NavigationItem {...settings} compact={compact} />}
         <div className="flex min-w-0 border-t border-border pt-2">
-          {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}
+          {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} compact={compact} />}
         </div>
       </div>
     </aside>
   );
 }
 
-function AccountMenu({ model, mobile = false }: { model: FleetView; mobile?: boolean }) {
+function AccountMenu({ model, mobile = false, compact = false }: { model: FleetView; mobile?: boolean; compact?: boolean }) {
   return <DropdownMenu modal={false}>
     <DropdownMenuTrigger render={<Button variant="ghost" size={mobile ? 'icon' : 'default'}
       className={mobile ? '' : 'fleet-account h-auto w-full px-1.5 py-1.5 text-foreground'}
-      aria-label={mobile ? 'Account menu' : `Account menu for ${model.member}`} />}>
+      aria-label={mobile ? 'Account menu' : compact ? `Account menu for ${model.member}` : undefined} />}>
       {mobile ? <CircleUserRound size={19} aria-hidden /> : <><Identity model={model} /><ChevronDown size={14} aria-hidden /></>}
     </DropdownMenuTrigger>
     <DropdownMenuContent side={mobile ? 'bottom' : 'top'} align={mobile ? 'end' : 'start'}>
@@ -456,6 +458,15 @@ const activity = document.getElementById('watch-activity');
 if (shell || activity) initializeTheme();
 if (activity) mountActivity(activity);
 if (shell) {
+  keepDialogOpeners();
+  if (!document.body.classList.contains('account')) {
+    const openLink = () => {
+      const link = pathLink(location.hash);
+      if (link) location.replace(link);
+    };
+    openLink();
+    addEventListener('hashchange', openLink);
+  }
   const draw: Draw = model => current.set(model);
   if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { profile: true, invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true });
   else connectFleetDashboard(draw, { buildReview: true, buildPicker: true });

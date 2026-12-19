@@ -59,3 +59,13 @@ test('private JUnit reports require exactly one success for the requested drill'
         }
     }
 })
+
+test('a sustained run has its own title and refuses a mix with another drill', () => {
+    const env = { TETHER_LIVE_FRAME: 'android', TETHER_FRAME_MODE: 'frame', TETHER_SUSTAINED_SECONDS: '1800' }
+    assert.equal(liveTitle(env), 'live device sends watch frames through sustained shared use and interruptions')
+    assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_SUSTAINED_SECONDS: undefined }))
+    for (const changed of [{ TETHER_LIVE_FRAME: 'ios' }, { TETHER_FRAME_MODE: 'suite' }, { TETHER_TEST_FLEET_HTTPS: '1' },
+        { TETHER_TEST_FLEET_KEYBOARD: '1' }, { TETHER_HANDOFF_SAMPLES: '3' }]) {
+        assert.throws(() => liveTitle({ ...env, ...changed }))
+    }
+})

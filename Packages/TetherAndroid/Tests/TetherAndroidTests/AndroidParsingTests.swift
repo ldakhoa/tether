@@ -97,6 +97,29 @@ struct AVDTests {
         #expect(AndroidSDK.avdHome(environment: ["ANDROID_USER_HOME": "/u"], home: home).path(percentEncoded: false) == "/u/avd/")
     }
 
+    @Test func saysWhenAVariableNamesAFolderWithoutAnEmulatorAndAnotherSDKIsUsed() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appending(path: "tether-sdk-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? fileManager.removeItem(at: root) }
+        let empty = root.appending(path: "empty", directoryHint: .isDirectory)
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        let fallback = home.appending(path: "Library/Android/sdk", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: empty, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: fallback.appending(path: "emulator"), withIntermediateDirectories: true)
+        let emulator = fallback.appending(path: "emulator/emulator")
+        try Data().write(to: emulator)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: emulator.path)
+        let environment = ["ANDROID_HOME": empty.path(percentEncoded: false)]
+        let note = try #require(AndroidSDK.ignoredSetting(environment: environment, home: home))
+        #expect(note.hasPrefix("ANDROID_HOME names \(empty.path(percentEncoded: false)), which has no emulator"))
+        #expect(note.hasSuffix("the Android SDK at \(fallback.path) instead."))
+        // Nothing to say when the variable names the SDK in use, when none is set, or when no SDK is found.
+        #expect(AndroidSDK.ignoredSetting(environment: ["ANDROID_HOME": fallback.path(percentEncoded: false)], home: home) == nil)
+        #expect(AndroidSDK.ignoredSetting(environment: [:], home: home) == nil)
+        let nowhere = root.appending(path: "nowhere", directoryHint: .isDirectory)
+        #expect(AndroidSDK.ignoredSetting(environment: environment, home: nowhere) == nil)
+    }
+
     @Test func findsTheRequestedAdbSliceAndHandlesIncompleteHeaders() {
         let arm: UInt32 = 0x0100_000C
         let intel: UInt32 = 0x0100_0007

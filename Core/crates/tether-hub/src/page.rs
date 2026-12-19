@@ -90,12 +90,36 @@ pub fn icon() -> Response<Body> {
     file(&include_bytes!("../web/fleet-icon.png")[..], "image/png")
 }
 
-/// What a Mac's page address shows a browser that has not joined.
-pub fn not_member() -> Response<Body> {
+/// What a Mac's page address shows a browser that is not a member: a sign-in page when the fleet
+/// has accounts (the sign-in may have ended), the invite instructions when it does not. Both lead
+/// to the fleet page, which is where signing in or joining happens.
+pub fn not_member(has_accounts: bool) -> Response<Body> {
+    let (title, text, action) = if has_accounts {
+        (
+            "Sign In to See This Fleet",
+            "Your sign-in in this browser has ended, or you have not signed in here yet. After \
+             signing in, open the device again from Devices.",
+            "Sign In",
+        )
+    } else {
+        (
+            "Join This Fleet",
+            "Open the invite link you were given to join this fleet, then open the Mac from \
+             Devices.",
+            "Go to the Fleet Page",
+        )
+    };
     let mut response = file(
-        "<!doctype html><meta charset=utf-8><title>Tether fleet</title>\
-         <p>Open the invite link you were given to join this fleet, then open the Mac from the \
-         <a href=\"/\">fleet page</a>.</p>\n",
+        format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+             <meta name=\"color-scheme\" content=\"light dark\">\n\
+             <title>{title} · Tether fleet</title>\n\
+             <link rel=\"icon\" type=\"image/png\" href=\"/fleet-icon.png\">\n\
+             <link rel=\"stylesheet\" href=\"/fleet.css\">\n</head>\n<body>\n<main>\n\
+             <h1>{title}</h1>\n<p>{text}</p>\n<p><a class=\"primary\" href=\"/\">{action}</a></p>\n\
+             </main>\n</body>\n</html>\n"
+        ),
         "text/html; charset=utf-8",
     );
     *response.status_mut() = StatusCode::UNAUTHORIZED;

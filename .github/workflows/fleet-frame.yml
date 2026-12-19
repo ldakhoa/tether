@@ -1,14 +1,13 @@
 name: Fleet simulator frame
 
+# Needs a hosted Mac fast enough to boot an iOS simulator within Fleet's deadlines, which varies
+# from one machine to the next. Run it by hand, or add the "ios-simulator" label to a pull request.
+# The checks every pull request needs are in fleet-host.yml.
+
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "Core/**"
-      - "Packages/**"
-      - "Scripts/**"
-      - "Makefile"
-      - ".github/workflows/fleet-frame.yml"
+    types: [labeled, synchronize]
   workflow_dispatch:
 
 permissions:
@@ -20,6 +19,7 @@ concurrency:
 
 jobs:
   ios:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ios-simulator')
     runs-on: macos-26
     timeout-minutes: 75
     env:

@@ -246,6 +246,11 @@ a { color: var(--accent); }
 .account input { min-width: 0; color: var(--text); background: var(--card); border: 1px solid var(--separator); border-radius: 6px; }
 .account button { justify-self: end; }
 button.primary { color: var(--card); background: var(--accent); border-color: var(--accent); }
+a.primary {
+  display: inline-block; font-size: 14px; padding: 6px 12px; text-decoration: none;
+  color: var(--card); background: var(--accent); border: 1px solid var(--accent); border-radius: 6px;
+}
+@media (pointer: coarse) { a.primary { padding: 10px 14px; } }
 button.primary:disabled { opacity: .6; }
 .account .failure { color: var(--overloaded); border-color: var(--overloaded); }
 .account li { flex-wrap: wrap; overflow-wrap: anywhere; }

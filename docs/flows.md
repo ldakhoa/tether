@@ -80,7 +80,7 @@ The [remote-only CLI](fleet-cli.md) runs the same engine as `tether flow run --h
 Replace `tether flow run` with `tether-fleet flow run` in these examples. Only the remote
 command also accepts directories and reads `TETHER_HUB_URL` or a saved Fleet origin.
 
-Use a trusted hub with [device control enabled on the Mac](fleet.md#control-a-virtual-device-from-an-agent).
+Use a trusted hub with [device control enabled on the Mac](fleet-device-control.md#control-a-virtual-device-from-an-agent).
 Put a **device control** token in `TETHER_HUB_API_TOKEN` through a secret store. Do not pass
 tokens on the command line. Use just the HTTPS origin (HTTP is allowed only on loopback).
 
@@ -239,7 +239,7 @@ accept this option.
 **Waiting for the Mac.** `--admission-timeout` gives each worker its own wait budget
 in seconds (default 600; 0 for one attempt, otherwise 0.001–86400). A Mac can report high CPU
 or memory use, critically low memory, another start ahead of this one, or no room under the
-[agent device limit](fleet.md#when-a-mac-is-full). Without `--queue-seconds`, before the first grant, a parallel
+[agent device limit](fleet-sessions.md#when-a-mac-is-full). Without `--queue-seconds`, before the first grant, a parallel
 worker can switch to an unused match if admission must wait or the hub reports an
 existing reservation. Workers share up to one spare per worker from the initial list.
 When those spares run out, each parallel worker can refresh the inventory once
@@ -268,8 +268,10 @@ reuse. A release acknowledgement alone does not prove shutdown or disposal.
 Only unassigned files count as errors from a timed-out worker.
 
 **Reporting is separate from control.** Set `TETHER_HUB_RUN_TOKEN` to a different token with
-build-write access to record on the same hub. Omit it or pass `--no-record` to keep results
-local. Automatic reporting failures are warnings, not changes to the local exit code: the
+build-write access to record on the same hub. Pass `--no-record` to keep results local. Without
+the token the run is not recorded either, and before it starts the command says so once on
+standard error, naming the variable (standard output and the exit code do not change);
+`--no-record` leaves that line out. Automatic reporting failures are warnings, not changes to the local exit code: the
 terminal and the summary say that the hub did not record the run, why, and that the flows'
 own result is unchanged. The JSON report's `reporting` field says what became of the record:
 `recorded`, `incomplete` (a later report did not reach the hub), `token_refused` (HTTP 401:
@@ -294,7 +296,7 @@ that reached a device. Check its state before starting another job.
 
 Use a trusted job with [tether-fleet](fleet-cli.md), Bash and `jq` installed. For a private
 hub, use a runner on its network. A hosted runner can use a reachable
-[HTTPS endpoint](fleet.md#over-https) instead. See [trusted proxies](fleet-proxy.md) if a
+[HTTPS endpoint](fleet-hub.md#over-https) instead. See [trusted proxies](fleet-proxy.md) if a
 proxy terminates TLS. The runner and Mac each connect to the hub, not to one another.
 
 The Mac has to allow this: start it with `--fleet-agent-access --detached --allow install_app`, or
@@ -355,7 +357,7 @@ Choose which Macs may run the job with `worker-policy`.
 | `single_use` | Disposable workers that retire after one lease |
 
 Use `single_use` for disposable CI and restrict the control token to a
-[dedicated device pool](fleet.md#restrict-device-control-by-pool) at the hub.
+[dedicated device pool](fleet-device-control.md#restrict-device-control-by-pool) at the hub.
 Each parallel worker can run multiple files on the same lease. To isolate
 files from each other, invoke the action once per file. A retry on a worker
 can see state from the previous attempt. No policy verifies the host's
@@ -384,7 +386,9 @@ runners. An upload failure stops the action; check the library before retrying.
 The job log never shows the client's own diagnostics, which can name the hub or the flows.
 Each failure ends instead with a fixed sentence that names the input to fix: a refused
 `control-token` or `writer-token`, a token without the right access, a hub the runner cannot
-reach, or a certificate it does not trust. The last line always says whether the flows passed.
+reach, or a certificate it does not trust. Once the flows have run, the last line says whether
+they passed. An input the action rejects ends with one `Fleet: …` line and exit code 2, before
+any flow runs.
 
 When the hub does not record the run (the writer token is refused, may not record runs, or the
 hub cannot be reached), the action adds a **Fleet run not recorded** annotation that says why
@@ -1320,12 +1324,12 @@ connection is using it. Older hosts keep the usual idle grace period.
 
 The result contains the flow outcome and step evidence. Replay does not save artifacts, take
 failure screenshots or write to run history. A pass is evidence for this starting state, not a
-clean-install check. To investigate a CI failure, use the separate [report reader](fleet.md#read-reports-from-an-agent)
+clean-install check. To investigate a CI failure, use the separate [report reader](fleet-runs.md#read-reports-from-an-agent)
 first, check the build and starting state, then replay a reviewed flow on a suitable test device.
 
 ### Replaying on a fleet device
 
-With [fleet device control](fleet.md#control-a-virtual-device-from-an-agent) enabled, call
+With [fleet device control](fleet-device-control.md#control-a-virtual-device-from-an-agent) enabled, call
 `connect_device` first. Pass the same `sessionId` to `run_flow`, for example:
 
 ```json
@@ -1352,7 +1356,7 @@ are refused before the first action. As with local replay, the limit is 1 MiB an
 Fleet `run_flow` requires a Mac host that supports network preparation. On an Android emulator
 it turns off airplane mode before replay; on a simulator it only checks the running device
 and hold. There is no automatic install, app reset, saved evidence or run record.
-With [fleet agent sharing](fleet.md#watch-a-fleet-agent),
+With [fleet agent sharing](fleet-device-control.md#watch-a-fleet-agent),
 the `watchUrl` from `connect_device` also shows this replay. No separate watch ID is needed.
 Inspect the result, then call `disconnect_device` even after a failed check. If interrupted,
 reconnect and check the actual state before retrying: earlier steps are not rolled back.
@@ -1439,7 +1443,7 @@ Coordinates are fragile and sending input alone does not prove a UI change. On f
 `refused`, `reason`, `step` (original number) or `flowStep` (replay number) as applicable. You
 can adjust the selection without losing the capture. Do not drop a failing check just to pass.
 
-With [live sharing](fleet.md#watch-a-fleet-agent), observers see **Test** and **Verify**
+With [live sharing](fleet-device-control.md#watch-a-fleet-agent), observers see **Test** and **Verify**
 groups. The failed step in Watch is `flowStep`, including the reset as step 1. Only add
 `--share-verified-flows` if watchers may see flow names and copy the verified YAML, including
 selectors and non-secret input. Only the selected version is shared after selector refinement.
@@ -1560,8 +1564,10 @@ redacted.** The hub and anyone signed in to this fleet with the link can see wha
 including notifications. Any secret step, even in a skipped file, disables live sharing for the
 entire run. The CLI does not share physical devices.
 
-Open the watch link printed on stderr or choose **Watch** on the running report. Each parallel
-device gets its own link. In CI, links stay out of the log but the report still offers Watch.
+Open the watch link printed on stderr or choose **Watch** on the running report. Each of the
+first six parallel devices gets its own link. With `--parallel` above six, the further devices
+run without one and the CLI says "could not open live sharing" for each. In CI, links stay out
+of the log but the report still offers Watch.
 Once the hub links the device to a run, **Open Run** opens its report in a new tab.
 The link stays available in the current tab after sharing ends. Reopening an expired
 watch link cannot recover the report. Use **Runs** to find it again.

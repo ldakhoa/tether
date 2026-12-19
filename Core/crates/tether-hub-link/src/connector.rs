@@ -63,8 +63,8 @@ pub trait HostActions: Send + Sync + 'static {
     /// `#pair=`), or a sentence saying why not. `requester` names the member and their browser,
     /// as the hub reports them, for the Mac to show or log. `member` says who the member is, for
     /// a Mac that keeps one person per device to keep with the pairing; a hub from before
-    /// sessions gives none, and the pairing is then a person of its own. The hub asks one at a
-    /// time per Mac.
+    /// sessions gives none, and the Mac then refuses the pairing. The hub asks one at a time per
+    /// Mac.
     async fn start_pairing(
         &self,
         requester: &str,
@@ -457,8 +457,11 @@ impl Link {
                 };
             }
         };
-        let agents = self.cancel.child_token();
-        let _end_agents = agents.clone().drop_guard();
+        // Every circuit opened under this control connection ends with it, however it ends: the
+        // hub ends its side of them too (a host's circuits close with its connection), and what a
+        // roster allowed on this connection does not carry over to the next one.
+        let opened_here = self.cancel.child_token();
+        let _end_circuits = opened_here.clone().drop_guard();
         let mut capabilities = Vec::new();
         let confirm = self.sessions
             && self.actions.supports_confirmation()
@@ -666,12 +669,14 @@ impl Link {
                                     });
                                 }
                             }
-                            Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, None, circuits),
+                            Ok(HubMessage::OpenCircuit { circuit }) => {
+                                self.open_circuit(circuit, None, opened_here.clone(), circuits);
+                            }
                             Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
                                 if self.sessions && self.actions.allows_agents()
                                     && crate::protocol::agent_device_id(&device)
                                     && let Some(agent) = self.actions.agent(device, crate::watch::FrameSize::negotiated(watch_edge)) {
-                                    self.open_circuit(circuit, Some((agent, agents.clone(), library_transfers)), circuits);
+                                    self.open_circuit(circuit, Some((agent, library_transfers)), opened_here.clone(), circuits);
                                 }
                             }
                             Ok(HubMessage::StartPairing { request, requester, member }) => {
@@ -747,11 +752,14 @@ impl Link {
         }
     }
 
-    /// Dials circuit `id` and splices it with a new connection to the page server.
+    /// Dials circuit `id` and splices it with a new connection to the page server, or serves
+    /// `agent` on it. The circuit ends when `ended` is cancelled: when the control connection it
+    /// was opened under ends, or when the connector stops.
     fn open_circuit(
         &self,
         id: String,
-        agent: Option<(Arc<dyn DeviceAgent>, CancellationToken, bool)>,
+        agent: Option<(Arc<dyn DeviceAgent>, bool)>,
+        ended: CancellationToken,
         circuits: &mut JoinSet<()>,
     ) {
         let valid = !id.is_empty()
@@ -768,10 +776,9 @@ impl Link {
         let dialer = self.dialer.clone();
         let token = self.token.clone();
         let page = self.page;
-        let cancel = self.cancel.clone();
         circuits.spawn(async move {
             let _permit = permit;
-            if let Some((agent, ended, library_transfers)) = agent {
+            if let Some((agent, library_transfers)) = agent {
                 tokio::select! {
                     () = ended.cancelled() => {}
                     () = async {
@@ -784,7 +791,7 @@ impl Link {
                 return;
             }
             tokio::select! {
-                () = cancel.cancelled() => {}
+                () = ended.cancelled() => {}
                 () = splice(dialer, token, page, id) => {}
             }
         });
@@ -1804,7 +1811,7 @@ mod tests {
         let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
         assert!(devices["devices"][0].get("session").is_none(), "{devices}");
         assert!(actions.graces.lock().unwrap().is_empty());
-        // Given no member, the Mac treats the pairing as a person of its own.
+        // Given no member, the connector passes none on, and the Mac refuses the pairing.
         assert_eq!(*actions.pairings.lock().unwrap(), [None]);
     }
 

@@ -6,6 +6,10 @@ on:
       - "Fleet/**"
       - "Packages/TetherWebShared/**"
       - "Core/crates/tether-hub/web/**"
+      - "docs/**"
+      - "**/README*.md"
+      - "Scripts/check-doc-links.mjs"
+      - "Scripts/fixtures/check-doc-links.test.mjs"
       - "Makefile"
       - ".github/workflows/fleet-web.yml"
   push:
@@ -14,6 +18,10 @@ on:
       - "Fleet/**"
       - "Packages/TetherWebShared/**"
       - "Core/crates/tether-hub/web/**"
+      - "docs/**"
+      - "**/README*.md"
+      - "Scripts/check-doc-links.mjs"
+      - "Scripts/fixtures/check-doc-links.test.mjs"
       - "Makefile"
       - ".github/workflows/fleet-web.yml"
   workflow_dispatch:
@@ -35,3 +43,7 @@ jobs:
           cache: npm
           cache-dependency-path: Fleet/Web/package-lock.json
       - run: make test-fleet-web
+      - name: Check the links in the guides
+        run: |
+          node --test Scripts/fixtures/check-doc-links.test.mjs
+          node Scripts/check-doc-links.mjs

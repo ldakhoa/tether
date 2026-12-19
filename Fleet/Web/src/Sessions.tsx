@@ -58,10 +58,10 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
     className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:px-4">
     <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
       <div className="font-medium">{row.href && context !== 'detail' ? <a data-list-item={context === 'list' ? 'main' : undefined}
-        data-list-key={`session:${row.key}`} className="hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
+        data-list-key={`session:${row.key}`} className="fleet-inline-link hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
       <div className="text-xs text-secondary">{row.detail}</div>
       {row.build && <div className="mt-1 text-xs text-secondary">Installed:{' '}
-        <a className="text-accent-text hover:underline" href={row.build.href}>{row.build.label}</a>
+        <a className="fleet-inline-link text-accent-text hover:underline" href={row.build.href}>{row.build.label}</a>
         {context === 'detail' && row.build.bundle && <div className="mt-0.5 font-mono">{row.build.bundle}</div>}
       </div>}
     </div>
@@ -124,7 +124,7 @@ function ReminderLink({ waiting, now, current }: { waiting: ActiveSession[]; now
   const seconds = first.expires === null ? null : Math.ceil((first.expires - now) / 1000);
   const countdown = seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const label = waiting.length === 1 ? `${first.name} is waiting for you` : `${waiting.length} sessions waiting for you`;
-  return <a ref={link} href="#sessions/waiting" aria-label={label} title={label}
+  return <a ref={link} href="#sessions/waiting" title={label}
     aria-current={current ? 'page' : undefined}
     className="fleet-reminder flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted aria-current:bg-muted">
     <Clock3 size={15} aria-hidden className="shrink-0 text-warning" />
@@ -204,7 +204,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     }
   }}>
     {selected && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <a data-session-back href={back} className="flex items-center gap-1 text-accent-text hover:underline">
+      <a data-session-back href={back} className="fleet-inline-link flex items-center gap-1 text-accent-text hover:underline">
         <ArrowLeft size={14} aria-hidden />{waiting ? 'Waiting for you' : filter || words ? 'Back to results' : 'All sessions'}
       </a>
       {neighbors && <div role="group" aria-label="Browse sessions" className="flex items-center gap-1">

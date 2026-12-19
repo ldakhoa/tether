@@ -7,7 +7,7 @@
 #
 #   docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub .
 #
-# docs/fleet.md says how to run it behind a proxy that serves HTTPS.
+# docs/fleet-hub.md says how to run it behind a proxy that serves HTTPS.
 
 ARG RUST_VERSION=1.100
 ARG NODE_VERSION=24
@@ -86,7 +86,7 @@ COPY --from=page /src/Packages/TetherRemote/Sources/TetherRemoteHost/Web /usr/lo
 COPY --from=notices /out/RUST-NOTICES.txt /usr/local/share/tether-hub/RUST-NOTICES.txt
 COPY LICENSE /usr/local/share/tether-hub/LICENSE
 COPY --from=hub --chown=65532:65532 /out/state /var/lib/tether-hub
-# The settings docs/fleet.md lists. TETHER_HUB_PUBLIC_ORIGIN has no default: the hub refuses to
+# The settings docs/fleet-hub.md lists. TETHER_HUB_PUBLIC_ORIGIN has no default: the hub refuses to
 # listen beyond loopback without the https:// address people open.
 ENV TETHER_HUB_LISTEN=0.0.0.0:48640 \
     TETHER_HUB_STATE_DIR=/var/lib/tether-hub \

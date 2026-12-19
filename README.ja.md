@@ -59,6 +59,8 @@ Model Context Protocol（MCP）サーバを通じて Claude Code、Codex、Curso
 ビルドしてテストするクラウド上の Mac では、`tether serve` が Mac アプリなしで動きます。Tailscale か SSH トンネルを
 通じて、手元のノートパソコンのブラウザでそのデバイスを開けるので、ブランチを手元に取ってきてビルドし直す必要は
 ありません（[スタンドアロンの CLI とブラウザ](README.md#standalone-cli-and-browser-ui-without-the-mac-app)を参照）。
+チーム向けには、自前で運用できる [Tether Fleet](#tether-fleet) で 1 台以上の Mac を 1 つのブラウザ URL にまとめ、
+ビルドのアップロード、レビュー、ライブセッション、[YAML テストフロー](#yaml-テストフロー)を利用できます。
 
 > Tether はまだ若いプロジェクトです。いちばん充実しているのはシミュレータで、実機と Android エミュレータは
 > 対応範囲がまだ狭くなっています（[デバイス別の対応状況](README.md#what-works-where)を参照）。
@@ -108,9 +110,11 @@ tether serve
 
 ### コーディングエージェントのために
 
-- **iOS シミュレータ、Android エミュレータ、実機に対応し、main ブランチで 140 を超えるツールを備えた MCP サーバ。**
+- **iOS シミュレータ、Android エミュレータ、実機に対応し、150 を超えるツールを備えた MCP サーバ。**
   エージェントは画面をテキストのアクセシビリティツリーとして読み取り（`describe_ui`）、座標を推測するのではなく
-  ラベルや識別子でタップし、スリープする代わりに要素の出現を待ちます（`wait_for`）。フォームに入力し、複数の
+  ラベルや識別子でタップし、スリープする代わりに要素の出現を待ちます（`wait_for`）。正確なラベルや識別子はローカルで
+  解決され、スタンドアロンの Mac ではオプションの [Jev タップルーター](Core/README.md#tap-routing)（既定はオフ）で、
+  iOS シミュレータ上の表示中のボタンを単一の意図（`intent`）から選ぶこともできます。フォームに入力し、複数の
   手順をまとめて実行し、設定またはブラウザのページで許可すれば言葉で書いた目標を自分の小さなモデルに任せ、
   プロジェクトをビルドして実行し、ログとクラッシュレポートを読み、ネットワーク通信を
   キャプチャし、Web ビューと動作中の UIKit ビューを調査し、画像・動画・Mac のカメラ映像をシミュレータのカメラに
@@ -191,16 +195,35 @@ Tether が起動していない、人が承認を拒否した、承認する人�
 [`tether` コマンド](docs/cli.md)には、ほかのコマンド、終了ステータス、ターミナルでの承認の求め方が
 載っています。
 
-[既存のテストをオフラインでインポート](docs/flows.md#import-a-mobile-yaml-suite)したり、テスト用デバイスで
-[YAML フロー](docs/flows.md) を実行したりできます。承認すると、フローからシミュレータやエミュレータ上の
-[特定のアプリのデータを消去](docs/flows.md#clearing-one-app)できます。必要に応じて、[自前のフリート](docs/fleet.md)
-でレポートと閲覧専用のライブ画面をチームに共有したり、[フローを音声なしで録画してステップごとに再生](docs/fleet.md#play-a-flow-video)したりできます。
-[フリートで同じビルドを並列テスト](docs/flows.md#run-on-a-fleet)し、フローを複数の仮想デバイスに振り分けられます。Mac の負荷が高いときは、空きができるまで待機します。
-iOS および iPadOS 18.5 以降では、シミュレータで起動するバックグラウンドサービスを実行ごとに選べます。設定を変更するとシミュレータが再起動します。
-[フリートのエージェント](docs/fleet.md#control-a-virtual-device-from-an-agent)にシミュレータやエミュレータの操作を許可することもできます。
-手動テストでは、Mac アプリから [USB 接続の実機を個別に共有](docs/fleet.md#real-devices)できます。
-[エージェントの操作を記録](docs/flows.md#capture-a-fleet-agents-steps)して検証の経過をライブで確認し、必要に応じて検証済みの YAML を閲覧者と共有できます。
-Linux や macOS の CI では、[`tether-fleet` をインストール](docs/fleet-cli.md)すると、Mac のホストアプリを入れずにビルドのアップロード、フローの実行、フリート用 MCP サーバーの起動ができます。
+### YAML テストフロー
+
+- **宣言的なモバイルフロー**：名前付きの操作や要素チェック、承認付きの
+  [特定アプリのデータ消去](docs/flows.md#clearing-one-app)を含む [YAML フロー](docs/flows.md)（`tether flow check`、
+  `tether flow run`）を記述・実行できます。[既存のモバイル YAML スイートをオフラインでインポート](docs/flows.md#import-a-mobile-yaml-suite)することもできます。
+- **記録と検証**：[ブラウザでフローを記録](docs/flows.md#capture-a-flow-in-the-browser)したり、
+  [フリートのエージェントの操作を記録](docs/flows.md#capture-a-fleet-agents-steps)して検証の経過をライブで確認し、
+  必要に応じて検証済みの YAML を閲覧者と共有できます。
+- **フリートでの並列実行**：[フリートで同じビルドを並列テスト](docs/flows.md#run-on-a-fleet)し、フローを複数の
+  シミュレータやエミュレータに振り分け、Mac の負荷が高いときは空きができるまで待機できます。iOS・iPadOS 18.5
+  以降では、シミュレータで起動するバックグラウンドサービスを実行ごとに選べます（変更するとシミュレータが再起動します）。
+- **レポートと動画**：フリートを通じてレポートと閲覧専用のライブ画面を共有したり、
+  [音声なしのフロー動画を録画](docs/run-videos.md)して[ステップごとに再生](docs/fleet-runs.md#play-a-flow-video)できます。
+
+### Tether Fleet
+
+- **チーム向けのセルフホストハブ**：`tether-hub`（または `tether hub`、macOS・Linux 対応）を動かすと、
+  チームメンバーは 1 つの URL からビルドのアップロード、結果のレビュー、ブラウザでのシミュレータ・エミュレータ操作
+  （1 デバイス 1 人、エンドツーエンド暗号化セッション）を行えます。まずは
+  [チームでシミュレータを共有する](docs/team-simulators.md)または[フリートの仕組み](docs/fleet.md)を参照してください。
+- **ファイアウォール内側の Mac も接続**：Mac は **Settings ▸ Remote** または `tether serve --hub` からハブへ
+  発信接続し、負荷と受け入れ上限を報告します。手動テストでは Mac アプリから
+  [USB 接続の実機を個別に共有](docs/fleet-macs.md#real-devices)できます。
+- **エージェント、CI、使い捨てワーカー**：スコープ付きトークンで
+  [フリートのエージェント](docs/fleet-device-control.md#control-a-virtual-device-from-an-agent)に仮想デバイスの操作を許可し、
+  [1 回限りの使い捨てワーカー](docs/fleet-disposable-workers.md)を実行したり、
+  [レビュー Webhook](docs/review-hooks.md) を送信したりできます。
+- **Linux・macOS CI 向け軽量クライアント**：[`tether-fleet` をインストール](docs/fleet-cli.md)すると、Mac ホストを入れずに
+  ビルドのアップロード、フローの実行、フリート用 MCP サーバの起動ができます。
 
 ### ミラーリングと操作
 
@@ -266,6 +289,7 @@ Linux や macOS の CI では、[`tether-fleet` をインストール](docs/flee
 | App Actions | プッシュ通知の送信（iOS シミュレータ）、実行時の権限の付与と取り消し、ステータスバーの上書き、キーチェーンのリセット（iOS シミュレータ）。 |
 | Accessibility | ラベルの欠落、小さいタッチターゲット、低いテキストコントラスト、ラベルのない画像、重複ラベルを最大の文字サイズでも検査。VoiceOver の読み上げ順に画面をたどり、各要素を囲んで表示し、タップして読み上げます。 |
 | Agent | MCP サーバのスイッチ、接続中のエージェント、このデバイスでの操作内容。 |
+| Review | 画面を止めてエージェント向けに描き込んだメモ（Device ▸ Review Screen、⇧⌘A）と、未解決のメモが残っている保存済みレビュー。 |
 
 ### ビューと Web ページの調査
 
@@ -290,7 +314,7 @@ Linux や macOS の CI では、[`tether-fleet` をインストール](docs/flee
   有効にすれば、シミュレータやエミュレータの音も再生できます。コードで
   ペアリングし、ローカルネットワーク、SSH フォワード、トンネル経由で別のマシンからも開けます。
 - **コンパニオンの iPhone・iPad アプリ**（[`iOS/`](iOS) にあります）：Mac のデバイスをネットワーク越しに
-  ミラーリングして操作します。ペアリングはコード、QR コード、リンクで行います。
+  ミラーリングして操作します。ペアリングはコード、QR コード、リンクで行え、Mac なしでデモを試すこともできます。
 
 ページでできることと接続方法のすべては、[リモート操作](docs/remote.md)を参照してください。
 

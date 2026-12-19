@@ -461,6 +461,16 @@ pub fn run(
             recording.result(index, case, None, None);
         }
     } else if parsed.positionals[0] == "run" {
+        if fleet.is_some()
+            && run_token.is_none()
+            && !parsed.has("no-record")
+            && parsed.value("record-hub").is_none()
+        {
+            diagnostic!(
+                "this run is not recorded on the hub because TETHER_HUB_RUN_TOKEN is not set; \
+                 set it to a write token to record runs, or pass --no-record to leave this out"
+            );
+        }
         let options = runner::Options {
             retries: parsed
                 .value("retries")

@@ -123,6 +123,8 @@ public final class RemoteControlServer: Sendable {
         if let path = environment["PACKAGE_RESOURCE_BUNDLE_PATH"] ?? environment["PACKAGE_RESOURCE_BUNDLE_URL"] {
             directories.insert(URL(filePath: path), at: 0)
         }
+        // Xcode 26's SwiftPM sets neither and leaves the resources beside the test bundle.
+        directories.append(Bundle(for: WebBundleMarker.self).bundleURL.deletingLastPathComponent())
         #endif
         for case let directory? in directories {
             let bundle = Bundle(url: directory.appending(path: "TetherRemote_TetherRemoteHost.bundle"))
@@ -241,11 +243,32 @@ public final class RemoteControlServer: Sendable {
         var deviceOrder: RemoteDeviceOrder?
         /// The last removal of the upload folders earlier hosts left behind.
         var uploadSweep: Task<Void, Never>?
-        /// The fleet member the open pairing code is for, when a hub asked for it.
-        var pairingMember: FleetMember?
+        /// The codes opened lately, oldest first, and who each was opened for. A client that
+        /// pairs is recorded for exactly that party, found by its code's generation, or not at
+        /// all once the code is no longer listed.
+        var openedCodes: [OpenedCode] = []
+        var beforeRecordingPairing: (@Sendable () async -> Void)?
     }
 
+    /// A code the pairing gate opened: the gate's generation for it, and the fleet member a hub
+    /// asked for it, or nil for someone at the Mac.
+    private struct OpenedCode {
+        let generation: UInt64
+        let member: FleetMember?
+    }
+
+    /// How many opened codes are remembered. A client reports the code it paired with as soon as
+    /// its handshake ends, so only a code replaced a moment before is ever looked up.
+    private static let rememberedCodes = 8
+
     private let state: Mutex<State>
+
+    /// Runs before a client that has just paired is recorded. Tests hold a pairing here, between
+    /// the gate spending its code and the server recording it.
+    var beforeRecordingPairing: (@Sendable () async -> Void)? {
+        get { state.withLock { $0.beforeRecordingPairing } }
+        set { state.withLock { $0.beforeRecordingPairing = newValue } }
+    }
 
     /// `browserSilenceLimit`, shortened by tests.
     var browserSilenceLimit: Duration {
@@ -634,7 +657,20 @@ public final class RemoteControlServer: Sendable {
     /// No timer or pairing sheet is needed. The gate still enforces its failure budget.
     public func beginBrowserSession() throws -> String {
         guard browserPageURL != nil else { throw RemoteServerError.browserAccessOff }
-        return gate.openSession()
+        // The link replaces any code a hub opened for a member; what pairs with it is someone
+        // at the Mac.
+        return state.withLock { state in
+            let token = gate.openSession()
+            Self.remember(OpenedCode(generation: gate.generation(), member: nil), in: &state)
+            return token
+        }
+    }
+
+    /// Notes who the code the gate opened last is for. Called under the state lock that the
+    /// opening ran under too, so the gate's generation is that of this opening.
+    private static func remember(_ code: OpenedCode, in state: inout State) {
+        state.openedCodes.append(code)
+        state.openedCodes.removeFirst(max(0, state.openedCodes.count - rememberedCodes))
     }
 
     public var browserSessionAttemptsLeft: Int {
@@ -652,12 +688,14 @@ public final class RemoteControlServer: Sendable {
     public func beginPairing(minutes: UInt32 = 5, member: FleetMember? = nil) throws -> RemotePairingState {
         guard status.isRunning || status == .starting else { throw RemoteServerError.notRunning }
         let addresses = currentPairingAddresses()
-        state.withLock {
-            $0.pairingAddresses = addresses
-            $0.pairingMember = member
+        // The state returned is read under the lock the code was opened under, so it is this
+        // opening's code: read later, it could be the code of another party who opened meanwhile.
+        let pairing = state.withLock { state in
+            state.pairingAddresses = addresses
+            _ = gate.openForMinutes(minutes: minutes)
+            Self.remember(OpenedCode(generation: gate.generation(), member: member), in: &state)
+            return Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
         }
-        _ = gate.openForMinutes(minutes: minutes)
-        let pairing = Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
         setPairing(pairing)
         let task = Task { [weak self] in
             var spentPolls = 0
@@ -682,8 +720,8 @@ public final class RemoteControlServer: Sendable {
             return state.pairingTask
         }
         task?.cancel()
+        // A client that has already spent the code is still recorded for whom it was opened.
         gate.close()
-        state.withLock { $0.pairingMember = nil }
         setPairing(.closed)
     }
 
@@ -799,6 +837,42 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
+    /// Forgets the pairings made for fleet members, disconnects those clients and ends their
+    /// sessions: every member's when the Mac leaves the hub that asked for them, or with
+    /// `members`, the hub's roster, those of members it no longer lists. A code opened for such a
+    /// member closes, and one they spent but the server has not recorded yet records nothing.
+    /// Pairings made at the Mac stay. Members' pairings are never stored (see
+    /// `PairedClient.member`), so no later run has them either.
+    public func forgetMemberPairings(notIn members: Set<String>? = nil) {
+        let gone = { (member: FleetMember?) -> Bool in
+            guard let member else { return false }
+            return members.map { !$0.contains(member.id) } ?? true
+        }
+        let (forgotten, clients, sessions, memberCode) = state.withLock { state in
+            let forgotten = state.clients.filter { gone($0.member) }
+            let ids = Set(forgotten.map(\.id))
+            state.clients.removeAll { ids.contains($0.id) }
+            state.browserClientIDs.subtract(ids)
+            let sessions = state.established.compactMap { key, client in
+                ids.contains(client) ? state.sessions[key] : nil
+            }
+            // The code the gate holds is the one opened last.
+            let memberCode = state.openedCodes.last.map { gone($0.member) } ?? false
+            state.openedCodes.removeAll { gone($0.member) }
+            return (forgotten, state.clients, sessions, memberCode)
+        }
+        if memberCode { cancelPairing() }
+        guard !forgotten.isEmpty else { return }
+        clientsBroadcaster.send(clients)
+        if let deviceSessions {
+            let people = Set(forgotten.map { Self.sessionPerson(for: $0).key })
+            Task { for person in people { await deviceSessions.endSessions(ofPerson: person) } }
+        }
+        for session in sessions {
+            Task { await session.close(reason: .revoked) }
+        }
+    }
+
     // MARK: Connections
 
     private func accept(_ connection: NWConnection, framing: RemoteChannel.Framing = .stream) {
@@ -850,21 +924,26 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
-    func clientPaired(_ client: TrustedClient, browser: Bool) {
-        let member = state.withLock { state in
-            defer { state.pairingMember = nil }
-            return state.pairingMember
-        }
-        let paired = PairedClient(
-            id: client.clientId, name: client.clientName, publicKey: client.publicKey, pairedAt: Date(), member: member
-        )
-        let clients = state.withLock { state in
+    /// Records a client that has just paired, for the party its code was opened for: `generation`
+    /// is the gate's generation of that code. A code no longer listed records nothing, since it
+    /// was opened for a member whose pairings the Mac has forgotten since, or replaced too long
+    /// ago to tell; the session that follows finds no pairing and closes.
+    func clientPaired(_ client: TrustedClient, browser: Bool, generation: UInt64?) {
+        let recorded = state.withLock { state -> (PairedClient, [PairedClient])? in
+            guard let generation, let opened = state.openedCodes.last(where: { $0.generation == generation }) else {
+                return nil
+            }
+            let paired = PairedClient(
+                id: client.clientId, name: client.clientName, publicKey: client.publicKey, pairedAt: Date(),
+                member: opened.member
+            )
             state.clients.removeAll { $0.id == paired.id }
             state.clients.append(paired)
             if browser { state.browserClientIDs.insert(paired.id) }
             else { state.browserClientIDs.remove(paired.id) }
-            return state.clients
+            return (paired, state.clients)
         }
+        guard let (paired, clients) = recorded else { return }
         try? credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
         let task = state.withLock { state in

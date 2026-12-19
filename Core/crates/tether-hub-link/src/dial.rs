@@ -1,10 +1,12 @@
 //! Reaching the hub: its address, and opening an authenticated WebSocket to it over TCP, with TLS
 //! unless the hub is on this machine.
 
+use std::future::Future;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -17,6 +19,31 @@ use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 
 use crate::protocol::websocket_config;
+
+/// How long the hub's name may take to resolve. The system resolver can keep a name that does not
+/// exist waiting for half a minute, and the link reports nothing until the attempt ends.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
+
+/// The addresses a lookup found, or why there are none: the resolver's own error, or that it did
+/// not answer within `limit`.
+async fn resolve_within<I>(
+    limit: Duration,
+    lookup: impl Future<Output = io::Result<I>>,
+) -> io::Result<Vec<SocketAddr>>
+where
+    I: Iterator<Item = SocketAddr>,
+{
+    match tokio::time::timeout(limit, lookup).await {
+        Ok(found) => Ok(found?.collect()),
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "the name did not resolve within {} seconds",
+                limit.as_secs()
+            ),
+        )),
+    }
+}
 
 /// Where the hub is: `https://name[:port]`, or `http://` with a loopback host for a hub on the same
 /// machine (development and tests). Nothing after the authority is allowed but a lone `/`.
@@ -338,14 +365,16 @@ impl Dialer {
     async fn transport(&self) -> Result<HubStream, DialError> {
         let failed = |error: io::Error| {
             DialError::Failed(format!(
-                "Could not reach the hub at {}: {error}",
+                "Could not reach the hub at {}: {error}.",
                 self.address.origin()
             ))
         };
-        let addresses = tokio::net::lookup_host((self.address.host.as_str(), self.address.port))
-            .await
-            .map_err(failed)?
-            .collect::<Vec<_>>();
+        let addresses = resolve_within(
+            LOOKUP_LIMIT,
+            tokio::net::lookup_host((self.address.host.as_str(), self.address.port)),
+        )
+        .await
+        .map_err(failed)?;
         if self.tls.is_none() && addresses.iter().any(|address| !address.ip().is_loopback()) {
             return Err(DialError::Failed(AddressError::Insecure.to_string()));
         }
@@ -469,7 +498,6 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_tls_cannot_consume_the_post_dispatch_grace_period() {
-        use std::time::Duration;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address =
             HubAddress::parse(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
@@ -484,6 +512,47 @@ mod tests {
         // Keep the peer open without answering the TLS handshake.
         assert!(connection.is_ok());
         assert!(matches!(reply, Err(DialError::QueueExpired)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_that_never_resolves_fails_with_the_time_it_waited() {
+        let never = std::future::pending::<io::Result<std::vec::IntoIter<SocketAddr>>>();
+        let error = resolve_within(Duration::from_secs(10), never)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            error.to_string(),
+            "the name did not resolve within 10 seconds"
+        );
+        let found = resolve_within(Duration::from_secs(10), async {
+            Ok(vec!["127.0.0.1:443".parse().unwrap()].into_iter())
+        })
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1);
+        let refused = resolve_within(Duration::from_secs(10), async {
+            Err::<std::vec::IntoIter<SocketAddr>, _>(io::Error::other("no such name"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refused.to_string(), "no such name");
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_refuses_the_connection_is_described_in_whole_sentences() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", free.local_addr().unwrap());
+        drop(free);
+        let dialer = Dialer::new(HubAddress::parse(&origin).unwrap()).unwrap();
+        let Err(DialError::Failed(reason)) = dialer.open("/ws", "token").await else {
+            panic!("a closed port cannot be dialled");
+        };
+        assert!(
+            reason.starts_with(&format!("Could not reach the hub at {origin}: "))
+                && reason.ends_with('.'),
+            "{reason}"
+        );
     }
 
     #[test]

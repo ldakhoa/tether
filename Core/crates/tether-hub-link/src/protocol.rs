@@ -264,8 +264,7 @@ pub enum HubMessage {
     /// `requester` names the member and their browser, for the Mac to show or log. `member` says
     /// who the member is, for the Mac to keep with the pairing: every browser of one member is
     /// one person to the Mac's device sessions. A hub from before sessions sends no `member`, and
-    /// the Mac then treats the pairing as a person of its own; a Mac from before sessions ignores
-    /// it.
+    /// a current Mac then refuses the pairing; a Mac from before sessions ignores the field.
     StartPairing {
         request: u64,
         requester: String,

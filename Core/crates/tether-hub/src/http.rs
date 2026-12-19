@@ -693,14 +693,10 @@ async fn change_account(
     };
     let turn = if action.needs_member() {
         // Refused here, so that requests without a session never wait in the members' queue.
-        if previous
-            .as_deref()
-            .and_then(|cookie| shared.member(cookie))
-            .is_none()
-        {
+        let Some(member) = previous.as_deref().and_then(|cookie| shared.member(cookie)) else {
             return account_error(shared, accounts::Error::SignedOut);
-        }
-        shared.sign_ins.member_turn().await
+        };
+        shared.sign_ins.member_turn(&member.key).await
     } else {
         shared.sign_ins.stranger_turn(client).await
     };
@@ -1106,7 +1102,7 @@ async fn mac_address(
     peer: &proxy::Peer<'_>,
 ) -> Response<Body> {
     let Some(member) = member(shared, request.headers()) else {
-        return secure(shared, page::not_member());
+        return secure(shared, page::not_member(shared.fleet().has_accounts()));
     };
     if !shared.knows_host(id) {
         return missing(
@@ -1699,6 +1695,9 @@ pub fn attachment(name: Option<&str>) -> HeaderValue {
     ))
     .unwrap_or(HeaderValue::from_static("attachment"))
 }
+
+#[cfg(test)]
+mod account_tests;
 
 #[cfg(test)]
 mod tests {

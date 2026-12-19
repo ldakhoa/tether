@@ -985,7 +985,7 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// How much room a month of one Mac takes, for docs/fleet.md.
+    /// How much room a month of one Mac takes, for docs/fleet-macs.md.
     #[test]
     #[ignore = "measures; run by hand"]
     fn measures_a_month() {

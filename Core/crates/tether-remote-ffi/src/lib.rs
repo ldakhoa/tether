@@ -924,6 +924,12 @@ impl RemoteHostConnection {
     pub fn client_id(&self) -> Option<String> {
         locked(&self.inner).client_id().map(str::to_owned)
     }
+
+    /// Which opening of the pairing gate the client paired through, once it has (see
+    /// `RemotePairingGate::generation`).
+    pub fn paired_generation(&self) -> Option<u64> {
+        locked(&self.inner).paired_generation()
+    }
 }
 
 /// The host's pairing window, shared by every connection.
@@ -957,6 +963,12 @@ impl RemotePairingGate {
 
     pub fn close(&self) {
         self.inner.close()
+    }
+
+    /// Which opening the current code belongs to; every opening starts a new one. Read it under
+    /// the same lock as the opening when several threads open the gate.
+    pub fn generation(&self) -> u64 {
+        self.inner.generation()
     }
 
     pub fn status(&self) -> PairingStatus {

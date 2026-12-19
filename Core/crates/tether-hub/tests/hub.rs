@@ -214,6 +214,35 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
 }
 
 #[tokio::test]
+async fn a_browser_without_a_sign_in_that_opens_a_device_link_gets_a_page_to_join() {
+    let fleet = Fleet::start("device-link-join").await;
+    let browser = [("accept", "text/html")];
+    let answer = fleet
+        .send("GET", "/h/studio-mac/?device=A", &browser, Bytes::new())
+        .await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        answer
+            .header("content-type")
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let html = answer.text();
+    assert!(html.contains("<h1>Join This Fleet</h1>"), "{html}");
+    assert!(
+        html.contains("Open the invite link you were given"),
+        "{html}"
+    );
+    assert!(
+        html.contains("href=\"/\">Go to the Fleet Page</a>"),
+        "{html}"
+    );
+    assert!(html.contains("href=\"/fleet.css\""), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    only_hub_headers(&answer, &[]);
+}
+
+#[tokio::test]
 async fn a_browser_that_opens_a_missing_address_gets_a_page_and_other_callers_get_json() {
     let fleet = Fleet::start("missing-address").await;
     let cookie = fleet.join().await;

@@ -57,7 +57,7 @@
   --text: var(--foreground);
   --secondary: var(--muted-foreground);
   --separator: var(--border);
-  --accent: light-dark(#0066d6, #4da3ff);
+  --accent: light-dark(#0062cc, #4da3ff);
   --grid: var(--border);
   --cpu: var(--ring);
   --memory: light-dark(#0a8d88, #54c5be);
@@ -283,6 +283,12 @@ main #entry button { width: 100%; margin-top: 4px; }
   button[data-slot="button"], :is(main, dialog) button:not([hidden]), .fleet-link, summary { min-height: 44px; }
   button[data-slot="button"], :is(main, dialog) button:not([hidden]) { min-width: 44px; }
   :is(main, dialog) :is(select, input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [readonly])) { min-height: 44px; }
+}
+
+/* A link set in a line of text stays as small as the text. On a touch screen its hit area grows into the spacing around it. */
+@media (pointer: coarse) {
+  .fleet-inline-link { padding-block: 13px; margin-block: -13px; }
+  #all-runs { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* Six navigation items do not fit in one row of a narrow phone: two rows keep every name whole. */

@@ -13,6 +13,7 @@
 // draws it.
 
 import { LiveStore } from './liveStore.ts';
+import type { MirrorStatus } from '../types.ts';
 
 /** Version 14 binds confirmation to the hold shown when the dialog opened. */
 export const EXACT_TAKEOVER_VERSION = 14;
@@ -139,6 +140,55 @@ export function sessionAccess(session: HeldSession | undefined): SessionAccess {
 /** Whether the page may stream the device: its own, a free one, or one an agent drives. */
 export function mayShow(session: HeldSession | undefined): boolean {
   return sessionAccess(session) !== 'blocked';
+}
+
+/** What a page does next with the stream on one of its mirrors: start the device's, stop it, or leave it. */
+export type StreamStep = 'start' | 'stop' | 'leave';
+
+/**
+ * Whether an ended stream stays ended: the host keeps one person per device (`kept`) and the
+ * stream ended for a reason other than the connection dropping (`lost`): this person ended their
+ * session, the host ended it (its time ran out, access was removed, an administrator ended it). The
+ * session is over, so the page neither starts the device again nor names it to the host (which would
+ * hand it over: see `shownDevices`) until the person chooses it again (Use Again, Try Again,
+ * selecting the device, Start Mirroring, the canvas's retry). Nothing in between changes that: not
+ * someone else using the device and freeing it, and not a connection that drops and comes back.
+ *
+ * A stream cut by the connection dropping is not over: within the grace period the host still
+ * holds the device for this person, and the page starts it again by itself when the connection is
+ * back. Neither is any stream on a host that keeps no sessions, which a page starts again whenever
+ * it can, as it always did.
+ */
+export function endedStays({ kept, status, lost }: { kept: boolean; status: MirrorStatus; lost: boolean }): boolean {
+  return kept && status === 'ended' && !lost;
+}
+
+/**
+ * What to do with the mirror a page shows a device in, when the device, who holds it or the mirror
+ * changes. The device is `wanted` (null: none is shown here); `streamable` says nothing but who
+ * holds it stands in the way (it is running, the page is connected and the person has not stopped
+ * the picture). The mirror is on `shown` in `status`; `lost` says its stream ended because the
+ * connection dropped, and `kept` that the host keeps sessions (see `endedStays`).
+ *
+ * A stream that stays ended is left as it is, whatever else changes. A stream that ended while
+ * someone else has the device is not stopped by their session starting either: stopping it would
+ * make the mirror look new, and the page would start it again as soon as the device is free, which
+ * takes the device for a tab nobody is using. It stays as it is, saying that it ended, until the
+ * person chooses the device again.
+ */
+export function streamStep({ wanted, streamable, session, shown, status, lost, kept }: {
+  wanted: string | null;
+  streamable: boolean;
+  session: HeldSession | undefined;
+  shown: string | null;
+  status: MirrorStatus;
+  lost: boolean;
+  kept: boolean;
+}): StreamStep {
+  if (wanted !== null && shown === wanted && endedStays({ kept, status, lost })) return 'leave';
+  if (wanted === null || !streamable) return shown === null ? 'leave' : 'stop';
+  if (!mayShow(session)) return shown === null || (shown === wanted && status === 'ended') ? 'leave' : 'stop';
+  return shown === wanted ? 'leave' : 'start';
 }
 
 /**
@@ -328,9 +378,14 @@ export interface ShownView {
 /**
  * The devices the page shows, sorted. The single view shows the selected device, the canvas each
  * of its devices; the Grid shows only devices this person may already see (their own and those an
- * agent drives), so that opening it does not take every free device.
+ * agent drives), so that opening it does not take every free device. Devices whose stream ended
+ * (`ended`, with the reasons) are left out until the person starts them again.
  */
-export function shownDevices(shown: ShownView, snapshot: SessionsSnapshot): string[] {
+export function shownDevices(
+  shown: ShownView,
+  snapshot: SessionsSnapshot,
+  ended: ReadonlyMap<string, string> = new Map(),
+): string[] {
   let ids: readonly string[];
   switch (shown.view) {
     case 'canvas':
@@ -345,7 +400,9 @@ export function shownDevices(shown: ShownView, snapshot: SessionsSnapshot): stri
     default:
       ids = shown.selectedId ? [shown.selectedId] : [];
   }
-  return [...new Set(ids)].sort();
+  // A device the person's stream on ended stays out: telling the host the page shows it would take
+  // it again, which is for the person to choose (the host takes a free device the page newly shows).
+  return [...new Set(ids)].filter((id) => !ended.has(id)).sort();
 }
 
 /**

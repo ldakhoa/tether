@@ -97,9 +97,12 @@ import TetherWebInspectorTesting
             if case .list(let groups) = model.content { !groups.contains { $0.name == "News" } } else { false }
         }
         model.stop()
+        // A listing under way when the refresher stops may reach the service after this count is
+        // read, since the service runs off the main actor; a refresher still running would add
+        // one every 50 ms.
         let calls = service.calls.count
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(service.calls.count == calls)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(service.calls.count <= calls + 1)
     }
 
     @Test func emptyNotRunningAndUnavailableStates() async {
