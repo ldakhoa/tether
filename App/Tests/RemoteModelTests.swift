@@ -802,6 +802,23 @@ struct RemoteMemberCodeTests {
         #expect(model.failure == nil)
     }
 
+    @Test func aMembersCodeThatReplacedTheSheetsGivesWayToTheSheetOnceItIsNoLongerFresh() async {
+        let fake = FakeRemoteControl()
+        fake.freshPairingCode = .milliseconds(500)
+        let model = RemoteModel(service: fake, store: nil)
+        model.setEnabled(true)
+        model.beginPairing()
+        #expect(await eventually { Self.code(model.pairing) == FakeRemoteControl.demoCode })
+        // The sheet's code went unused, and the hub opened a member's in its place.
+        fake.openMemberPairing(code: Self.membersCode)
+        #expect(await eventually { model.pairingIsForMember })
+        // The member's code goes unused too: the sheet shows a code of its own again.
+        #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == fake.lastCodeOpened })
+        #expect(!model.pairingIsForMember)
+        #expect(model.isPairing)
+        #expect(model.failure == nil)
+    }
+
     @Test func aMembersCodeThatRanOutGivesTheSheetACodeOfItsOwn() async {
         let fake = FakeRemoteControl()
         let model = RemoteModel(service: fake, store: nil)
@@ -882,7 +899,9 @@ struct RemoteMemberCodeTests {
         fake.openMemberPairing(code: Self.membersCode)
         model.openInBrowser()
         #expect(opened.urls.isEmpty)
-        #expect(model.browserFailure == "Could not open the browser: \(RemoteServerError.memberIsPairing.localizedDescription)")
+        #expect(model.browserFailure == "Could not open the browser: \(RemoteModel.memberIsPairingAtTheMac)")
+        // The person at the Mac is told how to take the code over, unlike an agent.
+        #expect(model.browserFailure?.hasSuffix("or choose Show a New Code in Pair a Device.") == true)
         #expect(fake.pairingsOpened == 0)
         #expect(fake.pairingState == .openForMember)
     }
