@@ -329,7 +329,53 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
     return connection;
 }
 
+// MARK: - Input hold
+
+@implementation TSBInputHold {
+    NSMutableSet<NSNumber *> *_heldKeys;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _heldKeys = [NSMutableSet set];
+    return self;
+}
+
+- (void)noteKey:(uint64_t)key down:(BOOL)down {
+    if (down) {
+        [_heldKeys addObject:@(key)];
+    } else {
+        [_heldKeys removeObject:@(key)];
+    }
+}
+
+- (void)pin {
+    _pinned = YES;
+}
+
+- (void)forgetHeldInput {
+    _contactDown = NO;
+    [_heldKeys removeAllObjects];
+}
+
+- (BOOL)canRelease {
+    return !_pinned && !_contactDown && _heldKeys.count == 0;
+}
+
+@end
+
 // MARK: - Client
+
+// Releasing the dtuhidd connection when input goes quiet. dtuhidd gives every connected client its
+// own virtual HID services and queues a client's events until backboardd has opened them. While
+// this client stayed connected, another client's session took about 200 ms to start (on an
+// iOS 27.0 simulator); another tool that sends a quick tap and disconnects within that time has
+// its services cancelled before they are opened, and its events are dropped without an error.
+// Holding the connection only while input flows leaves the simulator to other clients between
+// Tether's actions.
+static const NSTimeInterval TSBDefaultIdleReleaseInterval = 1.0;
+
+static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) | usage; }
 
 @implementation TSBHIDClient {
     dispatch_queue_t _queue;      // serializes every send, so input keeps its call order
@@ -337,11 +383,14 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
     BOOL _invalidated;            // guarded by _lock
 
     // dtuhidd
-    xpc_connection_t _connection;
+    BOOL _usesDTUHID;             // set once in init
+    id _simDevice;                // to connect again after an idle release
+    xpc_connection_t _connection; // on _queue; nil while released
     dispatch_queue_t _xpcQueue;
-    BOOL _contactDown;            // on _queue
+    TSBInputHold *_hold;          // on _queue
     TSBDigitizerEdge _contactEdge; // on _queue
     BOOL _sentSinceDrain;         // on _queue
+    NSUInteger _sendGeneration;   // on _queue: bumped by every send, so a stale release timer stands down
 
     // Legacy Indigo
     TSBIndigoBuilders _builders;
@@ -356,11 +405,22 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
     if (!self) return nil;
     _queue = dispatch_queue_create("dev.tether.simulator.hid", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     _lock = OS_UNFAIR_LOCK_INIT;
+    _hold = [[TSBInputHold alloc] init];
+    _idleReleaseInterval = TSBDefaultIdleReleaseInterval;
 
     if (TSBPrefersDTUHID()) {
         NSError *dtuhidError = nil;
-        if ([self connectDTUHID:device.simDevice error:&dtuhidError]) {
+        _xpcQueue = dispatch_queue_create("dev.tether.simulator.dtuhid", DISPATCH_QUEUE_SERIAL);
+        xpc_connection_t connection = [self openDTUHID:device.simDevice settle:YES error:&dtuhidError];
+        if (connection) {
+            _usesDTUHID = YES;
+            _simDevice = device.simDevice;
+            _connection = connection;
             _transportName = @"dtuhid";
+            // Opening a session proves input works; nothing needs the connection until input is sent.
+            dispatch_async(_queue, ^{
+                [self scheduleIdleRelease];
+            });
             return self;
         }
         // Legacy input is dropped on these guests, so falling back would fail silently.
@@ -374,8 +434,10 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
 
 // MARK: dtuhidd connection
 
-- (BOOL)connectDTUHID:(id)simDevice error:(NSError **)error {
-    _xpcQueue = dispatch_queue_create("dev.tether.simulator.dtuhid", DISPATCH_QUEUE_SERIAL);
+/// A resumed connection to dtuhidd that has answered, or nil. `settle` waits a moment after the
+/// first answer, for a daemon that has just started; a daemon that already serves the simulator
+/// keeps what is sent before it has opened the new session's devices and delivers it then.
+- (nullable xpc_connection_t)openDTUHID:(id)simDevice settle:(BOOL)settle error:(NSError **)error {
     // dtuhidd is launched on demand and can be briefly throttled by launchd right after a boot, when
     // the lookup still succeeds but nothing answers; a short retry rides that out.
     NSError *lastError = nil;
@@ -387,18 +449,18 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
             continue;
         }
         __weak TSBHIDClient *weakSelf = self;
+        __unsafe_unretained xpc_connection_t handled = connection;  // compared, never used
         xpc_connection_set_target_queue(connection, _xpcQueue);
         xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
             // dtuhidd forgets an in-progress contact when the connection drops; XPC reconnects on the
             // next send, which must then start a new contact.
-            if (event == XPC_ERROR_CONNECTION_INTERRUPTED) [weakSelf connectionInterrupted];
+            if (event == XPC_ERROR_CONNECTION_INTERRUPTED) [weakSelf connectionInterrupted:(__bridge void *)handled];
         });
         xpc_connection_resume(connection);
         if ([self confirmLiveness:connection error:&lastError]) {
-            _connection = connection;
             // The first reply means the daemon activated; give it time to open its device too.
-            [NSThread sleepForTimeInterval:0.2];
-            return YES;
+            if (settle) [NSThread sleepForTimeInterval:0.2];
+            return connection;
         }
         xpc_connection_cancel(connection);
     }
@@ -407,7 +469,7 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
                               [NSString stringWithFormat:@"The simulator's input service (dtuhidd) did not respond: %@", lastError.localizedDescription ?: @"no reply"],
                               lastError);
     }
-    return NO;
+    return nil;
 }
 
 /// A connection is built even when no daemon can run behind it, and one-way sends report nothing,
@@ -433,11 +495,50 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
     return YES;
 }
 
-- (void)connectionInterrupted {
+- (void)connectionInterrupted:(void *)connection {
     dispatch_async(_queue, ^{
-        self->_contactDown = NO;
+        if ((__bridge void *)self->_connection != connection) return;
+        [self->_hold forgetHeldInput];
         self->_contactEdge = TSBDigitizerEdgeNone;
     });
+}
+
+// MARK: Idle release
+
+/// On _queue, after every send: release the connection once no input has followed for the idle
+/// interval, unless something is still held down.
+- (void)scheduleIdleRelease {
+    NSUInteger generation = ++_sendGeneration;
+    NSTimeInterval interval = self.idleReleaseInterval;
+    if (interval <= 0) return;
+    __weak TSBHIDClient *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), _queue, ^{
+        [weakSelf releaseIfIdleSince:generation];
+    });
+}
+
+- (void)releaseIfIdleSince:(NSUInteger)generation {
+    if (generation != _sendGeneration || !_connection || !_hold.canRelease || [self isInvalidated]) return;
+    if (_sentSinceDrain) {
+        // The last message went out an idle interval ago and has long been handled; the barrier
+        // only makes sure nothing is still queued in this process.
+        dispatch_semaphore_t flushed = dispatch_semaphore_create(0);
+        xpc_connection_send_barrier(_connection, ^{
+            dispatch_semaphore_signal(flushed);
+        });
+        dispatch_semaphore_wait(flushed, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+        _sentSinceDrain = NO;
+    }
+    xpc_connection_cancel(_connection);
+    _connection = nil;
+}
+
+- (BOOL)holdsInputConnection {
+    __block BOOL holds = NO;
+    dispatch_sync(_queue, ^{
+        holds = self->_connection != nil;
+    });
+    return holds;
 }
 
 // MARK: Legacy connection
@@ -525,17 +626,29 @@ static NSError *TSBInvalidatedError(void) {
 
 /// Sends one dtuhidd message built on the send queue, where per-contact state is updated, so the
 /// state and the order on the wire always agree. A nil message means nothing needs sending.
+/// The connection is opened again first when an idle release closed it; nothing is sent when that
+/// fails, so a caller can retry without input arriving twice.
 - (void)enqueueDTUHID:(xpc_object_t _Nullable (^)(void))build completion:(void (^)(NSError *))completion {
     dispatch_async(_queue, ^{
-        if ([self isInvalidated] || !self->_connection) {
+        if ([self isInvalidated]) {
             completion(TSBInvalidatedError());
             return;
+        }
+        if (!self->_connection) {
+            NSError *error = nil;
+            xpc_connection_t connection = [self openDTUHID:self->_simDevice settle:NO error:&error];
+            if (!connection) {
+                completion(error);
+                return;
+            }
+            self->_connection = connection;
         }
         xpc_object_t message = build();
         if (message) {
             xpc_connection_send_message(self->_connection, message);
             self->_sentSinceDrain = YES;
         }
+        [self scheduleIdleRelease];
         completion(nil);
     });
 }
@@ -587,20 +700,20 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (void)sendTouchAtX:(double)x y:(double)y phase:(TSBTouchPhase)phase completion:(void (^)(NSError *))completion {
-    if (_connection) {
+    if (_usesDTUHID) {
         [self enqueueDTUHID:^xpc_object_t {
             TSBDTUHIDContactEvent event;
             switch (phase) {
                 case TSBTouchPhaseBegan:
                 case TSBTouchPhaseMoved:
                     // A move with no contact down (or after an interruption) starts a new one.
-                    event = self->_contactDown ? TSBDTUHIDContactPosition : TSBDTUHIDContactStart;
-                    self->_contactDown = YES;
+                    event = self->_hold.contactDown ? TSBDTUHIDContactPosition : TSBDTUHIDContactStart;
+                    self->_hold.contactDown = YES;
                     break;
                 case TSBTouchPhaseEnded:
-                    if (!self->_contactDown) return nil;
+                    if (!self->_hold.contactDown) return nil;
                     event = TSBDTUHIDContactEnd;
-                    self->_contactDown = NO;
+                    self->_hold.contactDown = NO;
                     break;
             }
             return TSBDTUHIDTouchMessage(x, y, event, self.touchScreenID);
@@ -618,11 +731,11 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (BOOL)supportsMultiTouch {
-    return _connection != nil;
+    return _usesDTUHID;
 }
 
 - (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge completion:(void (^)(NSError *))completion {
-    if (!_connection) {
+    if (!_usesDTUHID) {
         completion(TSBMakeError(TSBErrorAPIMismatch, @"Multi-touch needs the dtuhidd input service (Xcode 27 or later).", nil));
         return;
     }
@@ -632,16 +745,17 @@ static NSError *TSBInvalidatedError(void) {
         if (event == TSBDigitizerEventStart) self->_contactEdge = startEdge;
         TSBDigitizerEdge edge = self->_contactEdge;
         // Keep the single-touch state in step, so a later sendTouch starts a fresh contact.
-        self->_contactDown = event != TSBDigitizerEventEnd;
-        if (!self->_contactDown) self->_contactEdge = TSBDigitizerEdgeNone;
+        self->_hold.contactDown = event != TSBDigitizerEventEnd;
+        if (!self->_hold.contactDown) self->_contactEdge = TSBDigitizerEdgeNone;
         return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire, edge, self.touchScreenID);
     }
              completion:completion];
 }
 
 - (void)sendKeyUsage:(uint32_t)usage down:(BOOL)down completion:(void (^)(NSError *))completion {
-    if (_connection) {
+    if (_usesDTUHID) {
         [self enqueueDTUHID:^xpc_object_t {
+            [self->_hold noteKey:TSBHeldKey(0x07, usage) down:down];
             return TSBDTUHIDKeyMessage(usage, down, NO);
         }
                  completion:completion];
@@ -655,7 +769,7 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (^)(NSError *))completion {
-    if (_connection) {
+    if (_usesDTUHID) {
         // HID usages, as dtuhidd's hardware-button handling expects. On watchOS, Carousel reads
         // consumer Menu as the Digital Crown press, consumer 0x95 as the side button and vendor
         // 0xFF01/0x200 as the Action button ("sting").
@@ -672,6 +786,7 @@ static NSError *TSBInvalidatedError(void) {
             case TSBButtonKeyboard: usage = 0xB8; break;    // Eject, which iOS reads as the toggle
         }
         [self enqueueDTUHID:^xpc_object_t {
+            [self->_hold noteKey:TSBHeldKey(page, usage) down:down];
             return TSBDTUHIDButtonMessage(page, usage, down);
         }
                  completion:completion];
@@ -705,11 +820,11 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (BOOL)supportsHinge {
-    return _connection != nil;
+    return _usesDTUHID;
 }
 
 - (void)sendHingeAngle:(double)degrees completion:(void (^)(NSError *))completion {
-    if (!_connection) {
+    if (!_usesDTUHID) {
         completion(TSBMakeError(TSBErrorOperationFailed, @"This Xcode's simulator input has no hinge control.", nil));
         return;
     }
@@ -718,6 +833,8 @@ static NSError *TSBInvalidatedError(void) {
     // vendor-defined report, and a request for one comes back as an interrupted connection.
     __block BOOL encoded = YES;
     [self enqueueDTUHID:^xpc_object_t {
+        // The guest's hinge sensor belongs to this connection's services: keep them.
+        [self->_hold pin];
         xpc_object_t message = TSBDTUHIDHingeMessage(clamped);
         encoded = message != nil;
         return message;
@@ -728,13 +845,15 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (void)sendOrientationPicker:(NSString *)value completion:(void (^)(NSError *))completion {
-    if (!_connection) {
+    if (!_usesDTUHID) {
         completion(TSBMakeError(TSBErrorOperationFailed, @"This Xcode's simulator input has no orientation sensor control.", nil));
         return;
     }
     NSString *copied = [value copy];
     __block BOOL encoded = YES;
     [self enqueueDTUHID:^xpc_object_t {
+        // Like the hinge, the orientation sensor value lives in this connection's services.
+        [self->_hold pin];
         xpc_object_t message = TSBDTUHIDOrientationPickerMessage(copied);
         encoded = message != nil;
         return message;
@@ -745,7 +864,7 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (void)sendCrownRotation:(double)delta completion:(void (^)(NSError *))completion {
-    if (_connection) {
+    if (_usesDTUHID) {
         [self enqueueDTUHID:^xpc_object_t {
             return TSBDTUHIDCrownMessage(delta);
         }
