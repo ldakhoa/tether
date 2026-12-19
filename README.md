@@ -132,42 +132,37 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 
 #### How long does a confirmed tap take?
 
-On a flat UIKit screen, a tap with a known ref and the updated accessibility tree took
-**264.2 ms** in Tether MCP at revision `49ed3e1a`. Fetching a fresh ref first brought the median
-to **402.5 ms**. The ID test checks just the new label. The other tests request the whole screen.
-
-That revision lifted the finger at once, which a button notices but a switch does not. A tap now
-holds it for 60 ms. It also asks the device what lies under the point before it touches an
-element, so expect a tap to take longer than in the chart. The current version has not been timed
-against the other clients.
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="Tools/TapTiming/tap-times-light.svg">
-    <img src="Tools/TapTiming/tap-times-dark.svg" width="900" alt="Median time of a confirmed tap, by test. ID + new label: Tether MCP (49ed3e1a) 109.1 ms, WebDriverAgent 17.3.2 359.9 ms, Appium 4.1.0 366.5 ms, Appium MCP 1.99.5 † 372.4 ms, Tether MCP 0.6.1 † 1,151.6 ms. Ref + updated screen: Tether MCP (49ed3e1a) 264.2 ms, WebDriverAgent 17.3.2 402.2 ms, Appium 4.1.0 405.8 ms, Tether MCP (dfe8d93d) 533.3 ms, Mobile MCP 1.0.22 † 777.9 ms, Tether MCP 0.6.1 † 876.0 ms, XcodeBuildMCP 2.7.0 † 2,418.1 ms. Coordinates + updated screen: Tether MCP (49ed3e1a) 174.3 ms, iOS Simulator MCP 2.2.1 † 342.4 ms, WebDriverAgent 17.3.2 417.8 ms, Appium 4.1.0 425.3 ms, Mobile MCP 1.0.22 † 782.1 ms, Tether MCP 0.6.1 † 827.3 ms.">
+    <img src="Tools/TapTiming/tap-times-dark.svg" width="900" alt="Median time of a confirmed tap, by test. ID + new label: Tether MCP (4cd62a4d) 175.8 ms, WebDriverAgent 17.3.2 366.9 ms (2.1× slower), Appium 4.1.0 375.6 ms (2.1× slower), XcodeBuildMCP 2.7.0 1,787.7 ms (10.2× slower). Ref + updated screen: Tether MCP (4cd62a4d) 232.1 ms, Appium 4.1.0 400.5 ms (1.7× slower), WebDriverAgent 17.3.2 408.7 ms (1.8× slower), XcodeBuildMCP 2.7.0 1,461.3 ms (6.3× slower). Coordinates + updated screen: Tether MCP (4cd62a4d) 323.4 ms, WebDriverAgent 17.3.2 428.1 ms (1.3× slower), Appium 4.1.0 433.0 ms (1.3× slower).">
   </picture>
 </p>
 
-Each bar shows the **median in ms** of 20 warm actions on an iPhone 17 Simulator, iOS 27.0,
-M5 Pro, and a client appears under each test it was measured in. † marks earlier runs on the
-same fixture. Both drivers used zero idle and animation waits. Screen formats vary.
-XcodeBuildMCP used `touch` with a 40 ms hold. iOS Simulator MCP used idb 1.8.0. Timings exclude
-session setup and model inference.
+Each bar shows the **median in ms** of 20 warm taps on a flat UIKit screen, on an iPhone 17
+Simulator, iOS 27.0, M5 Pro, and the note after it compares the client with Tether in the same test.
+A tap counts once the app has recorded it and the answer shows the new label. The ID test checks
+just the label; the other tests request the whole screen. WebDriverAgent and Appium used zero idle
+and animation waits; with their default waits, each tap took 270 to 300 ms longer. XcodeBuildMCP has
+no lookup by identifier, so its ID time includes a read of the screen. On a ref it used `touch` with
+a 40 ms hold, and it has no tap at a point. Timings exclude session setup and model inference.
 
-A six-tap sequence checking each new label and reading the whole screen at the end took
-**1.11 s** in a batch of the same Tether revision, **1.27 s** with streaming CLI replay, **2.20 s** in
-WebDriverAgent and **2.24 s** in Appium (six runs each). Nested views and WebKit can
-require more work. [Reproduce the test](Tools/TapTiming/README.md) or see
-[p95 and Android results](https://github.com/ldakhoa/tether/pull/5).
+A tap in Tether holds the finger for 60 ms, which a switch needs, and asks the device what lies
+under the point before it touches an element. Tether is slower in two places: a tap at a point
+varied more, with a p95 of 459.8 ms against 433.9 ms in WebDriverAgent and 436.1 ms in Appium, and
+on an Android 15 emulator, reading the Settings app took 22.7 ms against 19.8 ms in Appium.
+Reading the screen for a fresh ref adds about 430 ms to a tap. On Android, a ref tap with the
+updated screen took 798.0 ms, and no other client was timed on it.
 
-On an Android 15 emulator, a ref tap with the updated UI took **63.8 ms** in Tether MCP,
-down from 3,918.8 ms in 0.6.1. Appium with default waits took 47.9 ms. These are medians of
-20 warm actions with a check for the new label and all ten controls, taken before taps on Android
-asked what lies under the point.
+Six taps in a row, each one confirmed and the whole screen read after the last, took **1.42 s** in
+one Tether batch, **1.39 s** with streaming CLI replay, **2.26 s** in WebDriverAgent, **2.31 s** in
+Appium and **8.70 s** in XcodeBuildMCP (six runs each). Nested views and WebKit can require more
+work. [Reproduce the test](Tools/TapTiming/README.md), or see every number with its p95 in
+[Benchmarks](docs/benchmarks.md#one-confirmed-tap).
 
 How long a whole task takes an agent, with the model's thinking, is in
-[Agent task timings](docs/benchmarks.md): three agents before and after, with `run_steps` and
-with `run_goal`, and a recording of the runs side by side.
+[Agent task timings](docs/benchmarks.md#agent-task-timings): three agents before and after, with
+`run_steps` and with `run_goal`, and a recording of the runs side by side.
 
 ### The `tether` command
 
@@ -457,8 +452,9 @@ machine.
   local and remote streaming pipelines, MCP server and supporting subsystems.
 - [The `tether` command](docs/cli.md): more commands, exit statuses, approvals in a terminal and
   use from another machine.
-- [Agent task timings](docs/benchmarks.md): how long whole tasks take three agents, before and
-  after, with `run_steps` and with `run_goal`.
+- [Benchmarks](docs/benchmarks.md): one confirmed tap against WebDriverAgent, Appium and
+  XcodeBuildMCP, and how long whole tasks take three agents, before and after, with `run_steps`
+  and with `run_goal`.
 - [Devices: what works where](docs/devices.md): the full table, real devices, managing simulators
   and emulators, and iPhone Duo.
 - [Inspecting views and web pages](docs/inspecting.md): the View Inspector, the Web Inspector and

@@ -42,8 +42,10 @@ Pool both sets of samples before computing the median and p95. Avoid other input
 
 The chart in the repository's README is drawn from the medians listed at the top of `chart.py`.
 Each test has its own group of bars, holding the clients measured in it, so a client that has no
-such action leaves no gap. After changing the numbers, draw both appearances again and copy the
-printed line into the image's `alt` text:
+such action leaves no gap. After each time it says how many times slower or faster the client was
+than Tether in the same test. The script also draws the charts of the Chinese and Japanese
+READMEs. After changing the numbers, draw them all again and copy each printed line into its
+image's `alt` text:
 
 ```sh
 python3 Tools/TapTiming/chart.py

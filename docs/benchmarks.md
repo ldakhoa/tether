@@ -1,8 +1,138 @@
-# Agent task timings
+# Benchmarks
 
-The chart in the [README](../README.md#built-for-coding-agents) times one tap, without a
-model. This page times whole tasks: from the moment an agent gets its prompt until it gives its
-final answer, with the model's thinking included. It answers three questions:
+Two kinds of timing, both on an iPhone simulator: [one confirmed tap](#one-confirmed-tap), with
+no model, against other ways of driving a simulator, and [whole tasks done by an
+agent](#agent-task-timings), with the model's thinking included.
+
+## One confirmed tap
+
+How long one tap takes, from the moment a client sends it until the client has the answer. A tap
+counts only once the fixture app, RouteStudy, has recorded the tap and its new state in its own
+event log, and the answer shows the new status label. In the screen tests the answer must also
+show all six named controls. [`Tools/TapTiming`](../Tools/TapTiming/README.md) describes the
+method and repeats the test, and the [README](../README.md#built-for-coding-agents)'s chart is
+drawn from the medians below.
+
+- Tether MCP at revision `4cd62a4d`.
+- WebDriverAgent 17.3.2, and Appium 4.1.0 with XCUITest driver 13.11.1 attached to the same
+  WebDriverAgent. Each appears twice: with zero idle and animation waits (`waitForIdleTimeout` 0,
+  `animationCoolOffTimeout` 0), as the README's chart shows them, and with the driver's defaults
+  (10 s and 2 s). Each session reported its settings back.
+- XcodeBuildMCP 2.7.0, through its `snapshot_ui`, `tap` and `touch` tools.
+- An iPhone 17 Simulator with iOS 27.0, on an Apple M5 Pro with macOS 27.2.1 and Xcode 27.2, in
+  December 2026.
+
+Every client tapped 20 times in each test, in two blocks of ten, with the clients in the opposite
+order and the other buttons in the second block. The tables give the median and the nearest-rank
+p95 of those 20 in milliseconds, and how many taps were confirmed. A run stops at the first tap
+that is not confirmed.
+
+### ID + new label
+
+Tap a button by its accessibility identifier, then confirm the new label.
+
+| Client | Median | p95 | Confirmed |
+| --- | ---: | ---: | ---: |
+| Tether MCP | 175.8 | 185.8 | 20 of 20 |
+| WebDriverAgent, zero waits | 366.9 | 371.1 | 20 of 20 |
+| Appium, zero waits | 375.6 | 380.2 | 20 of 20 |
+| Appium, default waits | 648.9 | 652.8 | 20 of 20 |
+| WebDriverAgent, default waits | 649.5 | 652.1 | 20 of 20 |
+| XcodeBuildMCP, `snapshot_ui` then `tap` | 1,787.7 | 1,815.1 | 20 of 20 |
+
+XcodeBuildMCP cannot select an element by identifier, so each of its taps starts with a read of
+the screen that finds the element's ref.
+
+### Ref + updated screen
+
+Tap an element through a handle taken before the tap, and get the whole updated screen. Tether
+uses a ref from `describe_ui`, WebDriverAgent and Appium an element found before the first tap,
+and XcodeBuildMCP a ref from `snapshot_ui`.
+
+| Client | Median | p95 | Confirmed |
+| --- | ---: | ---: | ---: |
+| Tether MCP | 232.1 | 245.0 | 20 of 20 |
+| Appium, zero waits | 400.5 | 418.9 | 20 of 20 |
+| WebDriverAgent, zero waits | 408.7 | 415.4 | 20 of 20 |
+| Tether MCP, reading the screen for a fresh ref first | 662.5 | 675.8 | 20 of 20 |
+| WebDriverAgent, default waits | 684.3 | 700.6 | 20 of 20 |
+| Appium, default waits | 699.1 | 703.1 | 20 of 20 |
+| XcodeBuildMCP, `tap` | 1,456.8 | 1,482.3 | 10 of 20 |
+| XcodeBuildMCP, `touch` with a 40 ms hold | 1,461.3 | 1,470.4 | 20 of 20 |
+
+In the second block of XcodeBuildMCP's `tap`, the warm-up tap was acknowledged but never reached
+the app, so that block stopped there and the figures are those of the first. The README's chart
+shows `touch`.
+
+### Coordinates + updated screen
+
+Tap a point on the screen, and get the whole updated screen.
+
+| Client | Median | p95 | Confirmed |
+| --- | ---: | ---: | ---: |
+| Tether MCP | 323.4 | 459.8 | 20 of 20 |
+| WebDriverAgent, zero waits | 428.1 | 433.9 | 20 of 20 |
+| Appium, zero waits | 433.0 | 436.1 | 20 of 20 |
+| WebDriverAgent, default waits | 700.3 | 713.4 | 20 of 20 |
+| Appium, default waits | 716.0 | 719.1 | 20 of 20 |
+
+WebDriverAgent tapped with `/wda/tap` and Appium with `mobile: tap`. XcodeBuildMCP has no tap at a
+point (`touch` also takes a ref), so it is not in this test. Tether's median is the lowest, but
+its taps varied more, and its p95 is higher than both drivers' with zero waits.
+
+### Six taps in a row
+
+Six taps, each one confirmed in the app's log, and the whole screen read after the last. Six runs
+per client, in two blocks of three; the figures are of whole runs, in milliseconds. XcodeBuildMCP
+tapped refs from the screen its previous `tap` returned, the others tapped identifiers.
+
+| Client | Median | p95 | Confirmed |
+| --- | ---: | ---: | ---: |
+| Tether CLI, streaming replay | 1,394.1 | 1,476.9 | 6 of 6 |
+| Tether MCP, one `batch` call | 1,423.2 | 1,449.8 | 6 of 6 |
+| WebDriverAgent, zero waits, six calls | 2,263.9 | 2,267.1 | 6 of 6 |
+| Appium, zero waits, six calls | 2,312.6 | 2,318.9 | 6 of 6 |
+| WebDriverAgent, default waits, six calls | 3,946.1 | 3,951.3 | 6 of 6 |
+| Appium, default waits, six calls | 3,959.8 | 3,967.6 | 6 of 6 |
+| XcodeBuildMCP, six `tap` calls | 8,699.7 | 8,747.2 | 6 of 6 |
+
+### Android 15 emulator
+
+The same Tether revision against Appium 4.1.0 with UiAutomator2 driver 10.8.8, on an Android 15
+(API 35) emulator with the Pixel 5 profile, timed with
+[`Tools/AutomationBench`](../Tools/AutomationBench/README.md). Appium ran with zero waits
+(`waitForIdleTimeout` 0, `actionAcknowledgmentTimeout` 0) and with its defaults (10 s and 3 s).
+Tether and Appium cannot both hold Android's UiAutomation, so each ran alone, block by block, in
+opposite orders.
+
+Reading the whole screen of the Settings app, 20 reads each:
+
+| Client | Median | p95 |
+| --- | ---: | ---: |
+| Appium, default waits | 19.2 | 24.2 |
+| Appium, zero waits | 19.8 | 22.0 |
+| Tether MCP | 22.7 | 24.5 |
+
+A ref tap with the updated screen, in the instrument's fixture app with classic views, took
+798.0 ms in Tether MCP (p95 856.6 ms, 20 of 20 confirmed). Appium has no time for it: after the
+instrument relaunched the fixture, UiAutomator2 no longer found the app's status label, so each of
+its runs stopped before the first tap.
+
+### Limits
+
+- One run on one Mac. Other work on the Mac kept running; the one-minute load before each block
+  was at most 7.3.
+- XcodeBuildMCP's times changed a lot from one run to the next: in trial runs on the same
+  simulator, one of its taps took between 1.5 and 3.9 s.
+- While a Tether host was attached to the simulator, XcodeBuildMCP's taps were acknowledged but
+  did not reach the app. Each Tether run therefore had a host of its own, stopped before another
+  client ran.
+- The clients describe the screen in different formats.
+
+## Agent task timings
+
+This part times whole tasks: from the moment an agent gets its prompt until it gives its final
+answer, with the model's thinking included. It answers three questions:
 
 1. [Does an agent finish sooner than before?](#before-and-after)
 2. [Is `run_steps` faster than one tool call per action?](#one-tool-call-per-action-against-run_steps)
@@ -13,7 +143,7 @@ about twice as fast. Every bar below is the median of five runs, and the thin li
 runs from the fastest of the five to the slowest. Where two lines overlap, the difference
 between the bars may be chance.
 
-## What was timed
+### What was timed
 
 Three tasks on one iPhone simulator. The prompt is all the agent gets; it has Tether's MCP server
 and no other tools.
@@ -42,7 +172,7 @@ simulator with iOS 27.0, in December 2026. Each way of working got a newly start
 read the screen once before the first run. The ways, the tasks and the agents took turns in a
 rotating order, so that none of them always ran first.
 
-## Before and after
+### Before and after
 
 - **Before** is revision `cbb592e6`.
 - **After** is revision `d57f8e89`. Actions that went wrong are done or refused before anything is
@@ -101,7 +231,7 @@ Codex with GPT 6.1 Terra at medium effort was timed between an earlier pair of r
 passed none of ten runs before, because it asked a person to sign in and stopped, and all ten
 after, in 37.1 s.
 
-### A recording
+#### A recording
 
 One run of each way, side by side at real speed: Claude Code (Haiku 5.5) on the Settings task.
 The clip shows one run of each, where the charts show medians of five.
@@ -112,7 +242,7 @@ The clip shows one run of each, where the charts show medians of five.
   </a>
 </p>
 
-## One tool call per action against `run_steps`
+### One tool call per action against `run_steps`
 
 [`run_steps`](cli.md#gestures-keyboard-layouts-and-replay) takes several actions on the screen the
 agent has just read, as one command per line, and stops where the screen becomes another page. It
@@ -144,7 +274,7 @@ All 90 runs passed. `run_steps` is not faster for every agent:
 - Haiku is slower with it in Settings. It wrote waits for pages it had not seen yet, each of which
   ran out after five seconds, and more of its commands were refused (23 against 5).
 
-## A goal handed to a model against its saved steps
+### A goal handed to a model against its saved steps
 
 A goal that ends well also returns the commands that reached it, and `tether goal --save <file>`
 writes them to a file. `tether steps <file>` runs them again without a model. At revision
@@ -173,14 +303,13 @@ simulators working side by side, the Gemini rows with one.
 Saved steps only repeat what happened once. They stop, without an error, where a screen is not the
 one the file expects, and from there the task goes back to a model.
 
-## What these numbers do not say
+### What these numbers do not say
 
 - Five runs make a small sample, and most of a run is the model thinking, which changes with the
   vendor's load from one hour to the next. The three sections were measured at different
   revisions and on different days: compare bars within a chart, not across charts.
 - One Mac, one simulator and three tasks. Another app, a real device or a longer conversation
   before the task can change the order.
-- The time of one action without a model is in the [README](../README.md#built-for-coding-agents),
-  and [`Tools/TapTiming`](../Tools/TapTiming/README.md) repeats that test.
+- The time of one action without a model is [above](#one-confirmed-tap).
 
 The charts are drawn by [`benchmarks/chart.py`](benchmarks/chart.py) from the numbers at its top.
