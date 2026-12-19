@@ -261,7 +261,7 @@ Each read briefly claims the device, then releases it. It cannot boot a device, 
 another holder or attach to your existing MCP connection. Use `query_ui_tree` or `screenshot`
 on that connection instead. A `409` means the device is unavailable; refresh the list. A `503`
 means no inspection turn is free, or the device is still being let go after an earlier
-inspection; ask again after the seconds in its `Retry-After` header.
+inspection or an agent's connection; ask again after the seconds in its `Retry-After` header.
 
 The hub inspects up to four devices of one Mac at once, and up to eight devices in all once
 their Macs have said the device is ready. An inspection whose Mac is ready waits for one of the

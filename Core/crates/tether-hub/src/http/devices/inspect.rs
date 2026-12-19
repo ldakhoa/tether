@@ -38,7 +38,7 @@ const BUSY: Failure = (
 );
 const RELEASING: Failure = (
     StatusCode::SERVICE_UNAVAILABLE,
-    "The device is still being let go after an earlier inspection.",
+    "The device is still being let go after its last use.",
 );
 const TIMEOUT: Failure = (
     StatusCode::GATEWAY_TIMEOUT,
@@ -450,8 +450,8 @@ pub(super) async fn read(
         Ok(operation) => operation,
         Err(reason) => return refuse(reason),
     };
-    // A device the hub keeps while its Mac lets it go after an earlier inspection is free again
-    // within seconds.
+    // A device the hub keeps while its Mac lets it go, after an earlier inspection or at the end
+    // of an agent's connection, is free again within seconds.
     if shared.agent_releasing(&target.host, &target.device) {
         return refuse(RELEASING);
     }
