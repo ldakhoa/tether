@@ -420,6 +420,71 @@ struct SlimChoiceTests {
     }
 }
 
+// MARK: Shared cache
+
+@MainActor
+struct SharedCacheDetailsTests {
+    private static let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-3"
+
+    private static func simulator(_ id: String, state: DeviceState = .booted, cache: SharedCacheStatus?) -> DeviceDescriptor {
+        DeviceDescriptor(
+            id: DeviceID(id), name: id, kind: .simulator, platform: .iOS, osVersion: "26.3", modelName: "iPhone 17",
+            state: state, backendID: "fake", sharedCache: cache, runtimeID: runtime)
+    }
+
+    @Test func theRowShowsOnlyWhenTheCacheIsMissingOrNeedsARestart() {
+        #expect(SharedCacheDetails.value(Self.simulator("A", cache: .missing)) == "Missing")
+        #expect(SharedCacheDetails.value(Self.simulator("A", cache: .restartNeeded)) == "Restart Needed")
+        #expect(SharedCacheDetails.value(Self.simulator("A", cache: .present)) == nil)
+        #expect(SharedCacheDetails.value(Self.simulator("A", cache: nil)) == nil)
+    }
+
+    @Test func theDetailsExplainTheCostAndTheCommands() {
+        let missing = Self.simulator("A", cache: .missing)
+        #expect(SharedCacheDetails.title == "Shared Cache")
+        #expect(SharedCacheDetails.explanation(missing).contains("several times the memory"))
+        #expect(SharedCacheDetails.explanation(missing).contains("about 4 GB"))
+        #expect(SharedCacheDetails.explanation(missing).contains("macOS update"))
+        #expect(SharedCacheDetails.commands(missing).contains("xcrun simctl runtime dyld_shared_cache update \(Self.runtime)"))
+        #expect(SharedCacheDetails.commands(missing).contains("remove"))
+        let built = Self.simulator("A", cache: .restartNeeded)
+        #expect(SharedCacheDetails.explanation(built).contains("once it restarts"))
+    }
+
+    @Test func buildingMarksRunningSimulatorsForARestartAndAFailureIsShown() async throws {
+        let backend = FakeBackend(devices: [Self.simulator("A", cache: .missing), Self.simulator("B", state: .shutdown, cache: .missing)])
+        backend.setRuntimes([
+            SimulatorRuntimeCache(
+                runtimeID: Self.runtime, name: "iOS 26.3", platform: .iOS, version: "26.3.1", build: "23A000", status: .missing)
+        ])
+        let registry = DeviceRegistry(backends: [backend])
+        let list = DeviceListModel(registry: registry, store: nil)
+        await list.reload()
+
+        backend.failBuilds(with: .operationFailed("The disk is full."))
+        list.buildSharedCache(for: try #require(list.device("A")))
+        #expect(list.sharedCacheBuilds[Self.runtime] == .building)
+        try await settle(list)
+        #expect(list.sharedCacheBuilds[Self.runtime] == .failed(DeviceError.operationFailed("The disk is full.").localizedDescription))
+
+        backend.failBuilds(with: nil)
+        list.buildSharedCache(for: try #require(list.device("A")))
+        try await settle(list)
+        #expect(list.sharedCacheBuilds[Self.runtime] == nil)
+        #expect(backend.builtRuntimes == [Self.runtime])
+        #expect(list.device("A")?.sharedCache == .restartNeeded)
+        #expect(list.device("B")?.sharedCache == .present)
+    }
+
+    private func settle(_ list: DeviceListModel) async throws {
+        for _ in 0..<300 where list.sharedCacheBuilds[Self.runtime] == .building {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The list is read again after the build ends.
+        try await Task.sleep(for: .milliseconds(50))
+    }
+}
+
 // MARK: Info tab
 
 struct DeviceInfoTextTests {
@@ -528,6 +593,9 @@ struct MirrorPolishSnapshotTests {
             DeviceDescriptor(id: "WATCH", name: "Apple Watch Ultra 2 (49mm)", kind: .simulator, platform: .watchOS,
                              osVersion: "26.2", modelName: "Apple Watch Ultra 2 (49mm)", modelIdentifier: "Watch7,5",
                              state: .booted, backendID: "fake"),
+            DeviceDescriptor(id: "CACHE", name: "iPhone 16e", kind: .simulator, platform: .iOS, osVersion: "26.3",
+                             modelName: "iPhone 16e", modelIdentifier: "iPhone17,5", state: .booted, backendID: "fake",
+                             sharedCache: .missing, runtimeID: "com.apple.CoreSimulator.SimRuntime.iOS-26-3"),
         ]
         let registry = DeviceRegistry(backends: [FakeBackend(devices: devices)])
         let model = AppModel(environment: AppEnvironment(
@@ -542,7 +610,7 @@ struct MirrorPolishSnapshotTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
-        for (name, device) in zip(["slim", "full", "android", "watch"], devices) {
+        for (name, device) in zip(["slim", "full", "android", "watch", "missing-cache"], devices) {
             for scheme in [ColorScheme.light, .dark] {
                 // The pane reads the pair in a task, which an off-screen window may not run in time.
                 let pair = DeviceInfoText.pairedPhone(of: device, in: [SimulatorPair(watch: "WATCH", phone: "FULL", phoneName: "iPhone 17")])
@@ -550,6 +618,12 @@ struct MirrorPolishSnapshotTests {
                 try renderInWindow(pane, scheme: scheme, size: CGSize(width: WindowLayout.inspectorWidth, height: 560),
                                    name: "info-\(name)-\(scheme == .dark ? "dark" : "light")")
             }
+        }
+        // The (i) popover's content, as it opens beside the row.
+        for scheme in [ColorScheme.light, .dark] {
+            let details = SharedCacheDetails(device: devices[4]).environment(model)
+            try renderInWindow(details, scheme: scheme, size: CGSize(width: 280, height: 440),
+                               name: "info-shared-cache-details-\(scheme == .dark ? "dark" : "light")")
         }
     }
 

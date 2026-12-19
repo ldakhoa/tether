@@ -398,7 +398,7 @@ final class DeviceListModel {
 
     /// Shuts the device down and starts it again, slim when `startsSlim` says so.
     func restart(_ id: DeviceID, slim: Bool? = nil) {
-        let options = BootOptions(slim: slim ?? startsSlim(id))
+        let options = BootOptions(slim: slim ?? startsSlim(id), slimChoice: slim)
         perform(on: id, failure: "Could not restart the device") { registry in
             try await registry.shutdown(id)
             try await registry.boot(id, options: options)
@@ -411,6 +411,34 @@ final class DeviceListModel {
         guard !transitioning.contains(id) else { return }
         slimChoices[id] = slim
         restart(id, slim: slim)
+    }
+
+    // MARK: Shared caches
+
+    /// A shared-cache build this window started, by runtime ID, while it runs or after it failed.
+    enum SharedCacheBuild: Equatable {
+        case building
+        case failed(String)
+    }
+
+    private(set) var sharedCacheBuilds: [String: SharedCacheBuild] = [:]
+
+    /// Builds the shared cache of the device's runtime, then reads the devices again so their
+    /// Info tabs show the new status. A second request for the same runtime does nothing while
+    /// the first runs.
+    func buildSharedCache(for device: DeviceDescriptor) {
+        guard let runtimeID = device.runtimeID, sharedCacheBuilds[runtimeID] != .building else { return }
+        sharedCacheBuilds[runtimeID] = .building
+        let registry = registry
+        Task {
+            do {
+                _ = try await registry.buildSharedCache(runtimeID: runtimeID)
+                sharedCacheBuilds[runtimeID] = nil
+            } catch {
+                sharedCacheBuilds[runtimeID] = .failed(error.localizedDescription)
+            }
+            apply(await registry.refresh())
+        }
     }
 
     // MARK: Creating and removing devices
