@@ -135,7 +135,7 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="Tools/TapTiming/tap-times-light.svg">
-    <img src="Tools/TapTiming/tap-times-dark.svg" width="900" alt="Median time of a confirmed tap, by test. ID + new label: Tether MCP (4cd62a4d) 175.8 ms, WebDriverAgent 17.3.2 366.9 ms (2.1× slower), Appium 4.1.0 375.6 ms (2.1× slower), XcodeBuildMCP 2.7.0 1,787.7 ms (10.2× slower). Ref + updated screen: Tether MCP (4cd62a4d) 232.1 ms, Appium 4.1.0 400.5 ms (1.7× slower), WebDriverAgent 17.3.2 408.7 ms (1.8× slower), XcodeBuildMCP 2.7.0 1,461.3 ms (6.3× slower). Coordinates + updated screen: Tether MCP (4cd62a4d) 323.4 ms, WebDriverAgent 17.3.2 428.1 ms (1.3× slower), Appium 4.1.0 433.0 ms (1.3× slower).">
+    <img src="Tools/TapTiming/tap-times-dark.svg" width="900" alt="Median time of a confirmed tap, by test. ID + new label: Tether MCP (3018d1d3) 162.5 ms, WebDriverAgent 17.3.2 366.4 ms (2.3× slower), Appium 4.1.0 375.4 ms (2.3× slower), XcodeBuildMCP 2.7.0 1,758.3 ms (10.8× slower). Ref + updated screen: Tether MCP (3018d1d3) 227.9 ms, WebDriverAgent 17.3.2 417.8 ms (1.8× slower), Appium 4.1.0 418.8 ms (1.8× slower), XcodeBuildMCP 2.7.0 1,427.5 ms (6.3× slower). Coordinates + updated screen: Tether MCP (3018d1d3) 215.9 ms, WebDriverAgent 17.3.2 427.6 ms (2.0× slower), Appium 4.1.0 439.3 ms (2.0× slower).">
   </picture>
 </p>
 
@@ -143,20 +143,19 @@ Each bar shows the **median in ms** of 20 warm taps on a flat UIKit screen, on a
 Simulator, iOS 27.0, M5 Pro, and the note after it compares the client with Tether in the same test.
 A tap counts once the app has recorded it and the answer shows the new label. The ID test checks
 just the label; the other tests request the whole screen. WebDriverAgent and Appium used zero idle
-and animation waits; with their default waits, each tap took 270 to 300 ms longer. XcodeBuildMCP has
+and animation waits; with their default waits, each tap took 268 to 282 ms longer. XcodeBuildMCP has
 no lookup by identifier, so its ID time includes a read of the screen. On a ref it used `touch` with
 a 40 ms hold, and it has no tap at a point. Timings exclude session setup and model inference.
 
 A tap in Tether holds the finger for 60 ms, which a switch needs, and asks the device what lies
-under the point before it touches an element. Tether is slower in two places: a tap at a point
-varied more, with a p95 of 459.8 ms against 433.9 ms in WebDriverAgent and 436.1 ms in Appium, and
-on an Android 15 emulator, reading the Settings app took 22.7 ms against 19.8 ms in Appium.
-Reading the screen for a fresh ref adds about 430 ms to a tap. On Android, a ref tap with the
-updated screen took 798.0 ms, and no other client was timed on it.
+under the point before it touches an element. Reading the screen first for a fresh ref adds about
+80 ms to a tap. Tether is slower in one place: on an Android 15 emulator, reading the Settings app
+took 22.7 ms against 19.8 ms in Appium. On Android, a ref tap with the updated screen took
+798.0 ms, and no other client was timed on it.
 
-Six taps in a row, each one confirmed and the whole screen read after the last, took **1.42 s** in
-one Tether batch, **1.39 s** with streaming CLI replay, **2.26 s** in WebDriverAgent, **2.31 s** in
-Appium and **8.70 s** in XcodeBuildMCP (six runs each). Nested views and WebKit can require more
+Six taps in a row, each one confirmed and the whole screen read after the last, took **1.24 s** in
+one Tether batch, **1.23 s** with streaming CLI replay, **2.26 s** in WebDriverAgent, **2.30 s** in
+Appium and **8.54 s** in XcodeBuildMCP (six runs each). Nested views and WebKit can require more
 work. [Reproduce the test](Tools/TapTiming/README.md), or see every number with its p95 in
 [Benchmarks](docs/benchmarks.md#one-confirmed-tap).
 

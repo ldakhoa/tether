@@ -16,7 +16,7 @@ alternative for each image's `alt` attribute.
 from pathlib import Path
 
 # The client the chart is about. Its bars take the accent colour.
-SUBJECT = "Tether MCP (4cd62a4d)"
+SUBJECT = "Tether MCP (3018d1d3)"
 
 # Median in milliseconds of 20 warm actions, all from one run. WebDriverAgent and Appium ran with
 # zero idle and animation waits. XcodeBuildMCP has no lookup by identifier, so its ID time includes
@@ -25,27 +25,27 @@ TESTS = [
     (
         "ID + new label",
         [
-            ("Tether MCP (4cd62a4d)", 175.8),
-            ("WebDriverAgent 17.3.2", 366.9),
-            ("Appium 4.1.0", 375.6),
-            ("XcodeBuildMCP 2.7.0", 1787.7),
+            ("Tether MCP (3018d1d3)", 162.5),
+            ("WebDriverAgent 17.3.2", 366.4),
+            ("Appium 4.1.0", 375.4),
+            ("XcodeBuildMCP 2.7.0", 1758.3),
         ],
     ),
     (
         "Ref + updated screen",
         [
-            ("Tether MCP (4cd62a4d)", 232.1),
-            ("Appium 4.1.0", 400.5),
-            ("WebDriverAgent 17.3.2", 408.7),
-            ("XcodeBuildMCP 2.7.0", 1461.3),
+            ("Tether MCP (3018d1d3)", 227.9),
+            ("WebDriverAgent 17.3.2", 417.8),
+            ("Appium 4.1.0", 418.8),
+            ("XcodeBuildMCP 2.7.0", 1427.5),
         ],
     ),
     (
         "Coordinates + updated screen",
         [
-            ("Tether MCP (4cd62a4d)", 323.4),
-            ("WebDriverAgent 17.3.2", 428.1),
-            ("Appium 4.1.0", 433.0),
+            ("Tether MCP (3018d1d3)", 215.9),
+            ("WebDriverAgent 17.3.2", 427.6),
+            ("Appium 4.1.0", 439.3),
         ],
     ),
 ]

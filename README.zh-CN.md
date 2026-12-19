@@ -123,26 +123,25 @@ tether serve
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="Tools/TapTiming/tap-times-zh-CN-light.svg">
-    <img src="Tools/TapTiming/tap-times-zh-CN-dark.svg" width="900" alt="确认一次点击的中位耗时，按测试划分。ID 点击并确认新标签：Tether MCP (4cd62a4d) 175.8 毫秒，WebDriverAgent 17.3.2 366.9 毫秒（慢 2.1 倍），Appium 4.1.0 375.6 毫秒（慢 2.1 倍），XcodeBuildMCP 2.7.0 1,787.7 毫秒（慢 10.2 倍）。元素引用点击并读取新界面：Tether MCP (4cd62a4d) 232.1 毫秒，Appium 4.1.0 400.5 毫秒（慢 1.7 倍），WebDriverAgent 17.3.2 408.7 毫秒（慢 1.8 倍），XcodeBuildMCP 2.7.0 1,461.3 毫秒（慢 6.3 倍）。坐标点击并读取新界面：Tether MCP (4cd62a4d) 323.4 毫秒，WebDriverAgent 17.3.2 428.1 毫秒（慢 1.3 倍），Appium 4.1.0 433.0 毫秒（慢 1.3 倍）。">
+    <img src="Tools/TapTiming/tap-times-zh-CN-dark.svg" width="900" alt="确认一次点击的中位耗时，按测试划分。ID 点击并确认新标签：Tether MCP (3018d1d3) 162.5 毫秒，WebDriverAgent 17.3.2 366.4 毫秒（慢 2.3 倍），Appium 4.1.0 375.4 毫秒（慢 2.3 倍），XcodeBuildMCP 2.7.0 1,758.3 毫秒（慢 10.8 倍）。元素引用点击并读取新界面：Tether MCP (3018d1d3) 227.9 毫秒，WebDriverAgent 17.3.2 417.8 毫秒（慢 1.8 倍），Appium 4.1.0 418.8 毫秒（慢 1.8 倍），XcodeBuildMCP 2.7.0 1,427.5 毫秒（慢 6.3 倍）。坐标点击并读取新界面：Tether MCP (3018d1d3) 215.9 毫秒，WebDriverAgent 17.3.2 427.6 毫秒（慢 2.0 倍），Appium 4.1.0 439.3 毫秒（慢 2.0 倍）。">
   </picture>
 </p>
 
 每条为在 M5 Pro 上使用 iOS 27.0 的 iPhone 17 模拟器预热后 20 次点击的**中位耗时（毫秒）**，
 条后的倍数是该客户端与同一测试中 Tether 的耗时之比。应用记录下点击、且返回结果显示新标签时，
 才算一次确认的点击。ID 测试只确认新标签，另外两项测试读取完整界面。WebDriverAgent 和 Appium
-的空闲和动画等待时间设为零；使用默认等待设置时，每次点击要多花 270 到 300 毫秒。XcodeBuildMCP
+的空闲和动画等待时间设为零；使用默认等待设置时，每次点击要多花 268 到 282 毫秒。XcodeBuildMCP
 不能按标识符查找元素，因此它的 ID 测试时间包含一次界面读取；按元素引用点击时它使用按住 40 毫秒的
 `touch`，它也不支持按坐标点击。计时不包括会话启动和模型推理。
 
 Tether 的每次点击会按住 60 毫秒（开关需要这样才能响应），点击元素前还会向设备确认该点位上是哪个
-元素。Tether 在两处较慢：按坐标点击的耗时波动更大，p95 为 459.8 毫秒，WebDriverAgent 为
-433.9 毫秒，Appium 为 436.1 毫秒；在 Android 15 模拟器上读取“设置”应用的界面需要 22.7 毫秒，
-Appium 为 19.8 毫秒。为获取新的元素引用而先读取界面，会让一次点击多花约 430 毫秒。在 Android 上，
-通过元素引用点击并读取新界面需要 798.0 毫秒，没有其他客户端测得这一项。
+元素。为获取新的元素引用而先读取界面，会让一次点击多花约 80 毫秒。Tether 在一处较慢：在 Android 15
+模拟器上读取“设置”应用的界面需要 22.7 毫秒，Appium 为 19.8 毫秒。在 Android 上，通过元素引用点击并
+读取新界面需要 798.0 毫秒，没有其他客户端测得这一项。
 
-连续点击六次，每次都确认，最后读取完整界面，每种方式各测六轮：Tether 一次批处理为 **1.42 秒**，
-CLI 流式回放为 **1.39 秒**，WebDriverAgent 为 **2.26 秒**，Appium 为 **2.31 秒**，XcodeBuildMCP
-为 **8.70 秒**。嵌套视图和 WebKit 可能需要更多时间。[复现测试](Tools/TapTiming/README.md)，
+连续点击六次，每次都确认，最后读取完整界面，每种方式各测六轮：Tether 一次批处理为 **1.24 秒**，
+CLI 流式回放为 **1.23 秒**，WebDriverAgent 为 **2.26 秒**，Appium 为 **2.30 秒**，XcodeBuildMCP
+为 **8.54 秒**。嵌套视图和 WebKit 可能需要更多时间。[复现测试](Tools/TapTiming/README.md)，
 或在[基准测试](docs/benchmarks.md#one-confirmed-tap)（英文）中查看全部数字和 p95。
 
 智能体完成整个任务（包括模型思考）所需的时间见[智能体任务耗时](docs/benchmarks.md#agent-task-timings)（英文）：

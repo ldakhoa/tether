@@ -13,7 +13,7 @@ show all six named controls. [`Tools/TapTiming`](../Tools/TapTiming/README.md) d
 method and repeats the test, and the [README](../README.md#built-for-coding-agents)'s chart is
 drawn from the medians below.
 
-- Tether MCP at revision `4cd62a4d`.
+- Tether MCP at revision `3018d1d3`.
 - WebDriverAgent 17.3.2, and Appium 4.1.0 with XCUITest driver 13.11.1 attached to the same
   WebDriverAgent. Each appears twice: with zero idle and animation waits (`waitForIdleTimeout` 0,
   `animationCoolOffTimeout` 0), as the README's chart shows them, and with the driver's defaults
@@ -33,12 +33,12 @@ Tap a button by its accessibility identifier, then confirm the new label.
 
 | Client | Median | p95 | Confirmed |
 | --- | ---: | ---: | ---: |
-| Tether MCP | 175.8 | 185.8 | 20 of 20 |
-| WebDriverAgent, zero waits | 366.9 | 371.1 | 20 of 20 |
-| Appium, zero waits | 375.6 | 380.2 | 20 of 20 |
-| Appium, default waits | 648.9 | 652.8 | 20 of 20 |
-| WebDriverAgent, default waits | 649.5 | 652.1 | 20 of 20 |
-| XcodeBuildMCP, `snapshot_ui` then `tap` | 1,787.7 | 1,815.1 | 20 of 20 |
+| Tether MCP | 162.5 | 172.1 | 20 of 20 |
+| WebDriverAgent, zero waits | 366.4 | 375.2 | 20 of 20 |
+| Appium, zero waits | 375.4 | 378.1 | 20 of 20 |
+| WebDriverAgent, default waits | 648.6 | 651.3 | 20 of 20 |
+| Appium, default waits | 648.8 | 655.1 | 20 of 20 |
+| XcodeBuildMCP, `snapshot_ui` then `tap` | 1,758.3 | 1,819.1 | 20 of 20 |
 
 XcodeBuildMCP cannot select an element by identifier, so each of its taps starts with a read of
 the screen that finds the element's ref.
@@ -51,14 +51,14 @@ and XcodeBuildMCP a ref from `snapshot_ui`.
 
 | Client | Median | p95 | Confirmed |
 | --- | ---: | ---: | ---: |
-| Tether MCP | 232.1 | 245.0 | 20 of 20 |
-| Appium, zero waits | 400.5 | 418.9 | 20 of 20 |
-| WebDriverAgent, zero waits | 408.7 | 415.4 | 20 of 20 |
-| Tether MCP, reading the screen for a fresh ref first | 662.5 | 675.8 | 20 of 20 |
-| WebDriverAgent, default waits | 684.3 | 700.6 | 20 of 20 |
-| Appium, default waits | 699.1 | 703.1 | 20 of 20 |
-| XcodeBuildMCP, `tap` | 1,456.8 | 1,482.3 | 10 of 20 |
-| XcodeBuildMCP, `touch` with a 40 ms hold | 1,461.3 | 1,470.4 | 20 of 20 |
+| Tether MCP | 227.9 | 243.1 | 20 of 20 |
+| Tether MCP, reading the screen for a fresh ref first | 305.8 | 336.4 | 20 of 20 |
+| WebDriverAgent, zero waits | 417.8 | 434.1 | 20 of 20 |
+| Appium, zero waits | 418.8 | 443.2 | 20 of 20 |
+| WebDriverAgent, default waits | 685.8 | 698.2 | 20 of 20 |
+| Appium, default waits | 696.0 | 723.4 | 20 of 20 |
+| XcodeBuildMCP, `touch` with a 40 ms hold | 1,427.5 | 1,468.9 | 20 of 20 |
+| XcodeBuildMCP, `tap` | 1,449.3 | 1,531.3 | 10 of 20 |
 
 In the second block of XcodeBuildMCP's `tap`, the warm-up tap was acknowledged but never reached
 the app, so that block stopped there and the figures are those of the first. The README's chart
@@ -70,15 +70,14 @@ Tap a point on the screen, and get the whole updated screen.
 
 | Client | Median | p95 | Confirmed |
 | --- | ---: | ---: | ---: |
-| Tether MCP | 323.4 | 459.8 | 20 of 20 |
-| WebDriverAgent, zero waits | 428.1 | 433.9 | 20 of 20 |
-| Appium, zero waits | 433.0 | 436.1 | 20 of 20 |
-| WebDriverAgent, default waits | 700.3 | 713.4 | 20 of 20 |
-| Appium, default waits | 716.0 | 719.1 | 20 of 20 |
+| Tether MCP | 215.9 | 282.6 | 20 of 20 |
+| WebDriverAgent, zero waits | 427.6 | 435.5 | 20 of 20 |
+| Appium, zero waits | 439.3 | 455.3 | 20 of 20 |
+| WebDriverAgent, default waits | 701.0 | 715.1 | 20 of 20 |
+| Appium, default waits | 716.4 | 738.7 | 20 of 20 |
 
 WebDriverAgent tapped with `/wda/tap` and Appium with `mobile: tap`. XcodeBuildMCP has no tap at a
-point (`touch` also takes a ref), so it is not in this test. Tether's median is the lowest, but
-its taps varied more, and its p95 is higher than both drivers' with zero waits.
+point (`touch` also takes a ref), so it is not in this test.
 
 ### Six taps in a row
 
@@ -88,19 +87,19 @@ tapped refs from the screen its previous `tap` returned, the others tapped ident
 
 | Client | Median | p95 | Confirmed |
 | --- | ---: | ---: | ---: |
-| Tether CLI, streaming replay | 1,394.1 | 1,476.9 | 6 of 6 |
-| Tether MCP, one `batch` call | 1,423.2 | 1,449.8 | 6 of 6 |
-| WebDriverAgent, zero waits, six calls | 2,263.9 | 2,267.1 | 6 of 6 |
-| Appium, zero waits, six calls | 2,312.6 | 2,318.9 | 6 of 6 |
-| WebDriverAgent, default waits, six calls | 3,946.1 | 3,951.3 | 6 of 6 |
-| Appium, default waits, six calls | 3,959.8 | 3,967.6 | 6 of 6 |
-| XcodeBuildMCP, six `tap` calls | 8,699.7 | 8,747.2 | 6 of 6 |
+| Tether CLI, streaming replay | 1,233.3 | 1,299.1 | 6 of 6 |
+| Tether MCP, one `batch` call | 1,237.6 | 1,330.0 | 6 of 6 |
+| WebDriverAgent, zero waits, six calls | 2,260.4 | 2,264.2 | 6 of 6 |
+| Appium, zero waits, six calls | 2,303.2 | 2,318.0 | 6 of 6 |
+| WebDriverAgent, default waits, six calls | 3,937.7 | 3,953.9 | 6 of 6 |
+| Appium, default waits, six calls | 3,957.9 | 3,965.5 | 6 of 6 |
+| XcodeBuildMCP, six `tap` calls | 8,537.4 | 8,545.0 | 6 of 6 |
 
 ### Android 15 emulator
 
-The same Tether revision against Appium 4.1.0 with UiAutomator2 driver 10.8.8, on an Android 15
-(API 35) emulator with the Pixel 5 profile, timed with
-[`Tools/AutomationBench`](../Tools/AutomationBench/README.md). Appium ran with zero waits
+Tether MCP at revision `4cd62a4d` (nothing these tests use changed by `3018d1d3`) against Appium
+4.1.0 with UiAutomator2 driver 10.8.8, on an Android 15 (API 35) emulator with the Pixel 5 profile,
+timed with [`Tools/AutomationBench`](../Tools/AutomationBench/README.md). Appium ran with zero waits
 (`waitForIdleTimeout` 0, `actionAcknowledgmentTimeout` 0) and with its defaults (10 s and 3 s).
 Tether and Appium cannot both hold Android's UiAutomation, so each ran alone, block by block, in
 opposite orders.
@@ -120,13 +119,13 @@ its runs stopped before the first tap.
 
 ### Limits
 
-- One run on one Mac. Other work on the Mac kept running; the one-minute load before each block
-  was at most 7.3.
+- One iOS run and one Android run, on one Mac. Other work on the Mac kept running; the one-minute
+  load before each block was at most 5.5.
 - XcodeBuildMCP's times changed a lot from one run to the next: in trial runs on the same
   simulator, one of its taps took between 1.5 and 3.9 s.
-- While a Tether host was attached to the simulator, XcodeBuildMCP's taps were acknowledged but
-  did not reach the app. Each Tether run therefore had a host of its own, stopped before another
-  client ran.
+- Tether at `3018d1d3` keeps the simulator's input connection open from its first command until
+  its host exits. While it did, XcodeBuildMCP's `tap` calls were acknowledged but did not
+  reach the app, so each Tether run had a host of its own, stopped before another client ran.
 - The clients describe the screen in different formats.
 
 ## Agent task timings
