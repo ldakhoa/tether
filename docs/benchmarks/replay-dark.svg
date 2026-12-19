@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" width="900" height="600" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" role="img">
+<title>Median time of a task, a goal handed to a model against its saved steps run again</title>
+<text x="0" y="17.0" font-size="15" font-weight="600" fill="#efefef">Settings</text>
+<text x="0" y="45.0" font-weight="600" fill="#efefef">Claude Code (Haiku 5.5)</text>
+<line x1="190" x2="190" y1="52.0" y2="100.0" stroke="#474747" stroke-width="1"/>
+<text x="180" y="68.5" text-anchor="end" fill="#efefef">tether goal</text>
+<path d="M190.5 57.0H415.3A4.0 4.0 0 0 1 419.3 61.0V67.0A4.0 4.0 0 0 1 415.3 71.0H190.5Z" fill="#a371f7"/>
+<path d="M351.4 64.0H452.5M351.4 60.5V67.5M452.5 60.5V67.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="460.5" y="68.5" fill="#efefef">25.8 s</text>
+<text x="180" y="92.5" text-anchor="end" fill="#efefef">tether steps</text>
+<path d="M190.5 81.0H294.7A4.0 4.0 0 0 1 298.7 85.0V91.0A4.0 4.0 0 0 1 294.7 95.0H190.5Z" fill="#338ced"/>
+<path d="M292.9 88.0H325.7M292.9 84.5V91.5M325.7 84.5V91.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="333.7" y="92.5" fill="#efefef">12.2 s<tspan fill="#9c9c9c"> · 2.1× faster</tspan></text>
+<text x="0" y="127.0" font-weight="600" fill="#efefef">Gemini in Antigravity (Gemini 4 Hydrogen, low)</text>
+<line x1="190" x2="190" y1="134.0" y2="182.0" stroke="#474747" stroke-width="1"/>
+<text x="180" y="150.5" text-anchor="end" fill="#efefef">tether goal</text>
+<path d="M190.5 139.0H422.4A4.0 4.0 0 0 1 426.4 143.0V149.0A4.0 4.0 0 0 1 422.4 153.0H190.5Z" fill="#a371f7"/>
+<path d="M408.1 146.0H444.5M408.1 142.5V149.5M444.5 142.5V149.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="452.5" y="150.5" fill="#efefef">26.6 s</text>
+<text x="180" y="174.5" text-anchor="end" fill="#efefef">tether steps</text>
+<path d="M190.5 163.0H295.6A4.0 4.0 0 0 1 299.6 167.0V173.0A4.0 4.0 0 0 1 295.6 177.0H190.5Z" fill="#338ced"/>
+<path d="M289.3 170.0H307.0M289.3 166.5V173.5M307.0 166.5V173.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="315.0" y="174.5" fill="#efefef">12.3 s<tspan fill="#9c9c9c"> · 2.2× faster</tspan></text>
+<text x="0" y="225.0" font-size="15" font-weight="600" fill="#efefef">Lakeside</text>
+<text x="0" y="253.0" font-weight="600" fill="#efefef">Claude Code (Haiku 5.5)</text>
+<line x1="190" x2="190" y1="260.0" y2="308.0" stroke="#474747" stroke-width="1"/>
+<text x="180" y="276.5" text-anchor="end" fill="#efefef">tether goal</text>
+<path d="M190.5 265.0H321.3A4.0 4.0 0 0 1 325.3 269.0V275.0A4.0 4.0 0 0 1 321.3 279.0H190.5Z" fill="#a371f7"/>
+<path d="M318.6 272.0H361.1M318.6 268.5V275.5M361.1 268.5V275.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="369.1" y="276.5" fill="#efefef">15.2 s</text>
+<text x="180" y="300.5" text-anchor="end" fill="#efefef">tether steps</text>
+<path d="M190.5 289.0H269.8A4.0 4.0 0 0 1 273.8 293.0V299.0A4.0 4.0 0 0 1 269.8 303.0H190.5Z" fill="#338ced"/>
+<path d="M271.6 296.0H292.0M271.6 292.5V299.5M292.0 292.5V299.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="300.0" y="300.5" fill="#efefef">9.4 s<tspan fill="#9c9c9c"> · 1.6× faster</tspan></text>
+<text x="0" y="335.0" font-weight="600" fill="#efefef">Gemini in Antigravity (Gemini 4 Hydrogen, low)</text>
+<line x1="190" x2="190" y1="342.0" y2="390.0" stroke="#474747" stroke-width="1"/>
+<text x="180" y="358.5" text-anchor="end" fill="#efefef">tether goal</text>
+<path d="M190.5 347.0H386.0A4.0 4.0 0 0 1 390.0 351.0V357.0A4.0 4.0 0 0 1 386.0 361.0H190.5Z" fill="#a371f7"/>
+<path d="M376.2 354.0H394.8M376.2 350.5V357.5M394.8 350.5V357.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="402.8" y="358.5" fill="#efefef">22.5 s</text>
+<text x="180" y="382.5" text-anchor="end" fill="#efefef">tether steps</text>
+<path d="M190.5 371.0H271.6A4.0 4.0 0 0 1 275.6 375.0V381.0A4.0 4.0 0 0 1 271.6 385.0H190.5Z" fill="#338ced"/>
+<path d="M271.6 378.0H286.7M271.6 374.5V381.5M286.7 374.5V381.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="294.7" y="382.5" fill="#efefef">9.6 s<tspan fill="#9c9c9c"> · 2.3× faster</tspan></text>
+<text x="0" y="433.0" font-size="15" font-weight="600" fill="#efefef">Long</text>
+<text x="0" y="461.0" font-weight="600" fill="#efefef">Claude Code (Haiku 5.5)</text>
+<line x1="190" x2="190" y1="468.0" y2="516.0" stroke="#474747" stroke-width="1"/>
+<text x="180" y="484.5" text-anchor="end" fill="#efefef">tether goal</text>
+<path d="M190.5 473.0H615.7A4.0 4.0 0 0 1 619.7 477.0V483.0A4.0 4.0 0 0 1 615.7 487.0H190.5Z" fill="#a371f7"/>
+<path d="M581.9 480.0H647.5M581.9 476.5V483.5M647.5 476.5V483.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="655.5" y="484.5" fill="#efefef">48.4 s</text>
+<text x="180" y="508.5" text-anchor="end" fill="#efefef">tether steps</text>
+<path d="M190.5 497.0H433.9A4.0 4.0 0 0 1 437.9 501.0V507.0A4.0 4.0 0 0 1 433.9 511.0H190.5Z" fill="#338ced"/>
+<path d="M433.8 504.0H448.9M433.8 500.5V507.5M448.9 500.5V507.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="456.9" y="508.5" fill="#efefef">27.9 s<tspan fill="#9c9c9c"> · 1.7× faster</tspan></text>
+<text x="0" y="543.0" font-weight="600" fill="#efefef">Gemini in Antigravity (Gemini 4 Hydrogen, low)</text>
+<line x1="190" x2="190" y1="550.0" y2="598.0" stroke="#474747" stroke-width="1"/>
+<text x="180" y="566.5" text-anchor="end" fill="#efefef">tether goal</text>
+<path d="M190.5 555.0H644.9A4.0 4.0 0 0 1 648.9 559.0V565.0A4.0 4.0 0 0 1 644.9 569.0H190.5Z" fill="#a371f7"/>
+<path d="M626.3 562.0H730.0M626.3 558.5V565.5M730.0 558.5V565.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="738.0" y="566.5" fill="#efefef">51.7 s</text>
+<text x="180" y="590.5" text-anchor="end" fill="#efefef">tether steps</text>
+<path d="M190.5 579.0H423.2A4.0 4.0 0 0 1 427.2 583.0V589.0A4.0 4.0 0 0 1 423.2 593.0H190.5Z" fill="#338ced"/>
+<path d="M421.4 586.0H447.1M421.4 582.5V589.5M447.1 582.5V589.5" stroke="#efefef" stroke-width="1.2" fill="none"/>
+<text x="455.1" y="590.5" fill="#efefef">26.7 s<tspan fill="#9c9c9c"> · 1.9× faster</tspan></text>
+</svg>

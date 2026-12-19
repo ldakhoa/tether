@@ -165,6 +165,10 @@ down from 3,918.8 ms in 0.6.1. Appium with default waits took 47.9 ms. These are
 20 warm actions with a check for the new label and all ten controls, taken before taps on Android
 asked what lies under the point.
 
+How long a whole task takes an agent, with the model's thinking, is in
+[Agent task timings](docs/benchmarks.md): three agents before and after, with `run_steps` and
+with `run_goal`, and a recording of the runs side by side.
+
 ### The `tether` command
 
 The same tools from a shell, a script or CI:
@@ -453,6 +457,8 @@ machine.
   local and remote streaming pipelines, MCP server and supporting subsystems.
 - [The `tether` command](docs/cli.md): more commands, exit statuses, approvals in a terminal and
   use from another machine.
+- [Agent task timings](docs/benchmarks.md): how long whole tasks take three agents, before and
+  after, with `run_steps` and with `run_goal`.
 - [Devices: what works where](docs/devices.md): the full table, real devices, managing simulators
   and emulators, and iPhone Duo.
 - [Inspecting views and web pages](docs/inspecting.md): the View Inspector, the Web Inspector and
