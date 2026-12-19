@@ -24,4 +24,12 @@ struct DaemonDeviceHolds: AgentDeviceHolds {
     func endStart(deviceID: String) async {
         await sessions.endStart(deviceID)
     }
+
+    func leaveCleanup(deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void) async {
+        await sessions.leaveAgentCleanup(deviceID, kind: kind, cleanup)
+    }
+
+    func removeCleanup(deviceID: String, kind: String) async {
+        await sessions.removeAgentCleanup(deviceID, kind: kind)
+    }
 }

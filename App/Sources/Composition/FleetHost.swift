@@ -107,6 +107,18 @@ actor FleetHost: AgentDeviceHolds {
     func endStart(deviceID: String) async {
         await connection?.sessions.endStart(deviceID)
     }
+
+    /// Without a fleet connection, or for a device the fleet does not share, the agents hold no
+    /// session on the device and what they started there runs on as it always did.
+    func leaveCleanup(deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void) async {
+        guard let connection, let shared = connection.sharedID(deviceID) else { return }
+        await connection.sessions.leaveAgentCleanup(shared, kind: kind, cleanup)
+    }
+
+    func removeCleanup(deviceID: String, kind: String) async {
+        guard let connection, let shared = connection.sharedID(deviceID) else { return }
+        await connection.sessions.removeAgentCleanup(shared, kind: kind)
+    }
 }
 
 struct FleetHosting: Sendable {

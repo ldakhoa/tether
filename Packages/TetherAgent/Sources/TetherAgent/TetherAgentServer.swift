@@ -222,7 +222,11 @@ public final class TetherAgentServer: AgentServer {
             app: options.app.map(AppAdapter.init),
             // Remote control in a browser is for a Mac nobody sits at, so headless too.
             browser: options.browser.map(BrowserAdapter.init),
-            holds: options.deviceHolds.map(DeviceHoldsAdapter.init),
+            // What an agent leaves running on a device a session holds is stopped with the same
+            // services when the agents' session there ends.
+            holds: options.deviceHolds.map {
+                DeviceHoldsAdapter($0, recording: recording, network: options.network, buffers: rollingBuffer)
+            },
             // Visual review requests: Tether's window, or headless (`tether serve`) a paired browser
             // or the daemon's terminal.
             reviews: options.reviews.map(ReviewHostAdapter.init)

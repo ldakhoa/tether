@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use common::*;
 use serde_json::{Value, json};
+use tether_core::device_holds::LeftRunning;
 use tether_core::device_holds::fake::FakeDeviceHolds;
 use tether_core::model::{DeviceKind, DevicePlatform, DeviceState};
 use tether_core::server::AgentServer;
@@ -616,6 +617,200 @@ async fn a_session_that_does_not_keep_to_the_holds_is_never_asked() {
     let h = Harness::with(vec![], move |t| t.holds = Some(shared));
     holds.hold_for_person("FAKE-IPHONE");
     h.text("screenshot", json!({"device": "FAKE-IPHONE"})).await;
+    assert!(holds.calls.lock().unwrap().is_empty());
+}
+
+/// A rolling frame buffer host that answers every call, and counts the starts it took.
+#[derive(Default)]
+struct Buffers {
+    starts: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl tether_core::tools::buffer::RollingBufferHost for Buffers {
+    async fn buffer(
+        &self,
+        _: &str,
+        call: &tether_core::tools::buffer::BufferCall,
+    ) -> Result<tether_core::tools::buffer::BufferResult, String> {
+        if call.tool == Tool::BufferStart {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(tether_core::tools::buffer::BufferResult {
+            json: "{}".into(),
+            jpeg: None,
+        })
+    }
+}
+
+/// A host with recording, network capture and rolling buffers, whose network starts are allowed.
+fn with_leftovers(
+    holds: &Arc<FakeDeviceHolds>,
+) -> (Harness, Arc<tether_core::network::fake::FakeNetworkHost>) {
+    let network = Arc::new(tether_core::network::fake::FakeNetworkHost::default());
+    let (shared, holds) = (network.clone(), holds.clone());
+    let allow = vec![Some(tether_core::host::ApprovalDecision::AllowForSession)];
+    let h = Harness::with(allow, move |t| {
+        t.holds = Some(holds);
+        t.network = Some(shared);
+        t.rolling_buffer = Some(Arc::new(Buffers::default()));
+    });
+    (h, network)
+}
+
+fn running(holds: &FakeDeviceHolds) -> Vec<(&'static str, String, LeftRunning)> {
+    holds.running.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn what_an_agent_starts_is_left_to_its_session_until_it_stops_it_itself() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let (h, _) = with_leftovers(&holds);
+    h.session.keep_to_device_holds();
+    let phone = json!({"device": "FAKE-IPHONE"});
+    h.text("start_recording", phone.clone()).await;
+    h.text("network_start", phone.clone()).await;
+    h.text("buffer_start", phone.clone()).await;
+    let device = || "FAKE-IPHONE".to_owned();
+    let movie = LeftRunning::Recording {
+        path: "/tmp/Fake Recording.mov".into(),
+    };
+    assert_eq!(
+        running(&holds),
+        vec![
+            ("left", device(), movie.clone()),
+            ("left", device(), LeftRunning::NetworkCapture),
+            ("left", device(), LeftRunning::RollingBuffer),
+        ]
+    );
+
+    h.text("stop_recording", phone.clone()).await;
+    h.text("network_stop", phone.clone()).await;
+    h.text("buffer_stop", phone.clone()).await;
+    assert_eq!(
+        running(&holds)[3..],
+        [
+            ("stopped", device(), movie),
+            ("stopped", device(), LeftRunning::NetworkCapture),
+            ("stopped", device(), LeftRunning::RollingBuffer),
+        ]
+    );
+    // Reading leaves nothing running.
+    h.text("buffer_status", phone.clone()).await;
+    h.text("network_status", phone).await;
+    assert_eq!(running(&holds).len(), 6);
+}
+
+#[tokio::test]
+async fn only_what_an_agents_call_turned_on_is_left_to_its_session() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let (h, network) = with_leftovers(&holds);
+    h.session.keep_to_device_holds();
+    let phone = json!({"device": "FAKE-IPHONE"});
+    // A capture started at the Mac is not the agents' to have stopped.
+    let mut on = tether_core::network::NetworkCaptureStatus::new("FAKE-IPHONE");
+    on.is_capturing = true;
+    network.set_status(on);
+    h.text("network_start", phone.clone()).await;
+    assert!(running(&holds).is_empty(), "{:?}", running(&holds));
+    // A start that fails leaves nothing.
+    h.text("start_recording", phone.clone()).await;
+    assert_eq!(running(&holds).len(), 1);
+    holds.running.lock().unwrap().clear();
+    let again = h.call("start_recording", phone).await.unwrap_err();
+    assert!(again.to_string().contains("already running"), "{again}");
+    assert!(running(&holds).is_empty(), "{:?}", running(&holds));
+}
+
+/// A network host whose start turns capture on and then fails, as a start given up on halfway can.
+struct FailsAfterStarting(tether_core::network::fake::FakeNetworkHost);
+
+#[async_trait::async_trait]
+impl tether_core::network::NetworkHost for FailsAfterStarting {
+    async fn status(
+        &self,
+        device_id: &str,
+    ) -> tether_core::network::NetworkResult<tether_core::network::NetworkCaptureStatus> {
+        self.0.status(device_id).await
+    }
+    async fn start_capture(
+        &self,
+        device_id: &str,
+    ) -> tether_core::network::NetworkResult<tether_core::network::NetworkCaptureStatus> {
+        self.0.start_capture(device_id).await?;
+        Err(tether_core::network::NetworkError::Failed(
+            "The device stopped answering.".into(),
+        ))
+    }
+    async fn stop_capture(&self, device_id: &str) -> tether_core::network::NetworkResult<()> {
+        self.0.stop_capture(device_id).await
+    }
+    async fn requests(
+        &self,
+        device_id: &str,
+    ) -> tether_core::network::NetworkResult<Vec<tether_core::network::NetworkRequest>> {
+        self.0.requests(device_id).await
+    }
+    async fn body(
+        &self,
+        request_id: u64,
+        part: tether_core::network::NetworkBodyPart,
+    ) -> tether_core::network::NetworkResult<Option<tether_core::network::NetworkBody>> {
+        self.0.body(request_id, part).await
+    }
+    async fn clear(&self, device_id: &str) -> tether_core::network::NetworkResult<()> {
+        self.0.clear(device_id).await
+    }
+    async fn export_har(
+        &self,
+        device_id: &str,
+        request_ids: Option<Vec<u64>>,
+    ) -> tether_core::network::NetworkResult<Vec<u8>> {
+        self.0.export_har(device_id, request_ids).await
+    }
+    async fn curl_command(&self, request_id: u64) -> tether_core::network::NetworkResult<String> {
+        self.0.curl_command(request_id).await
+    }
+}
+
+#[tokio::test]
+async fn a_capture_that_a_failed_start_still_turned_on_is_left_to_the_agents_session() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let shared = holds.clone();
+    let allow = vec![Some(tether_core::host::ApprovalDecision::AllowForSession)];
+    let h = Harness::with(allow, move |t| {
+        t.holds = Some(shared);
+        t.network = Some(Arc::new(FailsAfterStarting(Default::default())));
+    });
+    h.session.keep_to_device_holds();
+    let failed = h
+        .call("network_start", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        running(&holds),
+        vec![(
+            "left",
+            "FAKE-IPHONE".to_owned(),
+            LeftRunning::NetworkCapture
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_keeps_to_no_holds_leaves_nothing_to_them() {
+    // A paired browser's session: the remote control cleans up after what it starts itself.
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let (h, _) = with_leftovers(&holds);
+    let phone = json!({"device": "FAKE-IPHONE"});
+    h.text("start_recording", phone.clone()).await;
+    h.text("network_start", phone.clone()).await;
+    h.text("buffer_start", phone.clone()).await;
+    h.text("stop_recording", phone.clone()).await;
+    h.text("network_stop", phone.clone()).await;
+    h.text("buffer_stop", phone).await;
+    assert!(running(&holds).is_empty());
     assert!(holds.calls.lock().unwrap().is_empty());
 }
 

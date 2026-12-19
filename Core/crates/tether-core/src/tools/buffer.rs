@@ -7,6 +7,7 @@ use super::{
     Content, Tool, ToolFailure, ToolHost, ToolOutput,
     args::{Args, expand_tilde},
 };
+use crate::device_holds::{DeviceHolds, LeftRunning};
 use crate::model::DeviceDescriptor;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,10 +93,13 @@ impl BufferCall {
     }
 }
 
+/// Runs one buffer call on `device`. `holds`, for an agent's call, is told about a buffer the
+/// call starts or stops, so the end of the agents' session stops a buffer they left running.
 pub(super) async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &BufferCall,
+    holds: Option<&dyn DeviceHolds>,
 ) -> Result<ToolOutput, ToolFailure> {
     let service = host
         .rolling_buffer
@@ -105,6 +109,21 @@ pub(super) async fn run(
         .buffer(&device.id, call)
         .await
         .map_err(ToolFailure::Failed)?;
+    if let Some(holds) = holds {
+        match call.tool {
+            Tool::BufferStart => {
+                holds
+                    .left_running(&device.id, LeftRunning::RollingBuffer)
+                    .await;
+            }
+            Tool::BufferStop => {
+                holds
+                    .stopped_running(&device.id, LeftRunning::RollingBuffer)
+                    .await;
+            }
+            _ => {}
+        }
+    }
     let mut output = ToolOutput::text(result.json);
     if let Some(data) = result.jpeg {
         output.content.push(Content::Image {

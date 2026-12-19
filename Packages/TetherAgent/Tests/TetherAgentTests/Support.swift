@@ -268,7 +268,8 @@ final class Fixture: Sendable {
         handoff: [ScriptedHandoff.Answer] = [.outcome(.done)],
         approvalTimeout: Duration = .seconds(120),
         options: (inout TetherAgentServer.Options) -> Void = { _ in },
-        registryBackends: (FakeBackend) -> [any DeviceBackend] = { [$0] }
+        registryBackends: (FakeBackend) -> [any DeviceBackend] = { [$0] },
+        rollingBuffer: (any RollingBufferService)? = nil
     ) {
         // Short, private, and never the app's socket.
         let tag = UUID().uuidString.prefix(8).lowercased()
@@ -290,7 +291,7 @@ final class Fixture: Sendable {
         options(&settings)
         server = TetherAgentServer(
             registry: registry, approvals: self.approvals, handoff: self.handoff, recording: recording,
-            socketURL: socketURL, serverVersion: "test", options: settings
+            rollingBuffer: rollingBuffer, socketURL: socketURL, serverVersion: "test", options: settings
         )
     }
 

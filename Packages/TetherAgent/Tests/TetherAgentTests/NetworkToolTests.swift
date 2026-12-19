@@ -59,14 +59,17 @@ extension ProxySuites {
 
         func setup(
             approvals: [ScriptedApprovals.Answer] = [.decide(.allowOnce)], network: Bool = true,
-            emulatorStep: String? = nil
+            emulatorStep: String? = nil, deviceHolds: (any AgentDeviceHolds)? = nil
         ) throws -> Setup {
             let folder = URL(filePath: "/tmp/tether-nettool-\(UUID().uuidString.prefix(8).lowercased())", directoryHint: .isDirectory)
             let service = try ProxyNetworkCaptureService(dataDirectory: folder.appending(path: "Data"))
             let holder = Mutex<RoutingBackend?>(nil)
             let fixture = Fixture(
                 approvals: approvals,
-                options: { if network { $0.network = service } },
+                options: {
+                    if network { $0.network = service }
+                    $0.deviceHolds = deviceHolds
+                },
                 registryBackends: { fake in
                     let backend = RoutingBackend(fake, emulatorStep: emulatorStep)
                     holder.withLock { $0 = backend }
@@ -244,6 +247,38 @@ extension ProxySuites {
             #expect(setup.fixture.approvals.requests.count == 1)
             #expect(setup.session.routes.isEmpty)
             #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
+        }
+
+        /// On a Mac that keeps device sessions, a capture an agent starts is left to the agents'
+        /// session there: when it ends, the capture stops, the device's proxy setting goes and its
+        /// network conditions are lifted. One the agent stops itself is taken off the session.
+        @Test func aCaptureAnAgentLeavesRunningStopsWithTheAgentsSession() async throws {
+            let holds = RecordedDeviceHolds()
+            let setup = try setup(deviceHolds: holds)
+            defer { try? FileManager.default.removeItem(at: setup.folder) }
+            let client = try await setup.fixture.started()
+            defer { client.close() }
+            let device: JSON = "FAKE-IPHONE"
+
+            let started = try await client.call("network_start", ["device": device])
+            #expect(!started.isError, "\(started.text)")
+            let set = try await client.call("network_set_conditions", ["device": device, "preset": "3g"])
+            #expect(!set.isError, "\(set.text)")
+            let cleanup = try #require(holds.cleanup("network", on: "FAKE-IPHONE"))
+            try await cleanup()
+            let status = await setup.service.status(for: "FAKE-IPHONE")
+            #expect(!status.isCapturing)
+            #expect(status.conditions == nil)
+            #expect(setup.session.routes.last == .some(nil))
+            // Nothing left to stop.
+            try await cleanup()
+
+            let again = try await client.call("network_start", ["device": device])
+            #expect(!again.isError, "\(again.text)")
+            let stopped = try await client.call("network_stop", ["device": device])
+            #expect(!stopped.isError, "\(stopped.text)")
+            #expect(holds.cleanup("network", on: "FAKE-IPHONE") == nil)
+            #expect(holds.removed == ["FAKE-IPHONE network"])
         }
     }
 }

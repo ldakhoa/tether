@@ -15,12 +15,27 @@
 //! at a time on a Mac, a person's start goes ahead of an agent's, and the agents keep no more
 //! devices started than the Mac allows them. The Mac may make an agent's start wait, or refuse it
 //! with a sentence; a [`StartTurn`] ends the turn when it is dropped.
+//!
+//! What an agent's call starts and leaves running on a device (a recording, a network capture, a
+//! rolling frame buffer) is reported to the Mac as well ([`DeviceHolds::left_running`]), so that
+//! it stops when the agents' session there ends, before anyone else gets the device.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 pub const RELEASE_ON_CLOSE: &str = "dev.tether/release-device-on-close";
+
+/// Something an agent's call started on a device that runs on after the call returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftRunning {
+    /// A screen recording (`start_recording`), writing the movie at `path`.
+    Recording { path: String },
+    /// A network capture (`network_start`) that the call turned on.
+    NetworkCapture,
+    /// A rolling frame buffer (`buffer_start`).
+    RollingBuffer,
+}
 
 #[async_trait]
 pub trait DeviceHolds: Send + Sync {
@@ -43,6 +58,17 @@ pub trait DeviceHolds: Send + Sync {
 
     /// The start of the device is over, done or failed: the next one may go.
     async fn end_start(&self, _device_id: &str) {}
+
+    /// The agents' call started `work` on the device, and it runs on after the call. The Mac
+    /// stops it when the agents' session on the device ends (they let the device go, stop
+    /// calling, or a person takes it over), before anyone else gets the device, and at once when
+    /// that session already ended while the call ran. Reported only once the start succeeded.
+    async fn left_running(&self, _device_id: &str, _work: LeftRunning) {}
+
+    /// The agents stopped what they had left running of `work`'s kind on the device themselves,
+    /// so the end of their session stops nothing of that kind: not even something of the kind
+    /// that someone else started since.
+    async fn stopped_running(&self, _device_id: &str, _work: LeftRunning) {}
 }
 
 /// An agent's turn to start a device, ended when dropped.
@@ -87,7 +113,7 @@ pub mod fake {
 
     use async_trait::async_trait;
 
-    use super::DeviceHolds;
+    use super::{DeviceHolds, LeftRunning};
 
     #[derive(Default)]
     pub struct FakeDeviceHolds {
@@ -103,6 +129,9 @@ pub mod fake {
         pub start_note: Mutex<Option<String>>,
         /// Every start asked for and ended, in order: `("begin" | "end", device)`.
         pub starts: Mutex<Vec<(&'static str, String)>>,
+        /// What the agents' calls reported left running and stopped, in order:
+        /// `("left" | "stopped", device, work)`.
+        pub running: Mutex<Vec<(&'static str, String, LeftRunning)>>,
     }
 
     impl FakeDeviceHolds {
@@ -150,6 +179,20 @@ pub mod fake {
                 .lock()
                 .unwrap()
                 .push(("end", device_id.to_owned()));
+        }
+
+        async fn left_running(&self, device_id: &str, work: LeftRunning) {
+            self.running
+                .lock()
+                .unwrap()
+                .push(("left", device_id.to_owned(), work));
+        }
+
+        async fn stopped_running(&self, device_id: &str, work: LeftRunning) {
+            self.running
+                .lock()
+                .unwrap()
+                .push(("stopped", device_id.to_owned(), work));
         }
     }
 }

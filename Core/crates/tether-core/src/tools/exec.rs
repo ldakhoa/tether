@@ -20,6 +20,7 @@ use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
 use crate::device::{DeviceSession, current_cancellation, pause};
+use crate::device_holds::LeftRunning;
 use crate::keyboard::{HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
@@ -80,6 +81,11 @@ pub struct Executor<'a> {
     /// The network tools see only requests that started after this (see
     /// [`super::ToolSession::show_network_since`]).
     pub network_since: Option<std::time::SystemTime>,
+    /// The device sessions an agent's call keeps to, told what the call leaves running on the
+    /// device and what it stops ([`crate::device_holds::DeviceHolds::left_running`]). `None` for
+    /// a call that keeps to none, such as a paired browser's: the remote control looks after
+    /// what a browser leaves running itself.
+    pub holds: Option<&'a dyn crate::device_holds::DeviceHolds>,
 }
 
 impl Executor<'_> {
@@ -220,11 +226,17 @@ impl Executor<'_> {
                 return super::webview::run(self.host, require(device)?, call).await;
             }
             ToolCall::Buffer(call) => {
-                return super::buffer::run(self.host, require(device)?, call).await;
+                return super::buffer::run(self.host, require(device)?, call, self.holds).await;
             }
             ToolCall::Network(call) => {
-                return super::network::run(self.host, require(device)?, call, self.network_since)
-                    .await;
+                return super::network::run(
+                    self.host,
+                    require(device)?,
+                    call,
+                    self.network_since,
+                    self.holds,
+                )
+                .await;
             }
             ToolCall::Accessibility(call) => {
                 return super::accessibility::run(self.host, require(device)?, call, holds_turn)
@@ -850,6 +862,12 @@ impl Executor<'_> {
                     .start_recording_with_index(&device.id, path.clone(), *write_index)
                     .await
                     .map_err(ToolFailure::Failed)?;
+                if let Some(holds) = self.holds {
+                    let path = recording.path.clone();
+                    holds
+                        .left_running(&device.id, LeftRunning::Recording { path })
+                        .await;
+                }
                 Ok(ToolOutput::text(format!(
                     "Recording {} to {}. Call stop_recording to finish the movie.",
                     device.name, recording.path
@@ -861,6 +879,12 @@ impl Executor<'_> {
                     .stop_recording_with_index(&device.id)
                     .await
                     .map_err(ToolFailure::Failed)?;
+                if let Some(holds) = self.holds {
+                    let path = path.to_string_lossy().into_owned();
+                    holds
+                        .stopped_running(&device.id, LeftRunning::Recording { path })
+                        .await;
+                }
                 if let Some(index_path) = index_path {
                     return Ok(ToolOutput::text(
                         serde_json::json!({"path": path, "index_path": index_path}).to_string(),

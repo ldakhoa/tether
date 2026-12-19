@@ -50,23 +50,27 @@ final class SessionWithdrawal: Sendable {
     }
 }
 
-/// What a person's session set going on its device, and the cleanup after the session ends.
+/// What a session set going on its device, and the cleanup after the session ends.
 ///
-/// A session hands calls to its device (a tool call, an app install, a flow step, a shutdown) and
-/// can leave things running there (a recording, a network capture). All of it belongs to the
-/// session rather than to a connection: it carries on while the person's page looks away or
-/// reloads, and it stops when the session ends, whether the person ends it, someone takes the
-/// device over or is handed it, the grace period runs out or the person's access is revoked.
+/// A person's session hands calls to its device (a tool call, an app install, a flow step, a
+/// shutdown) and can leave things running there (a recording, a network capture). All of it
+/// belongs to the session rather than to a connection: it carries on while the person's page
+/// looks away or reloads, and it stops when the session ends, whether the person ends it, someone
+/// takes the device over or is handed it, the grace period runs out or the person's access is
+/// revoked. The agents' session leaves things running the same way (a recording, a network
+/// capture, a rolling frame buffer: `leaveAgentCleanup`), and they stop when the agents let the
+/// device go, stop calling or a person takes it over.
 ///
 /// Before anyone else may use the device:
 /// 1. Every call still under way is withdrawn. A call still waiting, for the person at the Mac to
 ///    allow it or for the device's turn, never runs. One that already reached the device can still
 ///    act on it, so it is waited for, up to its own time limit and `callSlack` more.
 /// 2. Then what the session left running is stopped: its recording, kept on the Mac and offered to
-///    nobody, and its network capture, whose proxy settings are put back. Only what the session
-///    itself started and still runs is stopped: something that already stopped another way (at
-///    the Mac, by an agent, with the device) needs nothing, and a recording or capture someone
-///    else started since is left alone. Each cleanup has `cleanupLimit`.
+///    nobody, its network capture, whose proxy settings are put back and whose network conditions
+///    are lifted, and the agents' rolling frame buffer, whose frames are dropped. Only what the
+///    session itself started and still runs is stopped: something that already stopped another
+///    way (at the Mac, by an agent, with the device) needs nothing, and a recording or capture
+///    someone else started since is left alone. Each cleanup has `cleanupLimit`.
 ///
 /// Until both are done the device is refused with `.cleaningUp`, and its new holder (after a
 /// takeover) is let in only then. A call that outlives its wait leaves the device refused with
@@ -92,7 +96,7 @@ extension DeviceSessions {
         }
 
         var calls: [UUID: Call] = [:]
-        /// What to stop when the session ends, by what it is ("recording", "network").
+        /// What to stop when the session ends, by what it is ("recording", "network", "buffer").
         var cleanups: [String: SessionCleanup] = [:]
 
         var isEmpty: Bool { calls.isEmpty && cleanups.isEmpty }
@@ -186,6 +190,35 @@ extension DeviceSessions {
     func removeCleanup(_ kind: String, for ticket: SessionWorkTicket) {
         guard holds[ticket.deviceID]?.sessionID == ticket.sessionID else { return }
         holds[ticket.deviceID]?.work.cleanups[kind] = nil
+    }
+
+    /// Leaves `cleanup` to stop what an agent's call started on the device and left running
+    /// there, under `kind` ("recording", "network", "buffer"): it runs when the agents' session
+    /// on the device ends, however it ends, before anyone else gets the device, as a person's
+    /// session's cleanup does (`leaveCleanup`). It replaces the agents' earlier cleanup of the
+    /// same kind.
+    ///
+    /// Call it once the start succeeded. When the agents no longer hold the device by then (their
+    /// session ended while the call ran), `cleanup` runs at once, and the device is refused as
+    /// being cleaned up until it is done, also to whoever holds it now.
+    public func leaveAgentCleanup(
+        _ deviceID: String, agent: SessionHolder = .anAgent, kind: String,
+        _ cleanup: @escaping @Sendable () async throws -> Void
+    ) {
+        if holds[deviceID]?.holder.key == agent.key {
+            holds[deviceID]?.work.cleanups[kind] = cleanup
+        } else {
+            // Joins the cleanup under way on the device, if there is one.
+            startDrain(deviceID, sessions: [], calls: [:], cleanups: [cleanup])
+        }
+    }
+
+    /// The agents stopped what they had left running under `kind` on the device themselves: the
+    /// end of their session stops nothing of that kind, so it never stops something of the kind
+    /// that someone else started since.
+    public func removeAgentCleanup(_ deviceID: String, agent: SessionHolder = .anAgent, kind: String) {
+        guard holds[deviceID]?.holder.key == agent.key else { return }
+        holds[deviceID]?.work.cleanups[kind] = nil
     }
 
     /// Withdraws what the session of `hold`, which just ended or changed hands, still has under

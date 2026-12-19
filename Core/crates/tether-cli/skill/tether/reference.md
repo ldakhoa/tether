@@ -22,7 +22,9 @@ Tether may offer more tools than this file lists.
   one stays stopped.
 - `release_device`: `device`*. Offered only on a Mac that keeps one person per device: the agents
   are done with the device, so a person can use it at once. A simulator the agents' calls started
-  is shut down.
+  is shut down. A recording, network capture or rolling frame buffer the agents left running on it
+  stops (the movie stays on the Mac), as it does when a person takes the device over or the agents
+  leave it alone for the grace period.
 - `clone_simulator`: `device`* and `name`* to copy a shut-down Apple simulator with its apps and data.
 - `erase_simulator`: `device`* to reset a shut-down Apple simulator after approval.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
