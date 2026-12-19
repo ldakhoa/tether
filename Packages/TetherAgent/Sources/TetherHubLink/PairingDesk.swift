@@ -63,7 +63,10 @@ actor PairingDesk {
     /// turn came: however many asked before them, they have an answer within `patience`, and a
     /// request whose member has already been told to try again never opens a code nobody will
     /// receive. Nor does one whose link ended, or whose member the hub dropped, while it waited:
-    /// `current` is asked last.
+    /// `current` is asked once the open code is no longer fresh, before every opening. Asking it
+    /// can take a moment, in which the person at the Mac may open a code of their own, so the
+    /// server's code is looked at again after it, with nothing between that look and the opening
+    /// that lets another request in; a fresh code found then sends the request back to waiting.
     func open(member: FleetMember, current: @escaping @Sendable () async -> Bool = { true }) async throws -> String {
         let deadline = ContinuousClock.now + patience
         let previous = turn
@@ -79,16 +82,25 @@ actor PairingDesk {
         by deadline: ContinuousClock.Instant, member: FleetMember, current: @Sendable () async -> Bool
     ) async throws -> String {
         while true {
-            note(server.pairingState)
-            guard let open = openCode, ContinuousClock.now - open.since < fresh else { break }
-            guard ContinuousClock.now < deadline else { throw HubLinkError(message: Self.busy) }
-            try await Task.sleep(for: poll)
+            while codeIsFresh() {
+                guard ContinuousClock.now < deadline else { throw HubLinkError(message: Self.busy) }
+                try await Task.sleep(for: poll)
+            }
+            guard await current() else { throw HubLinkError(message: Self.linkChanged) }
+            // No suspension from here to the opening.
+            if codeIsFresh() { continue }
+            guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else {
+                throw HubLinkError(message: RemoteServerError.notRunning.localizedDescription)
+            }
+            openCode = (code, .now)
+            return code
         }
-        guard await current() else { throw HubLinkError(message: Self.linkChanged) }
-        guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else {
-            throw HubLinkError(message: RemoteServerError.notRunning.localizedDescription)
-        }
-        openCode = (code, .now)
-        return code
+    }
+
+    /// Whether the server's open code, if any, opened less than `fresh` ago.
+    private func codeIsFresh() -> Bool {
+        note(server.pairingState)
+        guard let open = openCode else { return false }
+        return ContinuousClock.now - open.since < fresh
     }
 }
