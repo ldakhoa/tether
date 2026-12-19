@@ -94,7 +94,7 @@ The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same c
 | [`Core/`](../Core) | Rust workspace (15 crates): `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-fleet`, `tether-fleet-client`, `tether-hub`, `tether-hub-link`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
 | [`Fleet/`](../Fleet) | Fleet hub React dashboard (`Fleet/Web`) and browser ownership tests. See [`Fleet/README.md`](../Fleet/README.md). |
 | [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
-| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
+| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), simulator capacity (`SimulatorCapacity`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
 | [`docs/`](./README.md) | User, operator, Fleet, flow and architecture guides, indexed in [`docs/README.md`](./README.md). |
 | [`Scripts/`](../Scripts) | Build scripts for Rust libraries, WASM, browser assets, injected helpers, the network filter app, standalone bundles, CI checks and releases. |
 

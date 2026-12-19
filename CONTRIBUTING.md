@@ -141,6 +141,7 @@ Each check cleans up only the simulator or emulator it creates.
   `LakesideDemo` is the sample app used in screenshots and the tour;
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
+  `SimulatorCapacity` counts how many simulators fit in this Mac's memory, full or slim;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
   `panel-preview` builds the optional CoreDevice live panel preview helper;
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
