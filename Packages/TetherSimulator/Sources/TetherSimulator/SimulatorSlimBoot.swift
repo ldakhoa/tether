@@ -1,4 +1,5 @@
 import Foundation
+import TetherCore
 
 /// Starts a simulator without the background services an app under development does not use.
 ///
@@ -14,20 +15,18 @@ import Foundation
 /// If the process dies between writing the file and restoring it, the backup in
 /// `pendingDirectory` lets the next Tether process restore it (`recoverInterruptedBoots`).
 ///
-/// Measured with Xcode 27.2 and the iOS 26.3 runtime on an iPhone 17 simulator (2026-12-04):
-/// see `measuredRuntimes`. A runtime that was not measured boots full.
+/// launchd_sim honours those overrides from iOS and iPadOS 18.5 on (`supports`); on 17.x and 18.3
+/// the boot comes up with every service. A boot is reported slim (`isSlim`) only when the
+/// simulator's launchd confirms it (`canary`), so a runtime that ignores the file reports full.
+///
+/// Measured with Xcode 27.2 on iOS 26.3 and iOS 27.0 iPhones and iPads, and an iPhone Duo on
+/// iOS 27.1 (2026-12-19).
 public enum SimulatorSlimBoot {
-    /// iOS runtime versions (major.minor) on which a slim boot was measured to work, on an iPhone.
-    /// iPads, watches, TVs and Vision Pro were not measured and boot full.
-    static let measuredRuntimes: Set<String> = ["26.3"]
-
-    /// Whether a device on this platform (`DevicePlatform.rawValue`) and runtime may boot slim.
-    /// Public so the app offers Restart as Slim Simulator only where a slim boot takes.
+    /// Whether a device on this platform (`DevicePlatform.rawValue`) and runtime may boot slim: an
+    /// iPhone or iPad on iOS or iPadOS 18.5 or later, the same runtimes that can start a service
+    /// tier. Public so the app offers Restart as Slim Simulator only where a slim boot takes.
     public static func supports(platform: String?, runtimeVersion: String?) -> Bool {
-        guard platform == "iOS", let runtimeVersion else { return false }
-        let parts = runtimeVersion.split(separator: ".")
-        guard parts.count >= 2 else { return false }
-        return measuredRuntimes.contains("\(parts[0]).\(parts[1])")
+        SimulatorServiceTier.supports(platform: platform.flatMap(DevicePlatform.init(rawValue:)), version: runtimeVersion)
     }
 
     // The service list comes from simslim (https://github.com/MobAI-App/simslim, profiles.go at

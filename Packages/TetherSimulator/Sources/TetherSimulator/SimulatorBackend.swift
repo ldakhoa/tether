@@ -119,8 +119,8 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Boots the simulator and waits until its UI can take input.
     ///
-    /// With `options.slim` (or when the backend's `bootsSlim` says so), on a runtime listed in `SimulatorSlimBoot.measuredRuntimes`, the boot
-    /// leaves the services in `SimulatorSlimBoot.disabledServices` off (see `SimulatorSlimBoot`
+    /// With `options.slim` (or when the backend's `bootsSlim` says so), on an iOS or iPadOS simulator that supports it (`SimulatorSlimBoot.supports`:
+    /// 18.5 or later), the boot leaves the services in `SimulatorSlimBoot.disabledServices` off (see `SimulatorSlimBoot`
     /// for how). The choice lasts for this boot only: the next boot, by Tether, Xcode or
     /// Simulator.app, runs every service unless it asks for slim again. The boot is recorded as
     /// slim only when the simulator's launchd confirms it, so every Tether process reports

@@ -69,7 +69,15 @@ struct SimulatorSlimBootLiveTests {
         #expect(device.state == .booted)
         #expect(device.isSlim)
         #expect(FileManager.default.contents(atPath: store.path) == before)  // Xcode's next boot is full
-        #expect(try await runningLabels(id).isDisjoint(with: SimulatorSlimBoot.disabledServices))
+        // A disabled job never starts by itself, but an XPC service a running app asks for does
+        // (the Spotlight app on iPads and the iPhone Duo asks for the Siri context service).
+        let running = try await runningLabels(id)
+        var strays: [String] = []
+        for label in running.intersection(SimulatorSlimBoot.disabledServices).sorted() {
+            let service = (try? await launchctl(id, ["print", "user/501/\(label)"])) ?? ""
+            if !service.contains("type = XPCService") { strays.append(label) }
+        }
+        #expect(strays.isEmpty, "still running: \(strays)")
         // Widget buttons (linkd), share sheets (sharingd), dictation (assistantd) and UI test
         // launches (gamed) keep working on a slim boot. Some of them start on demand, so what is
         // checked is that none is disabled.

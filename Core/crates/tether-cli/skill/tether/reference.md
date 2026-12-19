@@ -916,7 +916,7 @@ links, invitations and tokens as secrets. Never put them in a committed file or 
 
 The standalone host has two of Tether's settings, kept in `Settings.json` in its state folder:
 `slim_simulators` (on by default: the simulators it boots start without optional background
-services) and `recording_format` (MP4 or MOV). `tether settings` lists them and `tether settings
+services, on iOS and iPadOS 18.5 or later) and `recording_format` (MP4 or MOV). `tether settings` lists them and `tether settings
 set` changes one, asking in the daemon's terminal like any change. `tether diagnostics` needs
 Tether.app.
 

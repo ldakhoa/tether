@@ -11,13 +11,30 @@ struct SimulatorSlimBootTests {
         return url
     }
 
-    @Test func onlyMeasuredIPhoneRuntimesBootSlim() {
-        #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "26.3"))
-        #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "26.3.1"))
-        #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "26.4"))
-        #expect(!SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "26.3"))
-        #expect(!SimulatorSlimBoot.supports(platform: "watchOS", runtimeVersion: "26.3"))
-        #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: nil))
+    @Test func iPhonesAndIPadsFrom18_5BootSlim() {
+        for version in ["18.5", "18.5.1", "18.6", "26.3", "26.3.1", "27.0", "27.1"] {
+            #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: version), "iOS \(version)")
+        }
+        #expect(SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "27.0"))
+        #expect(SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "18.5"))
+        #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "18.4"))
+        #expect(!SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "17.5"))
+        for platform in ["watchOS", "tvOS", "visionOS", "android", "macOS", "", nil] {
+            #expect(!SimulatorSlimBoot.supports(platform: platform, runtimeVersion: "27.0"), "\(platform ?? "nil")")
+        }
+        for version in [nil, "", "27", "bad", "27..0", "27.0.1.2", "27.+1"] {
+            #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: version), "\(version ?? "nil")")
+        }
+    }
+
+    @Test func slimBootsUseTheServiceTierGate() {
+        for platform in DevicePlatform.allCases {
+            for version in ["17.5", "18.4", "18.5", "26.3", "27.1"] {
+                #expect(
+                    SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: version)
+                        == SimulatorServiceTier.supports(platform: platform, version: version))
+            }
+        }
     }
 
     @Test func slimmingKeepsOtherEntries() throws {
