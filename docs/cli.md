@@ -214,6 +214,106 @@ skipped step.
 }
 ```
 
+For several actions on the screen you have just read, `tether steps` (the `run_steps` tool) is
+shorter. It takes one command per line, from a file, from standard input with `-`, or with
+`--text`:
+
+```sh
+tether steps --text 'fill #email "someone@example.com"
+fill #password "example-password"
+tap "Sign In"'
+```
+
+The commands are `tap <target>`, `fill <target> "<text>"`, `type "<text>"`, `back`,
+`hide_keyboard`, `scroll <down|up|left|right> [until <target>]`, `wait <target> [value "<text>"] [gone]`,
+`alert <accept|dismiss|"button label">` and `launch "<bundle id or app name>"`. A target is
+`#identifier`, a ref such as `@e3` from the last screen read, or a `"quoted label"`; quoted text
+takes `\"`, `\\` and `\n`. Blank lines, Markdown fences and leading bullets or numbers are
+ignored. Every line is read before anything runs: one line that is not a command refuses the
+whole text, and nothing is done. Each command runs as the tool it stands for, with that tool's
+approvals and its entry in the activity feed, and consecutive fills go out as one fill.
+
+The commands are meant for one page. After each command Tether compares the screen the action
+left with the one before, and stops, without an error, when it is no longer the same page:
+another app is in front, the screen's title changed, or most of the elements it identified by
+name have gone or are new (for a scroll, only what stays outside the scrolled list counts).
+A tap or fill whose element is missing or disabled stops the run before it. A command that
+fails stops the run with an error, and nothing is sent again. The result has one line for each
+command that ran, the line where it stopped, and the screen as text with refs, so the next
+commands can be written from it.
+
+Three commands say themselves that another page follows: `launch`, `back`, and `wait <target>`
+without `gone`, which names something the next page shows (with `value "<text>"`, an element that holds
+that value). A `wait` runs even after a command that left
+the page, and the commands after any of them run on the screen it ends on, each tap or fill
+only if its element is there:
+
+```sh
+tether steps --text 'tap "Continue"
+wait "Payment"
+fill #cardholder "Someone Example"'
+```
+
+Add `wait` only when the next screen takes time to appear, and `wait <target> gone` only for
+something known to disappear, such as a spinner or a sheet.
+
+### Handing a goal to a model
+
+`tether goal` (the `run_goal` tool) takes a goal in words instead of commands. Tether reads the
+screen and asks a small, fast model to write `tether steps` commands toward the goal, runs each
+reply as `tether steps` would, shows the model what happened and the new screen, and repeats until
+the model writes `done "<answer>"` or `handoff "<why a person is needed>"`, or runs out of replies:
+
+```sh
+tether goal "Sign in as someone@example.com with password example-password, open Trips and report the first trip's dates" \
+  --app com.example.app
+```
+
+The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined` or
+`model_error`), then the answer, every command that ran by reply, and the screen with refs.
+`--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
+take more than five minutes. The model's `wait` commands run only for something the goal names or
+a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
+
+It is off until the person turns it on: in the Mac app, Settings ▸ Agents ▸ Goals ▸ "Let Agents
+Hand Goals to a Model"; with `tether serve`, the same switch in the paired browser page's Settings ▸
+Agents, or `tether serve --run-goal` to start with it on. Both list Claude Code, Codex and
+Antigravity and say whether each one's program was found. Agents cannot change the setting, and an
+agent sees a change the next time it connects. Tether never asks for an API key: the model is a small one of the
+agent that asked, run through that agent's own command-line program and the subscription it is
+signed in with, as a plain text model with no tools, no MCP servers and none of the person's
+settings, in an empty folder. The text of each screen the model works on goes to that agent's
+vendor as part of the person's use of it.
+
+| Agent | Program | Model |
+| --- | --- | --- |
+| Claude Code | `claude` | Haiku, medium effort |
+| Codex | `codex` | Codex's small model, medium effort |
+| Gemini in Antigravity | `antigravity` | Gemini's small, fast model |
+
+An MCP client is recognised by the name it gives when it connects, and any other agent is not
+offered the tool. `tether goal` uses Claude Code's model when Claude Code runs it; from Codex or
+Antigravity, pass `--agent codex` or `--agent antigravity`, or set `TETHER_AGENT`.
+
+Tether looks for each program in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and then
+on `PATH`. A file named `run-goal.json` in Tether's Application Support folder
+(`~/Library/Application Support/dev.tether.Tether/`, or the state folder of `tether serve`), or the
+file `TETHER_RUN_GOAL_CONFIG` names, changes a program, a model or an effort without a rebuild,
+and is read again for every goal:
+
+```json
+{
+  "codex": {"model": "a-model-name", "effort": "low"},
+  "antigravity": {"program": "/Users/someone/bin/antigravity"}
+}
+```
+
+The keys are `claude_code`, `codex` and `antigravity`, each with any of `program` (an absolute
+path), `model` and `effort` (an empty effort sends none). Codex and Gemini agents are told to
+prefer `run_goal` for a task of several steps and `tether steps` for actions they already know,
+in the server's instructions and at the start of the tool's description; Claude Code drives the
+tools itself.
+
 ## Device and simulator controls
 
 | Command | Where and what it changes |
@@ -250,14 +350,20 @@ matched. For example, a tap can wait until the app reports a saved item.
 {"identifier":"save","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}
 ```
 
+Wait only for something you have already seen on screen or that is documented, and never guess the
+labels of a screen you have not seen: without `wait_for`, `return_ui` returns whatever the next screen is.
 Choose a condition that only becomes true **after** the action. A control that was
 already present can match immediately. With asynchronous content such as a web view,
 the display can be quiet while the page is still loading. Use `wait_for` on the new content
 before relying on a returned screen. `return_ui` alone reads the current screen, and
-`settle` checks for a quiet interval.
+`settle` checks for a quiet interval; on a tap, `double_tap` or `long_press` it can be combined with
+`return_ui` to get the settled screen with fresh refs instead of a diff.
 
 Use `return_diff` for changes since your last snapshot. A timeout during the post-action
-check means the action was already sent. Inspect the screen before retrying. The
+check means the action was already sent, so never repeat it blindly. With `return_ui` or
+`return_diff` the timeout reply is an error that still carries the latest screen, with fresh refs,
+so the next step can start from it; a batch that runs out of time on a step stops there and
+returns the screen the same way. Without either, inspect the screen before retrying. The
 [tool reference](../Core/crates/tether-cli/skill/tether/reference.md#touch-and-keys) lists
 the actions that accept these options and how to use them in a batch.
 
@@ -266,6 +372,12 @@ For native fields with an identifier, `nonSecure` means Tether could also verify
 text or confirm the field was empty. A missing trait is not permission to read the field.
 Secure text fields have the `secure` trait and no value. `fill` still replaces their contents
 unless you request `clear: false`.
+
+A ref still names its element after the element moves, as when the on-screen keyboard comes up
+and pushes a form up. `tap`, `double_tap`, `long_press`, `pinch` and `fill` (whose fields take
+`label`, `identifier` or `ref`) touch the element at its new place once two reads in a row find it holding still
+there and a hit test a moment later still lands on it. When that cannot be confirmed, the touch is
+refused with `unstable` and nothing is sent: read the screen again for fresh refs.
 
 ## When nothing answers
 

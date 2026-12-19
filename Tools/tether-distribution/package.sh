@@ -26,6 +26,12 @@ for name in tether tether-mcp tether-fleet tether-daemon; do
         exit 1
     fi
 done
+# The Android agent: without it emulator screens are read with uiautomator (about 2 s a read) and
+# real Android devices are mirrored by screenshots.
+if [[ ! -s "$source/bin/TetherAndroidAgent.dex" ]]; then
+    echo "Missing $source/bin/TetherAndroidAgent.dex. Install an Android SDK and a JDK, then run make standalone." >&2
+    exit 1
+fi
 for name in index.html THIRD-PARTY-LICENSES.txt; do
     if [[ ! -s "$source/web/$name" ]]; then
         echo "Missing $source/web/$name. Run make standalone first." >&2
@@ -107,6 +113,7 @@ class Tether < Formula
     assert_equal "tether #{version}", shell_output("#{bin}/tether --version").strip
     assert_equal "tether-fleet #{version}", shell_output("#{bin}/tether-fleet --version").strip
     assert_match "--web-root", shell_output("#{bin}/tether help serve")
+    assert_path_exists libexec/"bin/TetherAndroidAgent.dex"
     assert_path_exists libexec/"web/index.html"
     assert_path_exists libexec/"web/THIRD-PARTY-LICENSES.txt"
     assert_path_exists libexec/"driver/Driver/TetherDriver.xcodeproj/project.pbxproj"

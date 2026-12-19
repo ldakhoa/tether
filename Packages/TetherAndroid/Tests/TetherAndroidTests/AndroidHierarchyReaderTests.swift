@@ -218,9 +218,57 @@ struct AndroidHierarchyReaderTests {
 
     @Test func noDexUsesOriginalDump() async throws {
         let adb = Transport()
-        let reader = AndroidHierarchyReader(dexURL: nil)
+        let reader = AndroidHierarchyReader(dexURL: nil, offReason: "TetherAndroidAgent.dex not found")
         let result = try await reader.tree(over: adb, geometry: geometry)
         #expect(result.children.first?.label == "Dump")
         #expect(adb.totals.open == 0)
+        #expect(reader.status == .off("TetherAndroidAgent.dex not found"))
+        #expect(reader.status.summary == "uiautomator dump (TetherAndroidAgent.dex not found)")
+    }
+
+    @Test func theStatusNamesTheReaderOfTheLastRead() async throws {
+        let reader = AndroidHierarchyReader(dexURL: dex, timeout: .milliseconds(50))
+        #expect(reader.status == .ready)
+        _ = try await reader.tree(over: Transport(), geometry: geometry)
+        #expect(reader.status == .agent)
+        #expect(reader.status.summary == "On-device reader (TetherAndroidAgent.dex)")
+        await reader.close()
+
+        let failing = AndroidHierarchyReader(dexURL: dex, timeout: .milliseconds(50))
+        _ = try await failing.tree(over: Transport(.invalidXML), geometry: geometry)
+        guard case .fellBack(let reason) = failing.status else {
+            Issue.record("expected a fallback, got \(failing.status)")
+            return
+        }
+        #expect(!reason.isEmpty)
+        #expect(failing.status.summary.hasPrefix("uiautomator dump (the on-device reader failed: "))
+        await failing.close()
+    }
+
+    @Test func theFastReaderServesOnlyNewEmulatorsWithTheAgentFile() {
+        let file = URL(filePath: "/Users/someone/TetherAndroidAgent.dex")
+        func choose(
+            emulator: Bool = true, api: Int = 35, foldable: Bool = false, environment: [String: String] = [:],
+            file found: URL? = file
+        ) -> (dexURL: URL?, offReason: String, missingAgent: Bool) {
+            AndroidSession.uiReader(
+                isEmulator: emulator, apiLevel: api, isFoldable: foldable, environment: environment, locate: { found })
+        }
+        #expect(choose().dexURL == file)
+        #expect(choose().missingAgent == false)
+        let missing = choose(file: nil)
+        #expect(missing.dexURL == nil)
+        #expect(missing.missingAgent)
+        #expect(missing.offReason == "TetherAndroidAgent.dex not found")
+        // Only a missing file warns: the other reasons are choices, not a broken install.
+        for other in [
+            choose(emulator: false, file: nil), choose(api: 32, file: nil), choose(foldable: true, file: nil),
+            choose(environment: ["TETHER_ANDROID_UI_READER": "0"], file: nil),
+        ] {
+            #expect(other.dexURL == nil)
+            #expect(!other.missingAgent)
+            #expect(!other.offReason.isEmpty)
+        }
+        #expect(choose(api: 32).offReason == "Android API 32 is older than 33")
     }
 }

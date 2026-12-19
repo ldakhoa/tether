@@ -163,6 +163,8 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("fill", "fill"),
     ("rotate", "rotate"),
     ("batch", "batch"),
+    ("run_steps", "steps"),
+    ("run_goal", "goal"),
     ("request_user", "ask"),
     ("request_review", "review request"),
     ("list_reviews", "review list"),
@@ -1041,6 +1043,11 @@ fn serve(p: &Parsed) -> Built {
         .map(|text| tether_hub_link::admission::parse_agent_devices(text, "--agent-devices"))
         .transpose()?
         .flatten();
+    if p.has("run-goal") && p.has("demo") {
+        return Err(
+            "--run-goal cannot be used with --demo: the demo's devices are pictures, so a model has nothing to drive".into(),
+        );
+    }
     let android_only = p.has("android-only");
     if android_only && p.value("device-set").is_some() {
         return Err(
@@ -1096,6 +1103,7 @@ fn serve(p: &Parsed) -> Built {
         agent_devices,
         device_sound: device_sound(p)?,
         browser_microphone: p.has("browser-microphone"),
+        run_goal: p.has("run-goal"),
     })))
     .without_launch())
 }
@@ -2221,22 +2229,27 @@ fn wait_for(p: &Parsed) -> Built {
         );
     }
     set_flag(&mut args, "gone", p.has("gone"));
+    set_flag(&mut args, "return_ui", p.has("return-ui"));
+    set_flag(&mut args, "interactive_only", p.has("interactive-only"));
     plan("wait_for", args)
 }
 
 fn fill(p: &Parsed) -> Built {
     if p.positionals.is_empty() {
-        return Err("missing fields: label=text, or #identifier=text".into());
+        return Err("missing fields: label=text, #identifier=text or @eN=text".into());
     }
     let mut fields = Vec::new();
     for word in &p.positionals {
         let (name, text) = word
             .split_once('=')
             .filter(|(name, _)| !name.is_empty() && *name != "#")
-            .ok_or_else(|| format!("\"{word}\" is not label=text or #identifier=text"))?;
+            .ok_or_else(|| format!("\"{word}\" is not label=text, #identifier=text or @eN=text"))?;
         let mut field = Map::new();
         match name.strip_prefix('#') {
             Some(identifier) => field.insert("identifier".into(), json!(identifier)),
+            None if tether_core::ax_refs::is_element_ref(name) => {
+                field.insert("ref".into(), json!(name))
+            }
             None => field.insert("label".into(), json!(name)),
         };
         field.insert("text".into(), json!(text));
@@ -3327,6 +3340,49 @@ fn batch(p: &Parsed) -> Built {
     plan("batch", args)
 }
 
+/// Text commands for `run_steps`: from a file, from stdin with `-`, or given with `--text`.
+fn run_steps(p: &Parsed) -> Built {
+    let text = match (p.value("text"), p.positionals.first()) {
+        (Some(_), Some(_)) => return Err("give a file of commands or --text, not both".into()),
+        (Some(text), None) => text.to_owned(),
+        (None, Some(source)) => read_source(source)?,
+        (None, None) => {
+            return Err("missing commands: a file of them, - for stdin, or --text".into());
+        }
+    };
+    plan(
+        "run_steps",
+        Map::from_iter([("commands".into(), Value::String(text))]),
+    )
+}
+
+/// A goal in words for `run_goal`; `--agent` is read when the connection is made (see
+/// `session::agent`), so here it is only checked.
+fn run_goal(p: &Parsed) -> Built {
+    positional(p, 0, "goal, in words")?;
+    if let Some(agent) = p.value("agent")
+        && tether_core::goal::ModelSource::named(agent).is_none()
+    {
+        return Err(format!(
+            "--agent must be claude-code, codex or antigravity, not \"{agent}\""
+        ));
+    }
+    let mut args = Map::new();
+    args.insert("goal".into(), json!(p.positionals.join(" ")));
+    set_text(&mut args, "app", p.value("app"));
+    if let Some(steps) = p.value("max-steps") {
+        let steps = whole(steps, "--max-steps")?;
+        if !(1..=tether_core::goal::MOST_STEPS as u64).contains(&steps) {
+            return Err(format!(
+                "--max-steps must be between 1 and {}",
+                tether_core::goal::MOST_STEPS
+            ));
+        }
+        args.insert("max_steps".into(), json!(steps));
+    }
+    plan("run_goal", args)
+}
+
 fn save_screenshot(p: &Parsed) -> Built {
     let mut args = Map::new();
     let path = p.positionals.first().map(|path| absolute(path));
@@ -3803,7 +3859,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--browser-microphone] [--run-goal] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -3932,6 +3988,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "browser-microphone",
                 "Let a paired browser send microphone audio to a supported virtual device it controls (off by default).",
+            ),
+            Opt::flag(
+                "run-goal",
+                "Offer run_goal (`tether goal`) to Claude Code, Codex and Gemini in Antigravity: Tether drives the device toward a goal with a small model of the agent, through the agent's own command-line program and subscription, so screen text goes to that vendor (off by default; not with --demo).",
             ),
             Opt::value(
                 "load-limit",
@@ -5331,7 +5391,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         name: "wait-for",
         group: Group::Touch,
         summary: "Wait until an element appears (or disappears), or fail.",
-        usage: "[<label>] [--id <id>] [--role <role>] [--state <state>] [--value <text>] [--gone] [--within <seconds>]",
+        usage: "[<label>] [--id <id>] [--role <role>] [--state <state>] [--value <text>] [--gone] [--within <seconds>] [--return-ui [--interactive-only]]",
         options: &[
             ID, ELEMENT_STATE,
             Opt::value("value", "text", "Wait for an element holding this value."),
@@ -5342,9 +5402,14 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             ),
             Opt::flag("gone", "Wait for it to disappear instead."),
             Opt::value("within", "seconds", "Give up after this long. Default 5."),
+            Opt::flag(
+                "return-ui",
+                "Also show the screen with refs: the one that met the condition, or the latest when time runs out.",
+            ),
+            Opt::flag("interactive-only", "With --return-ui, list only controls."),
         ],
         max_positionals: 1,
-        notes: "Exits 1 when the element does not show up in time.",
+        notes: "Exits 1 when the element does not show up in time; with --return-ui the output is still the latest screen.",
         example: "tether wait-for \"Welcome\" --within 20",
         build: wait_for,
     },
@@ -5358,7 +5423,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             Opt::flag("no-clear", "Keep what the fields hold; type after it."),
         ],
         max_positionals: usize::MAX,
-        notes: "Each field is a label and its text; #identifier=text finds the field by accessibility identifier.",
+        notes: "Each field is a label and its text; #identifier=text finds the field by accessibility identifier, and @eN=text by a ref from tether elements --refs.",
         example: "tether fill Email=me@example.com Password=hunter2 --submit",
         build: fill,
     },
@@ -5374,6 +5439,44 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         notes: "The file holds a list of steps, each {\"tool\": <name>, \"arguments\": {…}}, or an object with that list as \"steps\". Steps run in order with normal approvals. Use wait_for per action and return_ui on the batch to get the last action’s snapshot. A failed step stops the batch.",
         example: "tether batch steps.json",
         build: batch,
+    },
+    Cmd {
+        name: "steps",
+        group: Group::Touch,
+        summary: "Run short text commands, one per line, on the screen you see.",
+        usage: "<file|-> | --text <commands>",
+        options: &[Opt::value(
+            "text",
+            "commands",
+            "The commands themselves, one per line, instead of a file.",
+        )],
+        max_positionals: 1,
+        notes: "Commands: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"label\">, launch \"<app>\". A target is #identifier, @eN or a \"label\". Every line is read before any runs. The run stops when a command leaves the page, or the next tap or fill finds its element missing or disabled; a failed command stops it. Prints a line per command and the screen with refs.",
+        example: "tether steps --text 'fill #email \"someone@example.com\"\ntap \"Sign In\"'\n  tether steps login.txt",
+        build: run_steps,
+    },
+    Cmd {
+        name: "goal",
+        group: Group::Touch,
+        summary: "Hand a goal in words to a small model that drives the device toward it.",
+        usage: "<goal> [--app <app>] [--max-steps <n>] [--agent <agent>]",
+        options: &[
+            Opt::value("app", "app", "Launch this app (bundle id or name) first."),
+            Opt::value(
+                "max-steps",
+                "n",
+                "The most replies the model may write, 1 to 40. Default 15.",
+            ),
+            Opt::value(
+                "agent",
+                "agent",
+                "Whose model to use: claude-code, codex or antigravity. Default TETHER_AGENT, or Claude Code when the command runs inside it.",
+            ),
+        ],
+        max_positionals: usize::MAX,
+        notes: "Only when run_goal is turned on in Tether's settings, on the browser page of `tether serve`, or with `tether serve --run-goal`. The model writes the commands of `tether steps` plus done \"<answer>\" and handoff \"<why>\", through the agent's own command-line program and the subscription it is signed in with, so the text of each screen goes to that agent's vendor. Prints the outcome (done, handoff, step_limit, failed, declined or model_error), the answer, the commands that ran and the screen. For actions you already know, `tether steps` is quicker. Raise --timeout for a goal that may take more than five minutes.",
+        example: "tether goal \"Sign in as sam@example.com, password lakeside42, and open Trips\" --app com.example.LakesideDemo",
+        build: run_goal,
     },
     crate::script::REPLAY,
     Cmd {
@@ -6564,6 +6667,7 @@ mod tests {
                 agent_devices: None,
                 device_sound: None,
                 browser_microphone: false,
+                run_goal: false,
             }))
         );
         assert_eq!(
@@ -6621,6 +6725,7 @@ mod tests {
                 agent_devices: None,
                 device_sound: None,
                 browser_microphone: false,
+                run_goal: false,
             }))
         );
         assert!(
@@ -6807,6 +6912,18 @@ mod tests {
         assert_eq!(sound(&[]), None);
         assert_eq!(sound(&["--device-sound"]), Some(true));
         assert_eq!(sound(&["--no-device-sound"]), Some(false));
+        // run_goal: off unless asked for, and never over the demo's pictures.
+        let goals = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => request.run_goal,
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert!(!goals(&[]));
+        assert!(goals(&["--run-goal"]));
+        assert!(
+            built("serve", &["--run-goal", "--demo"])
+                .unwrap_err()
+                .contains("--demo")
+        );
         let Action::Hub(plan) = built("hub", &["serve", "--join", "--device-sound"])
             .unwrap()
             .action
@@ -8051,6 +8168,27 @@ mod tests {
             json!({"message": "Sign in", "reason": "device_locked"}),
         );
         assert!(refused("ask", &[]).starts_with("missing message"));
+        maps(
+            &[
+                "goal",
+                "Open",
+                "Trips",
+                "--app",
+                "com.example.Notes",
+                "--max-steps",
+                "8",
+            ],
+            "run_goal",
+            json!({"goal": "Open Trips", "app": "com.example.Notes", "max_steps": 8}),
+        );
+        maps(
+            &["goal", "Open Trips", "--agent", "codex"],
+            "run_goal",
+            json!({"goal": "Open Trips"}),
+        );
+        assert!(refused("goal", &[]).starts_with("missing goal"));
+        assert!(refused("goal", &["Open", "--max-steps", "41"]).contains("between 1 and 40"));
+        assert!(refused("goal", &["Open", "--agent", "cursor"]).contains("claude-code, codex"));
 
         let file = std::env::temp_dir().join(format!("tether-batch-{}.json", std::process::id()));
         let path = file.to_str().unwrap();
@@ -8067,6 +8205,19 @@ mod tests {
         assert!(refused("batch", &[path]).contains("steps"));
         std::fs::remove_file(&file).unwrap();
         assert!(refused("batch", &[path]).contains("could not read"));
+
+        let text = "fill #email \"someone@example.com\"\ntap \"Sign In\"\n";
+        std::fs::write(&file, text).unwrap();
+        maps(&["steps", path], "run_steps", json!({"commands": text}));
+        maps(
+            &["steps", "--text", "back"],
+            "run_steps",
+            json!({"commands": "back"}),
+        );
+        assert!(refused("steps", &[path, "--text", "back"]).contains("not both"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(refused("steps", &[]).starts_with("missing commands"));
+        assert!(refused("steps", &[path]).contains("could not read"));
 
         maps(&["save-screenshot"], "save_screenshot", json!({}));
         maps(
@@ -8248,14 +8399,28 @@ mod tests {
                 json!({"label": "Welcome", "timeout_ms": 2500, "gone": true})
             )
         );
+        assert_eq!(
+            tool_and_args(
+                "wait-for",
+                &["Welcome", "--return-ui", "--interactive-only"]
+            ),
+            (
+                "wait_for".into(),
+                json!({"label": "Welcome", "return_ui": true, "interactive_only": true})
+            )
+        );
         assert!(plan_for("wait-for", &[]).is_err());
         assert_eq!(
-            tool_and_args("fill", &["Email=a=b@example.com", "#pw=secret", "--submit"]),
+            tool_and_args(
+                "fill",
+                &["Email=a=b@example.com", "#pw=secret", "@e12=x", "--submit"]
+            ),
             (
                 "fill".into(),
                 json!({"fields": [
                     {"label": "Email", "text": "a=b@example.com"},
                     {"identifier": "pw", "text": "secret"},
+                    {"ref": "@e12", "text": "x"},
                 ], "submit": true})
             )
         );

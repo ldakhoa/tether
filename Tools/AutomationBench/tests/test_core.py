@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from automationbench import eventlog, resources, stats, trace, verify
+from automationbench import eventlog, report, resources, servers, stats, trace, verify
 from automationbench.verify import Failure, Selectors, check_log, check_ui, elements_of
 
 
@@ -31,6 +31,41 @@ class StatsTests(unittest.TestCase):
         self.assertAlmostEqual(stats.parse_cputime("0:01.50"), 1.5)
         self.assertAlmostEqual(stats.parse_cputime("1:02:03.25"), 3723.25)
         self.assertEqual(stats.parse_cputime("1-00:00:00"), 86400)
+
+
+class AndroidReaderTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.daemon = Path(self.folder) / "tether-daemon"
+        self.daemon.write_text("")
+        self.saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("TETHER_ANDROID_")}
+
+    def tearDown(self):
+        os.environ.update(self.saved)
+
+    def test_a_host_without_the_agent_file_reads_with_uiautomator(self):
+        reader = servers.android_reader(str(self.daemon), {})
+        self.assertTrue(servers.is_slow(reader), reader)
+        self.assertIn("TetherAndroidAgent.dex", reader)
+        (Path(self.folder) / "TetherAndroidAgent.dex").write_bytes(b"dex")
+        self.assertEqual(servers.android_reader(str(self.daemon), {}), "agent")
+
+    def test_the_environment_overrides_the_folder(self):
+        (Path(self.folder) / "TetherAndroidAgent.dex").write_bytes(b"dex")
+        self.assertTrue(servers.is_slow(servers.android_reader(str(self.daemon), {"TETHER_ANDROID_UI_READER": "0"})))
+        missing = {"TETHER_ANDROID_AGENT_DEX": str(Path(self.folder) / "nothing.dex")}
+        self.assertTrue(servers.is_slow(servers.android_reader(str(self.daemon), missing)))
+        self.assertFalse(servers.is_slow(servers.android_reader(None, {})))
+
+    def test_slow_rows_are_marked_in_the_table(self):
+        row = {"app": "views", "workload": "tap", "server": "a", "n": 1, "all": {"p50": 1, "p95": 1, "mean": 1},
+               "calls": 1, "success_rate": 1.0, "equivalent": None, "resources": {},
+               "failed_samples": {k: 0 for k in ("stale", "missing", "refs", "duplicate", "exposed", "wrong_hit",
+                                                 "state", "error")}}
+        self.assertNotIn("!", report.table([dict(row, android_reader="agent")]))
+        table = report.table([dict(row, android_reader="uiautomator (no TetherAndroidAgent.dex beside tether-daemon)")])
+        self.assertIn("a!", table)
+        self.assertIn("not read by the on-device Android reader", table)
 
 
 class MeterTests(unittest.TestCase):

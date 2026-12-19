@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherAgent
 import TetherCore
 import TetherRemoteHost
 import TetherTheme
@@ -369,6 +370,7 @@ struct AgentSettingsPane: View {
                         PathText(path: executableURL.path(percentEncoded: false))
                     }
                 }
+                RunGoalSettingsSection(model: model.runGoal)
                 JevSettingsSection()
                 SafetySettingsSection(policy: model.approvals.policy)
                 NeedsYouSettingsSection(monitor: model.promptMonitor, notifier: model.handoffNotifier)
@@ -515,6 +517,56 @@ private struct JevKeyRow: View {
                 problem = "Couldn’t update the API key. Check the key and Keychain access."
             }
         }
+    }
+}
+
+/// Settings ▸ Agents ▸ Goals: the `run_goal` switch, and below it whether each agent's own
+/// program was found, looked for again each time the pane shows.
+struct RunGoalSettingsSection: View {
+    let model: RunGoalModel
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { model.isEnabled }, set: { model.setEnabled($0) })) {
+                Text(SettingsItem.runGoal.title)
+                Text(SettingsItem.runGoal.detail)
+                if !model.canChange { Text("Always off in the demo.") }
+            }
+            .tint(ThemeStyle(.accent))
+            .disabled(!model.canChange)
+            ForEach(model.sources ?? []) { source in
+                RunGoalSourceRow(source: source)
+            }
+        } header: {
+            Text("Goals")
+        } footer: {
+            Text("An agent sees the change the next time it connects.")
+        }
+        .id(SettingsItem.runGoal)
+        .task { await model.refresh() }
+    }
+}
+
+/// One agent's program for `run_goal`: ready, or what is missing.
+private struct RunGoalSourceRow: View {
+    let source: RunGoalSource
+
+    var body: some View {
+        LabeledContent {
+            if source.problem == nil {
+                StatusLine(text: "Ready", color: .green)
+            } else {
+                StatusLine(text: "Not Ready", color: .orange)
+            }
+        } label: {
+            Text(source.title)
+            if let problem = source.problem {
+                // The core writes it as a clause, for a longer sentence; here it stands alone.
+                let sentence = problem.prefix(1).uppercased() + problem.dropFirst()
+                Text(sentence.hasSuffix(".") ? sentence : sentence + ".")
+            }
+        }
+        .help(source.program ?? "")
     }
 }
 

@@ -42,7 +42,23 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     private let lastTree = Mutex<UIElement?>(nil)
     /// When the last read of the whole screen began.
     private let lastReadBegan = Mutex<ContinuousClock.Instant?>(nil)
+    /// The app the last read was of, and a process of the simulator to find its others by.
+    private let lastApplication = Mutex<ApplicationRead?>(nil)
+    /// The app the last read showed in front (see `frontApplication`), 0 when none.
+    private let lastFrontApplication = Mutex<Int32>(0)
+    /// The apps the accessibility service has named in this session's reads, with when the last
+    /// read that named each began, in seconds since 1970.
+    private let namedApplications = Mutex<[Int32: TimeInterval]>([:])
+    /// The process of the app this session launched last, and when it asked for the launch.
+    private let lastLaunch = Mutex<(pid: Int32, at: TimeInterval)?>(nil)
+    /// The last process found drawn over the app this session launched (see `coversLaunch`), and
+    /// when, in seconds since 1970.
+    private let lastCover = Mutex<(pid: Int32, at: TimeInterval)?>(nil)
     private let treeSpace = Mutex<AccessibilitySpace?>(nil)
+    /// When this session last pressed a hardware button or ended an app, in seconds since 1970. An
+    /// app that began before that has had its turn in front: Home or the end of the app it opened
+    /// over has since put something else there.
+    private let lastSystemInput = Mutex<TimeInterval>(-.infinity)
     /// The settings support from the last read of the settings (see `SimulatorSettingsSupportCache`).
     private let settingsSupportCache = Mutex(SimulatorSettingsSupportCache())
     private let logChildren = LogChildren()
@@ -754,6 +770,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public func pressButton(_ button: HardwareButton) async throws {
         let hid = try buttonClient(for: button)
         try checkOpen()
+        lastSystemInput.withLock { $0 = Date.now.timeIntervalSince1970 }
         switch button {
         case .home: try await click(.home, on: hid)
         case .lock: try await click(.lock, on: hid)
@@ -943,6 +960,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     public var uiTreeAge: Duration? { lastReadBegan.withLock { $0 }.map { ContinuousClock.now - $0 } }
 
+    public var uiTreeProcessID: Int32? {
+        let front = lastFrontApplication.withLock { $0 }
+        return front > 0 ? front : nil
+    }
+
     public func uiTreeForTarget() async throws -> UIElement {
         try await uiTree(forTarget: true)
     }
@@ -956,7 +978,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
               treeSpace.withLock({ $0?.interface }) == .portrait else { return nil }
         let tree = try await readTree(nativeOnly: true)
         try Task.checkCancellation()
-        guard !tree.truncated, !tree.applicationWasEmpty,
+        guard !tree.truncated, !tree.applicationWasEmpty, newerApplication(than: tree) == nil,
               simulatorDisplay === display, treeSpace.withLock({ $0?.interface }) == .portrait else { return nil }
         return tree.root
     }
@@ -970,12 +992,25 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         if let display, let follower {
             tree = try await self.tree(after: follower, on: display, forTarget: forTarget)
         } else {
+            // An app launched since the last read may not be named by the accessibility service
+            // yet: wait for it first, so the full read below is not spent on the app before it.
+            if let last = lastApplication.withLock({ $0 }), let starting = newerApplication(than: last) {
+                try await awaitNamed(starting, from: last)
+            }
             let version = display?.frameVersion
             tree = try await firstReadRetried(forTarget: forTarget, observedVersion: 0)
             if let version, tree.hasRemoteContent, tree.truncated || version == 0 || version != display?.frameVersion {
                 try Task.checkCancellation()
                 tree = try await readTree()
             }
+        }
+        // A launched app is on screen, with its launch screen, seconds before the accessibility
+        // service names it: until then it names the app that was in front before, whose elements
+        // are no longer on screen, or none. Read again until it names the new app, for as long
+        // as that app is young enough to still be starting.
+        if let starting = newerApplication(than: ApplicationRead(tree)) {
+            try await awaitNamed(starting, from: ApplicationRead(tree))
+            tree = try await readTree()
         }
         // Apps answer once they have reloaded their accessibility settings, about a second after
         // the notification. Nothing tells the host when that happened, so retry briefly.
@@ -1028,6 +1063,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             tree = try await readTree()
         }
         readRemoteContent.withLock { $0 = tree.hasRemoteContent }
+        lastApplication.withLock { $0 = ApplicationRead(tree) }
+        let front = await frontApplication(read: tree.applicationPID)
+        lastFrontApplication.withLock { $0 = front }
         lastTree.withLock { $0 = tree.root }
         if let display, treeSpace.withLock({ $0?.interface }) == .portrait { display.rememberControls(in: tree.root) }
         return tree.root
@@ -1205,8 +1243,291 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         return Date.now.timeIntervalSince1970 - (Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6) < seconds
     }
 
+    /// A process of the simulator, as `newerApplication` weighs it.
+    struct GuestProcess: Equatable {
+        var pid: Int32
+        /// When it began, in seconds since 1970.
+        var started: TimeInterval
+        /// Whether its executable is an app's own, not an extension's, a service's or a daemon's.
+        var isApplication: Bool
+        /// Whether the simulator gives it the role of the app the user works in. An app launched
+        /// into the foreground has it from its first moment; one that starts in the background
+        /// (for a notification, a refresh, or on its own after boot) does not, and an app loses
+        /// it within about a second of Home.
+        var isFocal: Bool = true
+        /// Whether its Info.plist hides it from the Home Screen, as view services do (the share
+        /// sheet, the photo picker, sign-in and autofill panels): they show inside another app's
+        /// screen and are read with it.
+        var isHidden: Bool = false
+    }
+
+    /// An app that started less than this ago may still be starting.
+    static let applicationStartWindow: TimeInterval = 8
+
+    /// The app that began after the one a tree is of, while it may still be starting, and how
+    /// much longer it may be. Nil when the tree is of the newest app, or no app began lately that
+    /// is coming to the front: one in the background, a view service, or one that began before
+    /// `systemInput`, the last Home press or app end this session sent.
+    ///
+    /// Nor is an app the service has already named (`named`) still starting: the service has
+    /// caught up with it, so a read that names an older process again shows what that process
+    /// draws over it, such as the system's permission question at the app's first launch.
+    static func newerApplication(
+        than applicationPID: Int32, among processes: [GuestProcess], now: TimeInterval,
+        systemInput: TimeInterval = -.infinity, named: Set<Int32> = []
+    ) -> (pid: Int32, remaining: Duration)? {
+        let shown = processes.first { $0.pid == applicationPID }?.started ?? -.infinity
+        guard let newest = processes.filter({
+            $0.isApplication && $0.isFocal && !$0.isHidden && $0.pid != applicationPID
+                && $0.started > max(shown, systemInput) && now - $0.started < applicationStartWindow
+        }).max(by: { $0.started < $1.started }), !named.contains(newest.pid) else { return nil }
+        return (newest.pid, .milliseconds(Int((applicationStartWindow - (now - newest.started)) * 1000)))
+    }
+
+    func newerApplication(than tree: AccessibilitySnapshot) -> (pid: Int32, remaining: Duration)? {
+        newerApplication(than: ApplicationRead(tree))
+    }
+
+    func newerApplication(than read: ApplicationRead) -> (pid: Int32, remaining: Duration)? {
+        Self.newerApplication(
+            than: read.application, among: Self.guestProcesses(near: read.guest),
+            now: Date.now.timeIntervalSince1970, systemInput: lastSystemInput.withLock { $0 },
+            named: settledApplications(reading: read.application))
+    }
+
+    /// The apps `newerApplication` need not wait for while the service names `application`: those
+    /// it has named, and the app this session launched while `application` is drawn over it.
+    private func settledApplications(reading application: Int32) -> Set<Int32> {
+        var settled = Set(namedApplications.withLock { $0.keys })
+        if let launch = lastLaunch.withLock({ $0 }), let cover = lastCover.withLock({ $0 }),
+           cover.pid == application, cover.at >= launch.at {
+            settled.insert(launch.pid)
+        }
+        return settled
+    }
+
+    /// How many of the apps the service named `namedApplications` keeps: enough for every app
+    /// that can still be starting or was launched last, which began in the last few seconds.
+    static let namedApplicationsKept = 16
+
+    /// Notes the app a read that began at `began` was of, for `newerApplication` and
+    /// `frontApplication`.
+    private func noteNamed(_ application: Int32, began: TimeInterval) {
+        guard application > 0 else { return }
+        namedApplications.withLock { named in
+            named[application] = max(named[application] ?? -.infinity, began)
+            if named.count > Self.namedApplicationsKept,
+               let oldest = named.min(by: { $0.value < $1.value })?.key {
+                named[oldest] = nil
+            }
+        }
+    }
+
+    /// The app in front when a read of `read`'s elements was made.
+    func frontApplication(read: Int32) async -> Int32 {
+        guard let launch = lastLaunch.withLock({ $0 }), read != launch.pid else { return read }
+        let named = namedApplications.withLock { $0[launch.pid] }
+        if !(named.map { $0 >= launch.at } ?? false), !(lastCover.withLock { $0 }.map { $0.pid == read && $0.at >= launch.at } ?? false) {
+            _ = await coversLaunch(read)
+        }
+        return Self.frontApplication(
+            read: read, launched: launch, namedSince: named, coveredBy: lastCover.withLock { $0 },
+            launchedIsFocal: Self.isFocal(launch.pid), systemInput: lastSystemInput.withLock { $0 })
+    }
+
+    /// How long after a launch was asked for a process that answers hit tests on the screen is
+    /// taken to be drawn over the launched app. Right after the request the app in front before
+    /// still answers them for a moment; from when the launch shows until the service names the
+    /// new app, no process does.
+    static let coverDelay: TimeInterval = 1
+
+    /// Whether the service's naming `process` may mean that it is drawn over the app this session
+    /// launched, as far as the time and the session's own input tell: well after the launch and
+    /// within the time a launch waits, with no Home press or app end since.
+    static func mayCover(_ process: Int32, launched: (pid: Int32, at: TimeInterval), now: TimeInterval, systemInput: TimeInterval) -> Bool {
+        process > 0 && process != launched.pid && systemInput < launched.at
+            && now - launched.at >= coverDelay && now - launched.at < applicationStartWindow
+    }
+
+    /// Whether `process`, which the service names, is drawn over the app this session launched,
+    /// which is still in front: it answers hit tests on the screen well after the launch. Notes it
+    /// for `frontApplication` and `newerApplication`.
+    private func coversLaunch(_ process: Int32) async -> Bool {
+        guard let launch = lastLaunch.withLock({ $0 }) else { return false }
+        let now = Date.now.timeIntervalSince1970
+        guard Self.mayCover(process, launched: launch, now: now, systemInput: lastSystemInput.withLock { $0 }),
+              Self.isFocal(launch.pid), await answersHitTests(process) else { return false }
+        lastCover.withLock { $0 = (process, now) }
+        return true
+    }
+
+    /// Whether `process` answers a hit test at the centre or at one of four points around it.
+    private func answersHitTests(_ process: Int32) async -> Bool {
+        guard let display = simulatorDisplay else { return false }
+        let size = display.info.pointSize
+        let points = [(0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+            .map { NSValue(point: CGPoint(x: size.width * $0.0, y: size.height * $0.1)) }
+        let hits: [Int32]? = try? await awaitBridge(timeout: .seconds(3), operation: "hit testing the screen") { resume in
+            // Given no process to read, this only hit-tests the points.
+            TSBAccessibility.readSplitView(of: self.bridgeDevice, displayID: display.accessibilityDisplayID,
+                                           springBoardPID: 0, points: points, timeout: 2) { _, hits, error in
+                if let error {
+                    resume(.failure(DeviceError.from(error, operation: "hit testing the screen")))
+                } else {
+                    resume(.success(hits.map(\.int32Value)))
+                }
+            }
+        }
+        return hits?.contains(process) == true
+    }
+
+    /// The app in front when a read named `read`: that app, unless it is another process drawn
+    /// over the app this session launched last, such as the system's permission question at the
+    /// app's first launch. The accessibility service names the system's process while it shows
+    /// one, although the app stays in front behind it.
+    ///
+    /// A read of another process stands for the launched app once the service has named that
+    /// app since its launch (`namedSince`, when the last read that named it began), or once that
+    /// process has been found drawn over it (`coveredBy`, see `coversLaunch`). Before either, the
+    /// service may still name the app that was in front before, whose elements are no longer on
+    /// screen. The app must also still have the role of the app in front, and the session must
+    /// not have pressed Home or ended an app since the launch.
+    static func frontApplication(
+        read: Int32, launched: (pid: Int32, at: TimeInterval)?, namedSince: TimeInterval?,
+        coveredBy: (pid: Int32, at: TimeInterval)? = nil, launchedIsFocal: Bool, systemInput: TimeInterval
+    ) -> Int32 {
+        guard let launched, launched.pid > 0, read != launched.pid, launchedIsFocal,
+              systemInput < launched.at else { return read }
+        if let namedSince, namedSince >= launched.at { return launched.pid }
+        if let coveredBy, coveredBy.pid == read, coveredBy.at >= launched.at + coverDelay { return launched.pid }
+        return read
+    }
+
+    /// Which app a read was of, as `newerApplication` needs it.
+    struct ApplicationRead: Equatable {
+        /// The process of the app the tree is of, 0 when the service named none.
+        var application: Int32
+        /// A process of the simulator that answered.
+        var guest: Int32
+
+        init(application: Int32, guest: Int32) {
+            self.application = application
+            self.guest = guest
+        }
+
+        init(_ tree: AccessibilitySnapshot) {
+            self.init(application: tree.applicationPID, guest: tree.guestPID)
+        }
+    }
+
+    /// How often `awaitNamed` asks which app the accessibility service names.
+    static let namingPoll: Duration = .milliseconds(50)
+    /// How often `awaitNamed` checks for a process drawn over the launched app (see `coversLaunch`).
+    static let coverPoll: Duration = .milliseconds(250)
+
+    /// Waits until the accessibility service names `starting`, the app that began after the one
+    /// `read` is of, until another process is found drawn over the app this session launched (see
+    /// `coversLaunch`), or until that app is too old to still be starting. Asks with reads of the
+    /// native tree alone: they say which app the service names as well as a full read does, and
+    /// skip the hit tests that a full read spends on a screen it would throw away.
+    func awaitNamed(_ starting: (pid: Int32, remaining: Duration), from read: ApplicationRead) async throws {
+        let deadline = ContinuousClock.now + starting.remaining
+        var current = read
+        var nextCoverCheck = ContinuousClock.now
+        while ContinuousClock.now < deadline, let newer = newerApplication(than: current), newer.pid == starting.pid {
+            // While another process is drawn over the app, as the system's permission question
+            // is, the service names that process and not the app: there is nothing to wait for.
+            // The hit tests that tell are asked less often than the service, as they slow it.
+            if ContinuousClock.now >= nextCoverCheck {
+                nextCoverCheck = ContinuousClock.now + Self.coverPoll
+                if await coversLaunch(current.application) { return }
+            }
+            try await Task.sleep(for: Self.namingPoll)
+            current = ApplicationRead(try await readTree(nativeOnly: true))
+        }
+    }
+
+    /// The processes the simulator's launchd started, found from one of them. Empty when `pid` is
+    /// not a simulator's process.
+    static func guestProcesses(near pid: Int32) -> [GuestProcess] {
+        guard let parent = bsdInfo(pid).map({ Int32(bitPattern: $0.pbi_ppid) }), parent > 1 else { return [] }
+        var name = [UInt8](repeating: 0, count: 64)
+        let length = Int(proc_name(parent, &name, UInt32(name.count)))
+        guard length > 0, String(decoding: name.prefix(length), as: UTF8.self) == "launchd_sim" else { return [] }
+        var children = [Int32](repeating: 0, count: 2048)
+        let count = Int(proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<Int32>.size)))
+        guard count > 0 else { return [] }
+        let now = Date.now.timeIntervalSince1970
+        return children.prefix(min(count, children.count)).compactMap { child in
+            guard child > 0, let info = bsdInfo(child) else { return nil }
+            let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6
+            // Only a recent process needs its path and role, to tell an app coming to the front
+            // from the rest.
+            guard now - started < applicationStartWindow, let path = path(of: child),
+                  isApplicationExecutable(path) else {
+                return GuestProcess(pid: child, started: started, isApplication: false)
+            }
+            return GuestProcess(
+                pid: child, started: started, isApplication: true, isFocal: isFocal(child),
+                isHidden: isHiddenApplication(executable: path))
+        }
+    }
+
+    /// `PRIO_DARWIN_ROLE` and its `PRIO_DARWIN_ROLE_UI_FOCAL` value, from the kernel's
+    /// `sys/resource.h`: the role the simulator's RunningBoard gives the app in front.
+    private static let darwinRole: Int32 = 6
+    private static let focalRole: Int32 = 1
+
+    static func isFocal(_ pid: Int32) -> Bool {
+        errno = 0
+        let role = getpriority(darwinRole, id_t(pid))
+        return errno == 0 && role == focalRole
+    }
+
+    private static let hiddenApplications = Mutex<[String: Bool]>([:])
+
+    /// Whether the app whose executable this is says in its Info.plist (`SBAppTags`) that the Home
+    /// Screen does not show it.
+    static func isHiddenApplication(executable: String) -> Bool {
+        let bundle = (executable as NSString).deletingLastPathComponent
+        if let known = hiddenApplications.withLock({ $0[bundle] }) { return known }
+        let plist = (try? Data(contentsOf: URL(fileURLWithPath: bundle + "/Info.plist")))
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let hidden = isHidden(info: plist ?? [:])
+        hiddenApplications.withLock { $0[bundle] = hidden }
+        return hidden
+    }
+
+    static func isHidden(info: [String: Any]) -> Bool {
+        (info["SBAppTags"] as? [String])?.contains("hidden") == true
+    }
+
+    /// Whether an executable is an app's main one: right inside an `.app` bundle, and not inside an
+    /// extension, a service or a framework.
+    static func isApplicationExecutable(_ path: String?) -> Bool {
+        guard let path else { return false }
+        let folders = path.split(separator: "/").dropLast()
+        guard let bundle = folders.last, bundle.hasSuffix(".app") else { return false }
+        return !folders.contains { $0.hasSuffix(".appex") || $0.hasSuffix(".xpc") || $0.hasSuffix(".framework") }
+    }
+
+    private static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info
+    }
+
+    private static func path(of pid: Int32) -> String? {
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(length), as: UTF8.self)
+    }
+
     private func readTree(recheck: Bool = false, nativeOnly: Bool = false, observedVersion: UInt64 = 0) async throws -> AccessibilitySnapshot {
         if !nativeOnly { lastReadBegan.withLock { $0 = .now } }
+        let began = Date.now.timeIntervalSince1970
         let bridgeDevice = self.bridgeDevice
         let reader = accessibilityReader?.connection()
         let timeout = Self.uiTreeTimeout
@@ -1234,6 +1555,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                         root: merged, truncated: truncated, applicationWasEmpty: empty,
                         applicationAnsweredHitTests: extras.contains { $0.pid == root.pid },
                         applicationIsStarting: empty && Self.started(root.pid, within: 5),
+                        applicationPID: root.pid,
+                        guestPID: root.pid > 0 ? root.pid : extras.first { $0.pid > 0 }?.pid ?? 0,
                         applicationFrame: root.frame, hasRemoteContent: remote,
                         webContentStarting: root.webContentStarting, webContentPending: root.webContentPending,
                         partial: root.partial,
@@ -1243,6 +1566,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                 }
             }
         }
+        noteNamed(tree.applicationPID, began: began)
         var snapshot = tree
         if let display {
             let info = display.info
@@ -1353,13 +1677,17 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             environment = try SimulatorTextInput.launchEnvironment(
                 simulator: device.id.rawValue, bundleID: bundleID, library: library, merging: environment)
         }
+        let asked = Date.now.timeIntervalSince1970
         let output = try await simctl.check(
             arguments, environment: SimulatorMapping.launchEnvironment(environment), operation: "to launch \(bundleID)")
-        return SimulatorMapping.processID(fromLaunchOutput: output.standardOutput)
+        let pid = SimulatorMapping.processID(fromLaunchOutput: output.standardOutput)
+        lastLaunch.withLock { $0 = pid.map { ($0, asked) } }
+        return pid
     }
 
     public func terminateApp(bundleID: String) async throws {
         try checkOpen()
+        lastSystemInput.withLock { $0 = Date.now.timeIntervalSince1970 }
         let output = try await simctl.run(["terminate", device.id.rawValue, bundleID])
         // Terminating an app that is not running is not an error for callers.
         if !output.succeeded && !output.failureMessage.localizedCaseInsensitiveContains("found nothing to terminate") {
@@ -1783,6 +2111,10 @@ struct AccessibilitySnapshot: Sendable {
     var applicationAnsweredHitTests = false
     /// The frontmost app was empty and its process began only seconds ago.
     var applicationIsStarting = false
+    /// The process of the app the tree is of, 0 when the service named none.
+    var applicationPID: Int32 = 0
+    /// A process of the simulator that answered, to find the simulator's other processes by.
+    var guestPID: Int32 = 0
     /// The application element's own frame, in its interface's upright space.
     var applicationFrame: CGRect
     /// Content outside the status bar that only hit testing reached, such as WebKit.

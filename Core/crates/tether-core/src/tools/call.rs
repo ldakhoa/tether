@@ -107,6 +107,14 @@ impl WaitCondition {
     }
 }
 
+/// The screen a call hands back with its answer: a ref snapshot, as `return_ui` asks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRequest {
+    pub interactive_only: bool,
+    /// JSON (the default) or text.
+    pub json: bool,
+}
+
 /// Read on demand after one delivered action. A matched tree can also be the result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionObservation {
@@ -115,6 +123,15 @@ pub struct ActionObservation {
     pub diff: bool,
     pub interactive_only: bool,
     pub json: bool,
+    /// For a call without `wait_for` or `settle`: the longest time to wait for the screen to
+    /// come to rest before reading it (the top-level `timeout_ms`). `None` is the default.
+    pub rest_ms: Option<u64>,
+    /// `settle` with `return_ui`: the gesture settles first and returns the snapshot of the
+    /// quiet screen itself, so no further read follows it.
+    pub settle: bool,
+    /// A batch with `return_ui` sets this on a step whose `wait_for` did not ask for the
+    /// screen: when the wait runs out, the step fails with the current screen, in `ui`.
+    pub screen_on_timeout: bool,
 }
 
 impl ActionObservation {
@@ -134,33 +151,64 @@ impl ActionObservation {
         if !snapshot && !diff && !args.has("wait_for") {
             return Ok(None);
         }
-        if (snapshot && diff) || args.bool("settle")?.unwrap_or(false) {
+        if snapshot && diff {
             return Err(ToolFailure::Invalid(format!(
-                "{name}: use only one of return_ui, return_diff and settle. Use wait_for separately from settle."
+                "{name}: remove return_diff. return_ui already returns the whole screen with fresh refs."
             )));
         }
-        if args.has("timeout_ms") {
-            return Err(ToolFailure::Invalid(format!(
-                "{name}: put timeout_ms inside wait_for for an expected result."
-            )));
+        let settle = args.bool("settle")?.unwrap_or(false);
+        if settle {
+            if !tool.settles() {
+                return Err(ToolFailure::Invalid(format!(
+                    "{name}: remove settle. Only tap, double_tap and long_press settle; return_ui and return_diff already wait for the screen to come to rest."
+                )));
+            }
+            if args.has("wait_for") {
+                return Err(ToolFailure::Invalid(format!(
+                    "{name}: remove settle. wait_for waits for the element, and return_ui or return_diff then return the screen."
+                )));
+            }
+            if !snapshot {
+                // `settle` alone, or with `return_diff`, already returns a diff.
+                return Ok(None);
+            }
         }
-        let wait = if let Some(value) = args.value("wait_for") {
+        // Settling reads its own timeout_ms along with the gesture.
+        let outer = if settle {
+            None
+        } else {
+            args.int("timeout_ms", 0, 600_000)?.map(|ms| ms as u64)
+        };
+        let mut wait = None;
+        if let Some(value) = args.value("wait_for") {
             let fields = value
                 .as_object()
                 .ok_or_else(|| args.invalid("wait_for", "an object"))?;
             let field = format!("{name}.wait_for");
             let inner = Args::new(&field, fields);
             inner.require_known_fields(&super::catalog::action_condition()["properties"])?;
-            Some(WaitCondition::parse(&inner, true)?)
-        } else {
-            None
-        };
+            let mut condition = WaitCondition::parse(&inner, true)?;
+            if let Some(outer) = outer {
+                if !inner.has("timeout_ms") {
+                    condition.timeout_ms = outer;
+                } else if condition.timeout_ms != outer {
+                    return Err(ToolFailure::Invalid(format!(
+                        "{name}: timeout_ms ({outer}) and wait_for.timeout_ms ({}) disagree. Remove the top-level timeout_ms and keep the one inside wait_for.",
+                        condition.timeout_ms
+                    )));
+                }
+            }
+            wait = Some(condition);
+        }
         Ok(Some(Box::new(Self {
+            rest_ms: outer.filter(|_| wait.is_none()),
             wait,
             snapshot,
             diff,
             interactive_only,
             json: args.choice("format", &["text", "json"])? != Some("text"),
+            settle,
+            screen_on_timeout: false,
         })))
     }
 }
@@ -197,7 +245,8 @@ impl Motion {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FillField {
-    pub query: ElementQuery,
+    /// An element query or a ref; never a point.
+    pub target: TapTarget,
     pub text: String,
     pub clear: bool,
 }
@@ -407,6 +456,8 @@ pub enum ToolCall {
         query: ElementQuery,
         timeout_ms: u64,
         gone: bool,
+        /// `return_ui`: the screen that met the condition, or the latest one when time ran out.
+        screen: Option<ScreenRequest>,
     },
     ListApps {
         include_system: bool,
@@ -487,6 +538,16 @@ pub enum ToolCall {
     Batch {
         steps: Vec<BatchStep>,
         return_ui: bool,
+    },
+    /// `run_steps`: text commands, read and checked before any runs.
+    RunSteps {
+        lines: Vec<super::step_text::Line>,
+    },
+    /// `run_goal`: a goal for a model to drive the device toward (`crate::goal`).
+    RunGoal {
+        goal: String,
+        app: Option<String>,
+        max_steps: usize,
     },
     /// The `lookin_*` tools.
     Lookin(LookinCall),
@@ -629,6 +690,58 @@ pub fn exact_app_id(value: &str) -> bool {
         })
 }
 
+/// What a step of a batch may hold.
+const STEP_KEYS: [&str; 6] = [
+    "tool",
+    "arguments",
+    "wait_for",
+    "when",
+    "repeat_until",
+    "include_image",
+];
+const STEP_SHAPE: &str = r#"A step looks like {"tool": "tap", "arguments": {"ref": "@e2"}}."#;
+
+/// Refuses an argument that is not one of the tool's but is spelled like one: `bundleId` or
+/// `BUNDLE_ID` for `bundle_id`, `deviceId`, `device_id` or `udid` for `device`, `id` for
+/// `identifier`. Unknown arguments are otherwise ignored, and ignoring one of these would act on the
+/// wrong device, app or element.
+fn misspelled_argument(tool: Tool, values: &Map<String, Value>) -> Result<(), ToolFailure> {
+    fn squashed(key: &str) -> String {
+        key.chars()
+            .filter(|c| !matches!(c, '_' | '-' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    if values.is_empty() {
+        return Ok(());
+    }
+    let schema = tool.input_schema();
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    for key in values.keys().filter(|key| !properties.contains_key(*key)) {
+        let near = squashed(key);
+        let meant = properties
+            .keys()
+            .find(|name| squashed(name) == near)
+            .or_else(|| {
+                let name = match near.as_str() {
+                    "deviceid" | "udid" => "device",
+                    "id" => "identifier",
+                    _ => return None,
+                };
+                properties.get_key_value(name).map(|(name, _)| name)
+            });
+        if let Some(meant) = meant {
+            return Err(ToolFailure::Invalid(format!(
+                "{}: unknown argument {key:?}; the argument is \"{meant}\". Nothing was done.",
+                tool.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl ParsedCall {
     pub fn parse(
         tool: Tool,
@@ -636,6 +749,7 @@ impl ParsedCall {
         home: &Path,
     ) -> Result<Self, ToolFailure> {
         let args = Args::new(tool.name(), values);
+        misspelled_argument(tool, values)?;
         if tool == Tool::ClearAppData
             && let Some(device) = args.string("device")?
             && device.trim() != device
@@ -820,14 +934,42 @@ impl ToolCall {
             let y = args.number("y")?;
             let query = super::targeting::query(args, false, false)?;
             let reference = args.non_empty("ref")?;
-            if usize::from(x.is_some() || y.is_some())
-                + usize::from(query.is_some())
-                + usize::from(reference.is_some())
-                != 1
-            {
-                return Err(invalid(format!(
-                    "{name}: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
-                )));
+            let mut named: Vec<String> = Vec::new();
+            if x.is_some() || y.is_some() {
+                named.push(
+                    ["x", "y"]
+                        .into_iter()
+                        .filter(|key| args.has(key))
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+            }
+            if query.is_some() {
+                let given: Vec<&str> = ["label", "identifier", "role", "state"]
+                    .into_iter()
+                    .filter(|key| args.has(key))
+                    .collect();
+                named.push(given.join("/"));
+            }
+            if reference.is_some() {
+                named.push("ref".into());
+            }
+            match named.len() {
+                1 => {}
+                0 => {
+                    return Err(invalid(format!(
+                        "{name}: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
+                    )));
+                }
+                _ => {
+                    // Taking either would be a guess: they may point at different controls.
+                    let (last, rest) = named.split_last().expect("two or more");
+                    return Err(invalid(format!(
+                        "{name}: {} and {last} each name a target, and they may point at different places, so nothing was sent. Give one: remove {}.",
+                        rest.join(", "),
+                        named.join(", or remove ")
+                    )));
+                }
             }
             if let Some(query) = query {
                 return Ok(TapTarget::Element(query));
@@ -852,8 +994,12 @@ impl ToolCall {
             })
         };
         let after_gesture = || -> Result<Option<SettleOptions>, ToolFailure> {
-            let options = settle_options(true)?;
-            Ok(args.bool("settle")?.unwrap_or(false).then_some(options))
+            // A top-level timeout_ms is settle's only when settling; see ActionObservation.
+            if !args.bool("settle")?.unwrap_or(false) {
+                args.choice("format", &["text", "json"])?;
+                return Ok(None);
+            }
+            settle_options(true).map(Some)
         };
         let motion = || -> Result<Motion, ToolFailure> {
             let endpoints = ["from_x", "from_y", "to_x", "to_y"];
@@ -1103,6 +1249,15 @@ impl ToolCall {
                 }
             }
             Tool::TypeText => {
+                // Ignoring a target would type into whatever field has the keyboard.
+                if let Some(key) = ["label", "identifier", "ref", "x", "y"]
+                    .into_iter()
+                    .find(|key| args.has(key))
+                {
+                    return Err(invalid(format!(
+                        "type_text: it types into the field that has the keyboard and takes no \"{key}\". Use fill with fields [{{\"ref\": \"@e2\", \"text\": \"…\"}}] to choose the field. Nothing was typed."
+                    )));
+                }
                 // An empty string is a legal (if pointless) text, so do not use required_string.
                 let Some(text) = args.string("text")? else {
                     return Err(invalid("type_text: \"text\" is required.".into()));
@@ -1121,7 +1276,9 @@ impl ToolCall {
             }
             Tool::Fill => {
                 let Some(items) = args.object_array("fields")? else {
-                    return Err(args.required_error("fields"));
+                    return Err(invalid(
+                        "fill: \"fields\" is required, such as [{\"ref\": \"@e2\", \"text\": \"…\"}].".into(),
+                    ));
                 };
                 if items.is_empty() || items.len() > 50 {
                     return Err(args.invalid("fields", "an array of 1 to 50 fields"));
@@ -1133,12 +1290,30 @@ impl ToolCall {
                     let field = Args::new("fill", object);
                     let label = field.non_empty("label")?;
                     let identifier = field.non_empty("identifier")?;
-                    let query = match (label, identifier) {
-                        (Some(label), None) => ElementQuery::Label(label),
-                        (None, Some(identifier)) => ElementQuery::Identifier(identifier),
+                    let reference = field.non_empty("ref")?;
+                    let target = match (label, identifier, reference) {
+                        (Some(label), None, None) => TapTarget::Element(ElementQuery::Label(label)),
+                        (None, Some(identifier), None) => {
+                            TapTarget::Element(ElementQuery::Identifier(identifier))
+                        }
+                        (None, None, Some(reference))
+                            if crate::ax_refs::is_element_ref(&reference) =>
+                        {
+                            TapTarget::Ref(reference)
+                        }
+                        (None, None, Some(reference)) => {
+                            return Err(invalid(format!(
+                                "fill: field {number} has ref {reference:?}; a ref looks like @e2, from describe_ui with refs=true."
+                            )));
+                        }
+                        (None, None, None) if object.contains_key("id") => {
+                            return Err(invalid(format!(
+                                "fill: field {number} has \"id\"; the key is \"identifier\". Nothing was done."
+                            )));
+                        }
                         _ => {
                             return Err(invalid(format!(
-                                "fill: field {number} needs exactly one of label or identifier."
+                                "fill: field {number} needs exactly one of label, identifier or ref."
                             )));
                         }
                     };
@@ -1146,7 +1321,7 @@ impl ToolCall {
                         return Err(invalid(format!("fill: field {number} needs \"text\".")));
                     };
                     fields.push(FillField {
-                        query,
+                        target,
                         text,
                         clear: field.bool("clear")?.unwrap_or(true),
                     });
@@ -1279,10 +1454,22 @@ impl ToolCall {
                     timeout_ms,
                     gone,
                 } = WaitCondition::parse(args, false)?;
+                let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
+                let json = args.choice("format", &["text", "json"])? != Some("text");
+                let return_ui = args.bool("return_ui")?.unwrap_or(false);
+                if interactive_only && !return_ui {
+                    return Err(invalid(
+                        "wait_for: interactive_only requires return_ui.".into(),
+                    ));
+                }
                 Self::WaitFor {
                     query,
                     timeout_ms,
                     gone,
+                    screen: return_ui.then_some(ScreenRequest {
+                        interactive_only,
+                        json,
+                    }),
                 }
             }
             Tool::ListApps => Self::ListApps {
@@ -1551,13 +1738,15 @@ impl ToolCall {
                         |message: String| invalid(format!("batch: step {number}: {message}"));
                     let tool_name = step
                         .required_string("tool")
-                        .map_err(|e| step_error(e.to_string()))?;
+                        .map_err(|_| step_error(format!("\"tool\" is required. {STEP_SHAPE}")))?;
                     let Some(step_tool) = Tool::from_name(&tool_name) else {
                         return Err(step_error(format!("unknown tool \"{tool_name}\".")));
                     };
                     if matches!(
                         step_tool,
                         Tool::Batch
+                            | Tool::RunSteps
+                            | Tool::RunGoal
                             | Tool::RequestUser
                             | Tool::RequestReview
                             | Tool::WatchFrame
@@ -1586,20 +1775,31 @@ impl ToolCall {
                             "{tool_name} cannot run inside a batch."
                         )));
                     }
-                    let empty = Map::new();
-                    let arguments = match step.value("arguments") {
-                        None => &empty,
-                        Some(Value::Object(map)) => map,
+                    let mut arguments = match step.value("arguments") {
+                        None => Map::new(),
+                        Some(Value::Object(map)) => map.clone(),
                         Some(_) => {
                             return Err(step_error("\"arguments\" must be an object.".into()));
                         }
                     };
+                    // A step may also carry the tool's arguments beside its name.
+                    let schema = step_tool.input_schema();
+                    for (key, value) in object {
+                        if STEP_KEYS.contains(&key.as_str()) {
+                            continue;
+                        }
+                        if schema["properties"].get(key).is_none() {
+                            return Err(step_error(format!("unknown key {key:?}. {STEP_SHAPE}")));
+                        }
+                        if arguments.insert(key.clone(), value.clone()).is_some() {
+                            return Err(step_error(format!("give {key:?} only once.")));
+                        }
+                    }
                     if arguments.contains_key("device") {
                         return Err(step_error(
                             "give device once, for the whole batch, not in a step.".into(),
                         ));
                     }
-                    let mut arguments = arguments.clone();
                     if let Some(condition) = step.value("wait_for")
                         && arguments
                             .insert("wait_for".into(), condition.clone())
@@ -1643,13 +1843,14 @@ impl ToolCall {
                             )));
                         }
                         let last = Args::new(&tool_name, &arguments);
-                        if last.bool("return_ui")? == Some(false)
-                            || last.string("format")?.as_deref() == Some("text")
-                        {
+                        if last.bool("return_ui")? == Some(false) {
                             return Err(step_error(
-                                "the final action must allow return_ui in JSON format.".into(),
+                                "the final action has return_ui false, but the batch returns its screen. Remove return_ui from the final action, or from the batch.".into(),
                             ));
                         }
+                        // The batch hands its screen back in JSON, whatever format the step
+                        // would have used for its own answer.
+                        arguments.insert("format".into(), Value::String("json".into()));
                         arguments.insert("return_ui".into(), Value::Bool(true));
                     }
                     let mut parsed = ParsedCall::parse(step_tool, &arguments, home)
@@ -1674,7 +1875,55 @@ impl ToolCall {
                         ui_interactive_only,
                     });
                 }
+                if return_ui {
+                    // A wait that runs out in the middle of the batch stops it, and the agent
+                    // gets the screen it was left at, as the final action's return_ui would.
+                    let interactive_only = steps.last().is_some_and(|s| s.ui_interactive_only);
+                    for step in &mut steps {
+                        if let Some(o) = step.parsed.observation.as_deref_mut()
+                            && o.wait.is_some()
+                            && !o.snapshot
+                            && !o.diff
+                        {
+                            o.screen_on_timeout = true;
+                            o.interactive_only = interactive_only;
+                        }
+                    }
+                }
                 Self::Batch { steps, return_ui }
+            }
+            Tool::RunSteps => {
+                let Some(text) = args.string("commands")? else {
+                    return Err(args.required_error("commands"));
+                };
+                let lines = super::step_text::parse("run_steps", &text)?;
+                if let Some(line) = lines.iter().find(|line| {
+                    matches!(
+                        line.command,
+                        super::step_text::Command::Done(_) | super::step_text::Command::Handoff(_)
+                    )
+                }) {
+                    return Err(invalid(format!(
+                        "run_steps: line {} ({}) ends a goal, which run_steps does not do: leave it out, and answer in your own reply. Nothing was done.",
+                        line.number, line.command
+                    )));
+                }
+                Self::RunSteps { lines }
+            }
+            Tool::RunGoal => {
+                let Some(goal) = args.non_empty("goal")? else {
+                    return Err(args.required_error("goal"));
+                };
+                let app = args.non_empty("app")?;
+                let most = crate::goal::MOST_STEPS as i64;
+                let max_steps = args
+                    .int("max_steps", 1, most)?
+                    .map_or(crate::goal::DEFAULT_STEPS, |steps| steps as usize);
+                Self::RunGoal {
+                    goal,
+                    app,
+                    max_steps,
+                }
             }
         })
     }
@@ -1684,6 +1933,14 @@ impl ToolCall {
     pub fn carries_typed_text(&self) -> bool {
         match self {
             Self::TypeText { .. } | Self::Fill { .. } | Self::KeySequence { .. } => true,
+            Self::RunSteps { lines } => lines.iter().any(|line| {
+                matches!(
+                    line.command,
+                    super::step_text::Command::Fill(..) | super::step_text::Command::Type(_)
+                )
+            }),
+            // A goal names the accounts and values the model types.
+            Self::RunGoal { .. } => true,
             Self::UserDefaults(call) => call.carries_secret(),
             Self::Clipboard(super::clipboard::Call::Set { .. }) => true,
             _ => false,
@@ -1865,6 +2122,16 @@ impl ToolCall {
                     format!("Batch of {} steps", steps.len())
                 }
             }
+            Self::RunSteps { lines } => {
+                if lines.len() == 1 {
+                    "Run 1 command".into()
+                } else {
+                    format!("Run {} commands", lines.len())
+                }
+            }
+            // Not the goal itself: it may hold a password.
+            Self::RunGoal { app: Some(app), .. } => format!("Run a goal in {app}"),
+            Self::RunGoal { app: None, .. } => "Run a goal".into(),
         }
     }
 }
@@ -1905,6 +2172,96 @@ mod tests {
             Path::new("/Users/test"),
         )
         .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn an_argument_spelled_like_one_of_the_tools_is_refused_and_others_are_ignored() {
+        assert_eq!(
+            parse("launch_app", json!({"bundleID": "com.example.Notes"})).unwrap_err(),
+            "launch_app: unknown argument \"bundleID\"; the argument is \"bundle_id\". Nothing was done."
+        );
+        assert_eq!(
+            parse("list_apps", json!({"device-id": "A"})).unwrap_err(),
+            "list_apps: unknown argument \"device-id\"; the argument is \"device\". Nothing was done."
+        );
+        assert_eq!(
+            parse("tap", json!({"udid": "A", "x": 1, "y": 1})).unwrap_err(),
+            "tap: unknown argument \"udid\"; the argument is \"device\". Nothing was done."
+        );
+        let step = parse(
+            "batch",
+            json!({"steps": [{"tool": "tap", "arguments": {"x": 1, "y": 1, "Return_UI": true}}]}),
+        )
+        .unwrap_err();
+        assert!(step.contains("unknown argument \"Return_UI\""), "{step}");
+        assert_eq!(
+            parse("tap", json!({"id": "sign_in"})).unwrap_err(),
+            "tap: unknown argument \"id\"; the argument is \"identifier\". Nothing was done."
+        );
+        assert!(parse("tap", json!({"x": 1, "y": 1, "why": "test"})).is_ok());
+        // A tool without a device argument does not refuse one it would not have used.
+        assert!(parse("list_devices", json!({"device_id": "A"})).is_ok());
+        // Every documented argument of every tool is its own spelling.
+        for tool in Tool::ALL {
+            let schema = tool.input_schema();
+            let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            assert!(
+                misspelled_argument(tool, properties).is_ok(),
+                "{}",
+                tool.name()
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_step_may_hold_its_arguments_beside_the_tool_and_errors_show_the_shape() {
+        let calls = |steps: Value| match parse("batch", json!({"steps": steps})).unwrap().call {
+            ToolCall::Batch { steps, .. } => steps,
+            other => panic!("{other:?}"),
+        };
+        let wait = json!({"identifier": "next"});
+        assert_eq!(
+            calls(json!([{"tool": "tap", "identifier": "go", "wait_for": wait}])),
+            calls(json!([{"tool": "tap", "arguments": {"identifier": "go"}, "wait_for": wait}]))
+        );
+        let error = |step: Value| parse("batch", json!({"steps": [step]})).unwrap_err();
+        assert_eq!(
+            error(json!({"action": "tap", "identifier": "go"})),
+            "batch: step 1: \"tool\" is required. A step looks like {\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}."
+        );
+        assert_eq!(
+            error(json!({"tool": "tap", "args": {"identifier": "go"}})),
+            "batch: step 1: unknown key \"args\". A step looks like {\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}."
+        );
+        assert_eq!(
+            calls(json!([{"tool": "tap", "arguments": {"ref": "@e2"}, "return_ui": true}])),
+            calls(json!([{"tool": "tap", "arguments": {"ref": "@e2", "return_ui": true}}]))
+        );
+        assert_eq!(
+            error(json!({"tool": "tap", "arguments": {"ref": "@e2"}, "ref": "@e3"})),
+            "batch: step 1: give \"ref\" only once."
+        );
+        // The rules for arguments hold wherever they are written.
+        assert!(
+            error(json!({"tool": "tap", "ref": "@e2", "device": "A"})).contains("give device once")
+        );
+        assert!(error(json!({"tool": "erase_device"})).contains("cannot run inside a batch"));
+    }
+
+    #[test]
+    fn typing_at_a_target_is_refused_instead_of_typing_wherever_the_keyboard_is() {
+        for target in ["label", "identifier", "ref"] {
+            let error = parse("type_text", json!({"text": "a", target: "@e2"})).unwrap_err();
+            assert!(error.contains("Use fill"), "{error}");
+            assert!(error.ends_with("Nothing was typed."), "{error}");
+        }
+        assert!(parse("type_text", json!({"text": "a"})).is_ok());
+        assert_eq!(
+            parse("fill", json!({"ref": "@e2", "text": "a"})).unwrap_err(),
+            "fill: \"fields\" is required, such as [{\"ref\": \"@e2\", \"text\": \"…\"}]."
+        );
     }
 
     #[test]
@@ -2015,6 +2372,10 @@ mod tests {
         );
         assert_eq!(
             parse("tap", json!({"x": 1, "label": "a"})).unwrap_err(),
+            "tap: x and label each name a target, and they may point at different places, so nothing was sent. Give one: remove x, or remove label."
+        );
+        assert_eq!(
+            parse("tap", json!({})).unwrap_err(),
             "tap: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
         );
         assert_eq!(
@@ -2148,18 +2509,37 @@ mod tests {
         assert_eq!(
             fields[1],
             FillField {
-                query: ElementQuery::Identifier("pw".into()),
+                target: TapTarget::Element(ElementQuery::Identifier("pw".into())),
                 text: "x".into(),
                 clear: false
             }
         );
+        let ToolCall::Fill { fields, .. } =
+            parse("fill", json!({"fields": [{"ref": "@e12", "text": "a"}]}))
+                .unwrap()
+                .call
+        else {
+            panic!()
+        };
+        assert_eq!(fields[0].target, TapTarget::Ref("@e12".into()));
+        for field in [
+            json!({"label": "a", "identifier": "b", "text": "x"}),
+            json!({"label": "a", "ref": "@e2", "text": "x"}),
+            json!({"identifier": "b", "ref": "@e2", "text": "x"}),
+            json!({"text": "x"}),
+        ] {
+            assert_eq!(
+                parse("fill", json!({"fields": [field]})).unwrap_err(),
+                "fill: field 1 needs exactly one of label, identifier or ref."
+            );
+        }
         assert_eq!(
-            parse(
-                "fill",
-                json!({"fields": [{"label": "a", "identifier": "b", "text": "x"}]})
-            )
-            .unwrap_err(),
-            "fill: field 1 needs exactly one of label or identifier."
+            parse("fill", json!({"fields": [{"id": "email", "text": "x"}]})).unwrap_err(),
+            "fill: field 1 has \"id\"; the key is \"identifier\". Nothing was done."
+        );
+        assert_eq!(
+            parse("fill", json!({"fields": [{"ref": "e2", "text": "x"}]})).unwrap_err(),
+            "fill: field 1 has ref \"e2\"; a ref looks like @e2, from describe_ui with refs=true."
         );
         assert_eq!(
             parse("fill", json!({"fields": [{"label": "a"}]})).unwrap_err(),

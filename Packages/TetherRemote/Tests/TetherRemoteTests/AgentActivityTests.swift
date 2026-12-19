@@ -97,6 +97,31 @@ struct AgentActivityTests {
         #expect(feed.driving(excluding: [], now: now) == ["FAKE-IPAD", "FAKE-IPHONE"])
     }
 
+    @Test func aFinishedCallsExpiryIsLetGoOnceItFires() async throws {
+        let feed = AgentActivityFeed(
+            server: FakeAgentServer(), address: nil, helper: helper, environment: [:], capacity: 10, window: .milliseconds(50)
+        )
+        for index in 0..<200 { feed.record(call("tap", on: "FAKE-DEVICE-\(index % 4)")) }
+        var remaining = feed.pendingExpiryCount
+        for _ in 0..<500 where remaining > 0 {
+            try await Task.sleep(for: .milliseconds(10))
+            remaining = feed.pendingExpiryCount
+        }
+        #expect(remaining == 0)
+    }
+
+    @Test func expiriesAreKeptOnlyInsideTheWindowAndOnlyForCallsThatGetOne() {
+        let feed = AgentActivityFeed(
+            server: FakeAgentServer(), address: nil, helper: helper, environment: [:], capacity: 10, window: .seconds(60)
+        )
+        for device in ["FAKE-IPHONE", "FAKE-IPAD", "FAKE-WATCH"] { feed.record(call("tap", on: device)) }
+        #expect(feed.pendingExpiryCount == 3)
+        feed.record(call("swipe", on: "FAKE-IPHONE", outcome: .running))
+        feed.record(call("watch_frame", on: "FAKE-IPAD"))
+        feed.record(call("list_devices", on: nil))
+        #expect(feed.pendingExpiryCount == 3)
+    }
+
     @Test func describesTheServerAndHowToConnectAnAgent() async throws {
         let server = FakeAgentServer()
         let socket = URL.homeDirectory.appending(path: "Library/Test/mcp.sock")

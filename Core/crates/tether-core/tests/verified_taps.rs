@@ -320,7 +320,6 @@ async fn batch_validates_even_the_last_condition_before_starting() {
         json!({"tool":"tap","arguments":{"x":20,"y":30,"return_diff":true}}),
         json!({"tool":"tap","arguments":{"x":20,"y":30},"wait_for":{"typo":true}}),
         json!({"tool":"list_devices","wait_for":{"label":"X"}}),
-        json!({"tool":"tap","arguments":{"x":20,"y":30,"format":"text"}}),
     ] {
         assert!(
             h.call(
@@ -577,4 +576,40 @@ async fn a_condition_that_no_longer_holds_at_rest_is_reported() {
     assert!(text.contains("changed again before the screen came to rest"));
     assert!(text.contains("Later"));
     assert_eq!(phone.touches().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_acts_on_the_last_touch_before_it_is_ended() {
+    // The display answers the touch for 400 ms, or draws without end.
+    for (moving, least, most) in [(400, 450, 600), (60_000, 800, 900)] {
+        for (tool, arguments) in [
+            ("terminate_app", json!({"bundle_id": "com.example.Notes"})),
+            (
+                "launch_app",
+                json!({"bundle_id": "com.example.Notes", "terminate_running": true}),
+            ),
+        ] {
+            let h = fixture(screen("Ready")).await;
+            let phone = h.phone();
+            phone.set_display_moving_for(Duration::from_millis(moving));
+            let start = tokio::time::Instant::now();
+            h.text(tool, arguments).await;
+            let waited = start.elapsed().as_millis();
+            assert!(waited >= least, "{tool}: {waited} ms");
+            if tool == "terminate_app" {
+                assert!(waited <= most, "{tool}: {waited} ms");
+            }
+        }
+    }
+    // Nothing to wait for on a display at rest, or one that cannot tell.
+    for still in [Some(Duration::from_secs(1)), None] {
+        let h = fixture(screen("Ready")).await;
+        if let Some(still) = still {
+            h.phone().set_display_still(still);
+        }
+        let start = tokio::time::Instant::now();
+        h.text("terminate_app", json!({"bundle_id": "com.example.Notes"}))
+            .await;
+        assert!(start.elapsed() < Duration::from_millis(50));
+    }
 }

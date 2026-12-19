@@ -3,7 +3,9 @@
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
 exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models` and
 `create_simulator` take none, and `boot_device`, `shutdown_device`, `restart_device` and
-`erase_device` require it. Arguments marked * are required. Ask `tools/list` (or
+`erase_device` require it. Arguments marked * are required. An argument spelled like one of the
+tool's in other case or punctuation, such as deviceId or bundleId, is refused before anything is
+done, and the error names the right one. Ask `tools/list` (or
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
 
@@ -147,6 +149,8 @@ Tether may offer more tools than this file lists.
   refs. The changed list contains before and after elements for label, value or enabled changes.
   A timeout returns the diff through the last completed UI read.
 - `wait_for`: `label`, `identifier`, `value`, `role`, `state`, `timeout_ms` and `gone`. Combine filters to require an exact match on one node.
+  `return_ui` (with `interactive_only` and `format`, as on actions) also returns the screen that met the condition, or on a timeout
+  the latest one, as an error that says what failed and holds the screen with fresh refs. Without `return_ui` a timeout is a plain error.
 - `assert_ui`: `label`, `identifier`, `value`, `role`, `state` and `predicate`. Checks immediately. Use `visible` (default), `hidden`, `exists` (including offscreen), `absent`, or an element state such as `enabled`, `disabled`, `selected`, `focused`, `checked` or `unchecked`.
 - `get_foreground_app`.
 
@@ -154,17 +158,23 @@ Tether may offer more tools than this file lists.
 
 - The tools `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `pinch`, `scroll`, `type_text`, `fill`,
   `press_key`, `press_button`, `go_back`, `hide_keyboard`, `set_picker_value` and `launch_app` can check the result
-  in the same call, including in a batch. Use a nested `wait_for` with a condition that
-  distinguishes the destination from the current screen. For example, tap with
+  in the same call, including in a batch. Use a nested `wait_for` only for what you have seen or the
+  tool documents, with a condition that distinguishes the destination from the current screen. When the
+  destination is unknown, give `return_ui` and no `wait_for`, and read the screen it returns. For example, tap with
   `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`
   or type with `{"text":"lake","submit":true,"wait_for":{"label":"Search results"},"return_diff":true}`.
-  Put `gone` or `timeout_ms` (default 5000) inside `wait_for`.
+  Put `gone` or `timeout_ms` (default 5000) inside `wait_for`, or give `timeout_ms` once beside it. With
+  `return_ui` or `return_diff` and no `wait_for` or `settle`, `timeout_ms` is the longest wait for the screen
+  to rest (up to 600000). `return_ui` with `return_diff`, and `wait_for` with `settle`, are refused.
   Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
-  for changes from the last snapshot or diff. On a simulator both wait up to about a second for the
-  screen to stop moving, and the condition must still hold then. Without a
+  for changes from the last snapshot or diff. On a simulator or an Android emulator both wait up to
+  about a second for the screen to stop moving, and the condition must still hold then. Without a
   condition they return a fresh read, which can still show a page loading. Format defaults
-  to JSON. Use `settle` separately. A failed post-action check means input was sent.
-  Inspect the current screen before retrying. A batch stops at the failed step.
+  to JSON. Use `settle` separately. A failed post-action check means input was sent: never repeat
+  it blindly. With `return_ui` or `return_diff`, a timed-out `wait_for` is an error reply shaped like
+  a success (the action, the timeout sentence naming the condition, and the latest screen or its
+  changes, with fresh refs), so read it and carry on from that screen. Without them the error names the
+  timeout, and you inspect the screen yourself. A batch stops at the failed step.
 - For an unclear `tap`, `intent` replaces the target. Unique exact labels and identifiers
   resolve locally. The host can enable Jev across all apps on iOS Simulator. When asked
   to choose a button, Jev receives this goal and visible button labels. Keep sensitive data out of both.
@@ -173,8 +183,12 @@ Tether may offer more tools than this file lists.
   Inspect fresh refs, clarify the goal or plan in the client.
 
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
-  unknown_ref, stale_ref, disabled or offscreen. `settle=true` adds the settle status and diff
-  after the gesture. It accepts `timeout_ms` and `format` (default `json` with settle).
+  unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
+  read (the keyboard came up, say) is touched at its new place once it holds still there; when that
+  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs. `settle=true` adds the settle status and diff
+  after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
+  and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
+  `ref`, is refused and nothing is sent.
   A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
   exactly that text (on a simulator a field with no label is named by its placeholder instead,
   and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
@@ -198,7 +212,8 @@ Tether may offer more tools than this file lists.
   with the helper), `submit` (hardware Return). Set `layout` for explicit hardware keystrokes. By default a simulator is typed to
   with the US keyboard layout; text it has no key for goes in through the pasteboard, only while
   Simulator's Automatically Sync Pasteboard is off on the Mac, and is refused otherwise.
-- `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
+- `fill`: `fields`* (each one of `label`, `identifier` or `ref`, `text`*, `clear`), `submit`. A
+  `ref` field takes the same live checks as a tap by ref, and is refused the same way.
 - `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
   `key: ime_action` takes no modifiers. It invokes the focused field's action on Android 11+
@@ -223,9 +238,11 @@ Tether may offer more tools than this file lists.
   `touch_fingerprint` works on Android emulators only, and does something only when the device has
   a screen lock and that finger is enrolled (touch it a few times while Settings enrolls one).
 - `batch`: up to 200 `steps`* with `tool`*, `arguments` and optional `include_image`.
+  Arguments may also stand beside `tool`: `{"tool":"tap","ref":"@e2"}`.
   Supply `wait_for` on the step or inside its arguments once. It requires an action
   that supports postconditions. `return_ui` on the batch requests the final action’s
-  snapshot in the first JSON content block. End on an action that supports it.
+  snapshot in the first JSON content block, always in JSON even when the last step says
+  `format` text (an explicit `return_ui` false on that step is refused). End on an action that supports it.
   A failed step stops the sequence. Nested batches and `request_user` are unavailable.
   A step's `when` (the `wait_for` fields and `gone`, plus `timeout_ms`, default 0 to judge once)
   runs it only if the condition holds on a live read right before it; otherwise it is reported
@@ -234,7 +251,47 @@ Tether may offer more tools than this file lists.
   and after each run once the screen has changed and come to rest; a run that changes nothing
   stops the batch. Give `repeat_until` without the step's own `wait_for` or screen options.
   When the last step was skipped or repeated, `return_ui` returns the live screen that decided it,
-  with `"skipped": true` for a skipped one.
+  with `"skipped": true` for a skipped one. When a step's `wait_for` or `repeat_until` runs out, the
+  batch stops with an error; if the batch has `return_ui`, or that step asked for `return_ui`, the
+  first block is that step's JSON (for a repeat, what happened) with the latest screen and a
+  note of which step failed and which steps did not run.
+- `run_steps`: `commands`* (text, one command per line), `device`. Runs short commands on one
+  device, each as the tool it stands for: `tap <target>`, `fill <target> "<text>"`,
+  `type "<text>"`, back, hide_keyboard, `scroll <down|up|left|right> [until <target>]`,
+  `wait <target> [value "<text>"] [gone]`, `alert <accept|dismiss|"button label">`, `launch "<bundle id or app
+  name>"`. A target is `#identifier`, `@e3` or a `"quoted label"`; quoted text takes `\"`, `\\`
+  and `\n`. Blank lines, Markdown fences and leading bullets or numbers are ignored; any other
+  line that is not a command refuses the whole call, naming the line, and nothing is done.
+  Consecutive fill lines go out as one fill. The run stops, without an error, when the screen is
+  no longer the page the commands were written for: another app is in front, its title changed,
+  or most of the elements it identified by name left or were replaced (a scroll is judged by what
+  stays outside the scrolled list). A `wait <target>` (without gone) names something the next
+  page shows: it runs even after a command that left the page, and the commands after it run on
+  the page it ends on. Use it only for a page you have seen before. With `value "<text>"` it
+  waits for the element to hold that value (a field's text, a switch's state). After a launch, a back or such a
+  wait, the next command runs only if its element is on that screen; after the first command, a
+  tap or fill whose element is missing or disabled stops the run before it. A failed command
+  (a wait that times out is one) stops the run with an error, and nothing is sent again. The
+  result has one line per command that ran, the line it stopped at, and the screen with refs as
+  text, static text included. Use gone only for something known to disappear (a spinner, a
+  sheet).
+- `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
+  ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
+  `max_steps` (the most replies the model may write, 1 to 40, default 15), `device`. Listed only
+  when the person turned it on (Settings ▸ Agents in the app or on the browser page of
+  `tether serve`, or `tether serve --run-goal`) and only for
+  Claude Code, Codex and Gemini in Antigravity. Tether reads the screen and asks a small, fast
+  model of the same agent, run through the agent's own command-line program and the subscription
+  it is signed in with, to write `run_steps` commands toward the goal; it runs each reply as
+  `run_steps` does, with the same page guard, shows the model the result and the screen, and
+  repeats. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
+  result begins `Status:` with done, handoff, step_limit (out of replies), failed (a command
+  failed or the model wrote nothing that could run twice), declined (the person declined an
+  action) or model_error (the model's program failed or went quiet; nothing is sent again),
+  then the answer, every command that ran by reply, and the screen with refs. Only done and handoff
+  are successes. Codex and Gemini should use it for a goal across screens they have not seen and
+  `run_steps` for actions they know; Claude Code drives the tools itself. The text of every screen
+  the model works on goes to that agent's vendor.
 
 ## Alerts on Apple devices and Android system permission dialogs
 
@@ -524,7 +581,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard`, `tether toggle-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard`, `toggle_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> \| --x --y [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
-| `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
+| `tether wait-for <label> [--gone] [--within s] [--return-ui [--interactive-only]]` | `wait_for` |
 | `tether clear-app-data <bundle id> --device <id>` | `clear_app_data` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes [--wait s]`, `tether crash <id> \| --latest [--app name] [--wait s]`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
@@ -543,6 +600,8 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether views`, `tether views tree [--root id] [--depth n]`, `tether views attributes <id>`, `tether views image [id…] [-o file]`, `tether views find [--class c] [--text t]`, `tether views modify <id> <attribute> <value>` (each takes `--bundle-id`) | `lookin_status`, `lookin_hierarchy`, `lookin_view_attributes`, `lookin_view_image`, `lookin_find_views`, `lookin_modify_view` |
 | `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |
 | `tether batch <file.json \| ->` | `batch` |
+| `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps` |
+| `tether goal <goal> [--app a] [--max-steps n] [--agent claude-code\|codex\|antigravity]` | `run_goal` |
 | `tether ask <message> [--reason r]` | `request_user` |
 | `tether review request <message>`, `tether review [list] [--open-only] [--limit n]`, `tether review show [<id>] [--no-images]`, `tether review resolve <review-id> <note> <summary> [--needs-user] [--no-capture]`, `tether review save [--request-id id] [--outcome o] [--prompt p] [--title t] [--notes json]` | `request_review`, `list_reviews`, `get_review`, `resolve_note`, `save_review` |
 | `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |
@@ -778,8 +837,8 @@ reach it, and the file's permissions guard it.
 ~/Library/Logs/Tether/Headless.log; answers then come only from notifications, and
 `tether app quit` stops it. `tether mcp setup claude --headless` (or codex) makes the agent's
 helper start Tether headless instead of hidden. While Tether is headless the server's
-instructions say so, and the window tools are not offered: show the person screenshots of the
-steps that matter.
+instructions say so, and the window tools are not offered: show the person a screenshot when
+a task ends or stops on an error.
 
 ## Running standalone without Tether.app
 
@@ -823,7 +882,11 @@ one holder, and `release_device` gives a device back), `--load-limit <percent|of
 past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many
 devices agents may keep started; an Android emulator counts as two). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
-apps send.
+apps send. `--run-goal` offers `run_goal` (not with `--demo`), and the paired browser page turns it
+on and off; agents cannot. The daemon reads model overrides from
+`run-goal.json` in its state folder, or the file `TETHER_RUN_GOAL_CONFIG` names.
+`tether goal` uses the model of the agent that runs it: Claude Code is recognised by itself;
+Codex and Antigravity pass `--agent codex` or `--agent antigravity`, or set `TETHER_AGENT`.
 
 `tether hub` runs a team's fleet hub with the same commands as the `tether-hub` server program:
 `tether hub serve`, `tether hub health`, `tether hub status [--json]` (the Macs: connected or

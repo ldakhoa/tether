@@ -43,7 +43,8 @@ class Server:
                 [self.daemon_path, "--socket", socket_path, "--allow", "all", "--detached",
                  "--state-dir", f"{self.tmp}/state"],
                 stdout=open(f"{self.tmp}/daemon.log", "w"), stderr=subprocess.STDOUT,
-                env={**os.environ, **{k: v for k, v in self.env.items() if k == "TETHER_TRACE_FILE"}},
+                env={**os.environ, **{k: v for k, v in self.env.items()
+                                      if k == "TETHER_TRACE_FILE" or k.startswith("TETHER_ANDROID_")}},
             )
             for _ in range(300):
                 if os.path.exists(socket_path):

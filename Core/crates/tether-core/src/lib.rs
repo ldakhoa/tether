@@ -43,6 +43,7 @@ pub mod crash;
 pub mod device;
 pub mod device_holds;
 pub mod flow;
+pub mod goal;
 pub mod host;
 pub mod identity;
 pub mod keyboard;

@@ -55,8 +55,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
 - Use coordinates only for content missing from the tree. Take them from a fresh `screenshot`.
-- Text: `fill` completes several fields at once (`fields` holds `label` or `identifier`
-  and `text` for each; `submit=true` presses Return after the last). `type_text` types into
+- Text: `fill` completes several fields at once (`fields` holds `label`, `identifier` or `ref`
+  and `text` for each; `submit=true` presses Return after the last). A ref read before the
+  keyboard came up still names its field or button once the form has moved. `type_text` types into
   the focused field (`clear=true` replaces it, Android 13+ on emulators). Only when safe to submit, use `press_key` with `key=ime_action` for the field's action. Otherwise `press_key` sends one key
   (return, tab, escape, a letter) with `modifiers` held. On a simulator, text the US keyboard layout cannot type goes in through the pasteboard, only while Simulator's Automatically Sync Pasteboard is off on the Mac; the refusal says so. An Android emulator with a window of its own takes only what its keys type, for the same reason. `copy_selection` (`cut`) returns what is selected on the device and `set_clipboard` puts text on its clipboard, on simulators and Android emulators.
 - `scroll` reveals more content in the chosen `direction`. Use `until` for a target and `inside` for a container.
@@ -77,8 +78,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   shakes the device, toggles the silent switch, or touches an Android emulator's fingerprint sensor.
 - On iOS Simulator, use `set_picker_value` on a `PickerWheel` ref, e.g.
   `{"ref":"@e4","value":"9","return_ui":true}`. Recheck the other columns before saving.
-- Use `batch` for a known sequence. Set `device` once. Give each step a `tool`, `arguments`
-  and an optional `wait_for` condition for the expected transition. Use `return_ui` on the batch to get fresh refs from the last action. Stop and inspect any failed step.
+- Use `run_steps` for several actions on the screen you just read, one command per line in `commands` (`fill #email "a@example.com"`, `tap @e3`, `scroll down until "Save"`, `alert accept`, `launch "Notes"`). Consecutive fills go out as one fill.
+  It stops without an error once the screen becomes another page, or before an element that is missing or disabled, and returns the screen with refs: read it and go on. A back or launch command carries on by itself; to carry on onto another page you have seen before, write `wait "Payment"` (something that page shows) before its commands. A wait that times out fails the run, so never wait for a guess or to check a value the result shows anyway; use `wait #spinner gone` only for something you know disappears. `run_goal` is listed only when the person turned it on, and only for Claude Code, Codex and Gemini: it hands a goal in words (`goal`, optional `app`) to a small model of the same agent, which drives the device with these commands and returns its status (done with an answer, handoff, step_limit or a failure) and the screen. Codex and Gemini should use it for a goal that crosses screens they have not seen and `run_steps` for actions they know; Claude Code drives the tools itself.
+- Use `batch` for a known sequence. Set `device` once. Give each step a `tool`, `arguments` and an optional `wait_for` condition for the expected transition. Use `return_ui` on the batch to get fresh refs from the last action. Stop and inspect any failed step.
   A step's `when` runs it only if something is on screen (a dialog to dismiss, a switch whose `value` is `"0"`); `repeat_until` with `max_times` repeats it until something appears (`Next` until `Get Started`). Both judge live reads.
 - For adaptive CLI clients use `tether replay - --stream`. Send one trusted JSON call per
   line and read one result before deciding what to send next. A newline commits a call.
@@ -113,10 +115,10 @@ error. To show the person a page, `open_web_inspector` opens it in Tether's Web 
 
 ## 5. Wait for elements, never sleep
 
-Use `tap` with `wait_for={"identifier":"save","value":"Saved"}` and `return_ui=true` for fresh refs or `return_diff=true` for changes.
-Other gestures, text and key input, `go_back`, `hide_keyboard` and `launch_app` accept these options too. Inspect before retrying a post-action timeout.
+Use `tap` with `return_ui=true` for the next screen and fresh refs, so you need no `describe_ui` after it, or `return_diff=true` for changes. Add `wait_for={"identifier":"save","value":"Saved"}` only for something you have already seen: the tapped control's new value or state, or that control being `gone`. When the next screen is unknown, use `return_ui` without `wait_for` and read what came back; never guess labels of screens you have not seen.
+Other gestures, text and key input, `go_back`, `hide_keyboard` and `launch_app` accept these options too. A post-action timeout means the input was sent: never repeat it blindly. With `return_ui` or `return_diff` the timeout reply is an error that still carries the latest screen, with fresh refs, after naming the condition that failed, so read it and continue from there. Standalone `wait_for` takes `return_ui` too.
 Use `wait_for` for a `label`, `identifier`, `value` or `role` up to `timeout_ms` (default 5000). Set `gone=true` to wait for it to disappear.
-Use `settle` or add `settle=true` to `tap`, `double_tap` or `long_press` for a quiet UI and a diff from your last ref snapshot or diff (default 3000 ms).
+Use `settle` or add `settle=true` to `tap`, `double_tap` or `long_press` for a quiet UI and a diff from your last ref snapshot or diff (default 3000 ms). Add `return_ui=true` to a settled tap for the whole screen with fresh refs instead of the diff; `return_diff` with `settle` is the same as `settle`. A top-level `timeout_ms` beside `wait_for` is the wait's timeout (give it once, not twice with different values). With `return_ui` or `return_diff` alone it is the longest wait for the screen to come to rest.
 Only standalone `settle` accepts `allow_changing_text=true` for a changing passive label. Check the actual content with `wait_for`.
 
 ## 6. Apps, logs and crashes
@@ -161,8 +163,9 @@ to ask in), nothing ran: tell the person what to run themselves; never restart T
 
 ## 9. Hand the device to the person
 
-Some things only a person can do: Face ID or Touch ID, a passcode, entering or approving a
-sign-in, a purchase, a captcha, unlocking a phone. Do not try to defeat or guess them.
+When the task gives you an account, sign in with it yourself. Some things only a person can do:
+Face ID or Touch ID, a passcode, any other sign-in or its approval, a purchase, a captcha,
+unlocking a phone. Do not try to defeat or guess them.
 Call `request_user` with `message` (one sentence: what they should do, such as "Approve the
 purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
 `other`). It waits until they say it is done, however long that takes. After "done", read the
@@ -231,7 +234,7 @@ Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is
 
 On simulators, use `tether permissions` to read or change app permissions, `tether camera` to set the feed or mirroring and `tether ca-debug` for rendering overlays; on simulators and Android, `tether memory-warning` to exercise memory pressure handling and `tether add-media` to import photos or videos. Select a CoreSimulator device set with `tether headless --device-set <path>`. `tether paste` asks before writing Unicode text to the device's pasteboard or clipboard; Xcode may sync a simulator's to the Mac clipboard. `tether clipboard get` prints the text on the device's pasteboard (to check what a Copy button put there), and `tether clipboard set <text>` or `tether clipboard send` (the Mac's clipboard) puts text there without pasting it.
 `tether headless` runs Tether in a terminal with no window, printing one line per event; approvals and requests are answered there or from Mac notifications. `tether remote browser` opens browser pairing on the running Tether and prints a link with the code in it, an SSH forward and the code's expiry (`--json` for one object); a Mac app code lasts 60 minutes by default, so run it when someone is ready to pair. On a Mac nobody sits at, start Tether with `tether headless --remote-browser --allow start_browser_pairing`.
-When Tether is headless its server's instructions say so: nobody watches a mirror, so show the person screenshots of the steps that matter. From another machine, run `tether tunnel` on the Mac, set `TETHER_AUTH_TOKEN`, then `tether connect <url>` (`tether disconnect` clears it).
+When Tether is headless its server's instructions say so: nobody watches a mirror, so show the person a screenshot when a task ends or stops on an error. From another machine, run `tether tunnel` on the Mac, set `TETHER_AUTH_TOKEN`, then `tether connect <url>` (`tether disconnect` clears it).
 
 `tether flow import --from maestro <folder>` converts offline; check reports for gaps before replay. `tether flow check smoke.yaml` validates offline. `tether flow run smoke.yaml --device <id> --json` uses normal holds and approvals. Browser Match and Verify also send real actions; never assume a clean starting state. Repeat `--device` only for independent files. Exit 1 means an import gap or product failure; 2 means setup, device or reporting error.
 Use `expect: {appear: [{id: result}], gone: [{id: prompt}]}` beside a tap to require a change. Inspect failures before editing selectors. Never retry a declined approval. For private text use `--secret` with an environment name, not `--var`. Only when asked, record MCP runs with `--record-hub` or run on a fleet with `--hub` and a device control token. `--admission-timeout` bounds the wait for Mac capacity per device. Changing `--service-tier` or `--keep` restarts a simulator; ask first. `--build` installs; `TETHER_HUB_RUN_TOKEN` shares results unless `--no-record`. Never use `--share-screenshots`, `--share-video` or `--share-live` without explicit permission.

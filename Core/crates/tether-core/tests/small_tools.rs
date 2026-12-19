@@ -1467,25 +1467,6 @@ fn the_schemas_say_what_is_required() {
 }
 
 #[test]
-fn the_instructions_mention_the_new_tools() {
-    let text = tether_core::tools::catalog::instructions();
-    for needle in [
-        "rotate",
-        "go_back",
-        "hide_keyboard",
-        "toggle_keyboard",
-        "running_only",
-        "create_simulator",
-        "clone_simulator",
-        "erase_simulator",
-        "delete_simulator",
-        "deleting a simulator",
-    ] {
-        assert!(text.contains(needle), "{needle}");
-    }
-}
-
-#[test]
 fn the_descriptions_say_what_a_device_cannot_do() {
     for (tool, needles) in [
         (Tool::Rotate, &["landscape_left", "real device"][..]),

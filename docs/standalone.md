@@ -87,6 +87,7 @@ tether serve --browser-network-capture                # let paired browsers capt
 tether serve --no-real-devices                        # simulators and emulators only
 tether serve --device-sessions --session-grace 2m     # keep each device for one person at a time
 tether serve --device-sessions --load-limit 70        # ...and hand out no device past 70% processor or memory use
+tether serve --run-goal                               # offer run_goal to Claude Code, Codex and Gemini (docs/cli.md)
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -98,6 +99,17 @@ with the same certificate and fingerprint as `--network`. `tether serve --tailsc
 error when Tailscale is not connected on the Mac, since the page would be reachable nowhere it was
 asked for. For a certificate browsers trust, put Tailscale Serve in front of the page instead and
 pass `--public-origin https://<name>.<tailnet>.ts.net`.
+
+`--run-goal` offers `run_goal` (`tether goal`) to Claude Code, Codex and Gemini in Antigravity:
+the agent names a goal, and Tether drives the device toward it with a small model of the same
+agent, run through that agent's own command-line program and the subscription it is signed in
+with, so the text of each screen goes to that agent's vendor. It is off by default. The paired
+browser page turns it on and off while the server runs, in Settings ▸ Agents ▸ Goals, which also
+shows whether each agent's program was found; agents cannot change it. `--run-goal` starts it on,
+and otherwise the page's last choice is kept in the state folder for the next start. With `--demo`
+it stays off and the switch is disabled. An agent sees a change the next time it connects. The
+daemon reads model overrides from `run-goal.json` in its state folder; the
+[command-line guide](cli.md#handing-a-goal-to-a-model) has the details.
 
 Open the printed `http://localhost:48632/#pair=<code>` (or `Public: https://…/#pair=<code>` with
 `--tunnel`) in your browser to mirror and control devices while running `tether` commands in another
@@ -405,11 +417,32 @@ the like). Start `tether serve` in a terminal before the agent to answer them th
 From version 0.4.2, the npm package is listed as `io.github.ldakhoa/tether` in the
 [MCP Registry](https://registry.modelcontextprotocol.io), from which MCP clients install it and
 run `npx @tether-cli/tether tether-mcp`. The repository is also a Claude Code plugin with the MCP
-server and the agent skill:
+server, the agent skill and a device-driving agent:
 
 ```sh
 claude plugin install tether --marketplace ldakhoa/tether
 ```
+
+The plugin's agent, `tether:device-driver`, drives one device toward a goal on Claude Code's small,
+fast model, with only the tools that read and touch a screen. It runs on the Claude Code
+subscription or key already in use; Tether asks for no model key. Use it in one of two ways:
+
+- **As the whole session**, for device work that needs no other tool. It takes about as long as a
+  larger model would and costs a small fraction of it:
+
+  ```sh
+  claude --agent tether:device-driver -p "On the booted iPhone simulator, turn on Reduce Motion in Settings."
+  ```
+
+- **From a session on a larger model**, which hands it the goal, the device and whatever it must
+  type, and gets one line back. The larger model spends less, much less on long device work or in a
+  long conversation, and its conversation stays free of screens. Starting the agent and reading its
+  answer take several seconds, so when time matters more than cost the larger model is quicker
+  calling the tools itself.
+
+The agent is defined in
+[`Core/crates/tether-cli/agents/device-driver.md`](../Core/crates/tether-cli/agents/device-driver.md).
+Other clients have no such agent yet; their models call the same tools directly.
 
 These entries run the npm package, so they need Node.js. With the Mac app installed they reach
 `Tether.app` when it is running, since both use the same socket; to have the agent start the app

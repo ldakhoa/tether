@@ -175,7 +175,10 @@ fn cli(socket: &Path, args: &[&str]) -> Command {
         .env_remove("TETHER_URL")
         .env_remove("TETHER_HUB_API_TOKEN")
         .env_remove("TETHER_HUB_RUN_TOKEN")
-        .env_remove("TETHER_AUTH_TOKEN");
+        .env_remove("TETHER_AUTH_TOKEN")
+        // The tests name the agent themselves, whatever runs them.
+        .env_remove("TETHER_AGENT")
+        .env_remove("CLAUDECODE");
     command
 }
 
@@ -1823,6 +1826,73 @@ fn verbose_shows_the_protocol_on_stderr() {
 
 // MARK: Alerts
 
+/// `tether goal` end to end: the command names the agent, the server starts that agent's program
+/// (here a script that speaks Claude Code's stream-json and always answers `done`) in an empty
+/// folder with a bare environment, and prints the outcome.
+#[test]
+fn goal_runs_the_named_agents_program_and_prints_the_outcome() {
+    let programs = std::env::temp_dir().join(format!("tether-goal-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&programs).unwrap();
+    let seen = programs.join("seen");
+    let script = programs.join("claude");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+echo "$@" > "{seen}/arguments"
+env > "{seen}/environment"
+pwd > "{seen}/folder"
+while read -r line; do
+  echo '{{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}}'
+  echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"done \"The list is open\""}}]}}}}'
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"done"}}'
+done
+"#,
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&seen).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let folders = programs.clone();
+    let world = World::start_with(ApprovalDecision::AllowOnce, move |host| {
+        host.goals.set_enabled(true);
+        host.goals.set_search_folders(Some(vec![folders.clone()]));
+        host.goals.set_home(folders);
+    });
+
+    // Without an agent named, the command is not one of the three agents.
+    let refused = world.tether(&["goal", "Open the list"]);
+    assert_ne!(refused.code, 0);
+    assert!(refused.stderr.contains("run_goal"), "{}", refused.stderr);
+
+    let ran = run(
+        &world.socket,
+        &["goal", "Open the list", "--max-steps", "3"],
+        &[
+            ("TETHER_AGENT", "claude-code"),
+            ("SECRET_OF_THE_PERSON", "1"),
+        ],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("Status: done"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("The list is open"), "{}", ran.stdout);
+    // The model ran as a plain text model, with none of the person's environment, in an empty
+    // folder of its own that is gone afterwards.
+    let arguments = std::fs::read_to_string(seen.join("arguments")).unwrap();
+    assert!(arguments.contains("--model haiku"), "{arguments}");
+    assert!(arguments.contains("--strict-mcp-config"), "{arguments}");
+    let environment = std::fs::read_to_string(seen.join("environment")).unwrap();
+    assert!(
+        !environment.contains("SECRET_OF_THE_PERSON"),
+        "{environment}"
+    );
+    assert!(!environment.contains("TETHER_MCP_SOCKET"), "{environment}");
+    let folder = std::fs::read_to_string(seen.join("folder")).unwrap();
+    assert!(!Path::new(folder.trim()).exists(), "{folder}");
+    std::fs::remove_dir_all(&programs).unwrap();
+}
+
 mod alerts {
     use tether_core::prompts::fake::FakePromptHost;
     use tether_core::prompts::{Prompt, PromptButton};
@@ -2227,6 +2297,14 @@ mod skill {
             host.holds = Some(Arc::new(
                 tether_core::device_holds::fake::FakeDeviceHolds::default(),
             ));
+            // run_goal is listed for an agent whose program is found: a stand-in `claude`.
+            let programs = std::env::temp_dir().join("tether-skill-programs");
+            fs::create_dir_all(&programs).unwrap();
+            let claude = programs.join("claude");
+            fs::write(&claude, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            host.goals.set_enabled(true);
+            host.goals.set_search_folders(Some(vec![programs]));
             host.build_history = Some(Arc::new(tether_core::build_history::BuildHistory::new(
                 tether_core::build_history::HistoryConfig {
                     store: std::env::temp_dir().join("tether-skill-builds.jsonl"),
@@ -2241,7 +2319,12 @@ mod skill {
         watch.platform = tether_core::model::DevicePlatform::WatchOs;
         devices.push(watch);
         world.backend.set_devices(devices);
-        let listed = world.tether(&["tools", "--json"]).json();
+        let listed = run(
+            &world.socket,
+            &["tools", "--json"],
+            &[("TETHER_AGENT", "claude-code")],
+        )
+        .json();
         let fleet = fleet_mcp::catalog(&world.socket);
         listed["tools"]
             .as_array()
@@ -2416,6 +2499,61 @@ mod skill {
                 );
             }
         }
+    }
+
+    /// The plugin's `device-driver` agent names its tools twice: as the plugin's server offers
+    /// them and as a server added by hand does. Both lists must hold the same real tools, and
+    /// what the prompt tells the agent to call must be among them.
+    #[test]
+    fn the_device_driver_agent_names_tools_that_exist() {
+        const AGENT: &str = include_str!("../agents/device-driver.md");
+        const PREFIXES: [&str; 2] = ["mcp__plugin_tether_tether__", "mcp__tether__"];
+        let manifest: Value =
+            serde_json::from_str(include_str!("../../../../.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(
+            manifest["agents"],
+            json!(["./Core/crates/tether-cli/agents/device-driver.md"])
+        );
+        let rest = AGENT
+            .strip_prefix("---\n")
+            .expect("starts with front matter");
+        let (front, prompt) = rest.split_once("\n---\n").expect("front matter ends");
+        let fields: BTreeMap<&str, &str> = front
+            .lines()
+            .map(|line| line.split_once(": ").expect("key: value"))
+            .collect();
+        assert_eq!(
+            fields.keys().copied().collect::<Vec<_>>(),
+            ["description", "model", "name", "tools"]
+        );
+        assert_eq!(fields["name"], "device-driver");
+        assert_eq!(fields["model"], "haiku");
+        let offered = offered_tools();
+        let [plugin, by_hand] = PREFIXES.map(|prefix| {
+            fields["tools"]
+                .split(", ")
+                .filter_map(|tool| tool.strip_prefix(prefix))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(plugin, by_hand);
+        assert_eq!(
+            plugin.len() * 2,
+            fields["tools"].split(", ").count(),
+            "a tool with another prefix"
+        );
+        for tool in &plugin {
+            assert!(offered.contains_key(*tool), "no tool {tool}");
+        }
+        for span in code_spans(prompt) {
+            if let Some(name) = name_of(span).filter(|name| offered.contains_key(*name)) {
+                assert!(
+                    plugin.contains(&name),
+                    "the prompt names {name}, the agent may not call it"
+                );
+            }
+        }
+        let problems = check_names(prompt, &offered);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
     #[test]

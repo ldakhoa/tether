@@ -80,6 +80,7 @@ import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { offersJev } from './lib/jev.ts';
+import { offersRunGoal } from './lib/runGoal.ts';
 import { canChangeHostSettings } from './lib/tetherSettings.ts';
 import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
 import type { ThemeMode } from './lib/pageTheme.ts';
@@ -3163,6 +3164,7 @@ function RemoteApp() {
       <SettingsDialog
         jev={connectionRef.current && offersJev(toolNameSet)
           ? { connection: connectionRef.current, tools: toolNameSet } : null}
+        runGoal={connectionRef.current && offersRunGoal(toolNameSet) ? { connection: connectionRef.current } : null}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         showsFrame={showsFrame}

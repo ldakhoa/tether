@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { prepare, probe } from './timing.mjs'
+import { fixtureBuildLimit, iosPreparationBudget, prepare, probe } from './timing.mjs'
 
 const name = 'TetherTest-Flow-abcdef12-123'
 const env = {
@@ -148,6 +148,26 @@ test('shares a bounded iOS preparation deadline and pins each mutation', () => {
         return inventory(iosTarget)
     }, () => elapsed)
     assert.deepEqual(calls, [['list', 120_000], ['install', 120_000], ['list', 120_000], ['launch', 150_000]])
+})
+
+test('the fixture build gets up to two minutes of the preparation budget, device commands 30 s', () => {
+    const calls = []
+    assert.throws(() => prepare('/', 'android', name, env, (tool, args, options) => {
+        calls.push([tool, args[0], options.timeout])
+        return ''
+    }), /missing or ambiguous test emulator/)
+    assert.deepEqual(calls, [['bash', 'Scripts/fixtures/fleet-input/build.sh', fixtureBuildLimit],
+        [env.ANDROID_HOME + '/platform-tools/adb', 'devices', 30000]])
+    // What is left of the budget bounds the build; with nothing left, nothing runs.
+    for (const [spent, limit] of [[iosPreparationBudget - 45_000, 45_000], [iosPreparationBudget, 0]]) {
+        const clock = [0, spent]
+        const builds = []
+        assert.throws(() => prepare('/', 'ios', name, env, (tool, args, options) => {
+            builds.push(options.timeout)
+            throw new Error('stopped after the build')
+        }, () => clock.shift() ?? spent), limit ? /stopped after the build/ : /Pulse fixture build deadline/)
+        assert.deepEqual(builds, limit ? [limit] : [])
+    }
 })
 
 test('one slow list after installation still verifies the pinned guest before launch', () => {

@@ -204,6 +204,12 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Nil when the session does not keep track.
     var uiTreeAge: Duration? { get }
 
+    /// The process of the app that was in front for the last `uiTree()` read, when the session can
+    /// tell: the app whose elements it read or, when the read found another process's window over
+    /// the app the session launched, such as the system's permission question, that app. A launch
+    /// compares it with the process it started instead of asking which app is in front.
+    var uiTreeProcessID: Int32? { get }
+
     /// What the app in front lists itself, without web pages and other processes' windows, to find
     /// an element that a live hit test then has to confirm. Nil when a full read is needed.
     func nativeTapTree() async throws -> UIElement?
@@ -552,6 +558,8 @@ extension DeviceSession {
     public func nativeTapTree() async throws -> UIElement? { nil }
 
     public var uiTreeAge: Duration? { nil }
+
+    public var uiTreeProcessID: Int32? { nil }
 
     public func accessibilityHit(at point: CGPoint) async throws -> UIElement? {
         throw DeviceError.unsupported("accessibility hit testing")

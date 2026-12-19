@@ -40,12 +40,15 @@ public final class DaemonAppControl: AgentAppControl {
         // An explicit switch takes precedence over older per-app permissions.
         var jevEnabled: Bool?
         var jevBundleID: String?
+        /// The paired browser's `run_goal` switch; nil until it was used.
+        var runGoal: Bool?
 
         enum CodingKeys: String, CodingKey {
             case slimSimulators = "slim_simulators"
             case recordingFormat = "recording_format"
             case jevEnabled = "jev_enabled"
             case jevBundleID = "jev_bundle_id"
+            case runGoal = "run_goal"
         }
 
         init() {}
@@ -55,6 +58,7 @@ public final class DaemonAppControl: AgentAppControl {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             jevEnabled = try? container.decodeIfPresent(Bool.self, forKey: .jevEnabled)
             jevBundleID = try? container.decodeIfPresent(String.self, forKey: .jevBundleID)
+            runGoal = try? container.decodeIfPresent(Bool.self, forKey: .runGoal)
             if let slim = try? container.decodeIfPresent(Bool.self, forKey: .slimSimulators) {
                 slimSimulators = slim
             }
@@ -70,6 +74,7 @@ public final class DaemonAppControl: AgentAppControl {
             try container.encode(recordingFormat.rawValue, forKey: .recordingFormat)
             try container.encodeIfPresent(jevEnabled, forKey: .jevEnabled)
             try container.encodeIfPresent(jevBundleID, forKey: .jevBundleID)
+            try container.encodeIfPresent(runGoal, forKey: .runGoal)
         }
     }
 
@@ -103,6 +108,28 @@ public final class DaemonAppControl: AgentAppControl {
             var next = current
             next.jevEnabled = enabled
             next.jevBundleID = nil
+            try save(next)
+            current = next
+        }
+    }
+
+    /// Whether the host offers `run_goal` when it starts: `--run-goal` turns it on, and otherwise
+    /// the paired browser's last choice holds. Never with `--demo`, whose devices are pictures. A
+    /// Mac joined to a Fleet hub goes by the flag alone: its browser is the hub's and has no
+    /// switch, so a choice kept from before it joined could not be undone there.
+    ///
+    /// Like Jev's switch, it is outside the settings agents read and change (`settings()`): the
+    /// core refuses `run_goal` to `set_tether_setting`, and only a paired browser changes it.
+    func runGoalAtStart(_ options: DaemonOptions) -> Bool {
+        guard !options.demo else { return false }
+        return options.runGoal || (options.hub == nil && values.withLock(\.runGoal) == true)
+    }
+
+    /// Keeps the paired browser's `run_goal` choice for the next start.
+    func setRunGoal(_ enabled: Bool) throws {
+        try values.withLock { current in
+            var next = current
+            next.runGoal = enabled
             try save(next)
             current = next
         }

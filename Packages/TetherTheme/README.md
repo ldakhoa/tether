@@ -1,7 +1,8 @@
 # TetherTheme
 
 TetherTheme gives Tether selectable colour themes: the default **System** theme (macOS's own
-colours, nothing changes), 27 palette themes, and themes a person imports. This file is for anyone
+colours, nothing changes), 29 built-in colour themes (27 from the bundled palette catalogue and 2
+Rosé Pine themes), and themes a person imports. This file is for anyone
 who adds a window, a view or a theme: how a window gets its theme, which colour tokens exist, what
 goes wrong, and the theme file format. The catalogue is compiled in
 (`BuiltinPalettes.generated.swift`), so there are no resources to bundle.

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 590" width="900" height="590" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" role="img">
+<title>Median time of a confirmed tap, by client and test</title>
+<text x="0" y="15.0" font-size="14" font-weight="600" fill="#efefef">ID + new label</text>
+<line x1="214" x2="214" y1="24.0" y2="154.0" stroke="#474747" stroke-width="1"/>
+<text x="204" y="41.5" text-anchor="end" fill="#efefef" font-weight="600">Tether MCP (49ed3e1a)</text>
+<path d="M214.5 29.0H237.6A4.0 4.0 0 0 1 241.6 33.0V41.0A4.0 4.0 0 0 1 237.6 45.0H214.5Z" fill="#338ced"/>
+<text x="249.1" y="41.5" fill="#efefef" font-weight="600">109.1 ms</text>
+<text x="204" y="67.5" text-anchor="end" fill="#efefef">WebDriverAgent 17.3.2</text>
+<path d="M214.5 55.0H299.8A4.0 4.0 0 0 1 303.8 59.0V67.0A4.0 4.0 0 0 1 299.8 71.0H214.5Z" fill="#6e6e6e"/>
+<text x="311.3" y="67.5" fill="#9c9c9c">359.9 ms</text>
+<text x="204" y="93.5" text-anchor="end" fill="#efefef">Appium 4.1.0</text>
+<path d="M214.5 81.0H301.4A4.0 4.0 0 0 1 305.4 85.0V93.0A4.0 4.0 0 0 1 301.4 97.0H214.5Z" fill="#6e6e6e"/>
+<text x="312.9" y="93.5" fill="#9c9c9c">366.5 ms</text>
+<text x="204" y="119.5" text-anchor="end" fill="#efefef">Appium MCP 1.99.5 †</text>
+<path d="M214.5 107.0H302.9A4.0 4.0 0 0 1 306.9 111.0V119.0A4.0 4.0 0 0 1 302.9 123.0H214.5Z" fill="#6e6e6e"/>
+<text x="314.4" y="119.5" fill="#9c9c9c">372.4 ms</text>
+<text x="204" y="145.5" text-anchor="end" fill="#efefef">Tether MCP 0.6.1 †</text>
+<path d="M214.5 133.0H496.2A4.0 4.0 0 0 1 500.2 137.0V145.0A4.0 4.0 0 0 1 496.2 149.0H214.5Z" fill="#6e6e6e"/>
+<text x="507.7" y="145.5" fill="#9c9c9c">1,151.6 ms</text>
+<text x="0" y="193.0" font-size="14" font-weight="600" fill="#efefef">Ref + updated screen</text>
+<line x1="214" x2="214" y1="202.0" y2="384.0" stroke="#474747" stroke-width="1"/>
+<text x="204" y="219.5" text-anchor="end" fill="#efefef" font-weight="600">Tether MCP (49ed3e1a)</text>
+<path d="M214.5 207.0H276.1A4.0 4.0 0 0 1 280.1 211.0V219.0A4.0 4.0 0 0 1 276.1 223.0H214.5Z" fill="#338ced"/>
+<text x="287.6" y="219.5" fill="#efefef" font-weight="600">264.2 ms</text>
+<text x="204" y="245.5" text-anchor="end" fill="#efefef">WebDriverAgent 17.3.2</text>
+<path d="M214.5 233.0H310.3A4.0 4.0 0 0 1 314.3 237.0V245.0A4.0 4.0 0 0 1 310.3 249.0H214.5Z" fill="#6e6e6e"/>
+<text x="321.8" y="245.5" fill="#9c9c9c">402.2 ms</text>
+<text x="204" y="271.5" text-anchor="end" fill="#efefef">Appium 4.1.0</text>
+<path d="M214.5 259.0H311.2A4.0 4.0 0 0 1 315.2 263.0V271.0A4.0 4.0 0 0 1 311.2 275.0H214.5Z" fill="#6e6e6e"/>
+<text x="322.7" y="271.5" fill="#9c9c9c">405.8 ms</text>
+<text x="204" y="297.5" text-anchor="end" fill="#efefef">Tether MCP (dfe8d93d)</text>
+<path d="M214.5 285.0H342.8A4.0 4.0 0 0 1 346.8 289.0V297.0A4.0 4.0 0 0 1 342.8 301.0H214.5Z" fill="#6e6e6e"/>
+<text x="354.3" y="297.5" fill="#9c9c9c">533.3 ms</text>
+<text x="204" y="323.5" text-anchor="end" fill="#efefef">Mobile MCP 1.0.22 †</text>
+<path d="M214.5 311.0H403.5A4.0 4.0 0 0 1 407.5 315.0V323.0A4.0 4.0 0 0 1 403.5 327.0H214.5Z" fill="#6e6e6e"/>
+<text x="415.0" y="323.5" fill="#9c9c9c">777.9 ms</text>
+<text x="204" y="349.5" text-anchor="end" fill="#efefef">Tether MCP 0.6.1 †</text>
+<path d="M214.5 337.0H427.9A4.0 4.0 0 0 1 431.9 341.0V349.0A4.0 4.0 0 0 1 427.9 353.0H214.5Z" fill="#6e6e6e"/>
+<text x="439.4" y="349.5" fill="#9c9c9c">876.0 ms</text>
+<text x="204" y="375.5" text-anchor="end" fill="#efefef">XcodeBuildMCP 2.7.0 †</text>
+<path d="M214.5 363.0H810.5A4.0 4.0 0 0 1 814.5 367.0V375.0A4.0 4.0 0 0 1 810.5 379.0H214.5Z" fill="#6e6e6e"/>
+<text x="822.0" y="375.5" fill="#9c9c9c">2,418.1 ms</text>
+<text x="0" y="423.0" font-size="14" font-weight="600" fill="#efefef">Coordinates + updated screen</text>
+<line x1="214" x2="214" y1="432.0" y2="588.0" stroke="#474747" stroke-width="1"/>
+<text x="204" y="449.5" text-anchor="end" fill="#efefef" font-weight="600">Tether MCP (49ed3e1a)</text>
+<path d="M214.5 437.0H253.7A4.0 4.0 0 0 1 257.7 441.0V449.0A4.0 4.0 0 0 1 253.7 453.0H214.5Z" fill="#338ced"/>
+<text x="265.2" y="449.5" fill="#efefef" font-weight="600">174.3 ms</text>
+<text x="204" y="475.5" text-anchor="end" fill="#efefef">iOS Simulator MCP 2.2.1 †</text>
+<path d="M214.5 463.0H295.5A4.0 4.0 0 0 1 299.5 467.0V475.0A4.0 4.0 0 0 1 295.5 479.0H214.5Z" fill="#6e6e6e"/>
+<text x="307.0" y="475.5" fill="#9c9c9c">342.4 ms</text>
+<text x="204" y="501.5" text-anchor="end" fill="#efefef">WebDriverAgent 17.3.2</text>
+<path d="M214.5 489.0H314.2A4.0 4.0 0 0 1 318.2 493.0V501.0A4.0 4.0 0 0 1 314.2 505.0H214.5Z" fill="#6e6e6e"/>
+<text x="325.7" y="501.5" fill="#9c9c9c">417.8 ms</text>
+<text x="204" y="527.5" text-anchor="end" fill="#efefef">Appium 4.1.0</text>
+<path d="M214.5 515.0H316.0A4.0 4.0 0 0 1 320.0 519.0V527.0A4.0 4.0 0 0 1 316.0 531.0H214.5Z" fill="#6e6e6e"/>
+<text x="327.5" y="527.5" fill="#9c9c9c">425.3 ms</text>
+<text x="204" y="553.5" text-anchor="end" fill="#efefef">Mobile MCP 1.0.22 †</text>
+<path d="M214.5 541.0H404.6A4.0 4.0 0 0 1 408.6 545.0V553.0A4.0 4.0 0 0 1 404.6 557.0H214.5Z" fill="#6e6e6e"/>
+<text x="416.1" y="553.5" fill="#9c9c9c">782.1 ms</text>
+<text x="204" y="579.5" text-anchor="end" fill="#efefef">Tether MCP 0.6.1 †</text>
+<path d="M214.5 567.0H415.8A4.0 4.0 0 0 1 419.8 571.0V579.0A4.0 4.0 0 0 1 415.8 583.0H214.5Z" fill="#6e6e6e"/>
+<text x="427.3" y="579.5" fill="#9c9c9c">827.3 ms</text>
+</svg>

@@ -115,8 +115,8 @@ fn the_catalog_entries_say_what_they_do_and_only_the_change_asks() {
         json!(["key", "value"])
     );
     assert!(
-        tether_core::tools::catalog::instructions().contains("set_tether_setting"),
-        "the instructions name the tools"
+        tether_core::tools::catalog::instructions().contains("set_up_device_control"),
+        "the instructions name the tool they tell agents to use only on request"
     );
 }
 

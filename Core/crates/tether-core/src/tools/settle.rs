@@ -44,6 +44,17 @@ enum Reason {
     Timeout,
 }
 
+impl Reason {
+    fn text(self) -> &'static str {
+        match self {
+            Self::FramesQuiet => "Settled (frames-quiet)",
+            Self::AxQuiet => "Settled (ax-quiet)",
+            Self::LayoutQuiet => "Settled (layout-quiet, changing text allowed)",
+            Self::Timeout => "Timed out",
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Status {
     settled: bool,
@@ -56,9 +67,35 @@ pub(super) struct Settled {
     #[serde(flatten)]
     status: Status,
     diff: UiDiff,
+    /// The last tree read, for a caller that returns the screen instead of the diff.
+    #[serde(skip)]
+    tree: Option<UiElement>,
 }
 
 impl Settled {
+    pub fn take_tree(&mut self) -> Option<UiElement> {
+        self.tree.take()
+    }
+
+    /// The gesture's result with the settled screen (`snapshot`) in place of the diff.
+    pub(super) fn render_with_ui(
+        &self,
+        json: bool,
+        action: &str,
+        snapshot: &ax_refs::Snapshot,
+    ) -> String {
+        let _span = crate::trace::span("serialization");
+        if json {
+            return json!({"action": action, "settle": self.status, "ui": snapshot}).to_string();
+        }
+        format!(
+            "{action}\n{} after {} ms.\n{}",
+            self.status.reason.text(),
+            self.status.waited_ms,
+            snapshot.text()
+        )
+    }
+
     pub fn render(&self, json: bool, gesture: Option<&str>) -> String {
         let _span = crate::trace::span("serialization");
         if json {
@@ -70,12 +107,7 @@ impl Settled {
             }
             .to_string();
         }
-        let state = match self.status.reason {
-            Reason::FramesQuiet => "Settled (frames-quiet)",
-            Reason::AxQuiet => "Settled (ax-quiet)",
-            Reason::LayoutQuiet => "Settled (layout-quiet, changing text allowed)",
-            Reason::Timeout => "Timed out",
-        };
+        let state = self.status.reason.text();
         let prefix = gesture.map_or_else(String::new, |action| format!("{action}\n"));
         format!(
             "{prefix}{state} after {} ms.\n{}",
@@ -144,11 +176,12 @@ pub(super) async fn run(
         }
     };
     let waited_ms = started.elapsed().as_millis() as u64;
-    let diff = last.map_or_else(UiDiff::default, |(tree, _)| {
+    let tree = last.map(|(tree, _)| tree);
+    let diff = tree.as_ref().map_or_else(UiDiff::default, |tree| {
         ax_refs::lock(&host.ax_refs)
             .entry(device_id.to_owned())
             .or_default()
-            .diff(tree)
+            .diff(tree.clone())
     });
     Ok(Settled {
         status: Status {
@@ -157,6 +190,7 @@ pub(super) async fn run(
             reason,
         },
         diff,
+        tree,
     })
 }
 

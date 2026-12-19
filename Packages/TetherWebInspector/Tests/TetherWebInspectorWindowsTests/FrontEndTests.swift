@@ -178,9 +178,12 @@ func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
         }
         #expect(frontEnd.state == .connected)
         #expect(await evaluate(webView, "return (window.__uncaughtExceptions || []).length") as? Int == 0)
-        // It took the protocol of the target's iOS version and the English strings.
-        #expect(await evaluate(webView, "return InspectorFrontendHost.backendCommandsURL") as? String
-            == "Protocol/Legacy/iOS/27.0/InspectorBackendCommands.js")
+        // It took the protocol of the target's iOS version and the English strings. Which protocol
+        // folders exist depends on the Mac's macOS, so the expectation is what the files pick for the
+        // target (the newest folder not newer than it), and that it is one of the folders.
+        let expectedBackend = files.backendCommandsPath(forIOS: "27.0")
+        #expect(expectedBackend?.hasPrefix("Protocol/Legacy/iOS/") == true)
+        #expect(await evaluate(webView, "return InspectorFrontendHost.backendCommandsURL") as? String == expectedBackend)
         #expect(await evaluate(webView, "return WI.sharedApp.debuggableType") as? String == "web-page")
         // The front end spoke to the page through the Target domain itself.
         let methods = ScriptedBackend.innerMethods(channel)

@@ -68,6 +68,10 @@ public struct DaemonOptions: Sendable {
     /// `--device-sound`.
     public private(set) var deviceSound = DeviceSoundHub.defaultEnabled
     public private(set) var browserMicrophone = false
+    /// Whether `run_goal` is offered to Claude Code, Codex and Gemini in Antigravity: only with
+    /// `--run-goal`, and never with `--demo`, whose devices are pictures.
+    public var runGoal: Bool { runGoalAsked && !demo }
+    private var runGoalAsked = false
 
     /// The environment variable `--hub` reads this Mac's host token from, when no
     /// `--hub-token-file` is given.
@@ -144,6 +148,10 @@ public struct DaemonOptions: Sendable {
                                How many devices agents may keep started at once, an Android emulator
                                counting as two (default auto: half the Mac's memory in GB, 1 to 8)
           --browser-microphone Let a paired browser send its microphone to a supported virtual device.
+          --run-goal           Offer run_goal to Claude Code, Codex and Gemini in Antigravity: a small
+                               model of the agent, run through its own command-line program and
+                               subscription, drives the device toward a goal (off by default; not
+                               with --demo)
           --device-sound       Let a browser hear the device it shows. A simulator is then captured
                                with macOS's System Audio Recording permission and is silent on this
                                Mac while captured (off by default)
@@ -278,6 +286,7 @@ public struct DaemonOptions: Sendable {
             case "--device-sessions": options.deviceSessions = true
             case "--device-sound": options.deviceSound = true
             case "--browser-microphone": options.browserMicrophone = true
+            case "--run-goal": options.runGoalAsked = true
             case "--no-device-sound": options.deviceSound = false
             case "--fleet-worker-pool":
                 let text = try value()

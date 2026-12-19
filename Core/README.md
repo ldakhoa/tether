@@ -1,7 +1,7 @@
 # Tether core (Rust)
 
 The part of Tether that does not need Apple frameworks: the device model, gestures, the MCP tools
-(more than 90), approvals and handoff, the MCP server on a Unix socket, the crash summariser and
+(more than 150), approvals and handoff, the MCP server on a Unix socket, the crash summariser and
 Build & Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in
 Swift and plugs in through UniFFI foreign traits.
 
@@ -11,7 +11,8 @@ Core/
   crates/tether-ffi             UniFFI bindings (staticlib) used by Packages/TetherAgent
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
   crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
-                                and the agent skill it installs
+                                the agent skill it installs and the Claude Code plugin's
+                                device-driving agent
   crates/tether-fleet           `tether-fleet`, remote client and local host checks (docs/fleet-cli.md)
   crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
                                 both commands; only `tether` supplies a local device connector
@@ -131,7 +132,9 @@ holds each device (`DeviceSessions`) and why a session ended without its person 
 A client older than 10 is refused someone else's device through the stream and tool replies and
 `InputRefused`. Version 11 adds a device's sound: a client names the one device it wants to hear
 (`Listen`), the host says what each device can give it (`DeviceSound`) and sends Opus packets of
-that device (`SoundPacket`); a host sends neither to a client that did not ask. Each version's
+that device (`SoundPacket`); a host sends neither to a client that did not ask. Version 12 adds
+optional browser microphone input, version 13 adds session links for the holder and exact resume
+requests, and version 14 binds takeover confirmation to one specific hold. Each version's
 additions are listed in
 [`version.rs`](crates/tether-remote/src/version.rs).
 
@@ -253,6 +256,38 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   runs on the device's own session, not the upright wrapper. Only `delete_simulator` asks the user
   first, never remembers the answer for the session, and refuses anything that is not a simulator
   before asking.
+- **Step commands.** `run_steps` takes short text commands, one per line. `tools/step_text.rs`
+  parses them into a closed `Command` enum (it also has `done` and `handoff`, which `run_steps`
+  refuses) and refuses the whole text over one bad line. `tools/session/step_runner.rs` runs
+  them under one device lock, each as the tool call it stands for, so feed entries, approvals
+  and errors are that tool's own; consecutive fills become one call. After each command it
+  compares the screen the action returned with the one before (`ax_refs/page.rs`) and stops,
+  without an error, when it has become another page, unless the command was a `launch` or a
+  `back`, or the next one is a `wait` for an element, which names the page the commands after
+  it are for. The parser and the runner are kept apart
+  from the tool so that other callers can drive the same commands.
+- **Goals.** `run_goal` drives the same commands from a model. `tether_core::goal` holds the
+  setting (`Goals`, off by default, shared by the server's connections), the table of the three
+  agents it runs for (`SOURCES`: the client name each sends, its program, model
+  and effort; `ModelSource::for_client`), the overrides file (`run-goal.json`, or
+  `TETHER_RUN_GOAL_CONFIG`), finding the programs (`locate.rs`), the model process (`process.rs`:
+  an empty folder, a bare environment, its own process group, killed with the goal) and one small
+  driver per program's protocol (`claude.rs`, `codex.rs`, `antigravity.rs`), each tested against
+  recorded lines. `tools/session/goal_runner.rs` keeps one conversation per goal: it sends the goal
+  and the screen, runs each reply line by line through `StepRun` (so the page guard, approvals and
+  the never-twice rule are `run_steps`' own), sends back what ran and the screen, and ends on
+  `done`, `handoff`, the step limit, a failure, the person declining, or cancellation. A `wait`
+  for an element to appear runs only when the goal or a screen the model was given has what it
+  names: a small model tends to wait for what it guesses the next page holds, which would spend
+  the whole timeout, so the reply stops there and the model gets the screen instead. The session
+  remembers the client's name from `initialize`, or from the `_meta` of the first request of a
+  client that opens with `server/discover` instead (or the agent the `tether` command names in the
+  `dev.tether/agent` capability), lists the tool only when the setting is on and that agent's
+  program is found, and for Codex and Antigravity adds a line to the instructions and opens the
+  tool's description with the same advice, because not every agent shows its model the
+  instructions. `tether-ffi`
+  turns it on and off (`FfiServerConfig.run_goal`, `set_run_goal_enabled`) and reports each
+  agent's program and model (`run_goal_sources`).
 - **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an
   image, a video played in a loop, or one of this Mac's cameras, and with `bundle_id` launches the
   app with the camera; only apps launched that way see it. Only a Mac camera asks the user first.

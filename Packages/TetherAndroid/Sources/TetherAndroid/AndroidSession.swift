@@ -20,6 +20,8 @@ private final class DisplayView: DeviceDisplay {
 
     var latestFrame: DisplayFrame? { underlying.latestFrame }
 
+    var stillness: Duration? { underlying.stillness }
+
     func frames() -> AsyncStream<DisplayFrame> { underlying.frames() }
 }
 
@@ -84,6 +86,8 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         var touchResponse: AndroidTouchResponse?
         /// Active Android `KeyEvent.META_*` modifier bits tracked across `sendKey` down/up events.
         var modifierMetaState: Int = 0
+        /// When the last screen read by the on-device reader began; nil after a slow one.
+        var fastReadBegan: ContinuousClock.Instant?
         var touchMap: AndroidTouchMap?
         var touchRevision = 0
         var invalidated = false
@@ -154,9 +158,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         self.supportsDeviceStateOverride = supportsDeviceStateOverride
         self.emulatorVersion = emulatorVersion
         self.apiLevel = apiLevel
-        let useReader = emulator != nil && apiLevel >= 33 && foldableSpec == nil
-            && ProcessInfo.processInfo.environment["TETHER_ANDROID_UI_READER"] != "0"
-        self.hierarchyReader = AndroidHierarchyReader(dexURL: useReader ? AndroidAgentLibrary.locate() : nil)
+        let choice = Self.uiReader(
+            isEmulator: emulator != nil, apiLevel: apiLevel, isFoldable: foldableSpec != nil,
+            environment: ProcessInfo.processInfo.environment, locate: { AndroidAgentLibrary.locate() })
+        if choice.missingAgent { AndroidUIReaderLog.missingAgent() }
+        self.hierarchyReader = AndroidHierarchyReader(dexURL: choice.dexURL, offReason: choice.offReason)
 
         let initialDisplay: (any DeviceDisplay)? = androidDisplay ?? agent?.display ?? pollingDisplay
         let initialName = foldableSpec == nil ? "Display" : (initialIsCover ? "Cover" : "Inner")
@@ -607,7 +613,27 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         return (result.output, result.errorText, result.exitStatus)
     }
 
+    /// Whether the fast screen reader serves this session: on API 33 and later emulators that are
+    /// not foldable, unless `TETHER_ANDROID_UI_READER=0`, and only with `TetherAndroidAgent.dex`.
+    /// `missingAgent` is set when the file alone is what keeps it off.
+    static func uiReader(
+        isEmulator: Bool, apiLevel: Int, isFoldable: Bool, environment: [String: String], locate: () -> URL?
+    ) -> (dexURL: URL?, offReason: String, missingAgent: Bool) {
+        if !isEmulator { return (nil, "real devices are read with uiautomator", false) }
+        if apiLevel < 33 { return (nil, "Android API \(apiLevel) is older than 33", false) }
+        if isFoldable { return (nil, "foldable emulators are read with uiautomator", false) }
+        if environment["TETHER_ANDROID_UI_READER"] == "0" { return (nil, "TETHER_ANDROID_UI_READER=0", false) }
+        guard let url = locate() else { return (nil, "\(AndroidAgentLibrary.fileName) not found", true) }
+        return (url, "", false)
+    }
+
     public func diagnostics() async -> SessionDiagnostics {
+        var diagnostics = streamDiagnostics()
+        diagnostics.uiReader = hierarchyReader.status.summary
+        return diagnostics
+    }
+
+    private func streamDiagnostics() -> SessionDiagnostics {
         let engine: String
         if isPhysicalDevice {
             let link = device.connection == .wifi ? "Wi-Fi" : "USB"
@@ -1196,9 +1222,15 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     }
 
     private func touchEnded() {
+        inputSent()
         guard hierarchyReader.isEnabled else { return }
         let frame = display?.latestFrame?.sequence
         state.withLock { $0.touchResponse = AndroidTouchResponse(ended: .now, frame: frame) }
+    }
+
+    /// Tells the emulator display that the picture may be about to answer an input.
+    private func inputSent() {
+        state.withLock { $0.androidDisplay }?.inputSent()
     }
 
     public func tap(at point: CGPoint) async throws {
@@ -1265,6 +1297,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     // MARK: Keys
 
     public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
+        defer { if phase == .down { inputSent() } }
         if let injectedKeys {
             guard let keyCode = AndroidHIDKeyMap.androidKeyCode(for: key) else {
                 throw DeviceError.unsupported("sending key usage \(key.rawValue) on Android")
@@ -1367,6 +1400,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             }
             current.discardTouchMap()
         }
+        defer { inputSent() }
         try await hierarchyReader.withUiAutomation {
             try await AndroidAgentClient.perform(action, apiLevel: apiLevel, dexURL: dexURL, over: adb)
         }
@@ -1444,6 +1478,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     }
 
     public func press(_ key: AndroidKey) async throws {
+        defer { inputSent() }
         if let controller, injectedKeys == nil, let name = AndroidParsing.grpcKeyName(for: key) {
             try await controller.sendKey(named: name)
             return
@@ -1479,9 +1514,23 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             current.discardTouchMap()
             return AndroidAccessibility.Geometry(nativePixelSize: current.pixelSize, scale: current.scale, orientation: current.orientation)
         }
+        let began = ContinuousClock.now
         let tree = try await hierarchyReader.tree(over: adb, geometry: geometry)
-        state.withLock { $0.discardTouchMap() }
+        var fast = false
+        if case .agent = hierarchyReader.status { fast = true }
+        state.withLock { current in
+            current.discardTouchMap()
+            current.fastReadBegan = fast ? began : nil
+        }
         return tree
+    }
+
+    /// How long ago the last screen read began, when the on-device reader made it. The tools
+    /// compare it with how long the display has been still, to read again a screen that moved
+    /// after it was read (a panel or a Compose page still sliding in). After a `uiautomator dump`
+    /// read, which takes about 2 s, this is nil: reading again would cost another 2 s.
+    public var uiTreeAge: Duration? {
+        state.withLock { $0.fastReadBegan }.map { ContinuousClock.now - $0 }
     }
 
     private static func mainGeometry(_ current: State) throws -> AndroidAccessibility.Geometry {

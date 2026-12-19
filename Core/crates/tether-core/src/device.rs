@@ -161,6 +161,14 @@ pub trait DeviceSession: Send + Sync {
         None
     }
 
+    /// The process of the app that was in front for the last `ui_tree` read, when the backend can
+    /// tell: the app whose elements it read or, when the read found another process's window
+    /// over the app the backend launched, such as the system's permission question, that app.
+    /// A launch compares it with the process it started, instead of asking which app is in front.
+    fn ui_tree_process_id(&self) -> Option<i32> {
+        None
+    }
+
     /// How the device is held. Coordinates stay in the native orientation regardless.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait

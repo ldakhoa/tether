@@ -229,6 +229,17 @@ pub fn schema(tool: Tool) -> Map<String, Value> {
             &["review_id", "note", "summary"]
         }
         Tool::SaveReview => {
+            let point = json!({
+                "type": "object",
+                "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
+            });
+            let frame = json!({
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number"}, "y": {"type": "number"},
+                    "width": {"type": "number"}, "height": {"type": "number"}
+                }
+            });
             properties.insert("device".into(), device);
             properties.insert(
                 "review_id".into(),
@@ -297,10 +308,45 @@ pub fn schema(tool: Tool) -> Map<String, Value> {
                             "number": {"type": "integer", "minimum": 1},
                             "kind": {"type": "string", "enum": ["bug", "change", "question"]},
                             "text": {"type": "string"},
-                            "shapes": {"type": "array"},
-                            "elements": {"type": "array"},
+                            "shapes": {
+                                "type": "array",
+                                "description": "Drawings on the screen, in points: a rect has frame, an arrow from and to, a freehand line points, a text at and text.",
+                                "items": {"type": "object", "properties": {
+                                    "kind": {"type": "string", "enum": ["rect", "arrow", "freehand", "text"]},
+                                    "color": {"type": "string"},
+                                    "frame": frame,
+                                    "from": point,
+                                    "to": point,
+                                    "points": {"type": "array", "items": point},
+                                    "at": point,
+                                    "text": {"type": "string"}
+                                }}
+                            },
+                            "elements": {
+                                "type": "array",
+                                "description": "Elements the note is about, as describe_ui gives them; each needs its frame.",
+                                "items": {"type": "object", "properties": {
+                                    "ref": {"type": "string"},
+                                    "role": {"type": "string"},
+                                    "label": {"type": "string"},
+                                    "value": {"type": "string"},
+                                    "identifier": {"type": "string"},
+                                    "enabled": {"type": "boolean"},
+                                    "frame": frame
+                                }}
+                            },
                             "linked_notes": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-                            "network": {"type": "array"}
+                            "network": {
+                                "type": "array",
+                                "description": "Captured requests the note is about.",
+                                "items": {"type": "object", "properties": {
+                                    "request_id": {"type": "string"},
+                                    "method": {"type": "string"},
+                                    "url": {"type": "string"},
+                                    "status": {"type": "integer"},
+                                    "summary": {"type": "string"}
+                                }}
+                            }
                         }
                     }
                 }),

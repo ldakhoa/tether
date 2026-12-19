@@ -292,7 +292,7 @@ async fn invalid_observation_never_taps_and_timeout_never_retaps() {
         json!({"wait_for":{"typo":"Done"}}),
         json!({"wait_for":true}),
         json!({"wait_for":{"timeout_ms":0}}),
-        json!({"return_ui":true,"settle":true}),
+        json!({"wait_for":{"label":"Done"},"settle":true}),
         json!({"return_ui":true,"return_diff":true}),
         json!({"interactive_only":true}),
     ] {
@@ -301,15 +301,19 @@ async fn invalid_observation_never_taps_and_timeout_never_retaps() {
         h.call("tap", args).await.unwrap_err();
     }
     assert!(phone.touches().is_empty());
-    let e = h
+    // The wait runs out after the tap went out: an error that still carries the screen.
+    let timed_out = h
         .call(
             "tap",
             json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":0},"return_ui":true}),
         )
         .await
-        .unwrap_err();
-    assert!(e.to_string().contains("Tapped"));
-    assert!(e.to_string().contains("Timed out"));
+        .unwrap();
+    assert!(timed_out.is_error);
+    let text = timed_out.joined_text();
+    assert!(text.contains("Tapped"));
+    assert!(text.contains("Timed out"));
+    assert!(text.contains("\"ui\""));
     assert_eq!(phone.touches().len(), 2);
 }
 
@@ -524,4 +528,41 @@ async fn tap_cannot_return_layout_quiet_during_loading() {
     .await;
     assert_eq!(r["settle"]["reason"], "timeout");
     assert_eq!(phone.touches().len(), 2);
+}
+
+/// A settings row whose switch sits at its far end, as iOS reports it: one element as wide as
+/// the row.
+fn switch_row() -> UiElement {
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new("CheckBox", Rect::new(36.0, 257.0, 330.0, 28.0))
+            .identifier("SHOW_BORDERS")
+            .label("Show Borders")
+            .value("0")
+            .traits(&["switch"]),
+    ])
+}
+
+#[tokio::test]
+async fn a_ref_touches_a_switch_row_where_a_selector_does() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(switch_row());
+    let switch = Point::new(321.0, 271.0);
+
+    h.text("tap", json!({"identifier": "SHOW_BORDERS"})).await;
+    assert_eq!(phone.touches().last(), Some(&(TouchPhase::Ended, switch)));
+
+    let snapshot = output(&h, "describe_ui", json!({"refs": true, "format": "json"})).await;
+    let reference = snapshot["elements"][0]["ref"].clone();
+    let tapped = h.text("tap", json!({"ref": reference})).await;
+    assert!(tapped.contains("at (321, 271)"), "{tapped}");
+    assert_eq!(phone.touches().last(), Some(&(TouchPhase::Ended, switch)));
+    for tool in ["double_tap", "long_press"] {
+        h.text(tool, json!({"ref": reference})).await;
+        assert_eq!(
+            phone.touches().last(),
+            Some(&(TouchPhase::Ended, switch)),
+            "{tool}"
+        );
+    }
 }

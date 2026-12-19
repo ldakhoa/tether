@@ -25,6 +25,11 @@ struct TouchResponse {
     static let silenceAfterHighlight = Duration.milliseconds(300)
     /// A read started this long before a silence is over ends about when the silence does.
     static let lead = Duration.milliseconds(150)
+    /// How long the picture is told apart by place after a touch. A switch goes on fading, and a
+    /// new page shows and hides its scroll indicator, after a read of the elements is due.
+    static let memory = Duration.seconds(2)
+    /// The strip along the trailing edge, in points, that a vertical scroll indicator is drawn in.
+    static let indicatorStrip: CGFloat = 8
 
     let ended: ContinuousClock.Instant
     var point: CGPoint?
@@ -49,7 +54,8 @@ struct TouchResponse {
 /// Follows the picture after a touch, to tell when a read of the elements can be trusted.
 ///
 /// `sample` takes a number that changes with the picture. When it covers everything but the
-/// touched control, the control may go on animating: its effect is what changed around it.
+/// touched control, the control may go on animating: its effect is what changed around it. It
+/// leaves out the scroll indicator too, which fades in and out over a page that is at rest.
 struct TouchFollower {
     let ended: ContinuousClock.Instant
     /// Whether samples leave the touched control out.
@@ -241,7 +247,7 @@ public final class SimulatorDisplay: DeviceDisplay {
     /// A control that fades after a touch moves nothing. Until the touch has had its effect the
     /// picture is about to change, however long it has been the same.
     public var stillness: Duration? {
-        if let follower = touchToFollow(), follower.leavesControlOut {
+        if let follower = touchToFollow(for: TouchResponse.memory), follower.leavesControlOut {
             let now = ContinuousClock.now
             return follower.settled(at: now) ? now - follower.since : .zero
         }
@@ -293,36 +299,42 @@ public final class SimulatorDisplay: DeviceDisplay {
     /// but an interrupted observation still needs a fresh walk.
     private func samplingVersion(buttons: [NSValue]) -> UInt64 {
         let (surface, info, touch) = state.withLock { ($0.surface, $0.info, $0.touch) }
-        guard let touch, let point = touch.point, ContinuousClock.now - touch.ended < .seconds(2),
+        guard let touch, let point = touch.point, ContinuousClock.now - touch.ended < TouchResponse.memory,
               let frame = buttons.first(where: { $0.rectValue.contains(point) })?.rectValue,
               info.pointSize.height > info.pointSize.width else { return frameVersion }
         let pixels = frame.applying(CGAffineTransform(scaleX: info.scale, y: info.scale))
         return Self.outsideVersion(surface: surface, excluding: pixels, touch: touch.ended)
     }
 
-    static func outsideVersion(surface: IOSurface, excluding pixels: CGRect, touch: ContinuousClock.Instant) -> UInt64 {
+    /// `strip` is how many columns along the trailing edge are left out as well.
+    static func outsideVersion(surface: IOSurface, excluding pixels: CGRect, strip: Int = 0, touch: ContinuousClock.Instant) -> UInt64 {
         // Round inwards. A pixel partly outside the control still matters.
         guard surface.planeCount <= 1, surface.bytesPerElement == 4, surface.bytesPerRow >= surface.width * 4,
               CGRect(x: 0, y: 0, width: surface.width, height: surface.height).contains(pixels),
-              pixels.width >= 2, pixels.height >= 2,
+              pixels.width >= 2, pixels.height >= 2, (0..<surface.width).contains(strip),
               surface.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return 0 }
         defer { surface.unlock(options: .readOnly, seed: nil) }
         let start = Int(ceil(pixels.minY)), end = Int(floor(pixels.maxY))
         let left = Int(ceil(pixels.minX)) * 4, right = Int(floor(pixels.maxX)) * 4
         let stride = surface.bytesPerRow
+        let edge = strip == 0 ? stride : (surface.width - strip) * 4
         let bytes = UnsafeRawPointer(surface.baseAddress)
         var hash = Hasher()
         hash.combine(touch)
         hash.combine(ObjectIdentifier(surface))
         hash.combine(pixels)
         var picture = PictureHash()
-        picture.combine(bytes, count: start * stride)
+        func combine(rows: Range<Int>) {
+            guard edge < stride else { return picture.combine(bytes + rows.lowerBound * stride, count: rows.count * stride) }
+            for row in rows { picture.combine(bytes + row * stride, count: edge) }
+        }
+        combine(rows: 0..<start)
         for row in start..<end {
             let line = bytes + row * stride
-            picture.combine(line, count: left)
-            picture.combine(line + right, count: stride - right)
+            picture.combine(line, count: min(left, edge))
+            picture.combine(line + min(right, edge), count: edge - min(right, edge))
         }
-        picture.combine(bytes + end * stride, count: (surface.height - end) * stride)
+        combine(rows: end..<surface.height)
         hash.combine(picture.value)
         // Tell the bridge that this covers everything except the tapped button.
         return UInt64(truncatingIfNeeded: hash.finalize()) | (1 << 63)
@@ -355,9 +367,9 @@ public final class SimulatorDisplay: DeviceDisplay {
     }
 
     /// What to follow after a recent touch. Nil when there was none, or its time is over.
-    func touchToFollow() -> TouchFollower? {
+    func touchToFollow(for limit: Duration = TouchResponse.readLimit) -> TouchFollower? {
         guard let (touch, changed) = state.withLock({ state in state.touch.map { ($0, state.changed) } }),
-              ContinuousClock.now - touch.ended < TouchResponse.readLimit else { return nil }
+              ContinuousClock.now - touch.ended < limit else { return nil }
         var follower = TouchFollower(ended: touch.ended, leavesControlOut: false, since: changed)
         if touch.control != nil {
             let before = touch.surroundings
@@ -384,7 +396,8 @@ public final class SimulatorDisplay: DeviceDisplay {
                 version = follower.version
             } else {
                 let pixels = control.applying(CGAffineTransform(scaleX: scale, y: scale))
-                let outside = Self.outsideVersion(surface: surface, excluding: pixels, touch: follower.ended)
+                let strip = Int((TouchResponse.indicatorStrip * scale).rounded())
+                let outside = Self.outsideVersion(surface: surface, excluding: pixels, strip: strip, touch: follower.ended)
                 version = outside == 0 ? nil : outside
             }
         }

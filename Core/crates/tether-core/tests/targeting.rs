@@ -3,6 +3,7 @@ mod common;
 use common::Harness;
 use serde_json::json;
 use tether_core::model::{Point, Rect, TouchPhase, UiElement};
+use tether_core::testing::FakeSession;
 use tether_core::tools::{Tool, ToolFailure};
 
 fn screen(nodes: Vec<UiElement>) -> UiElement {
@@ -266,4 +267,294 @@ async fn destructive_commands_ask_an_agent_on_every_call_and_never_run_after_den
             1
         );
     }
+}
+
+/// A screen whose list scrolls under a translucent navigation bar that the tree reports only as
+/// its back button and title, as Settings does, with a switch row at `y`.
+fn under_bar(y: f64) -> UiElement {
+    let switch = UiElement::new("CheckBox", Rect::new(36., y, 330., 28.))
+        .label("Show Borders")
+        .identifier("borders")
+        .traits(&["switch"]);
+    screen(vec![
+        UiElement::new("Button", Rect::new(16., 62., 44., 44.))
+            .label("Back")
+            .identifier("BackButton"),
+        UiElement::new("Heading", Rect::new(126., 72.7, 150., 22.7)).label("Display"),
+        UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(vec![
+            UiElement::new("StaticText", Rect::new(340., 25., 29., 14.)).label("Battery"),
+            // A row scrolled out above the screen: the content scrolls.
+            UiElement::new("CheckBox", Rect::new(36., -37., 330., 28.)).label("Bold"),
+            switch,
+            UiElement::new("CheckBox", Rect::new(36., 300., 330., 28.))
+                .label("Labels")
+                .traits(&["switch"]),
+        ]),
+    ])
+}
+
+/// One live hit test finds the switch at `y` through a bar; the other finds nothing there.
+fn hits_switch(phone: &FakeSession, y: f64) {
+    let switch = UiElement::new("CheckBox", Rect::new(36., y, 330., 28.))
+        .label("Show Borders")
+        .identifier("borders")
+        .traits(&["switch"]);
+    phone.set_hit_test_result(Some(switch.clone()));
+    phone.set_hit_test(move |at| {
+        Ok((at.y > 106. && switch.frame.contains(at)).then(|| switch.clone()))
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_target_under_a_navigation_bar_the_tree_does_not_name_is_not_touched() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(under_bar(73.));
+    // The hit test sees through the bar to the switch below it.
+    hits_switch(&phone, 73.);
+    let described = h
+        .text("describe_ui", json!({"refs":true,"interactive_only":true}))
+        .await;
+    let reference = described
+        .lines()
+        .find(|line| line.contains("Show Borders"))
+        .and_then(|line| line.split_whitespace().find(|word| word.starts_with("@e")))
+        .expect("a ref for the switch")
+        .to_owned();
+    for (tool, args) in [
+        ("tap", json!({"identifier":"borders"})),
+        ("tap", json!({"ref": reference})),
+        ("long_press", json!({"label":"Show Borders"})),
+    ] {
+        let error = h.call(tool, args).await.unwrap_err();
+        assert!(
+            matches!(&error, ToolFailure::Failed(message) if message.contains("under the bar")),
+            "{tool}: {error:?}"
+        );
+    }
+    assert!(phone.touches().is_empty());
+    // Below the bar the same switch is touched where a selector touches a switch row.
+    phone.set_ui_tree(under_bar(257.));
+    hits_switch(&phone, 257.);
+    h.text("tap", json!({"identifier":"borders"})).await;
+    assert_eq!(phone.touches()[0].1, Point::new(321., 271.));
+}
+
+/// Taps `label` on `tree` and returns the result's text and where the touch landed.
+async fn tap_on(tree: UiElement, label: &str) -> (String, Point) {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(tree);
+    let text = h.text("tap", json!({"label": label})).await;
+    let touches = phone.touches();
+    assert!(!touches.is_empty(), "{label}: no touch was sent: {text}");
+    (text, touches[0].1)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_scrolled_under_a_centred_title_is_not_touched() {
+    // The list reports only the rows on screen, none past its frame, but the top one starts
+    // under the bar.
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(screen(vec![
+        UiElement::new("Heading", Rect::new(168., 73., 67., 23.)).label("Settings"),
+        UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(vec![
+            UiElement::new("Button", Rect::new(16., 3., 370., 54.)).label("General"),
+            UiElement::new("Button", Rect::new(16., 57., 370., 54.)).label("Accessibility"),
+            UiElement::new("Button", Rect::new(16., 111., 370., 54.)).label("Camera"),
+        ]),
+    ]));
+    let error = h
+        .call("tap", json!({"label":"Accessibility"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, ToolFailure::Failed(message) if message.contains("under the bar")),
+        "{error:?}"
+    );
+    assert!(phone.touches().is_empty());
+    h.text("tap", json!({"label":"Camera"})).await;
+    assert_eq!(phone.touches()[0].1, Point::new(201., 138.));
+}
+
+#[tokio::test(start_paused = true)]
+async fn targets_beside_elements_that_are_not_a_navigation_bar_stay_tappable() {
+    let map = |nodes| UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(nodes);
+    let floating = || UiElement::new("Button", Rect::new(340., 62., 44., 44.)).label("Locate me");
+    // A full-screen map with a button floating at its top right: the pin beside it is reached.
+    let map = |mut nodes: Vec<UiElement>| {
+        nodes.insert(
+            0,
+            UiElement::new("Image", Rect::new(0., 0., 402., 874.)).label("Map"),
+        );
+        map(nodes)
+    };
+    let (text, at) = tap_on(
+        screen(vec![
+            floating(),
+            map(vec![
+                UiElement::new("Button", Rect::new(180., 70., 30., 30.)).label("Pin"),
+            ]),
+        ]),
+        "Pin",
+    )
+    .await;
+    assert_eq!(at, Point::new(195., 85.));
+    assert!(!text.contains("Note"), "{text}");
+    // The same over a canvas with a title-less back button at its leading edge: nothing scrolls,
+    // so nothing is under a bar.
+    let (text, _) = tap_on(
+        screen(vec![
+            UiElement::new("Button", Rect::new(16., 62., 44., 44.)).label("Close"),
+            map(vec![
+                UiElement::new("Button", Rect::new(180., 70., 30., 30.)).label("Pin"),
+            ]),
+        ]),
+        "Pin",
+    )
+    .await;
+    assert!(text.contains("Note:") && text.contains("Close"), "{text}");
+    // A chip over a scrolling list: the row beside the chip is touched, with a note.
+    let list = |rows| UiElement::new("ScrollArea", Rect::new(0., 0., 402., 874.)).children(rows);
+    let (text, at) = tap_on(
+        screen(vec![
+            UiElement::new("Button", Rect::new(150., 70., 100., 32.)).label("New messages"),
+            list(vec![
+                UiElement::new("Button", Rect::new(0., 60., 402., 50.)).label("Inbox"),
+                UiElement::new("Button", Rect::new(0., 110., 402., 50.)).label("Drafts"),
+            ]),
+        ]),
+        "Inbox",
+    )
+    .await;
+    assert_eq!(at, Point::new(201., 85.));
+    assert!(
+        text.contains("Note:") && text.contains("New messages"),
+        "{text}"
+    );
+    // A menu button floating over a scrolling list, without a title: the same.
+    let (text, at) = tap_on(
+        screen(vec![
+            UiElement::new("Button", Rect::new(16., 62., 44., 44.)).label("Menu"),
+            list(vec![
+                UiElement::new("Button", Rect::new(0., 60., 402., 50.)).label("Inbox"),
+                UiElement::new("Button", Rect::new(0., 900., 402., 50.)).label("Spam"),
+            ]),
+        ]),
+        "Inbox",
+    )
+    .await;
+    assert_eq!(at, Point::new(201., 85.));
+    assert!(text.contains("Note:") && text.contains("Menu"), "{text}");
+    // A row below the chip has no note.
+    let (text, _) = tap_on(
+        screen(vec![
+            UiElement::new("Button", Rect::new(150., 70., 100., 32.)).label("New messages"),
+            list(vec![
+                UiElement::new("Button", Rect::new(0., 110., 402., 50.)).label("Drafts"),
+            ]),
+        ]),
+        "Drafts",
+    )
+    .await;
+    assert!(!text.contains("Note"), "{text}");
+    // A close button level with the status bar of a full-screen player.
+    let (text, _) = tap_on(
+        screen(vec![
+            UiElement::new("StaticText", Rect::new(30., 14., 50., 20.)).label("9:41"),
+            UiElement::new("GenericElement", Rect::new(330., 18., 40., 14.)).label("Battery"),
+            map(vec![
+                UiElement::new("Button", Rect::new(180., 10., 40., 30.)).label("Done"),
+            ]),
+        ]),
+        "Done",
+    )
+    .await;
+    assert!(!text.contains("Note"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn large_titles_landscape_split_view_and_android_toolbars_do_not_block_their_content() {
+    // A large title above a list that has not scrolled: the first row is below it.
+    let (text, _) = tap_on(
+        screen(vec![
+            UiElement::new("Heading", Rect::new(16., 100., 120., 41.)).label("Settings"),
+            UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(vec![
+                UiElement::new("Button", Rect::new(20., 150., 362., 52.)).label("General"),
+                UiElement::new("Button", Rect::new(20., 880., 362., 52.)).label("Privacy"),
+            ]),
+        ]),
+        "General",
+    )
+    .await;
+    assert!(!text.contains("Note"), "{text}");
+    // Landscape: the bar is shorter and the leading inset wider; a row below it is touched.
+    let landscape = |y| {
+        UiElement::new("Application", Rect::new(0., 0., 874., 402.)).children(vec![
+            UiElement::new("Button", Rect::new(62., 8., 44., 44.)).label("Back"),
+            UiElement::new("Heading", Rect::new(362., 18., 150., 22.)).label("Display"),
+            UiElement::new("Group", Rect::new(0., 0., 874., 402.)).children(vec![
+                UiElement::new("Button", Rect::new(62., -40., 750., 44.)).label("Bold"),
+                UiElement::new("Button", Rect::new(62., y, 750., 44.)).label("Row"),
+            ]),
+        ])
+    };
+    let (text, _) = tap_on(landscape(80.), "Row").await;
+    assert!(!text.contains("Note"), "{text}");
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(landscape(10.));
+    assert!(h.call("tap", json!({"label":"Row"})).await.is_err());
+    // iPad split view: the detail column's bar does not reach over the sidebar.
+    let (text, at) = tap_on(
+        UiElement::new("Application", Rect::new(0., 0., 1032., 1376.)).children(vec![
+            UiElement::new("Button", Rect::new(340., 30., 44., 44.)).label("Back"),
+            UiElement::new("Heading", Rect::new(611., 40., 150., 22.)).label("General"),
+            UiElement::new("ScrollArea", Rect::new(0., 0., 320., 1376.)).children(vec![
+                UiElement::new("Button", Rect::new(16., 40., 288., 44.)).label("Wi-Fi"),
+            ]),
+            UiElement::new("ScrollArea", Rect::new(320., 0., 712., 1376.)).children(vec![
+                UiElement::new("Button", Rect::new(340., 120., 672., 44.)).label("About"),
+            ]),
+        ]),
+        "Wi-Fi",
+    )
+    .await;
+    assert_eq!(at, Point::new(160., 62.));
+    assert!(!text.contains("Note"), "{text}");
+    // Android: the app bar is a group above the list, not over it.
+    let (text, _) = tap_on(
+        screen(vec![
+            UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(vec![
+                UiElement::new("Group", Rect::new(0., 0., 402., 120.)).children(vec![
+                    UiElement::new("Button", Rect::new(4., 64., 48., 48.)).label("Navigate up"),
+                    UiElement::new("StaticText", Rect::new(72., 72., 200., 30.)).label("Inbox"),
+                ]),
+                UiElement::new("ScrollArea", Rect::new(0., 120., 402., 754.)).children(vec![
+                    UiElement::new("Button", Rect::new(0., 120., 402., 72.)).label("Message"),
+                ]),
+            ]),
+        ]),
+        "Message",
+    )
+    .await;
+    assert!(!text.contains("Note"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn scrolling_until_an_element_beside_a_chip_finds_it_without_dragging() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(screen(vec![
+        UiElement::new("Button", Rect::new(150., 70., 100., 32.)).label("New messages"),
+        UiElement::new("ScrollArea", Rect::new(0., 0., 402., 874.)).children(vec![
+            UiElement::new("Button", Rect::new(0., 60., 402., 50.)).label("Inbox"),
+            UiElement::new("Button", Rect::new(0., 900., 402., 50.)).label("Spam"),
+        ]),
+    ]));
+    let text = h
+        .text("scroll", json!({"direction":"down","until":"Inbox"}))
+        .await;
+    assert!(text.contains("0 drags"), "{text}");
+    assert!(phone.touches().is_empty());
 }

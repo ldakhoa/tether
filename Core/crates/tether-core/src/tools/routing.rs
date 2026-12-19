@@ -162,16 +162,17 @@ pub(super) async fn resolve(
     }
     let target = refs.resolve(id, &tree).map_err(|_| changed())?;
     let element = target.element;
-    let center = element.center();
-    if navigation::keyboard_top(&tree).is_some_and(|top| center.y >= top) {
+    let wanted = element.tap_point();
+    if navigation::keyboard_top(&tree).is_some_and(|top| wanted.y >= top) {
         return Err(handoff(
             "refresh",
             "Hide the keyboard and inspect fresh refs.",
         ));
     }
+    targeting::check_bar(&tree, element, wanted)?;
     // Reachable points are confirmed against a second full tree and hit.
     let (point, verified) =
-        super::reach::touch(session, element, target.clip, center, Rest::Unmoved).await?;
+        super::reach::touch(session, element, target.clip, wanted, Rest::Unmoved).await?;
     targeting::check_point(session, &tree, element, point).await?;
     if current_cancellation().is_some_and(|token| token.is_cancelled()) {
         return Err(ToolFailure::Cancelled);
@@ -180,5 +181,6 @@ pub(super) async fn resolve(
         Route::Local => " Route: local.",
         Route::Jev => " Route: Jev.",
     };
-    Ok((point, ui::display_name(element), note.to_owned(), verified))
+    let note = format!("{note}{}", targeting::bar_note(&tree, element, point));
+    Ok((point, ui::display_name(element), note, verified))
 }

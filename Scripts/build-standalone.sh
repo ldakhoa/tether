@@ -71,6 +71,8 @@ if [[ "$mode" != --web-only ]]; then
     android_agent=Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
     if [[ -f "$android_agent" ]]; then
         cp "$android_agent" "$staging/bin/"
+    else
+        echo "warning: no $android_agent (needs an Android SDK and a JDK): Android emulator screens will be read with uiautomator, about 2 s a read" >&2
     fi
     for bundle in "$daemon_bin/"*.bundle; do
         name="$(basename "$bundle")"

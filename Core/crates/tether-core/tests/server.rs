@@ -71,14 +71,23 @@ impl Client {
     }
 
     async fn handshake(path: &std::path::Path) -> (Self, Value) {
+        Self::handshake_as(path, "test-agent", json!({})).await
+    }
+
+    /// A handshake from an agent whose software is called `software` (`clientInfo.name`).
+    async fn handshake_as(
+        path: &std::path::Path,
+        software: &str,
+        capabilities: Value,
+    ) -> (Self, Value) {
         let mut client = Self::connect(path).await;
         let response = client
             .request(
                 "initialize",
                 json!({
                     "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "test-agent", "title": "Test Agent", "version": "9.9"}
+                    "capabilities": capabilities,
+                    "clientInfo": {"name": software, "title": "Test Agent", "version": "9.9"}
                 }),
             )
             .await;
@@ -91,6 +100,17 @@ impl Client {
     async fn call(&mut self, tool: &str, arguments: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": arguments}))
             .await
+    }
+
+    /// What every request of a client of the 2026-07-28 protocol carries in `_meta`. Such a
+    /// client sends no `initialize`.
+    fn inline_meta(software: &str) -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo":
+                {"name": software, "title": "Test Agent", "version": "9.9"},
+            "io.modelcontextprotocol/clientCapabilities": {}
+        })
     }
 }
 
@@ -175,8 +195,15 @@ async fn handshake_tools_and_calls() {
         .collect();
     // This test host has no prompt service, so get_alert must stay hidden.
     assert!(!tools.iter().any(|t| t["name"] == "get_alert"));
-    assert_eq!(upfront.len(), 13);
-    for name in ["list_devices", "describe_ui", "tap", "wait_for", "batch"] {
+    assert_eq!(upfront.len(), 14);
+    for name in [
+        "list_devices",
+        "describe_ui",
+        "tap",
+        "wait_for",
+        "batch",
+        "run_steps",
+    ] {
         assert!(upfront.contains(&name), "missing upfront tool {name}");
     }
     let deferred = tools.iter().find(|t| t["name"] == "list_cameras").unwrap();
@@ -218,6 +245,159 @@ async fn handshake_tools_and_calls() {
     let feed = s.feed.finished();
     assert_eq!(feed[0].client.name, "Test Agent");
     assert_eq!(feed[0].client.version.as_deref(), Some("9.9"));
+    s.server.stop().await;
+}
+
+/// A model that is never asked anything: these tests only list `run_goal`.
+struct NoModel;
+
+#[async_trait::async_trait]
+impl tether_core::goal::ModelStarter for NoModel {
+    async fn start(
+        &self,
+        _setup: &tether_core::goal::ModelSetup,
+    ) -> Result<Box<dyn tether_core::goal::Conversation>, tether_core::goal::ModelError> {
+        Err(tether_core::goal::ModelError::Start(
+            "not in this test".into(),
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_goal_and_the_advice_to_use_it_follow_the_agent_that_connects() {
+    let s = setup(vec![]);
+    let goals = s.server.host().goals.clone();
+    goals.set_starter(Some(Arc::new(NoModel)));
+    s.server.start().await.unwrap();
+    let listed = |tools: &Value| {
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "run_goal")
+    };
+    // Off by default: nobody is offered it or told about it.
+    let (mut client, init) = Client::handshake_as(&s.path, "codex-mcp-client", json!({})).await;
+    assert!(!listed(&client.request("tools/list", json!({})).await));
+    assert!(
+        !init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("run_goal")
+    );
+
+    goals.set_enabled(true);
+    // A connection made before sees the tool at its next list.
+    assert!(listed(&client.request("tools/list", json!({})).await));
+    let naming = |source: &str| json!({"experimental": {tether_core::goal::AGENT_CAPABILITY: {"source": source}}});
+    for (software, capabilities, offered, advised) in [
+        ("claude-code", json!({}), true, false),
+        ("codex-mcp-client", json!({}), true, true),
+        ("antigravity-client", json!({}), true, true),
+        ("test-agent", json!({}), false, false),
+        // The `tether` command names the agent that runs it.
+        ("tether-cli", json!({}), false, false),
+        ("tether-cli", naming("antigravity"), true, true),
+        ("tether-cli", naming("someone-else"), false, false),
+    ] {
+        let (mut client, init) = Client::handshake_as(&s.path, software, capabilities).await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert_eq!(
+            instructions.contains("call run_goal"),
+            advised,
+            "{software}"
+        );
+        assert!(instructions.len() <= tether_core::tools::catalog::INSTRUCTIONS_LIMIT);
+        let tools = client.request("tools/list", json!({})).await;
+        assert_eq!(listed(&tools), offered, "{software}");
+        if offered {
+            let tool = tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "run_goal")
+                .unwrap();
+            assert!(tool["_meta"]["anthropic/alwaysLoad"].is_null());
+            assert_eq!(tool["inputSchema"]["required"], json!(["goal"]));
+            // The advice is in the tool's own description too, for an agent whose model never
+            // sees the instructions.
+            let lead = tether_core::tools::catalog::GOAL_DESCRIPTION_LEAD;
+            assert_eq!(
+                tool["description"].as_str().unwrap().starts_with(lead),
+                advised,
+                "{software}"
+            );
+        }
+    }
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_never_sends_initialize_is_known_by_what_its_requests_carry() {
+    let s = setup(vec![]);
+    let goals = s.server.host().goals.clone();
+    goals.set_starter(Some(Arc::new(NoModel)));
+    goals.set_enabled(true);
+    s.server.start().await.unwrap();
+    let listed = |tools: &Value| {
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "run_goal")
+    };
+    for (software, offered, advised) in [
+        ("claude-code", true, false),
+        ("antigravity-client", true, true),
+        ("test-agent", false, false),
+    ] {
+        // It opens with server/discover, which is where it gets the instructions.
+        let meta = Client::inline_meta(software);
+        let mut client = Client::connect(&s.path).await;
+        let discovered = client
+            .request("server/discover", json!({"_meta": meta}))
+            .await;
+        let instructions = discovered["result"]["instructions"].as_str().unwrap();
+        assert_eq!(
+            instructions.contains("call run_goal"),
+            advised,
+            "{software}"
+        );
+        let tools = client.request("tools/list", json!({"_meta": meta})).await;
+        assert_eq!(listed(&tools), offered, "{software}");
+
+        // One that lists the tools without discovering first is known all the same.
+        let mut client = Client::connect(&s.path).await;
+        let tools = client.request("tools/list", json!({"_meta": meta})).await;
+        assert_eq!(listed(&tools), offered, "{software} without discover");
+        let description = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "run_goal")
+            .map(|tool| tool["description"].as_str().unwrap().to_owned())
+            .unwrap_or_default();
+        assert_eq!(
+            description.starts_with(tether_core::tools::catalog::GOAL_DESCRIPTION_LEAD),
+            advised,
+            "{software} without discover"
+        );
+    }
+
+    // Its name reaches the activity feed, as a name from initialize does.
+    let mut client = Client::connect(&s.path).await;
+    let meta = Client::inline_meta("claude-code");
+    let response = client
+        .request(
+            "tools/call",
+            json!({"name": "list_devices", "arguments": {}, "_meta": meta}),
+        )
+        .await;
+    assert!(response["error"].is_null(), "{response}");
+    let feed = s.feed.finished();
+    let last = feed.last().expect("the call is in the feed");
+    assert_eq!(last.client.name, "Test Agent");
+    assert_eq!(last.client.version.as_deref(), Some("9.9"));
     s.server.stop().await;
 }
 

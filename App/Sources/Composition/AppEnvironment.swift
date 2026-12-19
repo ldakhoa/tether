@@ -101,6 +101,9 @@ final class AppEnvironment {
     /// (`get_tether_settings`, `set_tether_setting`, `export_diagnostics`); `AppModel` connects it
     /// to its models. Nil in the demo and under tests, whose server has no tools.
     let appControl: AgentAppRelay?
+    /// Settings ▸ Agents ▸ Goals: turns `run_goal` on and off in the running server. Nil in the
+    /// demo and under tests, where the switch stays off (`DemoRunGoalControl` lists the agents).
+    let runGoal: (any RunGoalControl)?
     /// Inspect Web Views… and `open_web_inspector`: the Web Views and Web Inspector windows. Nil
     /// in the demo and under tests, which never reach the simulators' inspector service; the menu
     /// item is then disabled.
@@ -145,7 +148,8 @@ final class AppEnvironment {
         viewInspector: ViewInspectorUI? = nil,
         viewProbe: (any ViewProbeService)? = nil,
         windowControl: AgentWindowRelay? = nil,
-        appControl: AgentAppRelay? = nil
+        appControl: AgentAppRelay? = nil,
+        runGoal: (any RunGoalControl)? = nil
     ) {
         self.registry = registry
         self.agentServer = agentServer
@@ -184,6 +188,7 @@ final class AppEnvironment {
         self.simulatorPairs = simulatorPairs
         self.windowControl = windowControl
         self.appControl = appControl
+        self.runGoal = runGoal
         self.webInspector = webInspector.map { WebInspectorUI(service: $0, registry: registry) }
         self.viewInspector = viewInspector
             ?? lookin.map { ViewInspectorUI(source: .lookin($0), registry: registry, viewProbe: viewProbe) }

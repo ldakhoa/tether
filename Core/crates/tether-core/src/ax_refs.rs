@@ -9,6 +9,10 @@ use serde_json::json;
 use crate::model::{Point, Rect, UiElement};
 use crate::ui::{checked_state, format, is_interactive, role_key};
 
+mod page;
+
+pub(crate) use page::{Page, page_change};
+
 pub(crate) type RefStore = Mutex<HashMap<String, RefState>>;
 
 pub(crate) fn lock(store: &RefStore) -> MutexGuard<'_, HashMap<String, RefState>> {
@@ -236,6 +240,8 @@ pub(crate) struct RefState {
     last: Option<Vec<RefElement>>,
     filter: SnapshotFilter,
     issued: u64,
+    /// Whether `live` is the tree `last` was made from.
+    published: bool,
 }
 
 impl RefState {
@@ -261,7 +267,25 @@ impl RefState {
         Some((only.center(), only.role.clone()))
     }
 
+    /// The screen the latest snapshot showed, as its tree and in the text form of
+    /// `describe_ui` with refs: right after a snapshot, the screen the agent was given. `None`
+    /// before any snapshot, or once a ref lookup has moved the live view past it.
+    pub(crate) fn latest_screen(&self) -> Option<(&UiElement, String)> {
+        if !self.published {
+            return None;
+        }
+        let (tree, elements) = (self.live.as_ref()?, self.last.as_ref()?);
+        let mut lines = vec![format!(
+            "Screen {}×{} points, origin top-left.",
+            format::number(tree.frame.width),
+            format::number(tree.frame.height)
+        )];
+        lines.extend(elements.iter().map(RefElement::text));
+        Some((tree, lines.join("\n")))
+    }
+
     pub fn retire(&mut self) {
+        self.published = false;
         self.live = None;
         self.ids.clear();
     }
@@ -277,6 +301,7 @@ impl RefState {
         if self.last.is_some() && self.live.as_ref() != Some(tree) {
             self.observe(tree, &Nodes::new(tree));
             self.live = Some(tree.clone());
+            self.published = false;
         }
     }
 
@@ -305,6 +330,7 @@ impl RefState {
         }
         let screen = nodes.screen;
         self.live = Some(tree);
+        self.published = true;
         Snapshot {
             pinch_ref: true,
             scroll_search: true,
@@ -363,6 +389,7 @@ impl RefState {
             });
         if self.live.as_ref() != Some(tree) {
             self.live = Some(tree.clone());
+            self.published = false;
         }
         target.unwrap_or(Err(RefError::Stale))
     }
@@ -450,6 +477,8 @@ struct Node<'a> {
     enclosing_heading: Option<usize>,
     named_parent: Option<usize>,
     offscreen: bool,
+    /// Part of the on-screen keyboard.
+    in_keyboard: bool,
 }
 
 impl Node<'_> {
@@ -507,6 +536,7 @@ struct Context {
     clip: Rect,
     parent: Option<usize>,
     in_navigation: bool,
+    in_keyboard: bool,
 }
 
 fn nonempty(text: &Option<String>) -> Option<&str> {
@@ -526,6 +556,7 @@ impl<'a> Nodes<'a> {
             clip: root.frame,
             parent: None,
             in_navigation: false,
+            in_keyboard: false,
         };
         for child in &root.children {
             nodes.visit(child, context, &mut headings);
@@ -564,6 +595,7 @@ impl<'a> Nodes<'a> {
             "adjustable",
         ]);
         let navigation = role == "navigationbar";
+        let keyboard = context.in_keyboard || role == "keyboard";
         let heading = navigation
             || has_role(&["heading", "header"])
             || (context.in_navigation && matches!(role.as_str(), "statictext" | "text"));
@@ -585,6 +617,7 @@ impl<'a> Nodes<'a> {
             enclosing_heading: headings[context.scope],
             named_parent: context.parent,
             offscreen: !has_area(frame) || !context.clip.contains(element.center()),
+            in_keyboard: keyboard,
         });
         if heading && self.items[index].name().is_some() {
             headings[context.scope] = Some(index);
@@ -596,6 +629,7 @@ impl<'a> Nodes<'a> {
                 context.parent
             },
             in_navigation: context.in_navigation || navigation,
+            in_keyboard: self.items[index].in_keyboard,
             ..context
         };
         if scroll {

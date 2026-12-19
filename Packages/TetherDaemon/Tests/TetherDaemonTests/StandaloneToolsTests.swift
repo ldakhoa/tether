@@ -22,11 +22,15 @@ func theDaemonOffersEveryToolButThoseThatNeedTheApp(session: Bool) async throws 
     // Only a daemon that keeps one person per device offers release_device
     // (DeviceSessionsDaemonTests checks one that does).
     let needingSessions: Set<String> = ["release_device"]
+    // run_goal is off unless the person turns it on, never in the demo, and listed only for Claude
+    // Code, Codex and Gemini in Antigravity (RunGoalBrowserTests and the core's tests check it).
+    let needingTheSwitch: Set<String> = ["run_goal"]
     let expected = Set(TetherAgentServer.allToolNames)
         .subtracting(needingApp.filter { !$0.isListed }.map(\.name))
         .subtracting(needingAWatch)
         .subtracting(needingARealDevice)
         .subtracting(needingSessions)
+        .subtracting(needingTheSwitch)
         .subtracting(session ? [] : ["manage_browser_clients"])
     #expect(
         expected.subtracting(offered).sorted() == [],

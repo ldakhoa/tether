@@ -16,6 +16,9 @@ use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, steps};
+
+mod goal_runner;
+mod step_runner;
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
 use crate::device_holds::{DeviceHolds, StartTurn};
@@ -75,6 +78,8 @@ pub struct ToolSession {
     release_on_close: AtomicBool,
     virtual_device: Option<(String, Arc<dyn DeviceHolds>)>,
     service_start: Option<(String, bool)>,
+    /// The software name the agent sent (`clientInfo.name`), which picks a goal's model.
+    software: Mutex<Option<String>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -150,7 +155,8 @@ impl ToolSession {
     }
 
     /// The tools `tools/list` shows now: what the host offers, less the tools no known device
-    /// can use (see [`Tool::is_offered_for`]).
+    /// can use (see [`Tool::is_offered_for`]), and `run_goal` unless it can run for this agent
+    /// (see [`crate::goal::Goals::source_for`]).
     pub async fn offered_tools(&self) -> Vec<Tool> {
         // As `resolve` does: an empty cache means nobody has asked yet, not that there is nothing.
         let mut devices = self.host.registry.devices(false).await;
@@ -160,6 +166,7 @@ impl ToolSession {
         Tool::ALL
             .into_iter()
             .filter(|tool| self.offers(*tool) && tool.is_offered_for(&devices))
+            .filter(|tool| *tool != Tool::RunGoal || self.goal_source().is_ok())
             .collect()
     }
 
@@ -182,6 +189,7 @@ impl ToolSession {
             release_on_close: AtomicBool::new(false),
             virtual_device: None,
             service_start: None,
+            software: Mutex::new(None),
         }
     }
 
@@ -454,11 +462,29 @@ impl ToolSession {
         locked(&self.client).clone()
     }
 
-    /// Records who is on the other end, from the MCP `initialize` request.
+    /// Records who is on the other end, from the MCP `initialize` request or from a request's
+    /// `_meta` when the client sends none.
     pub fn identify(&self, name: &str, version: Option<&str>) {
         let mut client = locked(&self.client);
         client.name = name.to_owned();
         client.version = version.map(str::to_owned);
+    }
+
+    /// Records the software name the agent sent (`clientInfo.name`, which
+    /// `identify` does not keep when there is a display title).
+    pub fn identify_software(&self, name: &str) {
+        *locked(&self.software) = Some(name.to_owned());
+    }
+
+    pub fn client_software(&self) -> Option<String> {
+        locked(&self.software).clone()
+    }
+
+    /// The model source `run_goal` uses for this agent, or why it cannot run.
+    pub fn goal_source(&self) -> Result<crate::goal::SourceStatus, String> {
+        self.host
+            .goals
+            .source_for(self.client_software().as_deref())
     }
 
     /// Runs one `tools/call`. Run it inside [`crate::device::with_cancellation`] so that
@@ -599,6 +625,15 @@ impl ToolSession {
             }
             ToolCall::Batch { steps, return_ui } => {
                 self.batch(steps, device.as_ref(), *return_ui).await
+            }
+            ToolCall::RunSteps { lines } => self.run_steps(lines, device.as_ref()).await,
+            ToolCall::RunGoal {
+                goal,
+                app,
+                max_steps,
+            } => {
+                self.run_goal(goal, app.as_deref(), *max_steps, device.as_ref())
+                    .await
             }
             _ => {
                 let recorder = Mutex::new(&mut recorder);
@@ -1458,6 +1493,29 @@ impl ToolSession {
         }
     }
 
+    // MARK: Run steps
+
+    /// Runs text commands in order on one device, holding its turn throughout: see
+    /// [`step_runner`].
+    async fn run_steps(
+        &self,
+        lines: &[super::step_text::Line],
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let device =
+            device.ok_or_else(|| ToolFailure::Invalid("run_steps needs a device.".into()))?;
+        let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+        let groups = step_runner::groups(lines);
+        let mut run = step_runner::StepRun::begin(self, device, &groups).await?;
+        for group in groups {
+            if run.run(group).await? == step_runner::Flow::Stopped {
+                break;
+            }
+        }
+        let not_run = &lines[run.lines_run()..];
+        run.finish(not_run).await
+    }
+
     // MARK: Batch
 
     /// Runs the steps in order on one device, holding its turn throughout, and stops at the
@@ -1511,7 +1569,47 @@ impl ToolSession {
                     });
                 }
             };
+            // A step whose wait or repetition ran out stops the batch, with the screen it was
+            // left at when the batch returns one.
+            let outcome = match outcome {
+                StepOutcome::Ran(output) if output.is_error => {
+                    recorder.finish(
+                        ActivityOutcome::Failed(
+                            output.summary.clone().unwrap_or_else(|| "Failed".into()),
+                        ),
+                        output.summary.clone(),
+                    );
+                    return Ok(Self::stopped_at(
+                        content,
+                        (number, total, name),
+                        output.joined_text(),
+                        true,
+                    ));
+                }
+                StepOutcome::Stopped { message, tree } => {
+                    recorder.finish(ActivityOutcome::Failed(message.clone()), None);
+                    let screen = match device {
+                        Some(device) if return_ui => Some(steps::final_screen(
+                            &self.host,
+                            &device.id,
+                            tree,
+                            steps.iter().last().is_some_and(|s| s.ui_interactive_only),
+                            &message,
+                            false,
+                        )),
+                        _ => None,
+                    };
+                    return Ok(match screen {
+                        Some(screen) => {
+                            Self::stopped_at(content, (number, total, name), screen, true)
+                        }
+                        None => Self::stopped_at(content, (number, total, name), message, false),
+                    });
+                }
+                other => other,
+            };
             let output = match outcome {
+                StepOutcome::Stopped { .. } => unreachable!("handled above"),
                 StepOutcome::Ran(output) => {
                     recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
                     // The last action already acquired the matching tree under the
@@ -1608,6 +1706,43 @@ impl ToolSession {
         })
     }
 
+    /// The result of a batch that stopped at step `number` of `total`: `detail` is what the step
+    /// said. A JSON object (the step's result, or the screen it was left at) gets the stop
+    /// stated in a `stopped` key and comes first, as the final screen does; any other text
+    /// follows the earlier steps.
+    fn stopped_at(
+        mut content: Vec<Content>,
+        (number, total, name): (usize, usize, &str),
+        detail: String,
+        has_screen: bool,
+    ) -> ToolOutput {
+        let not_run = match total - number {
+            0 => String::new(),
+            1 => format!(" Step {total} did not run."),
+            _ => format!(" Steps {}–{total} did not run.", number + 1),
+        };
+        let summary = Some(format!("Batch stopped at step {number} of {total}"));
+        if has_screen && let Ok(Value::Object(mut result)) = serde_json::from_str::<Value>(&detail)
+        {
+            result.insert(
+                "stopped".into(),
+                Value::String(format!(
+                    "Stopped at step {number} of {total} ({name}).{not_run}"
+                )),
+            );
+            content.insert(0, Content::Text(Value::Object(result).to_string()));
+        } else {
+            content.push(Content::Text(format!(
+                "Stopped at step {number} of {total} ({name}): {detail}{not_run}"
+            )));
+        }
+        ToolOutput {
+            content,
+            summary,
+            is_error: true,
+        }
+    }
+
     /// One step of a batch: its `when` judged on a live read, then the step itself, once or
     /// under `repeat_until`.
     async fn batch_step(
@@ -1680,7 +1815,18 @@ impl ToolSession {
             if output.is_error {
                 return Err(ToolFailure::Failed(format!("Run {run}: {last}")));
             }
-            match steps::after_run(session, &before, condition, run).await? {
+            let after = match steps::after_run(session, &before, condition, run).await {
+                Err(ToolFailure::Failed(message)) => {
+                    // The screen never came to rest: it is as it is now.
+                    return match steps::read(session).await {
+                        Ok(tree) => Ok(StepOutcome::Stopped { message, tree }),
+                        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+                        Err(_) => Err(ToolFailure::Failed(message)),
+                    };
+                }
+                other => other?,
+            };
+            match after {
                 steps::AfterRun::Met(tree) => {
                     let ran = if run == 1 {
                         "Ran once".to_owned()
@@ -1696,16 +1842,22 @@ impl ToolSession {
                     });
                 }
                 steps::AfterRun::Unchanged => {
-                    return Err(ToolFailure::Failed(format!(
-                        "Run {run} left the screen unchanged, so it was not sent again; {wanted} still does not hold. Last run: {last}"
-                    )));
+                    return Ok(StepOutcome::Stopped {
+                        message: format!(
+                            "Run {run} left the screen unchanged, so it was not sent again; {wanted} still does not hold. Last run: {last}"
+                        ),
+                        tree: before,
+                    });
                 }
                 steps::AfterRun::Changed(tree) => before = tree,
             }
         }
-        Err(ToolFailure::Failed(format!(
-            "Ran {max} times (max_times) and {wanted} still does not hold. Last run: {last}"
-        )))
+        Ok(StepOutcome::Stopped {
+            message: format!(
+                "Ran {max} times (max_times) and {wanted} still does not hold. Last run: {last}"
+            ),
+            tree: before,
+        })
     }
 }
 
@@ -1720,6 +1872,12 @@ enum StepOutcome {
     /// It ran under `repeat_until`, and `tree` is the live read on which the condition held.
     Repeated {
         output: ToolOutput,
+        tree: UiElement,
+    },
+    /// It ran under `repeat_until` and the condition did not come true; `tree` is the latest
+    /// read of the screen.
+    Stopped {
+        message: String,
         tree: UiElement,
     },
 }

@@ -57,6 +57,8 @@ fn standalone() -> Harness {
         host.network = Some(Arc::new(
             tether_core::network::fake::FakeNetworkHost::default(),
         ));
+        // `tether serve --run-goal`.
+        host.goals.set_enabled(true);
         host.build_history = Some(Arc::new(BuildHistory::new(HistoryConfig {
             store: scratch_dir("standalone").join("builds.jsonl"),
             roots: LogRoots::Fixed(Vec::new()),

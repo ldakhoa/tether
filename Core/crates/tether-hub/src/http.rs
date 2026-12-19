@@ -1697,6 +1697,9 @@ pub fn attachment(name: Option<&str>) -> HeaderValue {
 }
 
 #[cfg(test)]
+mod account_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
