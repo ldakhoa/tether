@@ -847,6 +847,13 @@ public actor DeviceSessions {
         administrators.contains(member) && membershipCurrent()
     }
 
+    /// Whether `member` is in the roster the hub sent last, over a link that is still current.
+    /// False before any roster arrived. A hub link opens a pairing only for such a member, so a
+    /// member's pairing never exists without a roster that lists them.
+    public func isCurrentMember(_ member: String) -> Bool {
+        fleetMembers?.contains(member) == true && membershipCurrent()
+    }
+
     /// Ends the sessions of hub members who are no longer in the fleet: their invite was removed.
     public func endSessions(
         ofMembersNotIn members: Set<String>, administrators: Set<String> = [], requiresConfirmation: Bool = false,

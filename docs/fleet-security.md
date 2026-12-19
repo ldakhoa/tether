@@ -25,8 +25,8 @@ The hub is trusted with who gets in, and with the page:
   connect (host tokens).
 - It serves the page members run, so whoever runs the hub decides what a browser runs.
 - It passes on the pairing codes members ask Macs for, so whoever runs the hub could pair a
-  browser of their own with any Mac in the fleet. Such a pairing ends when the Mac leaves the
-  hub.
+  browser of their own with any Mac in the fleet. Such a pairing has a member's rights only,
+  never those of someone at the Mac, and ends when the Mac leaves the hub.
 - Build uploads, reviews, recordings and [run reports](fleet-runs.md#flow-runs) go to the hub itself. Unlike
   a paired remote-control session, live flow sharing and fleet agent control let the hub see the
   screen. The hub also sees agent requests and replies. Only share test data that is safe for

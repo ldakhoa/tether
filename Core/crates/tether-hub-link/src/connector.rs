@@ -63,8 +63,8 @@ pub trait HostActions: Send + Sync + 'static {
     /// `#pair=`), or a sentence saying why not. `requester` names the member and their browser,
     /// as the hub reports them, for the Mac to show or log. `member` says who the member is, for
     /// a Mac that keeps one person per device to keep with the pairing; a hub from before
-    /// sessions gives none, and the pairing is then a person of its own. The hub asks one at a
-    /// time per Mac.
+    /// sessions gives none, and the Mac then refuses the pairing. The hub asks one at a time per
+    /// Mac.
     async fn start_pairing(
         &self,
         requester: &str,
@@ -1811,7 +1811,7 @@ mod tests {
         let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
         assert!(devices["devices"][0].get("session").is_none(), "{devices}");
         assert!(actions.graces.lock().unwrap().is_empty());
-        // Given no member, the Mac treats the pairing as a person of its own.
+        // Given no member, the connector passes none on, and the Mac refuses the pairing.
         assert_eq!(*actions.pairings.lock().unwrap(), [None]);
     }
 

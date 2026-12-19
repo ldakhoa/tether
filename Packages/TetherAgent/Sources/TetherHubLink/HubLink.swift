@@ -50,7 +50,12 @@ public enum HubLinkEvent: Sendable, Equatable {
 /// is one person), is told who holds each device (a person who paired at the Mac itself only as
 /// "local", never by name), sets the grace period for the whole fleet, and lists its members
 /// so that the sessions of a removed invite end. A hub from before sessions is told nothing about
-/// them, and each pairing through it is a person of its own.
+/// them.
+///
+/// A pairing through the hub always belongs to the member the hub names, who must be in the
+/// roster the hub sent last over the current link. A request that names nobody, or comes on a Mac
+/// that does not keep sessions, is refused: the pairing would be someone at the Mac. The server
+/// never stores a member's pairing, and `stop()` makes it forget them.
 ///
 /// On such a Mac the hub also sets the load limit and the agents' cap for the fleet, is told when
 /// a device waits for its turn to start, and may end a member's session for them (the fleet
@@ -360,15 +365,26 @@ final class LinkHost: FfiHubLinkHost {
         }
     }
 
+    /// Said to a hub that asks for a pairing without naming the member it is for.
+    static let unnamedMember = "The hub did not say which member is asking. Update the hub, then try again."
+    /// Said when the member is not in the roster the hub sent last over this link, or none came.
+    static let notAMember = "This Mac does not list you among the fleet's members yet. Try again in a moment."
+    /// Said on a Mac that does not keep one person per device: it has no roster to hold a
+    /// member's pairing to.
+    static let noSessions = "This Mac pairs browsers only at the Mac."
+
     func startPairing(requester: String, member: FfiFleetMember?) async throws -> String {
         guard sessions?.fleetAgentsOnly != true else {
             throw FfiHubLinkError.Refused(message: "This Mac is reserved for Fleet automation.")
         }
         // Shown at the Mac's terminal: no control characters (escape sequences) from the hub.
         let requester = HubSessionReport.printable(requester, limit: 120)
-        let member = HubSessionReport.member(id: member?.id, name: member?.name, keepsSessions: sessions != nil)
+        // The connection this request came on: a code is opened only while it lasts.
+        let current: @Sendable () -> Bool
+        if let owner { current = owner.membershipCheck(generation: generation) } else { current = { false } }
         do {
-            let code = try await desk.open(member: member)
+            let member = try await pairingMember(member)
+            let code = try await desk.open(member: member, current: current)
             owner?.report(.pairingStarted(requester: requester))
             return code
         } catch {
@@ -376,6 +392,19 @@ final class LinkHost: FfiHubLinkHost {
             owner?.report(.pairingRefused(requester: requester, reason: reason))
             throw FfiHubLinkError.Refused(message: reason)
         }
+    }
+
+    /// Who a pairing through the hub is for. A pairing without a member would be someone at this
+    /// Mac, who may manage devices, is not held to the hub's roster and outlasts the link, so the
+    /// Mac refuses a request that names nobody, comes on a Mac without sessions, or names someone
+    /// the roster the hub sent last over this link does not list.
+    private func pairingMember(_ named: FfiFleetMember?) async throws -> FleetMember {
+        guard let sessions else { throw HubLinkError(message: Self.noSessions) }
+        guard let member = HubSessionReport.member(id: named?.id, name: named?.name) else {
+            throw HubLinkError(message: Self.unnamedMember)
+        }
+        guard await sessions.isCurrentMember(member.id) else { throw HubLinkError(message: Self.notAMember) }
+        return member
     }
 
     func rescan() async {

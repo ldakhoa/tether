@@ -52,9 +52,11 @@ What joining grants:
 - **Every member of the hub can pair a browser with this Mac without anyone at the Mac
   approving.** Starting with `--hub` is that consent. The terminal names who paired ("Design team
   (Chrome on Mac)"), never the code.
-- **A pairing made through the hub lasts only while the Mac is joined.** The Mac keeps it in
-  memory only: when the Mac leaves the hub or `tether serve` stops, the pairing ends, the browser
-  says the link is no longer available, and choosing the device again in Devices pairs it anew.
+- **A pairing made through the hub belongs to the member it was made for, and lasts only while
+  the Mac is joined.** The Mac opens a code only for a member the hub names and lists among its
+  current members, and refuses a request that names nobody. It keeps such a pairing in memory
+  only: when the Mac leaves the hub or `tether serve` stops, the pairing ends, the browser says
+  the link is no longer available, and choosing the device again in Devices pairs it anew.
   Pairings made at the Mac itself are kept as before.
 - What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
   `--allow` approves them for the run.
@@ -222,7 +224,7 @@ Sessions follow the same rule, both ways:
 | Mac | Hub | What happens |
 | --- | --- | --- |
 | From before sessions | With sessions | The Mac ignores the member the hub names with a pairing and the grace period; it keeps no sessions, and the fleet page and `status` show its devices without one. |
-| With sessions | From before sessions | The Mac keeps sessions for the people at its page, with its own grace period, and tells the hub nothing about them; each pairing the hub asks for is a person of its own. |
+| With sessions | From before sessions | The Mac refuses the pairings such a hub asks for, since it names no member with them. Browsers paired at the Mac keep sessions, with the Mac's own grace period, and the hub is told nothing about them. |
 | With sessions | With sessions | As described in [One person per device](fleet-sessions.md#one-person-per-device). |
 
 Current Macs require an exact session ID for **End** from the hub. If an older hub

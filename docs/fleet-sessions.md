@@ -247,9 +247,11 @@ for browser permissions and the additional simulator setup.
 ### Members and the hub
 
 - **Who a member is.** When the browser needs a pairing, the hub asks the Mac for one on the
-  member's behalf. The Mac keeps an opaque member identifier and display name with the pairing,
-  in memory only: the pairing ends when the Mac leaves the hub or `tether serve` stops, and the
-  fleet page pairs the browser again the next time the member opens a device on that Mac.
+  member's behalf. The Mac opens a code only for a member the hub names and lists in the members
+  it sent last, refuses a request that names nobody, and keeps an opaque member identifier and
+  display name with the pairing. It keeps such a pairing in memory only: it ends when the Mac
+  leaves the hub or `tether serve` stops, and the fleet page pairs the browser again the next
+  time the member opens a device on that Mac.
   An individual account has its own browser keys, separate from other accounts on the same
   browser. Without accounts, everyone using one shared invitation is the same person to the Mac.
 - **The Mac trusts the hub** about who its members are: it cannot check that the browser behind

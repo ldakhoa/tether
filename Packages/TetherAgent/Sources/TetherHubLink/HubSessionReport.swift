@@ -31,11 +31,11 @@ struct HubSessionReport: Equatable, Sendable {
         waitingUntil = state.waitingUntil.map { Int64($0.timeIntervalSince1970.rounded(.up)) }
     }
 
-    /// The member a hub named with a pairing request, as the Mac keeps it with the pairing: only
-    /// on a Mac that keeps sessions, and never one without an id. The name is cut to what a
-    /// person reads, with no control characters.
-    static func member(id: String?, name: String?, keepsSessions: Bool) -> FleetMember? {
-        guard keepsSessions, let id, !id.isEmpty else { return nil }
+    /// The member a hub named with a pairing request, as the Mac keeps it with the pairing; nil
+    /// when the hub named nobody, or a member without an id. The name is cut to what a person
+    /// reads, with no control characters.
+    static func member(id: String?, name: String?) -> FleetMember? {
+        guard let id, !id.isEmpty else { return nil }
         return FleetMember(id: id, name: printable(name ?? "", limit: 120))
     }
 

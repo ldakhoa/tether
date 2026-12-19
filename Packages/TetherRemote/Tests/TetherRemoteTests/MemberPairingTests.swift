@@ -33,6 +33,20 @@ struct MemberPairingTests {
         return nil
     }
 
+    @Test func aMemberIsCurrentOnlyInTheRosterOfTheCurrentLink() async {
+        let sessions = DeviceSessions { _ in }
+        // Before the hub sends a roster, nobody is a member yet.
+        #expect(await !sessions.isCurrentMember(Self.ana.id))
+        let link = Shared(true)
+        await sessions.endSessions(ofMembersNotIn: [Self.ana.id], current: { link.withLock { $0 } })
+        #expect(await sessions.isCurrentMember(Self.ana.id))
+        #expect(await !sessions.isCurrentMember("member-b"))
+        #expect(await !sessions.isCurrentMember(""))
+        // The link that sent the roster ended: it no longer says who is a member.
+        link.withLock { $0 = false }
+        #expect(await !sessions.isCurrentMember(Self.ana.id))
+    }
+
     @Test func aMembersPairingIsThatMemberEveryTimeItConnects() async throws {
         let loop = try await Loopback(deviceSessions: Self.sessions)
         defer { loop.server.stop() }
