@@ -16,9 +16,10 @@ pub fn default_folders(home: &Path) -> Vec<PathBuf> {
 }
 
 /// The program to run: `explicit` when the person named one (it must exist and be executable),
-/// otherwise the first executable file called `name` in `folders`, then in `path`.
+/// otherwise the first executable file with one of `names` in `folders`, then in `path`. A folder
+/// earlier in the search wins over a name earlier in `names`.
 pub fn find(
-    name: &str,
+    names: &[&str],
     explicit: Option<&Path>,
     folders: &[PathBuf],
     path: Option<&OsStr>,
@@ -46,11 +47,16 @@ pub fn find(
         .iter()
         .chain(from_path.iter())
         .filter(|folder| folder.is_absolute())
-        .map(|folder| folder.join(name))
+        .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
         .find(|candidate| is_executable(candidate))
         .ok_or_else(|| {
+            let wanted = names
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(" or ");
             format!(
-                "\"{name}\" was not found in {} or on the PATH; name it in the run_goal overrides file",
+                "{wanted} was not found in {} or on the PATH; name it in the run_goal overrides file",
                 folders
                     .iter()
                     .map(|folder| folder.display().to_string())
@@ -103,15 +109,41 @@ mod tests {
         program(&on_path, "claude", true);
         let path = std::env::join_paths([&on_path]).unwrap();
         let found = find(
-            "claude",
+            &["claude"],
             None,
             &[first.clone(), second.clone()],
             Some(&path),
         );
         assert_eq!(found, Ok(wanted));
-        let from_path = find("claude", None, std::slice::from_ref(&first), Some(&path));
+        let from_path = find(&["claude"], None, std::slice::from_ref(&first), Some(&path));
         assert_eq!(from_path, Ok(on_path.join("claude")));
         for f in [first, second, on_path] {
+            std::fs::remove_dir_all(f).ok();
+        }
+    }
+
+    #[test]
+    fn a_program_with_two_names_is_found_by_the_first_in_a_folder_and_by_either_across_folders() {
+        let first = folder("names-first");
+        let second = folder("names-second");
+        let old = program(&first, "antigravity", true);
+        let current = program(&second, "agy", true);
+        program(&second, "antigravity", true);
+        let names = ["agy", "antigravity"];
+        assert_eq!(
+            find(&names, None, &[first.clone(), second.clone()], None),
+            Ok(old)
+        );
+        assert_eq!(
+            find(&names, None, std::slice::from_ref(&second), None),
+            Ok(current)
+        );
+        let missing = find(&names, None, &[PathBuf::from("/nonexistent/bin")], None).unwrap_err();
+        assert!(
+            missing.starts_with("\"agy\" or \"antigravity\" was not found in /nonexistent/bin"),
+            "{missing}"
+        );
+        for f in [first, second] {
             std::fs::remove_dir_all(f).ok();
         }
     }
@@ -121,21 +153,26 @@ mod tests {
         let here = folder("named");
         let good = program(&here, "antigravity", true);
         let bad = program(&here, "other", false);
-        assert_eq!(find("antigravity", Some(&good), &[], None), Ok(good));
-        let not_executable = find("antigravity", Some(&bad), &[], None).unwrap_err();
+        assert_eq!(find(&["antigravity"], Some(&good), &[], None), Ok(good));
+        let not_executable = find(&["antigravity"], Some(&bad), &[], None).unwrap_err();
         assert!(
             not_executable.contains("not an executable file"),
             "{not_executable}"
         );
-        let relative =
-            find("antigravity", Some(Path::new("bin/antigravity")), &[], None).unwrap_err();
+        let relative = find(
+            &["antigravity"],
+            Some(Path::new("bin/antigravity")),
+            &[],
+            None,
+        )
+        .unwrap_err();
         assert!(relative.contains("not a full path"), "{relative}");
         std::fs::remove_dir_all(here).ok();
     }
 
     #[test]
     fn a_missing_program_says_where_it_was_looked_for() {
-        let error = find("codex", None, &[PathBuf::from("/nonexistent/bin")], None).unwrap_err();
+        let error = find(&["codex"], None, &[PathBuf::from("/nonexistent/bin")], None).unwrap_err();
         assert_eq!(
             error,
             "\"codex\" was not found in /nonexistent/bin or on the PATH; name it in the run_goal overrides file"

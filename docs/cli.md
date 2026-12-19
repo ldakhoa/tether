@@ -314,7 +314,7 @@ vendor as part of the person's use of it.
 | --- | --- | --- |
 | Claude Code | `claude` | Haiku, medium effort |
 | Codex | `codex` | Codex's small model, medium effort |
-| Gemini in Antigravity | `antigravity` | Gemini's small, fast model |
+| Gemini in Antigravity | `agy` (or `antigravity`, as some installs name it) | Gemini's small, fast model |
 
 An MCP client is recognised by the name it gives when it connects, and any other agent is not
 offered the tool. `tether goal` uses Claude Code's model when Claude Code runs it; from Codex or
@@ -329,7 +329,7 @@ and is read again for every goal:
 ```json
 {
   "codex": {"model": "a-model-name", "effort": "low"},
-  "antigravity": {"program": "/Users/someone/bin/antigravity"}
+  "antigravity": {"program": "/Users/someone/bin/agy"}
 }
 ```
 

@@ -1,4 +1,4 @@
-//! Antigravity's driver: `antigravity acp`, the Agent Client Protocol (JSON-RPC over lines), one
+//! Antigravity's driver: `agy acp`, the Agent Client Protocol (JSON-RPC over lines), one
 //! session for the whole goal.
 //!
 //! Set-up: `initialize` with no client capabilities (so the agent cannot read or write files

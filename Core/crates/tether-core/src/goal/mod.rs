@@ -52,6 +52,8 @@ pub struct SourceDefaults {
     pub client_name: &'static str,
     /// The program's file name, looked for by [`locate`].
     pub program: &'static str,
+    /// Names the same program is also installed under, looked for after `program`.
+    pub other_names: &'static [&'static str],
     pub model: &'static str,
     /// The reasoning effort, for a program that takes one.
     pub effort: Option<&'static str>,
@@ -64,6 +66,7 @@ pub const SOURCES: [SourceDefaults; 3] = [
         source: ModelSource::ClaudeCode,
         client_name: "claude-code",
         program: "claude",
+        other_names: &[],
         model: "haiku",
         effort: Some("medium"),
     },
@@ -71,13 +74,15 @@ pub const SOURCES: [SourceDefaults; 3] = [
         source: ModelSource::Codex,
         client_name: "codex-mcp-client",
         program: "codex",
+        other_names: &[],
         model: "gpt-6.1-terra",
         effort: Some("medium"),
     },
     SourceDefaults {
         source: ModelSource::Antigravity,
         client_name: "antigravity-client",
-        program: "antigravity",
+        program: "agy",
+        other_names: &["antigravity"],
         model: "gemini-4-hydrogen-low",
         effort: None,
     },
@@ -359,8 +364,11 @@ impl Goals {
         let folders = lock(&self.folders)
             .clone()
             .unwrap_or_else(|| locate::default_folders(&home));
+        let names: Vec<&str> = std::iter::once(defaults.program)
+            .chain(defaults.other_names.iter().copied())
+            .collect();
         let found = locate::find(
-            defaults.program,
+            &names,
             overrides.program.as_deref(),
             &folders,
             std::env::var_os("PATH").as_deref(),
@@ -497,8 +505,9 @@ mod tests {
         let antigravity = ModelSource::Antigravity.defaults();
         assert_eq!(
             (antigravity.program, antigravity.model, antigravity.effort),
-            ("antigravity", "gemini-4-hydrogen-low", None)
+            ("agy", "gemini-4-hydrogen-low", None)
         );
+        assert_eq!(antigravity.other_names, ["antigravity"]);
         for source in ModelSource::ALL {
             assert_eq!(ModelSource::from_key(source.key()), Some(source));
             assert_eq!(ModelSource::named(source.word()), Some(source));
