@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -13,7 +14,8 @@ use tokio::time::timeout;
 
 use super::super::{Body, Shared, error, full, secure};
 use super::{Circuit, Target, revoked};
-use crate::fleet::{AgentLease, CircuitError};
+use crate::ConnectionPermit;
+use crate::fleet::{AgentLease, CircuitError, KeptLease};
 use crate::inspections::MacTurn;
 
 type Failure = (StatusCode, &'static str);
@@ -190,13 +192,152 @@ fn reach_results(reply: Reply, count: usize) -> Result<Option<Vec<Outcome>>, Fai
     }
 }
 
+/// Where an inspection's session with its Mac is, for how it ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The device is connected and the circuit is quiet.
+    Idle,
+    /// A request is with the Mac.
+    Asking,
+    /// The hub has asked the Mac to let the device go.
+    Closing,
+    /// The session is over, or cannot be ended any better than by closing the circuit.
+    Done,
+}
+
+/// A Mac's session with a device it has connected for an inspection. The inspection ends it with
+/// the release exchange, which keeps the device out of anyone else's hands until the Mac says it
+/// has let it go. Dropped before that (the inspection ran out of time, its client gave up, or it
+/// failed), it ends the session in a task of its own, and the device waits for that task.
+struct Connected<'l, 'a> {
+    shared: &'l Arc<Shared>,
+    lease: &'l AgentLease<'a>,
+    host: Option<(Circuit, Option<ConnectionPermit>)>,
+    phase: Phase,
+}
+
+impl Connected<'_, '_> {
+    fn circuit(&mut self) -> &mut Circuit {
+        &mut self
+            .host
+            .as_mut()
+            .expect("the circuit is kept until dropped")
+            .0
+    }
+
+    /// Sends `request` and returns the Mac's reply.
+    async fn ask(&mut self, request: &Request) -> Result<Reply, Failure> {
+        self.phase = Phase::Asking;
+        let reply = async {
+            send(self.circuit(), request, MAX_REQUEST).await?;
+            receive(self.circuit(), MAX_REPLY).await
+        }
+        .await;
+        // A circuit that failed cannot carry the release exchange any more.
+        self.phase = if reply.is_ok() {
+            Phase::Idle
+        } else {
+            Phase::Done
+        };
+        reply.map_err(|_| LOST)
+    }
+
+    /// Asks the Mac to let the device go, and waits until it has.
+    async fn release(&mut self) -> Result<(), Failure> {
+        if !self.lease.begin_release() {
+            self.phase = Phase::Done;
+            return Err(LOST);
+        }
+        self.phase = Phase::Closing;
+        let released = async {
+            send(self.circuit(), &disconnect(), MAX_REQUEST).await?;
+            receive::<Reply>(self.circuit(), MAX_REQUEST).await
+        }
+        .await;
+        self.phase = Phase::Done;
+        match released {
+            Ok(Reply::Released) => Ok(()),
+            _ => Err(LOST),
+        }
+    }
+}
+
+impl Drop for Connected<'_, '_> {
+    fn drop(&mut self) {
+        let Some((circuit, permit)) = self.host.take() else {
+            return;
+        };
+        // An exchange under way has already marked the device as being let go.
+        if self.phase == Phase::Done
+            || (self.phase != Phase::Closing && !self.lease.begin_release())
+        {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let lease = self.lease.keep(self.shared.clone());
+        runtime.spawn(end(circuit, permit, self.phase, lease));
+    }
+}
+
+fn disconnect() -> Request {
+    Request {
+        tool: "disconnect_device".into(),
+        arguments: Default::default(),
+    }
+}
+
+/// How long the hub waits for a Mac to let a device go: the Mac gives itself five seconds to let
+/// it go and five more to say so.
+const RELEASE_LIMIT: Duration = Duration::from_secs(10);
+/// How long the hub keeps a device after closing a circuit with a request still on it. The Mac
+/// cannot say when it has let the device go then (anything the hub sends ends the request and
+/// the session at once), so the hub waits as long as the Mac gives itself to let a device go.
+const CLOSED_HOLD: Duration = Duration::from_secs(5);
+
+/// Ends a session that its inspection left: with the release exchange if the circuit is quiet or
+/// the exchange has begun, and otherwise by closing the circuit, which ends the Mac's request
+/// and its hold. The device is kept until then.
+async fn end(
+    mut circuit: Circuit,
+    permit: Option<ConnectionPermit>,
+    phase: Phase,
+    lease: KeptLease,
+) {
+    let ending = async {
+        match phase {
+            Phase::Idle => {
+                if send(&mut circuit, &disconnect(), MAX_REQUEST).await.is_ok() {
+                    let _ = receive::<Reply>(&mut circuit, MAX_REQUEST).await;
+                }
+            }
+            Phase::Closing => {
+                let _ = receive::<Reply>(&mut circuit, MAX_REQUEST).await;
+            }
+            Phase::Asking | Phase::Done => {
+                drop(circuit);
+                tokio::time::sleep(CLOSED_HOLD).await;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = lease.shared.shutdown.cancelled() => {}
+        _ = lease.disconnected.cancelled() => {}
+        _ = timeout(RELEASE_LIMIT, ending) => {}
+    }
+    drop((permit, lease));
+}
+
 async fn inspect(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     hash: &str,
     lease: &AgentLease<'_>,
     turn: &MacTurn<'_>,
     operation: Read,
 ) -> Result<Payload, Failure> {
+    let requests = operation.requests()?;
     let circuit = lease.open().await.map_err(|reason| match reason {
         CircuitError::Busy => BUSY,
         CircuitError::Unavailable => UNAVAILABLE,
@@ -204,33 +345,35 @@ async fn inspect(
         CircuitError::TimedOut => TIMEOUT,
         _ => LOST,
     })?;
-    let _permit = circuit.permit;
     let mut host = Circuit::new(circuit.socket);
     match receive(&mut host, MAX_REQUEST).await.map_err(|_| LOST)? {
         Reply::Ready => {}
         Reply::Failed { .. } | Reply::Waiting { .. } => return Err(UNAVAILABLE),
         _ => return Err(INVALID),
     }
+    // From here on the Mac has connected the device, and every way out ends that session.
+    let mut host = Connected {
+        shared,
+        lease,
+        host: Some((host, circuit.permit)),
+        phase: Phase::Idle,
+    };
+    turn.ready();
     if !shared.allows_device_agent(hash) {
         return Err(DENIED);
     }
-    // The Mac has answered, so the inspection now takes one of the hub's turns as well.
-    let Some(_admitted) = turn.admit() else {
-        return Err(BUSY);
-    };
+    // The Mac has answered, so the inspection now waits for one of the hub's turns as well.
+    let _admitted = turn.admit().await;
     let mut results = Vec::new();
     let mut response = Err(INVALID);
-    for request in operation.requests()? {
+    for request in requests {
         if !shared.allows_device_agent(hash) {
             return Err(DENIED);
         }
         if lease.expired() {
             return Err(TIMEOUT);
         }
-        send(&mut host, &request, MAX_REQUEST)
-            .await
-            .map_err(|_| LOST)?;
-        let reply = receive(&mut host, MAX_REPLY).await.map_err(|_| LOST)?;
+        let reply = host.ask(&request).await?;
         if let Read::Reach(targets) = &operation {
             let count = request.arguments["reach"].as_array().ok_or(INVALID)?.len();
             match reach_results(reply, count) {
@@ -255,22 +398,7 @@ async fn inspect(
     if lease.expired() {
         return Err(TIMEOUT);
     }
-    if !lease.begin_release() {
-        return Err(LOST);
-    }
-    let close = Request {
-        tool: "disconnect_device".into(),
-        arguments: Default::default(),
-    };
-    send(&mut host, &close, MAX_REQUEST)
-        .await
-        .map_err(|_| LOST)?;
-    if !matches!(
-        receive(&mut host, MAX_REQUEST).await.map_err(|_| LOST)?,
-        Reply::Released
-    ) {
-        return Err(LOST);
-    }
+    host.release().await?;
     if let Read::Reach(targets) = operation
         && results.len() == targets.len()
     {
@@ -282,14 +410,25 @@ async fn inspect(
     response
 }
 
+/// How long a client refused for want of an inspection turn should wait before asking again.
+const BUSY_RETRY_AFTER: u32 = 2;
+
 pub(super) async fn read(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     hash: &str,
     target: &Target,
     action: String,
     request: http::Request<Incoming>,
 ) -> Response<Body> {
-    let refuse = |(status, message): Failure| error(shared, status, message);
+    let refuse = |(status, message): Failure| {
+        let mut response = error(shared, status, message);
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, BUSY_RETRY_AFTER.into());
+        }
+        response
+    };
     let parsed = if action == "reach" && request.method() == Method::POST {
         Read::reach(request).await
     } else {
@@ -331,6 +470,7 @@ pub(super) async fn read(
         answer = inspect(shared, hash, &lease, &turn, operation) => answer,
     };
     if !shared.allows_device_agent(hash) {
+        turn.answered();
         return refuse(DENIED);
     }
     let result = if lease.expired() {
@@ -347,10 +487,19 @@ pub(super) async fn read(
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
             secure(shared, response)
         }
+        // The Mac said its device was ready, but no turn of the hub came free in time.
+        Err(TIMEOUT) if turn.waiting() => {
+            turn.timed_out();
+            refuse(BUSY)
+        }
+        Err(TIMEOUT) => {
+            turn.timed_out();
+            refuse(TIMEOUT)
+        }
+        // A lost circuit is a stall if the hub had let the inspection in (see MacTurn's drop).
+        Err(LOST) => refuse(LOST),
         Err(reason) => {
-            if reason == TIMEOUT {
-                turn.timed_out();
-            }
+            turn.answered();
             refuse(reason)
         }
     }

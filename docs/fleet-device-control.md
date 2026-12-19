@@ -260,11 +260,24 @@ printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
 Each read briefly claims the device, then releases it. It cannot boot a device, take it from
 another holder or attach to your existing MCP connection. Use `query_ui_tree` or `screenshot`
 on that connection instead. A `409` means the device is unavailable; refresh the list. A `503`
-means no inspection turn is free. The hub inspects up to four devices of one Mac at once, and up
-to eight devices in all once their Macs have answered. A Mac whose inspection ran out of time in
-the last minute gets one turn until an inspection of it succeeds, so Macs that stop answering
-leave the turns to the others. The hub sends `Cache-Control: no-store` and does not save the
-results. The response can still reveal anything on the screen.
+means no inspection turn is free; ask again after the seconds in its `Retry-After` header.
+
+The hub inspects up to four devices of one Mac at once, and up to eight devices in all once
+their Macs have said the device is ready. An inspection whose Mac is ready waits for one of the
+eight within its own time limit, and gets the `503` only if none comes free by then. A Mac stalls
+when one of its inspections runs out of time, or ends without an answer after the hub has let it
+in because its client gave up or the connection to the Mac was lost. For a minute after a stall
+the Mac gets one turn, and one more for each of its inspections that succeeds, up to four; another
+stall takes it back to one. Macs that stop answering therefore leave the turns to the others.
+Until its Mac answers, an inspection costs the hub only a connection and keeps its device from
+others; nothing but the four turns of each Mac limits how many there are across the hub.
+
+Every inspection that ends after the Mac has connected the device, whether it succeeded, failed,
+ran out of time or lost its client, ends with the Mac letting the device go, and nobody else can
+use the device until then: the hub waits up to 10 seconds for the Mac to say it has. If the Mac
+was still working on the request, the hub closes the connection instead, which ends the request
+on the Mac, and keeps the device for 5 seconds. The hub sends `Cache-Control: no-store` and does
+not save the results. The response can still reveal anything on the screen.
 
 ### Watch a fleet agent
 

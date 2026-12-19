@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -208,6 +208,25 @@ pub(crate) struct AgentLease<'a> {
     connection: u64,
     pub disconnected: CancellationToken,
     pub(crate) expires_at: Option<tokio::time::Instant>,
+    /// Handed to a [`KeptLease`], which lets the device go instead.
+    kept: AtomicBool,
+}
+
+/// An [`AgentLease`] kept past the request that took it, while a task of its own ends the Mac's
+/// session. Dropping it lets the device go.
+pub(crate) struct KeptLease {
+    pub(crate) shared: Arc<Shared>,
+    host: String,
+    device: String,
+    connection: u64,
+    pub disconnected: CancellationToken,
+}
+
+impl Drop for KeptLease {
+    fn drop(&mut self) {
+        self.shared
+            .end_agent_lease(&self.host, self.connection, &self.device);
+    }
 }
 
 impl<'a> AgentLease<'a> {
@@ -237,6 +256,19 @@ impl<'a> AgentLease<'a> {
         true
     }
 
+    /// Keeps the device for a task that outlives this request: the lease no longer lets it go
+    /// when dropped, and the returned one does.
+    pub(crate) fn keep(&self, shared: Arc<Shared>) -> KeptLease {
+        self.kept.store(true, Ordering::Relaxed);
+        KeptLease {
+            shared,
+            host: self.host.to_owned(),
+            device: self.device.to_owned(),
+            connection: self.connection,
+            disconnected: self.disconnected.clone(),
+        }
+    }
+
     fn dispatch(
         &self,
         deadline: Option<tokio::time::Instant>,
@@ -264,11 +296,9 @@ impl<'a> AgentLease<'a> {
 
 impl Drop for AgentLease<'_> {
     fn drop(&mut self) {
-        if let Some(host) = lock(&self.shared.hosts).get_mut(self.host)
-            && host.connection == self.connection
-        {
-            host.agent_leases.remove(self.device);
-            host.queue.wake(self.device);
+        if !*self.kept.get_mut() {
+            self.shared
+                .end_agent_lease(self.host, self.connection, self.device);
         }
     }
 }
@@ -579,11 +609,13 @@ pub const BUILD_READS: usize = 8;
 /// install a build on four devices together.
 pub const BUILD_READS_EACH: usize = 4;
 /// Inspections of devices the hub passes on at once, counted from when the device's Mac has
-/// joined the circuit and said the device is ready ([`Shared::inspections`]).
+/// joined the circuit and said the device is ready; an inspection waits for one of these turns
+/// within its own time limit ([`Shared::inspections`]).
 pub const INSPECTIONS: usize = 8;
 /// Inspections one Mac's devices may have under way at once. A Mac that stops answering keeps
 /// each of its inspections waiting for up to 15 seconds, so once one of them has run out of time
-/// the Mac has a single turn until one succeeds (see [`crate::inspections`]).
+/// or been given up after the Mac said it was ready, the Mac has a single turn, and one more for
+/// each inspection that succeeds (see [`crate::inspections`]).
 pub const INSPECTIONS_EACH_MAC: usize = 4;
 /// How long a read of a stored build waits for its turn.
 pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
@@ -1651,6 +1683,15 @@ impl Shared {
 
     // MARK: Circuits
 
+    fn end_agent_lease(&self, id: &str, connection: u64, device: &str) {
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+        {
+            host.agent_leases.remove(device);
+            host.queue.wake(device);
+        }
+    }
+
     /// Asks Mac `id` for a circuit and waits until it is claimed.
     pub async fn open_circuit(&self, id: &str) -> Result<Circuit, CircuitError> {
         self.dispatch_circuit(id, None, None)?.receive().await
@@ -1729,6 +1770,7 @@ impl Shared {
             connection: host.connection,
             disconnected,
             expires_at: None,
+            kept: Default::default(),
         }
     }
 

@@ -224,7 +224,9 @@ None of these can be changed.
 | Watch feeds; per person | 32; 12 |
 | Watchers of one live view; per person | 4; 2 |
 | Devices waiting in a Mac's queue; per account | 32; 4 |
-| Inspections at once, counted once the Mac answers; per Mac; per Mac whose inspection ran out of time in the last minute, until one succeeds | 8; 4; 1 |
+| Inspections at once, counted once the Mac says the device is ready; per Mac; per Mac that stalled in the last minute, plus one for each success since | 8; 4; 1 |
+| Inspections waiting for their Macs to answer, across the hub | 4 per connected Mac |
+| Time to wait for a Mac to let an inspected device go; time a device is kept after the hub closes an inspection mid-request | 10 seconds; 5 seconds |
 | Run videos: the grace after a run; total size; highest chunk number; size of a chunk | 120 seconds; 100 MiB; 10,000; 8 MiB |
 | Run reports: silence after which a run counts as lost; time without an update after which a run is ended; runs without a build are removed after | 180 seconds; 24 hours; 7 days |
 | Review hook destinations | 32 |
