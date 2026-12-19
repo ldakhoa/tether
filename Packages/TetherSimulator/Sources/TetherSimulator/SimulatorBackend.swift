@@ -35,6 +35,7 @@ public final class SimulatorBackend: DeviceBackend {
         var connecting: Task<Connection, any Error>?
         var isObserving = false
         var pollTask: Task<Void, Never>?
+        var cacheWatcher: SharedCacheWatcher?
     }
 
     private let developerDirectoryOverride: URL?
@@ -43,6 +44,7 @@ public final class SimulatorBackend: DeviceBackend {
     private let networkRouteDirectory: URL?
     private let reportBootStage: @Sendable (SimulatorBootStage) -> Void
     private let bootsSlim: @Sendable () -> Bool
+    private let slimChoices: SimulatorSlimChoices
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     /// Coalesces bursts of CoreSimulator notifications into one snapshot.
@@ -62,11 +64,14 @@ public final class SimulatorBackend: DeviceBackend {
     /// - Parameter bootsSlim: Read at each boot; when it returns true, every boot is slim, as if
     ///   the options had asked for it. For a host whose own setting decides (the standalone host's
     ///   Slim Simulators); the app passes the choice in each boot's options instead.
+    /// - Parameter slimChoices: How the person chose each simulator to start (Restart as Slim or
+    ///   Full Simulator), read at every boot and kept when a boot's options say to remember.
     public init(
         developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil,
         dedicatedSet: (any DedicatedSimulatorSet)? = nil,
         sharedBootStage: @escaping @Sendable (SimulatorBootStage) -> Void = { _ in },
-        bootsSlim: @escaping @Sendable () -> Bool = { false }
+        bootsSlim: @escaping @Sendable () -> Bool = { false },
+        slimChoices: SimulatorSlimChoices = .standard
     ) {
         self.developerDirectoryOverride = developerDirectory
         self.deviceSetPathOverride = dedicatedSet?.directory ?? deviceSetPath
@@ -78,11 +83,13 @@ public final class SimulatorBackend: DeviceBackend {
         }
         self.networkRouteDirectory = networkRouteDirectory
         self.bootsSlim = bootsSlim
+        self.slimChoices = slimChoices
     }
 
     deinit {
-        let poll = state.withLock { $0.pollTask }
+        let (poll, watcher) = state.withLock { ($0.pollTask, $0.cacheWatcher) }
         poll?.cancel()
+        watcher?.stop()
         changes.finish()
     }
 
@@ -119,11 +126,12 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Boots the simulator and waits until its UI can take input.
     ///
-    /// With `options.slim` (or when the backend's `bootsSlim` says so, unless `options.slimChoice`
-    /// says otherwise), on an iOS or iPadOS simulator that supports it (`SimulatorSlimBoot.supports`:
-    /// 18.5 or later), the boot leaves the services in `SimulatorSlimBoot.disabledServices` off (see
-    /// `SimulatorSlimBoot` for how). The choice lasts for this boot only: the next boot, by Tether,
-    /// Xcode or Simulator.app, runs every service unless it asks for slim again. The boot is recorded as
+    /// The boot is slim as `options.slimChoice` says, else as the person's saved choice
+    /// (`SimulatorSlimChoices`, kept when `options.remembersSlimChoice`), else with `options.slim`
+    /// or when the backend's `bootsSlim` says so. On an iOS or iPadOS simulator that supports it
+    /// (`SimulatorSlimBoot.supports`: 18.5 or later), a slim boot leaves the services in
+    /// `SimulatorSlimBoot.disabledServices` off (see `SimulatorSlimBoot` for how). Outside Tether
+    /// nothing is kept: a boot by Xcode or Simulator.app runs every service. The boot is recorded as
     /// slim only when the simulator's launchd confirms it, so every Tether process reports
     /// `isSlim` until the device shuts down. A device that is already booted is left as it is.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
@@ -134,7 +142,11 @@ public final class SimulatorBackend: DeviceBackend {
             runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier, productFamily: info.productFamily)
         let version = info.runtimeVersion ?? SimulatorMapping.osVersion(fromRuntimeIdentifier: info.runtimeIdentifier)
         let tier = SimulatorServiceTier.supports(platform: platform, version: version) ? options.serviceTier : nil
-        let slim = (options.slimChoice ?? (options.slim || bootsSlim())) && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
+        if options.remembersSlimChoice, let choice = options.slimChoice {
+            slimChoices.set(choice, for: id)
+        }
+        let wanted = options.slimChoice ?? slimChoices.choice(for: id) ?? (options.slim || bootsSlim())
+        let slim = wanted && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
         let services = tier.map(SimulatorSlimBoot.services) ?? (slim ? SimulatorSlimBoot.disabledServices : [])
         var startedSlim = false
         switch SimulatorMapping.state(raw: info.state) {
@@ -347,12 +359,23 @@ public final class SimulatorBackend: DeviceBackend {
             }
             self.changes.send((try? await runBlocking { Self.snapshot(of: connection.deviceSet) }) ?? [])
             let deviceSet = connection.deviceSet
+            self.watchSharedCaches(deviceSet)
             do {
                 try deviceSet.startObserving { [weak self] in self?.scheduleSnapshot(deviceSet) }
             } catch {
                 self.startPolling(deviceSet)
             }
         }
+    }
+
+    /// Reads the list again when a shared cache is built or deleted anywhere on this Mac, which
+    /// CoreSimulator does not announce.
+    private func watchSharedCaches(_ deviceSet: TSBDeviceSet) {
+        let watcher = SharedCacheWatcher(roots: SimulatorSharedCache.Locations.standard.cacheRoots) { [weak self] in
+            SharedCacheFindings.shared.forget()
+            self?.scheduleSnapshot(deviceSet)
+        }
+        state.withLock { $0.cacheWatcher = watcher }
     }
 
     /// Fallback when CoreSimulator notifications cannot be registered.
@@ -415,7 +438,8 @@ public final class SimulatorBackend: DeviceBackend {
             isSlim: boot?.slim ?? false,
             serviceTier: boot?.serviceTier,
             isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid),
-            sharedCache: sharedCache(of: info)
+            sharedCache: sharedCache(of: info),
+            sharedCacheBuilding: info.runtimeIdentifier.map(SharedCacheBuilds.shared.isBuilding) ?? false
         )
     }
 

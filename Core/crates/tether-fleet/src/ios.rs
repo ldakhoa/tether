@@ -139,16 +139,26 @@ fn lacks_shared_cache(runtime: &Value, locations: &CacheLocations) -> bool {
 }
 
 /// The available runtimes in `simctl list --json` output that lack a shared cache, as
-/// (name, identifier).
+/// (name, identifier). Of several images with one identifier, the first available one is the
+/// one CoreSimulator uses, as Tether's own status reads it.
 fn runtimes_without_cache(output: &str, locations: &CacheLocations) -> Vec<(String, String)> {
     let Ok(data) = serde_json::from_str::<Value>(output) else {
         return Vec::new();
     };
+    let mut seen = std::collections::HashSet::new();
     data["runtimes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|runtime| runtime["isAvailable"].as_bool() == Some(true))
+        .filter(|runtime| {
+            seen.insert(
+                runtime["identifier"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
         .filter(|runtime| lacks_shared_cache(runtime, locations))
         .filter_map(|runtime| {
             let id = runtime["identifier"].as_str()?.to_owned();
@@ -329,6 +339,18 @@ mod tests {
         let (_folder, mut runtime, locations) = layout(false, true, false);
         runtime["runtimeRoot"] = json!("/nonexistent/RuntimeRoot");
         assert!(!lacks_shared_cache(&runtime, &locations), "unreadable root");
+    }
+
+    #[test]
+    fn of_two_images_of_one_runtime_the_first_is_the_one_checked() {
+        let (_with, present, locations) = layout(true, true, false);
+        let (_without, missing, _) = layout(false, true, false);
+        let listing = |images: Vec<&Value>| json!({"runtimes": images}).to_string();
+        assert!(runtimes_without_cache(&listing(vec![&present, &missing]), &locations).is_empty());
+        assert_eq!(
+            runtimes_without_cache(&listing(vec![&missing, &present]), &locations).len(),
+            1
+        );
     }
 
     #[test]

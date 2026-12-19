@@ -373,6 +373,11 @@ struct SlimChoiceTests {
         #expect(!relaunched.startsSlim("A"))
         #expect(relaunched.startsSlim("B"))
         #expect(relaunched.slimChoices == ["A": false])
+        // The choice is kept where the simulator backend reads it at every start, and a choice
+        // made in the browser page (which the backend keeps) shows here.
+        #expect(SimulatorSlimChoices(store: defaults).choice(for: "A") == false)
+        SimulatorSlimChoices(store: defaults).set(true, for: "B")
+        #expect(relaunched.slimChoices == ["A": false, "B": true])
     }
 
     @Test func fleetBootsExplainTemporaryServicesAndSiriExceptions() {
@@ -449,6 +454,10 @@ struct SharedCacheDetailsTests {
         #expect(SharedCacheDetails.commands(missing).contains("remove"))
         let built = Self.simulator("A", cache: .restartNeeded)
         #expect(SharedCacheDetails.explanation(built).contains("once it restarts"))
+        // The question before a build names the runtime and what it costs.
+        #expect(SharedCacheDetails.confirmation(missing) == "Build the shared cache of iOS \(missing.osVersion)?")
+        #expect(SharedCacheDetails.confirmationMessage.contains("a few minutes"))
+        #expect(SharedCacheDetails.confirmationMessage.contains("about 4 GB"))
     }
 
     @Test func buildingMarksRunningSimulatorsForARestartAndAFailureIsShown() async throws {

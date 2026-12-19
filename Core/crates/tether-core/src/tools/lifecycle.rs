@@ -119,6 +119,7 @@ pub(super) async fn restart(
     host: Arc<ToolHost>,
     id: String,
     slim: Option<bool>,
+    remember: bool,
     turn: Option<OwnedMutexGuard<()>>,
     start: Option<StartTurn>,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -143,7 +144,7 @@ pub(super) async fn restart(
         // call chose; `boot` alone would start every simulator full.
         let started = match device.kind {
             DeviceKind::Emulator => host.registry.cold_boot(&id).await,
-            DeviceKind::Simulator => host.registry.boot_as(&id, slim).await,
+            DeviceKind::Simulator => host.registry.boot_as(&id, slim, remember).await,
             DeviceKind::Physical => host.registry.boot(&id).await,
         };
         started.map_err(|error| {

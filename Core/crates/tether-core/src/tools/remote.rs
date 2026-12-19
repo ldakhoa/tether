@@ -1068,6 +1068,16 @@ impl RemoteTools {
         ) {
             session.confirmed_by_caller(spec.tool);
         }
+        // The page reads a simulator's Slim and Shared Cache rows by itself while its Info tab
+        // is open, every few seconds while a build runs: not something to list as activity.
+        if spec.tool == Tool::DescribeSimulator {
+            session.leave_out_of_activity();
+        }
+        // The page's Restart as Slim (or Full) Simulator is the person's choice, kept as the Mac
+        // keeps it.
+        if spec.tool == Tool::RestartDevice {
+            session.remember_slim_choice();
+        }
         // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
         session.return_app_files();
         if let Some(since) = self.network_since {

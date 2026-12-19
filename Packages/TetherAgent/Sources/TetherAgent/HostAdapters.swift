@@ -71,9 +71,11 @@ final class RegistryDeviceHost: FfiDeviceHost {
         try await bridging { try await registry.shutdown(id) }
     }
 
-    func bootAs(deviceId: String, slim: Bool?) async throws {
+    /// `remember` keeps `slim` as the person's choice for this simulator (`SimulatorSlimChoices`),
+    /// as the Mac app's Restart as Slim does; an agent's restart never sets it.
+    func bootAs(deviceId: String, slim: Bool?, remember: Bool) async throws {
         let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
-        let options = slim.map { BootOptions(slimChoice: $0) } ?? before ?? BootOptions()
+        let options = slim.map { BootOptions(slimChoice: $0, remembersSlimChoice: remember) } ?? before ?? BootOptions()
         try await bridging { try await registry.boot(DeviceID(deviceId), options: options) }
     }
 

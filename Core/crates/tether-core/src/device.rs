@@ -1113,7 +1113,9 @@ pub trait DeviceBackend: Send + Sync {
     /// Starts a stopped simulator again after a restart: slim or full as `slim` says, or, left
     /// out, the way it ran before (the same slim choice or fleet service tier). A backend without
     /// such choices starts it as `boot` does.
-    async fn boot_as(&self, id: &str, _slim: Option<bool>) -> DeviceResult<()> {
+    /// With `remember`, `slim` becomes the way Tether starts the simulator from then on: the
+    /// person chose it (in the browser page), not an agent.
+    async fn boot_as(&self, id: &str, _slim: Option<bool>, _remember: bool) -> DeviceResult<()> {
         self.boot(id).await
     }
 
@@ -1324,8 +1326,11 @@ impl DeviceRegistry {
             .await
     }
 
-    pub async fn boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {
-        self.backend_owning(id).await?.boot_as(id, slim).await
+    pub async fn boot_as(&self, id: &str, slim: Option<bool>, remember: bool) -> DeviceResult<()> {
+        self.backend_owning(id)
+            .await?
+            .boot_as(id, slim, remember)
+            .await
     }
 
     /// The runtime images of every backend that has simulators.

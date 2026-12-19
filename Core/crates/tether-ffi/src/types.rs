@@ -67,10 +67,14 @@ pub struct FfiDevice {
     pub can_start_slim: bool,
     /// Apple simulators: the fleet service tier it was started with, while it runs.
     pub service_tier: Option<String>,
+    /// Apple simulators: with a service tier, the features it kept on.
+    pub kept_features: Vec<String>,
     /// Apple simulators: whether its runtime has a shared cache; `None` when not known.
     pub shared_cache: Option<FfiSharedCacheStatus>,
     /// Apple simulators: its runtime's identifier.
     pub runtime_id: Option<String>,
+    /// Apple simulators: a build of its runtime's shared cache is running on this Mac.
+    pub shared_cache_building: bool,
 }
 
 /// `SharedCacheStatus`.
@@ -157,8 +161,10 @@ impl From<FfiDevice> for model::DeviceDescriptor {
                 is_slim: d.is_slim,
                 can_start_slim: d.can_start_slim,
                 service_tier: d.service_tier,
+                kept_features: d.kept_features,
                 shared_cache: d.shared_cache.map(Into::into),
                 runtime: d.runtime_id,
+                building: d.shared_cache_building,
             },
         }
     }

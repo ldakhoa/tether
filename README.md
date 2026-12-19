@@ -274,7 +274,8 @@ approvals are asked in a terminal.
   sidebar, with sorting, a filter and sections you can collapse.
 - Create, rename, boot, shut down and delete simulators and Android emulators without opening
   Xcode or Android Studio. An emulator can also be edited, duplicated, wiped and cold booted, and a
-  running one saves and loads snapshots. Agents must ask you before deleting or wiping.
+  running one saves and loads snapshots. A simulator runtime without its shared cache is flagged,
+  and Tether can build it. Agents must ask you before deleting, wiping or building a cache.
 - A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
   debugging unauthorized, locked since it restarted, out of reach).
 

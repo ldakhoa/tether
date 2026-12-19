@@ -158,13 +158,64 @@ struct SimulatorSharedCacheTests {
         async let first: Void = builds.build(Self.runtimeID, work)
         while started.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(builds.isBuilding(Self.runtimeID))
-        async let second: Void = builds.build(Self.runtimeID, work)
-        try await Task.sleep(for: .milliseconds(50))
+        // Opens the gate only once the second call has found the first build and waits for it.
+        let (joins, joined) = AsyncStream<Void>.makeStream()
+        async let second: Void = builds.build(Self.runtimeID, joined: { joined.yield() }, work)
+        for await _ in joins { break }
         open.yield()
         open.finish()
         _ = try await (first, second)
         #expect(started.withLock { $0 } == 1)
         #expect(!builds.isBuilding(Self.runtimeID))
+    }
+
+    @Test func ofTwoImagesOfOneRuntimeTheFirstListedIsTheOneUsed() throws {
+        let layout = try Layout()
+        defer { layout.remove() }
+        try layout.makeFolder(layout.cacheRoot.appending(path: Self.macOSBuild))
+        let missing = InstalledRuntime(
+            identifier: Self.runtimeID, name: "iOS 26.3", platform: .iOS, version: "26.3", build: "23A000",
+            root: layout.runtimeRoot.path)
+        // A second image of the same identifier, with its cache shipped inside it.
+        let other = layout.runtimeRoot.deletingLastPathComponent().appending(path: "OtherRuntimeRoot")
+        try layout.write(other.appending(path: "System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64"))
+        var present = missing
+        present.build = "23A001"
+        present.root = other.path
+        let watch = InstalledRuntime(
+            identifier: "com.apple.CoreSimulator.SimRuntime.watchOS-12-0", name: "watchOS 12.0", platform: .watchOS,
+            version: "12.0", build: "23R000", root: nil)
+        let inUse = InstalledRuntime.inUse([missing, present, watch])
+        #expect(inUse == [missing, watch])
+        let locations = layout.locations
+        let findings = SharedCacheFindings(locations: { locations })
+        #expect(findings.finding(for: inUse[0].findingKey).status == .missing)
+        #expect(findings.finding(for: present.findingKey).status == .present)
+    }
+
+    @Test func theWatcherCallsSoonAfterACacheFolderChanges() async throws {
+        let layout = try Layout()
+        defer { layout.remove() }
+        // The root does not exist yet: the watcher watches its parent and counts only the root.
+        let root = layout.cacheRoot.appending(path: "not-yet")
+        let (changes, changed) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let watcher = SharedCacheWatcher(roots: [root], coalescing: 0.1) { changed.yield() }
+        defer { watcher.stop() }
+        let real = SharedCacheWatcher.realPath(root)
+        #expect(watcher.concerns(real + "/26B131/x"))
+        #expect(watcher.concerns(real))
+        #expect(!watcher.concerns(SharedCacheWatcher.realPath(layout.cacheRoot) + "/elsewhere"))
+        #expect(!watcher.concerns(real + "-sibling"))
+        try await Task.sleep(for: .milliseconds(300))
+        try layout.write(root.appending(path: "\(Self.macOSBuild)/dyld_sim_shared_cache_arm64"))
+        let arrived = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { for await _ in changes { return true }; return false }
+            group.addTask { try? await Task.sleep(for: .seconds(10)); return false }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        #expect(arrived)
     }
 
     @Test func installedRuntimesAreReadFromSimctlsListing() throws {

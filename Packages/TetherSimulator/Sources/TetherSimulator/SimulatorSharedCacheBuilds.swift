@@ -15,16 +15,22 @@ final class SharedCacheBuilds: Sendable {
     }
 
     /// Runs `build` for `runtimeID`, or waits for the build already running for it.
-    func build(_ runtimeID: String, _ build: @escaping @Sendable () async throws -> Void) async throws {
-        let task = running.withLock { running in
-            if let current = running[runtimeID] { return current }
+    /// `started` runs once the build is registered, only when this call started it; `joined`
+    /// runs instead when this call waits for a build already running.
+    func build(
+        _ runtimeID: String, started: @Sendable () -> Void = {}, joined: @Sendable () -> Void = {},
+        _ build: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        let (task, isNew) = running.withLock { running in
+            if let current = running[runtimeID] { return (current, false) }
             let task = Task<Void, any Error> {
                 defer { _ = self.running.withLock { $0.removeValue(forKey: runtimeID) } }
                 try await build()
             }
             running[runtimeID] = task
-            return task
+            return (task, true)
         }
+        if isNew { started() } else { joined() }
         try await task.value
     }
 }
@@ -61,6 +67,13 @@ struct InstalledRuntime: Hashable, Sendable {
         }
     }
 
+    /// The image CoreSimulator uses for each runtime identifier: the first one listed, should
+    /// several images share an identifier. Status, build and the wait after it all read this one.
+    static func inUse(_ runtimes: [InstalledRuntime]) -> [InstalledRuntime] {
+        var seen = Set<String>()
+        return runtimes.filter { seen.insert($0.identifier).inserted }
+    }
+
     var findingKey: SharedCacheFindings.Key {
         .init(runtimeRoot: root, runtimeIdentifier: identifier, runtimeBuild: build.isEmpty ? nil : build)
     }
@@ -87,7 +100,10 @@ extension SimulatorBackend {
             throw DeviceError.operationFailed("No installed simulator runtime is called \(runtimeID).")
         }
         let simctl = try await simctlOrThrow()
-        try await SharedCacheBuilds.shared.build(runtimeID) {
+        // The device list carries whether a build is running, so it is read again when one starts
+        // and when it ends, wherever it was asked for.
+        defer { Task { await self.refreshSoon() } }
+        try await SharedCacheBuilds.shared.build(runtimeID, started: { Task { await self.refreshSoon() } }) {
             try await simctl.check(
                 ["runtime", "dyld_shared_cache", "update", runtimeID], timeout: Self.sharedCacheBuildTimeout,
                 operation: "to build the shared cache of \(runtime.name)")
@@ -108,14 +124,16 @@ extension SimulatorBackend {
             build: runtime.build, status: status)
     }
 
-    /// How long `simctl` may take to build a cache: minutes on a busy Mac, so generously.
-    static let sharedCacheBuildTimeout: Duration = .seconds(30 * 60)
+    /// How long `simctl` may take to build a cache: a few minutes usually, more on a busy Mac.
+    /// With `sharedCacheAppearTimeout` it stays under the 30 minutes a remote call may wait
+    /// (`RemoteTools`) and the `tether` command's own limit.
+    static let sharedCacheBuildTimeout: Duration = .seconds(20 * 60)
     /// How long to wait for the files after `simctl` returns, should it only have asked for them.
-    static let sharedCacheAppearTimeout: Duration = .seconds(15 * 60)
+    static let sharedCacheAppearTimeout: Duration = .seconds(5 * 60)
 
     private func installedRuntimes() async throws -> [InstalledRuntime] {
         let simctl = try await simctlOrThrow()
         let output = try await simctl.check(["list", "-j", "runtimes"], timeout: .seconds(60), operation: "to list the simulator runtimes")
-        return InstalledRuntime.parse(Data(output.standardOutput.utf8))
+        return InstalledRuntime.inUse(InstalledRuntime.parse(Data(output.standardOutput.utf8)))
     }
 }

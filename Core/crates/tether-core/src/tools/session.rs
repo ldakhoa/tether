@@ -77,6 +77,10 @@ pub struct ToolSession {
     sent_file: OnceLock<String>,
     /// Set by [`ToolSession::keep_to_device_holds`].
     keeps_holds: AtomicBool,
+    /// Set by [`ToolSession::leave_out_of_activity`].
+    unlisted: AtomicBool,
+    /// Set by [`ToolSession::remember_slim_choice`].
+    remembers_slim_choice: AtomicBool,
     release_on_close: AtomicBool,
     virtual_device: Option<(String, Arc<dyn DeviceHolds>)>,
     service_start: Option<(String, bool)>,
@@ -189,6 +193,8 @@ impl ToolSession {
             watching,
             sent_file: OnceLock::new(),
             keeps_holds: AtomicBool::new(false),
+            unlisted: AtomicBool::new(false),
+            remembers_slim_choice: AtomicBool::new(false),
             release_on_close: AtomicBool::new(false),
             virtual_device: None,
             service_start: None,
@@ -415,6 +421,19 @@ impl ToolSession {
         }
     }
 
+    /// Makes `restart_device` with `slim` the way Tether starts the simulator from then on, as
+    /// the Mac's Restart as Slim (or Full) Simulator does: for the person's own button in the
+    /// browser page. An agent's `restart_device` chooses for that one boot only.
+    pub fn remember_slim_choice(&self) {
+        self.remembers_slim_choice.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps this session's calls out of the activity list: for the browser page reading a
+    /// simulator's status on its own while its Info tab is open.
+    pub fn leave_out_of_activity(&self) {
+        self.unlisted.store(true, Ordering::Relaxed);
+    }
+
     /// Makes `read_app_file` hand a file's content back instead of saving it on this Mac, for a
     /// caller that cannot see this Mac (a paired browser).
     pub fn return_app_files(&self) {
@@ -505,6 +524,9 @@ impl ToolSession {
     ) -> Result<ToolOutput, ToolFailure> {
         let _span = crate::trace::call(name);
         let mut recorder = ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
+        if self.unlisted.load(Ordering::Relaxed) {
+            recorder = recorder.unlisted();
+        }
         let Some(tool) = Tool::from_name(name) else {
             recorder.begin(format!("Unknown tool {name}"), None);
             recorder.finish(ActivityOutcome::Failed("Unknown tool".into()), None);
@@ -845,7 +867,8 @@ impl ToolSession {
             };
             let (host, id) = (self.host.clone(), device.id.clone());
             return if let ToolCall::RestartDevice { slim } = call {
-                super::lifecycle::restart(host, id, *slim, turn, start).await
+                let remember = slim.is_some() && self.remembers_slim_choice.load(Ordering::Relaxed);
+                super::lifecycle::restart(host, id, *slim, remember, turn, start).await
             } else {
                 super::lifecycle::erase(host, id, turn, start).await
             };

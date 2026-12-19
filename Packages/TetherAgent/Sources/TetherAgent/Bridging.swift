@@ -135,7 +135,9 @@ extension FfiDevice {
             modelName: device.modelName, modelIdentifier: device.modelIdentifier, state: state,
             backendId: device.backendID, unavailabilityReason: device.unavailabilityReason,
             isSlim: device.isSlim, canStartSlim: device.slimOffered, serviceTier: device.serviceTier?.name.rawValue,
-            sharedCache: device.sharedCache.map(FfiSharedCacheStatus.init), runtimeId: device.runtimeID
+            keptFeatures: device.serviceTier?.keep.map(\.rawValue).sorted() ?? [],
+            sharedCache: device.sharedCache.map(FfiSharedCacheStatus.init), runtimeId: device.runtimeID,
+            sharedCacheBuilding: device.sharedCacheBuilding
         )
     }
 }

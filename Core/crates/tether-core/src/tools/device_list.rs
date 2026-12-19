@@ -98,12 +98,15 @@ pub fn shared_cache_notes(devices: &[&DeviceDescriptor]) -> Vec<String> {
     for (runtime, list) in &missing {
         let runtime = runtime.map_or_else(|| "Their runtime".to_owned(), runtime_display);
         let simulators = if list.len() == 1 {
-            "its simulator uses".to_owned()
+            "its simulator uses several times the memory and starts".to_owned()
         } else {
-            format!("its {} simulators use", list.len())
+            format!(
+                "its {} simulators use several times the memory and start",
+                list.len()
+            )
         };
         notes.push(format!(
-            "{runtime} has no shared cache, so {simulators} several times the memory and start more slowly: {}. build_shared_cache builds it.",
+            "{runtime} has no shared cache, so {simulators} more slowly: {}. build_shared_cache builds it.",
             named(list)
         ));
     }

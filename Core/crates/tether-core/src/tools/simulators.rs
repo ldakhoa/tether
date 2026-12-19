@@ -230,10 +230,10 @@ pub fn description(tool: Tool) -> &'static str {
             "List the simulator device types create_simulator can make on this Mac, grouped by platform (iOS for iPhones, iPadOS, watchOS, tvOS, visionOS, and android for Android emulators when the Mac has an Android SDK), each with the installed OS versions or Android system images that can run it, newest first. A device type no installed runtime runs is left out, and so is a runtime for a type it cannot run. Takes no device. format json returns {\"models\": [{\"id\", \"name\", \"platform\", \"hardware\" (Android profiles only), \"runtimes\": [runtime ids, newest first]}], \"runtimes\": [{\"id\", \"name\", \"platform\", \"version\"}], \"unavailable\": [{\"platform\", \"reason\"}]}; either id can be passed to create_simulator as model or os_version, and unavailable says why a platform cannot be made now (Android with no system image installed)."
         }
         Tool::ListSimulatorRuntimes => {
-            "List the simulator runtimes installed on this Mac and whether each has a shared cache. A shared cache holds the runtime's system libraries prepared once; without it every process in a simulator loads its own copy, so the simulator uses several times the memory and starts more slowly. status is present, missing (build_shared_cache builds it) or left out when it cannot be told; building is true while a build runs. One runtime id may have several images, each with its own build. Takes no device. format json returns {\"runtimes\": [{\"id\", \"name\", \"platform\", \"version\", \"build\", \"status\", \"building\"}]}."
+            "List the simulator runtimes installed on this Mac and whether each has a shared cache. A shared cache holds the runtime's system libraries prepared once; without it every process in a simulator loads its own copy, so the simulator uses several times the memory and starts more slowly. status is present, missing (build_shared_cache builds it) or left out when it cannot be told; building is true while a build runs. Each runtime id is listed once, with the image CoreSimulator uses for it. Takes no device. format json returns {\"runtimes\": [{\"id\", \"name\", \"platform\", \"version\", \"build\", \"status\", \"building\"}]}."
         }
         Tool::DescribeSimulator => {
-            "Tell how an Apple simulator runs: its runtime, whether it runs slim (without the background services testing rarely needs) and whether a slim start is offered for it, the fleet service tier it was started with, and its runtime's shared cache: present, missing (build_shared_cache builds it) or restart_needed (built after this simulator started; restart_device makes it use the cache). format json returns {\"id\", \"name\", \"runtime\", \"slim\", \"slim_offered\", \"service_tier\", \"shared_cache\"}, leaving out what is not known. A real device or an Android emulator is refused."
+            "Tell how an Apple simulator runs: its runtime, whether it runs slim (without the background services testing rarely needs) and whether a slim start is offered for it, the fleet service tier it was started with and the features it kept on, and its runtime's shared cache: present, missing (build_shared_cache builds it) or restart_needed (built after this simulator started; restart_device makes it use the cache), and whether a build of it is running. format json returns {\"id\", \"name\", \"runtime\", \"slim\", \"slim_offered\", \"service_tier\", \"kept_features\", \"shared_cache\", \"building\"}, leaving out what is not known and building when false. A real device or an Android emulator is refused."
         }
         Tool::BuildSharedCache => {
             "Build the shared cache of a simulator runtime, after the user approves: pass runtime (an id from list_simulator_runtimes) or device (a simulator, whose runtime is built). It takes a few minutes and about 4 GB of disk, once per runtime for this macOS version; nothing is erased. Only one build of a runtime runs at a time: a second call waits for the first and reports its result. A runtime that already has a cache is left as it is. Simulators that were running during the build use the cache only after restart_device. Give the call a timeout of at least 15 minutes."
@@ -487,6 +487,14 @@ impl SimulatorsCall {
                             .into(),
                     ));
                 }
+                // Never the only running simulator by default: a build changes the Mac, so it is
+                // for a runtime or simulator the caller named.
+                if runtime.is_none() && !args.has("device") {
+                    return Err(ToolFailure::Invalid(
+                        "build_shared_cache: give runtime (from list_simulator_runtimes) or device. Nothing was built."
+                            .into(),
+                    ));
+                }
                 Self::BuildSharedCache { runtime }
             }
             other => unreachable!("{other:?} is not a simulator-management tool"),
@@ -608,8 +616,7 @@ pub(crate) async fn build_question(
     let id = resolve_runtime(&runtimes, &wanted)?;
     let built = runtimes
         .iter()
-        .filter(|image| image.id == id)
-        .all(|image| image.status == Some(SharedCacheStatus::Present));
+        .any(|image| image.id == id && image.status == Some(SharedCacheStatus::Present));
     Ok((!built).then(|| build_approval(client, &id)))
 }
 
@@ -1030,8 +1037,12 @@ pub async fn run(
     }
 }
 
+/// The installed runtimes, one per runtime id: the image CoreSimulator uses for it, which the
+/// backend lists first. Its status is the one a simulator on that runtime shows, and the image a
+/// build writes the cache for, so the status, the build and its wait all agree.
 async fn installed_runtimes(host: &ToolHost) -> Result<Vec<SimulatorRuntimeCache>, ToolFailure> {
-    host.registry
+    let images = host
+        .registry
         .simulator_runtimes()
         .await
         .map_err(|error| match error {
@@ -1039,27 +1050,30 @@ async fn installed_runtimes(host: &ToolHost) -> Result<Vec<SimulatorRuntimeCache
                 ToolFailure::Failed("This Mac has no simulator runtimes Tether can read.".into())
             }
             other => ToolFailure::from(other),
-        })
+        })?;
+    Ok(images_in_use(images))
+}
+
+/// The first image of each runtime id, in the order given.
+pub fn images_in_use(images: Vec<SimulatorRuntimeCache>) -> Vec<SimulatorRuntimeCache> {
+    let mut seen = std::collections::HashSet::new();
+    images
+        .into_iter()
+        .filter(|image| seen.insert(image.id.clone()))
+        .collect()
 }
 
 async fn build_shared_cache(host: &ToolHost, runtime: &str) -> Result<ToolOutput, ToolFailure> {
     let runtimes = installed_runtimes(host).await?;
     let runtime = resolve_runtime(&runtimes, runtime)?;
     let runtime = runtime.as_str();
-    let images: Vec<&SimulatorRuntimeCache> = runtimes
-        .iter()
-        .filter(|image| image.id == runtime)
-        .collect();
-    let Some(first) = images.first() else {
+    let Some(image) = runtimes.iter().find(|image| image.id == runtime) else {
         return Err(ToolFailure::Failed(format!(
             "No installed simulator runtime is called {runtime}; list_simulator_runtimes lists them. Nothing was built."
         )));
     };
-    let name = first.name.clone();
-    if images
-        .iter()
-        .all(|image| image.status == Some(SharedCacheStatus::Present))
-    {
+    let name = image.name.clone();
+    if image.status == Some(SharedCacheStatus::Present) {
         return Ok(ToolOutput::text(format!(
             "{name} ({runtime}) already has a shared cache. Nothing was built."
         ))
@@ -1226,9 +1240,15 @@ pub fn simulator_json(device: &DeviceDescriptor) -> Value {
     }
     if let Some(tier) = &details.service_tier {
         entry["service_tier"] = json!(tier);
+        if !details.kept_features.is_empty() {
+            entry["kept_features"] = json!(details.kept_features);
+        }
     }
     if let Some(status) = details.shared_cache {
         entry["shared_cache"] = json!(status.as_str());
+    }
+    if details.building {
+        entry["building"] = json!(true);
     }
     entry
 }
@@ -1241,7 +1261,13 @@ pub fn simulator_text(device: &DeviceDescriptor) -> String {
         lines.push(format!("Runtime: {runtime}"));
     }
     let runs = match (&details.service_tier, details.is_slim) {
-        (Some(tier), _) => format!("Runs with the {tier} service tier"),
+        (Some(tier), _) if details.kept_features.is_empty() => {
+            format!("Runs with the {tier} service tier")
+        }
+        (Some(tier), _) => format!(
+            "Runs with the {tier} service tier, keeping {}",
+            details.kept_features.join(", ")
+        ),
         (None, true) => "Runs slim".to_owned(),
         (None, false) => "Runs full".to_owned(),
     };
@@ -1257,6 +1283,9 @@ pub fn simulator_text(device: &DeviceDescriptor) -> String {
         Some(SharedCacheStatus::RestartNeeded) => "Shared cache: built after this simulator started; restart_device makes it use the cache.".to_owned(),
         None => "Shared cache: not known.".to_owned(),
     });
+    if details.building {
+        lines.push("A build of its runtime's shared cache is running on this Mac.".to_owned());
+    }
     lines.join("\n")
 }
 

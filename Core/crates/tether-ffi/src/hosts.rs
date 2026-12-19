@@ -94,8 +94,14 @@ pub trait FfiDeviceHost: Send + Sync {
     /// Erases a stopped Android emulator's apps and data, keeping the emulator and its settings.
     async fn wipe_device_data(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// Starts a stopped simulator after a restart: slim or full as `slim` says, or, `None`, the
-    /// way it ran before (the same slim choice or service tier).
-    async fn boot_as(&self, device_id: String, slim: Option<bool>) -> Result<(), FfiDeviceError>;
+    /// way it ran before (the same slim choice or service tier). With `remember`, `slim` becomes
+    /// the way Tether starts it from then on: the person chose it, not an agent.
+    async fn boot_as(
+        &self,
+        device_id: String,
+        slim: Option<bool>,
+        remember: bool,
+    ) -> Result<(), FfiDeviceError>;
     /// The installed simulator runtime images and their shared caches. Reads only.
     async fn simulator_runtimes(&self) -> Result<Vec<FfiSimulatorRuntimeCache>, FfiDeviceError>;
     /// Builds a runtime's shared cache and returns its state after. One build per runtime runs
@@ -597,8 +603,8 @@ impl DeviceBackend for DeviceHostBackend {
         Ok(self.0.simulator_catalog().await?.into())
     }
 
-    async fn boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {
-        Ok(self.0.boot_as(id.to_owned(), slim).await?)
+    async fn boot_as(&self, id: &str, slim: Option<bool>, remember: bool) -> DeviceResult<()> {
+        Ok(self.0.boot_as(id.to_owned(), slim, remember).await?)
     }
 
     async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {

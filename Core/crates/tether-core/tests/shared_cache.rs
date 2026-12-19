@@ -51,6 +51,7 @@ fn details(
         service_tier: None,
         shared_cache: cache,
         runtime: Some(runtime.into()),
+        ..Default::default()
     }
 }
 
@@ -153,6 +154,16 @@ async fn list_devices_notes_missing_caches_under_the_table() {
         .set_simulator_details("OFF", details(IOS_26, None, true));
     let text = h.text("list_devices", json!({})).await;
     assert!(!text.contains("shared cache"), "{text}");
+
+    // One simulator: the verbs agree with it.
+    let h = setup(vec![]);
+    h.backend
+        .set_simulator_details("OFF", details(IOS_26, None, true));
+    let text = h.text("list_devices", json!({})).await;
+    assert!(
+        text.contains("iOS 26.3 has no shared cache, so its simulator uses several times the memory and starts more slowly: Test OLD."),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -213,6 +224,37 @@ async fn list_simulator_runtimes_marks_the_missing_ones() {
     assert!(line.contains("MISSING"), "{text}");
     let line = text.lines().find(|line| line.contains("iOS 27.0")).unwrap();
     assert!(!line.contains("MISSING"), "{text}");
+}
+
+#[tokio::test]
+async fn of_two_images_of_one_runtime_the_one_in_use_decides() {
+    // The backend lists the image CoreSimulator uses first: here one with its cache, then an
+    // older image of the same id without one.
+    let h = setup(vec![]);
+    h.backend.set_runtimes(vec![
+        runtime(IOS_27, "iOS 27.0", "27.0", Some(SharedCacheStatus::Present)),
+        runtime(IOS_27, "iOS 27.0", "27.0", Some(SharedCacheStatus::Missing)),
+    ]);
+    let text = h.text("list_simulator_runtimes", json!({})).await;
+    assert_eq!(text.matches("iOS 27.0").count(), 1, "{text}");
+    assert!(!text.contains("MISSING"), "{text}");
+    let text = h
+        .text("build_shared_cache", json!({"runtime": "iOS 27.0"}))
+        .await;
+    assert!(text.ends_with("Nothing was built."), "{text}");
+    assert!(h.approvals.asked.lock().unwrap().is_empty());
+
+    // The other way round, the image in use lacks the cache, so it is built.
+    let h = setup(vec![Some(ApprovalDecision::AllowOnce)]);
+    h.backend.set_runtimes(vec![
+        runtime(IOS_27, "iOS 27.0", "27.0", Some(SharedCacheStatus::Missing)),
+        runtime(IOS_27, "iOS 27.0", "27.0", Some(SharedCacheStatus::Present)),
+    ]);
+    let text = h.text("list_simulator_runtimes", json!({})).await;
+    assert!(text.contains("MISSING"), "{text}");
+    h.text("build_shared_cache", json!({"runtime": IOS_27}))
+        .await;
+    assert_eq!(h.backend.built_caches(), [IOS_27]);
 }
 
 #[tokio::test]
@@ -302,6 +344,55 @@ async fn a_build_needs_one_runtime_or_device_of_the_right_kind() {
     // Each was refused before anybody was asked.
     assert!(h.approvals.asked.lock().unwrap().is_empty());
     assert!(h.backend.built_caches().is_empty());
+}
+
+#[tokio::test]
+async fn a_build_that_names_nothing_is_refused_even_with_one_simulator_running() {
+    let h = setup(vec![Some(ApprovalDecision::AllowForSession)]);
+    let message = failure(h.call("build_shared_cache", json!({})).await);
+    assert!(message.contains("give runtime"), "{message}");
+    assert!(h.approvals.asked.lock().unwrap().is_empty());
+    assert!(h.backend.built_caches().is_empty());
+}
+
+#[tokio::test]
+async fn describe_simulator_says_a_build_runs_and_what_a_tier_kept() {
+    let h = setup(vec![]);
+    h.backend.set_simulator_details(
+        "OLD",
+        SimulatorDetails {
+            service_tier: Some("lean".into()),
+            kept_features: vec!["location".into(), "notifications".into()],
+            building: true,
+            ..details(IOS_26, Some(SharedCacheStatus::Missing), true)
+        },
+    );
+    let value: serde_json::Value = serde_json::from_str(
+        &h.text(
+            "describe_simulator",
+            json!({"device": "OLD", "format": "json"}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(value["building"], true);
+    assert_eq!(value["kept_features"], json!(["location", "notifications"]));
+    let text = h.text("describe_simulator", json!({"device": "OLD"})).await;
+    assert!(text.contains("keeping location, notifications"), "{text}");
+    assert!(
+        text.contains("A build of its runtime's shared cache is running"),
+        "{text}"
+    );
+    // Not building: the key is left out.
+    let value: serde_json::Value = serde_json::from_str(
+        &h.text(
+            "describe_simulator",
+            json!({"device": "NEW", "format": "json"}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(value.get("building").is_none(), "{value}");
 }
 
 #[tokio::test]
@@ -396,4 +487,30 @@ async fn a_paired_browser_builds_without_the_macs_question() {
         .unwrap();
     assert!(h.approvals.asked.lock().unwrap().is_empty());
     assert_eq!(h.backend.built_caches(), [IOS_26]);
+}
+
+#[tokio::test]
+async fn the_browsers_restart_keeps_the_choice_and_its_status_reads_stay_out_of_the_list() {
+    let h = setup(vec![]);
+    let remote = RemoteTools::new(h.host.clone());
+    let call = |tool: &'static str, arguments: &'static str| {
+        remote.call(
+            AgentClient::new("Test Browser"),
+            "OLD",
+            tool,
+            arguments,
+            std::time::Duration::from_secs(60),
+            CancellationToken::new(),
+        )
+    };
+    call("describe_simulator", r#"{"format":"json"}"#)
+        .await
+        .unwrap();
+    assert!(h.feed.finished().is_empty(), "{:?}", h.feed.finished());
+    call("restart_device", r#"{"slim":true}"#).await.unwrap();
+    assert_eq!(
+        h.backend.power(),
+        ["shutdown OLD", "boot OLD slim remembered"]
+    );
+    assert_eq!(h.feed.finished().len(), 1);
 }

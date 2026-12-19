@@ -18,9 +18,13 @@ export interface SimulatorDetails {
   slimOffered: boolean;
   /** The service tier a fleet run started it with, for this boot only. */
   serviceTier?: string;
+  /** With a service tier, the features it kept on, sorted. */
+  keptFeatures: string[];
   /** Absent when the host can't tell. */
   sharedCache?: SharedCacheStatus;
   runtime?: string;
+  /** A build of its runtime's shared cache is running on the host, whoever started it. */
+  building: boolean;
 }
 
 const STATUSES: readonly SharedCacheStatus[] = ['present', 'missing', 'restart_needed'];
@@ -35,7 +39,11 @@ export function parseSimulatorDetails(result: RemoteResult | null | undefined): 
     slimOffered: json.slim_offered === true,
     serviceTier: typeof json.service_tier === 'string' ? json.service_tier : undefined,
     sharedCache: status,
+    keptFeatures: Array.isArray(json.kept_features)
+      ? json.kept_features.filter((item): item is string => typeof item === 'string')
+      : [],
     runtime: typeof json.runtime === 'string' ? json.runtime : undefined,
+    building: json.building === true,
   };
 }
 
@@ -58,7 +66,8 @@ export function slimExplanation(details: SimulatorDetails): string {
     const summary = details.serviceTier === 'lean'
       ? 'A fleet run turned off some background services'
       : 'A fleet run turned off most background services';
-    return `${summary} until this simulator shuts down.`;
+    const kept = details.keptFeatures.length ? ` Features kept on: ${details.keptFeatures.join(', ')}.` : '';
+    return `${summary} until this simulator shuts down.${kept}`;
   }
   return details.slim
     ? 'Started without background services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics. It starts sooner and uses less memory.'
@@ -70,6 +79,14 @@ export function slimRestartTitle(details: SimulatorDetails): string | null {
   if (details.serviceTier) return 'Restart with Saved Settings';
   if (details.slim) return 'Restart as Full Simulator';
   return details.slimOffered ? 'Restart as Slim Simulator' : null;
+}
+
+/**
+ * The line under the restart button. Restart as Slim (or Full) Simulator is remembered by the
+ * host, as in the Mac app; a fleet run's restart keeps the saved settings.
+ */
+export function slimFootnote(details: SimulatorDetails): string {
+  return details.serviceTier ? 'Your saved settings haven’t changed.' : 'Tether starts this simulator the same way from now on.';
 }
 
 /** `restart_device`'s arguments for the restart button. */
@@ -102,6 +119,25 @@ export function sharedCacheExplanation(details: SimulatorDetails): string {
     + 'Building it takes a few minutes and about 4 GB, once per runtime for this version of macOS; a macOS update can mean building it again. '
     + 'Running simulators use it after a restart.';
 }
+
+/** "iOS 26.3" for `com.apple.CoreSimulator.SimRuntime.iOS-26-3`, or null for another form. */
+export function runtimeName(runtime: string | undefined): string | null {
+  const match = runtime?.match(/SimRuntime\.([A-Za-z]+)-(\d+(?:-\d+)*)$/);
+  return match ? `${match[1]} ${match[2].replace(/-/g, '.')}` : null;
+}
+
+/** The question before a build, naming the runtime. */
+export function sharedCacheQuestion(details: SimulatorDetails): string {
+  const name = runtimeName(details.runtime);
+  return name ? `Build the shared cache of ${name}?` : 'Build the shared cache of this runtime?';
+}
+
+export const SHARED_CACHE_QUESTION_MESSAGE =
+  'The Mac builds it in the background: it takes a few minutes and about 4 GB of disk space. Simulators of this runtime use it after a restart.';
+
+/** How often the Info tab reads a simulator's details again: sooner while a build runs. */
+export const SIMULATOR_DETAILS_REFRESH_MS = 5000;
+export const SIMULATOR_DETAILS_BUILDING_REFRESH_MS = 2500;
 
 export function sharedCacheFailure(message: string): string {
   return `The cache wasn’t built: ${message}`;

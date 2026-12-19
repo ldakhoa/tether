@@ -82,6 +82,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     public var sharedCache: SharedCacheStatus?
     /// An Apple simulator's runtime identifier, such as `com.apple.CoreSimulator.SimRuntime.iOS-26-3`.
     public var runtimeID: String?
+    /// True while a build of an Apple simulator's runtime shared cache runs on this Mac, whoever
+    /// started it.
+    public var sharedCacheBuilding: Bool
     /// True for a simulator an agent made for its own session (`create_simulator` with
     /// `temporary`), which Tether deletes when that agent disconnects or Tether quits.
     public var isTemporary: Bool
@@ -113,6 +116,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         slimOffered: Bool = false,
         sharedCache: SharedCacheStatus? = nil,
         runtimeID: String? = nil,
+        sharedCacheBuilding: Bool = false,
         isTemporary: Bool = false,
         serialNumber: String? = nil,
         formFactor: DeviceFormFactor? = nil,
@@ -134,6 +138,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.slimOffered = slimOffered
         self.sharedCache = sharedCache
         self.runtimeID = runtimeID
+        self.sharedCacheBuilding = sharedCacheBuilding
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
         self.formFactor = formFactor

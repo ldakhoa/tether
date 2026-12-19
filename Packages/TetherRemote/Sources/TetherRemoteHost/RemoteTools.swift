@@ -151,8 +151,10 @@ public enum RemoteToolLimits {
     public static let installTimeout: Duration = .seconds(15 * 60)
     /// The tools that start a device and answer once it is ready.
     public static let bootingTools: Set<String> = ["boot_device", "restart_device", "erase_device"]
-    /// How long building a simulator runtime's shared cache may take: minutes on a busy Mac. The
-    /// build goes on when the call is stopped.
+    /// How long building a simulator runtime's shared cache may take: minutes on a busy Mac. It
+    /// covers the question to the person and the simulator backend's own limits (20 minutes for
+    /// `simctl`, 5 for the files to appear). The build goes on when the call is stopped, and the
+    /// page reads whether it still runs from `describe_simulator`.
     public static let sharedCacheTimeout: Duration = .seconds(30 * 60)
 
     /// How long the call to `tool` may run, `asks` being whether the person is asked about it.

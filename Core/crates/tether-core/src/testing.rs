@@ -2527,12 +2527,15 @@ impl DeviceBackend for FakeBackend {
 
     /// Recorded as "boot A" when it starts as it ran, "boot A slim" or "boot A full" otherwise;
     /// a slim choice is kept on the device, and a cache built while it ran is now in use.
-    async fn boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {
-        let entry = match slim {
+    async fn boot_as(&self, id: &str, slim: Option<bool>, remember: bool) -> DeviceResult<()> {
+        let mut entry = match slim {
             Some(true) => format!("boot {id} slim"),
             Some(false) => format!("boot {id} full"),
             None => format!("boot {id}"),
         };
+        if remember {
+            entry.push_str(" remembered");
+        }
         self.power.lock().unwrap().push(entry);
         if let Some(device) = self.devices.lock().unwrap().iter_mut().find(|d| d.id == id) {
             if let Some(slim) = slim {

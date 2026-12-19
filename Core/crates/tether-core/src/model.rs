@@ -138,10 +138,14 @@ pub struct SimulatorDetails {
     pub can_start_slim: bool,
     /// The service tier a fleet run started it with ("stock", "lean" or "slim"), while it runs.
     pub service_tier: Option<String>,
+    /// With a service tier: the features it kept on, such as "location".
+    pub kept_features: Vec<String>,
     /// Whether its runtime has a shared cache; `None` when that is not known.
     pub shared_cache: Option<SharedCacheStatus>,
     /// Its runtime's identifier, such as `com.apple.CoreSimulator.SimRuntime.iOS-26-3`.
     pub runtime: Option<String>,
+    /// A build of its runtime's shared cache is running on this Mac, whoever started it.
+    pub building: bool,
 }
 
 /// One installed simulator runtime image and whether it has a shared cache on this Mac

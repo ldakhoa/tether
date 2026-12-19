@@ -412,9 +412,11 @@ struct SlimDetails: View {
 struct SharedCacheDetails: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
+    @State private var confirmsBuild = false
 
     var body: some View {
         let build = device.runtimeID.flatMap { model.devices.sharedCacheBuilds[$0] }
+        let building = build == .building || device.sharedCacheBuilding
         VStack(alignment: .leading, spacing: 10) {
             Text(Self.title)
                 .font(.headline)
@@ -427,7 +429,7 @@ struct SharedCacheDetails: View {
                     model.devices.restart(device.id)
                 }
                 .disabled(model.devices.isTransitioning(device.id))
-            } else if build == .building {
+            } else if building {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
@@ -435,8 +437,8 @@ struct SharedCacheDetails: View {
                         .font(.callout)
                 }
             } else {
-                Button(Self.buildTitle) {
-                    model.devices.buildSharedCache(for: device)
+                Button(Self.buildTitle + "…") {
+                    confirmsBuild = true
                 }
                 .disabled(device.runtimeID == nil)
             }
@@ -455,7 +457,23 @@ struct SharedCacheDetails: View {
         }
         .padding(16)
         .frame(width: 280)
+        .confirmationDialog(Self.confirmation(device), isPresented: $confirmsBuild) {
+            Button(Self.buildTitle) {
+                model.devices.buildSharedCache(for: device)
+            }
+        } message: {
+            Text(Self.confirmationMessage)
+        }
     }
+
+    /// The question before a build, naming the runtime (an iPad's runtime is the iOS one).
+    static func confirmation(_ device: DeviceDescriptor) -> String {
+        let platform = device.platform == .iPadOS ? DevicePlatform.iOS : device.platform
+        return "Build the shared cache of \(platform.rawValue) \(device.osVersion)?"
+    }
+
+    static let confirmationMessage =
+        "The Mac builds it in the background: it takes a few minutes and about 4 GB of disk space. Simulators of this runtime use it after a restart."
 
     /// The row's value, or nil when the Info tab shows no Shared Cache row: the cache is there,
     /// or Tether can't tell.

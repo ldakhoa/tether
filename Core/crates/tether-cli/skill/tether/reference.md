@@ -19,8 +19,8 @@ Tether may offer more tools than this file lists.
 - `boot_device`: `device`*, `cold_boot` (Android emulators only: start without the state saved
   when it last shut down; refused while it runs).
 - `shutdown_device`: `device`*.
-- `restart_device`: `device`*, `slim` (Apple simulators: true starts it slim, false full; left
-  out, it starts as it ran). A running simulator or Android emulator, off and on again; an
+- `restart_device`: `device`*, `slim` (Apple simulators: true starts it slim, false full, for
+  this start only: the person's saved choice stays; left out, it starts as it ran). A running simulator or Android emulator, off and on again; an
   emulator starts from cold. Apps and data stay. Returns when it is running again.
 - `erase_device`: `device`*. Erases every app and all the data on a simulator or Android emulator,
   never a real device, and asks the person. A running one is running again afterwards, a stopped
@@ -31,11 +31,13 @@ Tether may offer more tools than this file lists.
 - `clone_simulator`: `device`* and `name`* to copy a shut-down Apple simulator with its apps and data.
 - `erase_simulator`: `device`* to reset a shut-down Apple simulator after approval.
 - `describe_simulator`: `device`, `format` (`text` | `json`). Whether an Apple simulator runs
-  slim, whether a slim start is offered for its runtime, and its runtime's shared cache.
+  slim, whether a slim start is offered for its runtime, and its runtime's shared cache. JSON:
+  slim, slim_offered, runtime, service_tier and kept_features (a fleet run's), shared_cache
+  (left out when Tether can't tell) and building (true while a build of its runtime's cache runs).
 - `list_simulator_runtimes`: `format`. Every installed simulator runtime with whether it has a
   shared cache on this Mac.
 - `build_shared_cache`: `runtime` (an id, a name such as `iOS 26.3`, or a version) or `device`
-  (its runtime), not both. Builds the runtime's shared cache, after approval: without one every
+  (its runtime): one of the two, never both, and never neither. Builds the runtime's shared cache, after approval: without one every
   process of the simulator loads its own copy of the system libraries, so it uses several times
   the memory and starts more slowly. Takes a few minutes and about 4 GB, once per runtime for
   this macOS version. A second request for the same runtime waits for the first. Running

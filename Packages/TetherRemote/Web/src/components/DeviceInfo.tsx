@@ -23,9 +23,14 @@ import {
   sharedCacheCommands,
   sharedCacheExplanation,
   sharedCacheFailure,
+  sharedCacheQuestion,
   sharedCacheValue,
+  SHARED_CACHE_QUESTION_MESSAGE,
+  SIMULATOR_DETAILS_BUILDING_REFRESH_MS,
+  SIMULATOR_DETAILS_REFRESH_MS,
   showsSlimDetails,
   slimExplanation,
+  slimFootnote,
   slimRestartArguments,
   slimRestartTitle,
   slimVersion,
@@ -34,6 +39,7 @@ import { callToolMessage, replyText } from '../lib/tools.ts';
 import type { Device, MirrorView, Size } from '../types.ts';
 import { MacSection } from '../ui/MacControls.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { Footer, useModal } from './EmulatorEditDialogs.tsx';
 import { useEndedHere } from './Sessions.tsx';
 
 interface DeviceInfoProps {
@@ -135,17 +141,18 @@ function InfoRow({ label, value, mono = false, action }: {
   );
 }
 
-/** Shared-cache builds this page started, by runtime, so a build survives choosing another device. */
-const runningBuilds = new Map<string, Promise<void>>();
-
 /**
- * What the host says about the simulator with `describe_simulator`, read again when its state
- * changes or after `reread`.
+ * What the host says about the simulator with `describe_simulator`, in every state: read when
+ * the simulator or its state changes, after `reread`, and every few seconds while the tab is
+ * shown (sooner while a build runs), so a shared cache built or a build started anywhere (the
+ * Mac app, the `tether` command, an agent) shows here too. The host leaves these reads out of
+ * its activity list.
  */
 function useSimulatorDetails(device: Device | null, connection: Connection | null | undefined, offered: boolean) {
   const [details, setDetails] = useState<{ id: string; details: SimulatorDetails } | null>(null);
   const [revision, setRevision] = useState(0);
-  const id = device && device.kind === 'simulator' && device.state === 'booted' && offered ? device.id : null;
+  const id = device && device.kind === 'simulator' && offered ? device.id : null;
+  const state = device?.state;
   useEffect(() => {
     if (!id || !connection) return;
     let current = true;
@@ -153,9 +160,19 @@ function useSimulatorDetails(device: Device | null, connection: Connection | nul
       .then((result) => { if (current) setDetails({ id, details: parseSimulatorDetails(result) }); })
       .catch(() => {});
     return () => { current = false; };
-  }, [id, connection, revision]);
+  }, [id, state, connection, revision]);
+  const shown = id && details?.id === id ? details.details : null;
+  const building = shown?.building ?? false;
+  useEffect(() => {
+    if (!id || !connection) return;
+    const timer = window.setTimeout(
+      () => setRevision((count) => count + 1),
+      building ? SIMULATOR_DETAILS_BUILDING_REFRESH_MS : SIMULATOR_DETAILS_REFRESH_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [id, connection, building, revision]);
   const reread = useCallback(() => setRevision((count) => count + 1), []);
-  return { details: id && details?.id === id ? details.details : null, reread };
+  return { details: shown, reread };
 }
 
 /** An (i) button that opens a popover beside the Info tab, like the Mac app's. */
@@ -183,7 +200,50 @@ function InfoPopover({ label, title, children }: { label: string; title: string;
   );
 }
 
-/** The Version and Shared Cache rows of a running simulator, with their (i) popovers. */
+/** The question before a shared-cache build, like the sidebar's Erase and Delete. */
+function BuildCacheDialog({ details, open, onClose, onConfirm }: {
+  details: SimulatorDetails;
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const dialogRef = useModal(open);
+  return (
+    <dialog
+      ref={dialogRef}
+      id="build-cache-dialog"
+      className="dialog"
+      aria-labelledby="build-cache-title"
+      aria-describedby="build-cache-message"
+      onClose={onClose}
+    >
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onConfirm();
+          onClose();
+        }}
+      >
+        <div className="min-w-0">
+          <h2 id="build-cache-title" className="text-[14px] font-semibold text-primary break-words">
+            {sharedCacheQuestion(details)}
+          </h2>
+          <p id="build-cache-message" className="mt-1 text-[12px] leading-relaxed text-secondary break-words">
+            {SHARED_CACHE_QUESTION_MESSAGE}
+          </p>
+        </div>
+        <Footer busy={false} busyLabel="" action={SHARED_CACHE_BUILD} ready={open} onClose={onClose} />
+      </form>
+    </dialog>
+  );
+}
+
+/**
+ * The Version row of a running simulator and the Shared Cache row of any simulator, with their
+ * (i) popovers. Whether a build runs comes from the host (`details.building`), not from this
+ * page's own call, so it holds after a reload, a dropped connection or a build started elsewhere.
+ */
 function SimulatorRows({ device, details, connection, toolNames, onChange }: {
   device: Device;
   details: SimulatorDetails;
@@ -192,19 +252,16 @@ function SimulatorRows({ device, details, connection, toolNames, onChange }: {
   onChange: () => void;
 }) {
   const [restarting, setRestarting] = useState(false);
-  const [building, setBuilding] = useState(() => Boolean(details.runtime && runningBuilds.has(details.runtime)));
+  // From the click until the host says the build runs (or the call ends).
+  const [starting, setStarting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const runtime = details.runtime;
+  const building = details.building || starting;
 
-  // A build started before this device was chosen again still ends here.
   useEffect(() => {
-    const build = runtime ? runningBuilds.get(runtime) : undefined;
-    if (!build) return;
-    let current = true;
-    setBuilding(true);
-    build.finally(() => { if (current) { setBuilding(false); onChange(); } });
-    return () => { current = false; };
-  }, [runtime, onChange]);
+    if (details.building) setStarting(false);
+  }, [details.building]);
 
   async function restart(args: Record<string, unknown>) {
     setRestarting(true);
@@ -220,41 +277,49 @@ function SimulatorRows({ device, details, connection, toolNames, onChange }: {
   }
 
   function build() {
-    if (!runtime || runningBuilds.has(runtime)) return;
+    if (!runtime || building) return;
     setFailure(null);
-    const run = connection.request((id) => callToolMessage(id, device.id, BUILD_SHARED_CACHE, {}))
+    setStarting(true);
+    connection.request((id) => callToolMessage(id, device.id, BUILD_SHARED_CACHE, { runtime }))
       .then((result) => { replyText(result, 'build reply'); })
+      // A timeout or a dropped connection says nothing about the build itself: the next read of
+      // the host's state decides what shows, and the failure only while no build runs.
       .catch((error: unknown) => { setFailure(sharedCacheFailure(error instanceof Error ? error.message : String(error))); })
-      .finally(() => { runningBuilds.delete(runtime); });
-    runningBuilds.set(runtime, run);
-    setBuilding(true);
-    run.finally(() => { setBuilding(false); onChange(); });
+      .finally(() => { setStarting(false); onChange(); });
+    // Asks soon whether the build started, so Building… follows the host and not this call.
+    window.setTimeout(onChange, 1000);
   }
 
-  const canRestart = toolNames.has(RESTART_DEVICE);
+  const running = device.state === 'booted';
+  const canRestart = running && toolNames.has(RESTART_DEVICE);
   const slimTitle = slimRestartTitle(details);
   const cacheValue = sharedCacheValue(details);
   return (
     <>
-      <InfoRow
-        label="Version"
-        value={slimVersion(details)}
-        action={showsSlimDetails(details) && (
-          <InfoPopover label={`About ${slimVersion(details)} Simulators`} title={`${slimVersion(details)} Simulator`}>
-            <p className="text-secondary">{slimExplanation(details)}</p>
-            {canRestart && slimTitle && (
-              <button
-                type="button"
-                className="push-button small self-start"
-                disabled={restarting}
-                onClick={() => void restart(slimRestartArguments(details))}
-              >
-                {restarting ? 'Restarting…' : slimTitle}
-              </button>
-            )}
-          </InfoPopover>
-        )}
-      />
+      {running && (
+        <InfoRow
+          label="Version"
+          value={slimVersion(details)}
+          action={showsSlimDetails(details) && (
+            <InfoPopover label={`About ${slimVersion(details)} Simulators`} title={`${slimVersion(details)} Simulator`}>
+              <p className="text-secondary">{slimExplanation(details)}</p>
+              {canRestart && slimTitle && (
+                <>
+                  <button
+                    type="button"
+                    className="push-button small self-start"
+                    disabled={restarting}
+                    onClick={() => void restart(slimRestartArguments(details))}
+                  >
+                    {restarting ? 'Restarting…' : slimTitle}
+                  </button>
+                  <p className="text-[11px] text-secondary">{slimFootnote(details)}</p>
+                </>
+              )}
+            </InfoPopover>
+          )}
+        />
+      )}
       {cacheValue && (
         <InfoRow
           label={SHARED_CACHE_TITLE}
@@ -277,16 +342,17 @@ function SimulatorRows({ device, details, connection, toolNames, onChange }: {
                   {SHARED_CACHE_BUILDING}
                 </p>
               ) : toolNames.has(BUILD_SHARED_CACHE) && runtime && (
-                <button type="button" className="push-button small self-start" onClick={build}>
-                  {SHARED_CACHE_BUILD}
+                <button type="button" className="push-button small self-start" onClick={() => setConfirming(true)}>
+                  {`${SHARED_CACHE_BUILD}…`}
                 </button>
               )}
-              {failure && <p className="text-error select-text" role="alert">{failure}</p>}
+              {failure && !building && <p className="text-error select-text" role="alert">{failure}</p>}
               <p className="text-[11px] text-secondary select-text">{sharedCacheCommands(details)}</p>
             </InfoPopover>
           )}
         />
       )}
+      <BuildCacheDialog details={details} open={confirming} onClose={() => setConfirming(false)} onConfirm={build} />
     </>
   );
 }

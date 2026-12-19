@@ -213,10 +213,18 @@ which every process of the simulator maps once. A runtime without one, for this 
 makes each process load its own copy, so its simulators use several times the memory and start
 more slowly. Tether reads the runtime's folders (it never builds anything to find out) and, when
 the cache is missing, shows a **Shared Cache: Missing** row on the Info tab of the Mac app and the
-browser page. Its (i) button says what the cache is, and **Build Cache** builds it with
+browser page, for a running simulator or a shut-down one. Its (i) button says what the cache is,
+and **Build Cache…** asks first, then builds it with
 `xcrun simctl runtime dyld_shared_cache update <runtime>`. That takes a few minutes and about
-4 GB, once per runtime for this macOS version; a macOS update can mean building it again.
-Simulators that were running during the build show **Restart Needed** until they restart.
+4 GB, once per runtime for this macOS version; a macOS update can mean building it again. While
+a build runs, every Info tab of that runtime's simulators says **Building…**, whoever started it,
+also after the browser page reloads. Tether watches the cache folders, so a cache built or
+deleted in Terminal shows within seconds. Simulators that were running during the build show
+**Restart Needed** until they restart.
+
+**Restart as Slim Simulator** (or **Full Simulator**) on the Info tab is remembered, in the Mac
+app and the browser page alike: the simulator starts that way from then on, whoever starts it.
+An agent's `restart_device` with `slim` lasts one start and leaves that choice alone.
 
 `tether devices` notes the simulators whose runtime has no cache, `tether sim-cache` lists every
 runtime, and `tether sim-cache build "iOS 26.3"` (or a simulator's name) builds one. Agents see

@@ -25,6 +25,8 @@ struct SimulatorRecord: Hashable, Sendable {
     var isTemporary: Bool = false
     /// Whether its runtime has a shared cache, or `.restartNeeded` (`SimulatorSharedCache`).
     var sharedCache: SharedCacheStatus?
+    /// A build of its runtime's shared cache is running in this process (`SharedCacheBuilds`).
+    var sharedCacheBuilding: Bool = false
 }
 
 /// Pure conversions between CoreSimulator's vocabulary and TetherCore's.
@@ -90,6 +92,7 @@ enum SimulatorMapping {
             slimOffered: SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: osVersion),
             sharedCache: record.sharedCache,
             runtimeID: record.runtimeIdentifier,
+            sharedCacheBuilding: record.sharedCacheBuilding,
             isTemporary: record.isTemporary,
             inventoryCapabilities: inventoryCapabilities(for: platform)
         )

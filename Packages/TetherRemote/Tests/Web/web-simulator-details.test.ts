@@ -8,11 +8,15 @@ import { DemoHost } from '../../Web/src/demo/host.ts';
 import { DEVICES, IPHONE_ID, PIXEL_ID } from '../../Web/src/demo/screens.ts';
 import {
   parseSimulatorDetails,
+  runtimeName,
+  SHARED_CACHE_QUESTION_MESSAGE,
   sharedCacheCommands,
   sharedCacheExplanation,
+  sharedCacheQuestion,
   sharedCacheValue,
   showsSlimDetails,
   slimExplanation,
+  slimFootnote,
   slimRestartArguments,
   slimRestartTitle,
   slimVersion,
@@ -23,13 +27,19 @@ import type { RemoteResult } from '../../Web/src/types.ts';
 const RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-26-3';
 const reply = (value: unknown): RemoteResult => ({ type: 'tool', text: JSON.stringify(value), isError: false } as RemoteResult);
 const details = (overrides: Partial<SimulatorDetails> = {}): SimulatorDetails =>
-  ({ slim: false, slimOffered: true, runtime: RUNTIME, ...overrides });
+  ({ slim: false, slimOffered: true, keptFeatures: [], runtime: RUNTIME, building: false, ...overrides });
 
 test('reads describe_simulator whole, and an unknown status as unknown', () => {
   assert.deepEqual(parseSimulatorDetails(reply({
     id: '00000000-0000-0000-0000-00000000A001', name: 'Test iPhone', slim: true, slim_offered: true,
-    runtime: RUNTIME, service_tier: 'lean', shared_cache: 'restart_needed',
-  })), { slim: true, slimOffered: true, serviceTier: 'lean', sharedCache: 'restart_needed', runtime: RUNTIME });
+    runtime: RUNTIME, service_tier: 'lean', kept_features: ['push', 'siri'], shared_cache: 'restart_needed', building: true,
+  })), {
+    slim: true, slimOffered: true, serviceTier: 'lean', keptFeatures: ['push', 'siri'], sharedCache: 'restart_needed',
+    runtime: RUNTIME, building: true,
+  });
+  // Older hosts send neither field.
+  const older = parseSimulatorDetails(reply({ slim: false, slim_offered: true }));
+  assert.deepEqual([older.keptFeatures, older.building], [[], false]);
   assert.equal(parseSimulatorDetails(reply({ slim: false, slim_offered: false, shared_cache: 'later' })).sharedCache, undefined);
 });
 
@@ -72,6 +82,24 @@ test('the Version row offers the other way to start, as the Mac does', () => {
   assert.equal(slimRestartTitle(lean), 'Restart with Saved Settings');
   assert.deepEqual(slimRestartArguments(lean), {});
   assert.match(slimExplanation(lean), /some background services/);
+  assert.doesNotMatch(slimExplanation(lean), /Features kept on/);
+  assert.match(slimExplanation(details({ slim: true, serviceTier: 'lean', keptFeatures: ['push', 'siri'] })),
+    /until this simulator shuts down\. Features kept on: push, siri\.$/);
+});
+
+test('the Slim popover says the choice is kept, as the Mac does, except for a fleet run', () => {
+  assert.equal(slimFootnote(details()), 'Tether starts this simulator the same way from now on.');
+  assert.equal(slimFootnote(details({ serviceTier: 'lean' })), 'Your saved settings haven’t changed.');
+});
+
+test('the question before a build names the runtime and what it costs', () => {
+  assert.equal(runtimeName(RUNTIME), 'iOS 26.3');
+  assert.equal(runtimeName('com.apple.CoreSimulator.SimRuntime.watchOS-12-0'), 'watchOS 12.0');
+  assert.equal(runtimeName('something else'), null);
+  assert.equal(sharedCacheQuestion(details()), 'Build the shared cache of iOS 26.3?');
+  assert.equal(sharedCacheQuestion(details({ runtime: undefined })), 'Build the shared cache of this runtime?');
+  assert.match(SHARED_CACHE_QUESTION_MESSAGE, /a few minutes/);
+  assert.match(SHARED_CACHE_QUESTION_MESSAGE, /about 4 GB/);
 });
 
 test('the demo’s simulators show no shared-cache warning, and its emulator is not described', () => {
