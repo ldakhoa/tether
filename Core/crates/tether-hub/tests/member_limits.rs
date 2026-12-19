@@ -37,10 +37,14 @@ fn cookie(answer: &Answer) -> String {
 }
 
 /// Account changes by signed-in members share four turns at the hub, and each member has one of
-/// them. A viewer who keeps a thousand changes waiting that each need a password check (here
-/// "sign out my other sessions", with their own right password, which is never counted as a
-/// failure) fills only their own queue: the administrator who removes that viewer is answered at
-/// once, and so is every other member's password, role, token or visibility change.
+/// them. A viewer who sends a thousand changes at once, again and again, that each need a password
+/// check (here "sign out my other sessions", with their own right password, which is never counted
+/// as a failure) fills only their own short queue, and the rest of their changes are refused at
+/// once: the administrator who removes that viewer is answered at once, and so is every other
+/// member's password, role, token or visibility change.
+///
+/// The flood comes from one session: the viewer's first change that goes through ends their other
+/// sessions. That one person's sessions share one queue is checked in `http::account_tests`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_member_cannot_keep_an_administrator_from_removing_them() {
     support::allow_open_files(8192);
@@ -62,7 +66,7 @@ async fn one_member_cannot_keep_an_administrator_from_removing_them() {
         .unwrap()["id"]
         .clone();
 
-    // The viewer keeps 1,000 changes waiting, on connections opened one at a time.
+    // The viewer sends 1,000 changes at a time, on connections opened one at a time.
     let address = fleet.address;
     let origin = fleet.origin();
     let mut flood = Vec::new();

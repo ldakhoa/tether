@@ -186,8 +186,8 @@ Mac's state folder.
   4,096 account and address pairs in full, and the waits of up to 200,000 more.
 - **Account changes.** Four changes by signed-in members run at once (passwords, roles, invitations,
   tokens, removing a member), and one per member: a member who sends many at once waits behind
-  their own, and holds up nobody else's. A change that cannot start within 5 seconds is answered
-  429.
+  their own, and holds up nobody else's. Four more of a member's changes may wait for their turn;
+  any more are answered 429 at once. A change that cannot start within 5 seconds is answered 429.
 - **Connections.** At most 4,096 at once. A client must send its request headers within 20
   seconds, and a Mac must answer a request the hub passes on within 30. The 4,096 are for every
   client together, with no share for each address: the hub drops any connection over the limit,
