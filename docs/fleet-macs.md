@@ -78,10 +78,13 @@ What joining grants:
   is probably about to use it, and the Mac leaves it: `tether remote browser` and an agent's
   `start_browser_pairing` are refused with a sentence saying so, on `tether serve` and in the Mac
   app alike, and so is **Open in Browser** in the Mac app. A member's code older than that is
-  replaced. The Mac app's pairing sheet says that a hub member is pairing a browser with this Mac
-  instead of showing a code, and shows a code of its own once the member's is used, ends or has
-  gone unused for 20 seconds; **Show a New Code** replaces it at once, which stops the member's
-  from working.
+  replaced. Such a refusal holds the next code for the Mac: for 20 seconds after it, or until
+  someone at the Mac has a code, a member who asks is told that someone at this Mac asked first
+  and to try again in a few seconds, so members who keep asking cannot keep the Mac's own
+  requests out. The Mac app's pairing sheet says that a hub member is pairing a browser with this
+  Mac instead of showing a code, and shows a code of its own once the member's is used, ends or
+  has gone unused for 20 seconds; **Show a New Code** replaces it at once, which stops the
+  member's from working.
 
 The Mac's devices reach the fleet page as they change: a device that boots, shuts down, appears or
 goes away shows there without a reload.

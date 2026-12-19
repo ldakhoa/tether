@@ -81,6 +81,11 @@ struct DaemonBrowserPairingTests {
             }
             #expect(server.pairingOpening == membersOpening)
             #expect(server.pairingState == .openForMember)
+            // The refusal holds the next code for the host: no other member's opens meanwhile.
+            #expect(throws: RemoteServerError.heldForTheMac) {
+                try server.beginPairing(member: FleetMember(id: "m_2", name: "Other team"))
+            }
+            #expect(server.pairingOpening == membersOpening)
             // A member's code no longer fresh was given up on: the agent gets a code of its own.
             server.freshPairingCode = .zero
             let pairing = try await browser.startBrowserPairing(AgentBrowserPairingRequest())

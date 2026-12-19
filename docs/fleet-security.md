@@ -32,8 +32,10 @@ The hub is trusted with who gets in, and with the page:
   The Mac never stores such a pairing; it ends when the Mac leaves the hub, when `tether serve`
   stops, or when the hub's list of members no longer names that member. Nor does the Mac show a
   code opened for a member, or hand it to an agent, so nobody at the Mac pairs as that member. A
-  Mac that also has `--network` or `--tailscale` accepts connections on that network that do not
-  pass through the hub ([Adding Macs](fleet-macs.md#adding-macs)).
+  member's unused code holds off the Mac's own requests for a code for about 20 seconds at most:
+  a request refused meanwhile holds the next code for the Mac, so a hub or members who keep
+  asking cannot keep it out. A Mac that also has `--network` or `--tailscale` accepts connections
+  on that network that do not pass through the hub ([Adding Macs](fleet-macs.md#adding-macs)).
 - Build uploads, reviews, recordings and [run reports](fleet-runs.md#flow-runs) go to the hub itself. Unlike
   a paired remote-control session, live flow sharing and fleet agent control let the hub see the
   screen. The hub also sees agent requests and replies. Only share test data that is safe for

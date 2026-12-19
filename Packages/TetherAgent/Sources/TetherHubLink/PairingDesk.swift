@@ -11,9 +11,12 @@ import TetherRemoteHost
 /// instead: while the open code is fresh (opened less than `fresh` ago, by a member or by the
 /// person at the Mac) it waits for it to be used, for up to `patience`, and then tells the
 /// second member to try again. A code older than `fresh` was given up on and is replaced.
-/// `patience` stays under the connector's 15 seconds for an answer.
+/// `patience` stays under the connector's 15 seconds for an answer. While the server holds the
+/// next code for someone at the Mac (`RemoteServerError.heldForTheMac`), the member is told to try
+/// again at once, without waiting: the hub's next request to this Mac is not held up by it.
 actor PairingDesk {
     static let busy = "Another member is pairing a browser with this Mac. Try again in a few seconds."
+    static let heldForTheMac = "Someone at this Mac asked for a pairing code first. Try again in a few seconds."
     static let linkChanged = "This Mac's link to the hub or its list of members changed. Ask for another pairing code."
 
     private let server: RemoteControlServer
@@ -83,6 +86,8 @@ actor PairingDesk {
                 opened = try server.beginPairing(member: member, when: .nothingOpenedSince(opening.generation))
             } catch RemoteServerError.pairingChanged {
                 continue
+            } catch RemoteServerError.heldForTheMac {
+                throw HubLinkError(message: Self.heldForTheMac)
             }
             // The code comes from this opening's own state: the server never publishes it.
             guard case .open(let code, _, _, _) = opened else {

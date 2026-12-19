@@ -396,6 +396,24 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(second != first)
     }
 
+    @Test func aMemberWhoAsksWhileTheNextCodeIsHeldForTheMacIsToldToTryAgainAtOnce() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        // The desk takes every code for given up on, so it never waits for one.
+        let desk = PairingDesk(server: server, fresh: .zero, patience: .seconds(5), poll: .milliseconds(20))
+        _ = try server.beginPairing(member: FleetMember(id: "m_2", name: "Other team"))
+        // An agent at the Mac is refused while that member's code is fresh: the next code is the
+        // Mac's.
+        #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
+        let found = server.pairingOpening
+        let asked = ContinuousClock.now
+        await #expect(throws: HubLinkError(message: PairingDesk.heldForTheMac)) { try await desk.open(member: testMember) }
+        // At once, not after the member's patience: the hub's request does not hold up its next
+        // one to this Mac.
+        #expect(ContinuousClock.now - asked < .seconds(2))
+        #expect(server.pairingOpening == found)
+    }
+
     @Test func aSecondMemberWaitsForTheFirstCodeToBeUsed() async throws {
         let server = try await makeServer()
         defer { server.stop() }

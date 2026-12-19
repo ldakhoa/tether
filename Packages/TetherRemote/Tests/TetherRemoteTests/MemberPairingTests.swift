@@ -355,11 +355,13 @@ struct MemberPairingTests {
         let (heard, listening) = Self.listen(to: server) { if case .paired = $0 { true } else { false } }
         defer { listening.cancel() }
         let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
-            // The gate has closed the code it paired with; the server polls it twice before it
-            // records the pairing, or gives up on it, which the states heard show.
+            // The gate has closed the code it paired with; the server polls it before it records
+            // the pairing, or gives up on it, which the states heard show. A poll may already have
+            // counted the closed code before this count, so one more is waited for: with the
+            // third, the server would give up.
             let polls = server.pairingPolls
-            try await eventually("two polls of the used code") {
-                server.pairingPolls >= polls + 2 || server.pairingState == .closed
+            try await eventually("a poll of the used code") {
+                server.pairingPolls >= polls + 1 || server.pairingState == .closed
             }
         }
         defer { session?.close() }
@@ -455,5 +457,77 @@ struct MemberPairingTests {
         server.stop()
         #expect(server.pairingState == .closed)
         #expect(server.pairingOpening.openedAt == nil)
+    }
+
+    @Test func noCodeOpensOnceTheServerHasStopped() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        let server = loop.server
+        let before = server.pairingOpening
+        // The server stops as a hub's request is about to open a code for a member.
+        server.beforeOpeningPairing = { server.stop() }
+        #expect(throws: RemoteServerError.notRunning) { try server.beginPairing(member: Self.ana) }
+        #expect(server.status == .stopped)
+        #expect(server.pairingState == .closed)
+        #expect(server.pairingOpening == before)
+    }
+
+    @Test func aMembersCodeThatHasJustPairedIsInUseUntilThePairingIsRecorded() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let server = loop.server
+        let code = try Self.code(server.beginPairing(member: Self.ana))
+        let (credentials, session) = try await Self.pairHeld(code: code, with: loop) {
+            // The gate has spent Ana's code; the server has not recorded her pairing yet, and the
+            // code is not given up on.
+            #expect(server.memberIsPairing)
+            #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
+        }
+        defer { session?.close() }
+        try await eventually("Ana's pairing") { server.pairedClients.contains { $0.id == credentials.clientID } }
+        #expect(server.pairedClients.first { $0.id == credentials.clientID }?.member == Self.ana)
+        #expect(!server.memberIsPairing)
+    }
+
+    // MARK: The next code is held for the Mac
+
+    @Test func someoneAtTheMacWhoWasRefusedHasTheNextCodeBeforeAMemberWhoAsksAgain() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let server = loop.server
+        server.freshPairingCode = .seconds(1)
+        _ = try Self.code(server.beginPairing(member: Self.ana))
+        // An agent at the Mac asks half-way through the member's code, and is refused.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
+        // The member's code goes unused. The member asks again as soon as it is no longer fresh,
+        // as the hub link does, and is refused: the next code is the Mac's.
+        try await eventually("the member's code to be no longer fresh") { !server.memberIsPairing }
+        let found = server.pairingOpening
+        #expect(throws: RemoteServerError.heldForTheMac) {
+            try server.beginPairing(member: Self.ana, when: .nothingOpenedSince(found.generation))
+        }
+        #expect(server.pairingOpening == found)
+        // The agent asks again, and has its code.
+        _ = try Self.code(server.beginPairing(when: .noMemberIsPairing))
+        #expect(!server.pairingOpening.isForMember)
+        // Once someone at the Mac has a code, nothing is held: members may ask again, and the hub
+        // link waits for that code as for any fresh one.
+        let mine = server.pairingOpening
+        _ = try Self.code(server.beginPairing(member: Self.ana, when: .nothingOpenedSince(mine.generation)))
+        #expect(server.pairingState == .openForMember)
+    }
+
+    @Test func aCodeHeldForSomeoneAtTheMacWhoGaveUpIsHeldNoLongerThanAFreshCode() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        defer { loop.server.stop() }
+        let server = loop.server
+        server.freshPairingCode = .milliseconds(300)
+        _ = try Self.code(server.beginPairing(member: Self.ana))
+        #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
+        // Nobody at the Mac asks again. A member who asks once the hold has lapsed has a code.
+        try await Task.sleep(for: .milliseconds(400))
+        let found = server.pairingOpening
+        _ = try Self.code(server.beginPairing(member: Self.ana, when: .nothingOpenedSince(found.generation)))
+        #expect(server.pairingState == .openForMember)
     }
 }
