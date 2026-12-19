@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use super::super::{Body, Shared, error, full, secure};
 use super::{Circuit, Target, revoked};
 use crate::fleet::{AgentLease, CircuitError};
+use crate::inspections::MacTurn;
 
 type Failure = (StatusCode, &'static str);
 type Payload = (&'static str, Vec<u8>);
@@ -193,6 +194,7 @@ async fn inspect(
     shared: &Shared,
     hash: &str,
     lease: &AgentLease<'_>,
+    turn: &MacTurn<'_>,
     operation: Read,
 ) -> Result<Payload, Failure> {
     let circuit = lease.open().await.map_err(|reason| match reason {
@@ -212,6 +214,10 @@ async fn inspect(
     if !shared.allows_device_agent(hash) {
         return Err(DENIED);
     }
+    // The Mac has answered, so the inspection now takes one of the hub's turns as well.
+    let Some(_admitted) = turn.admit() else {
+        return Err(BUSY);
+    };
     let mut results = Vec::new();
     let mut response = Err(INVALID);
     for request in operation.requests()? {
@@ -296,8 +302,9 @@ pub(super) async fn read(
     if target.summary["busy"] != false || target.summary["state"] != "booted" {
         return refuse(UNAVAILABLE);
     }
-    // A turn of this device's Mac, so that a Mac that has stopped answering cannot keep them all.
-    let Some(_slot) = shared.inspections.try_take(&target.host) else {
+    // A turn of this device's Mac: Macs that have stopped answering keep one turn each and none
+    // of the hub's.
+    let Some(turn) = shared.inspections.try_take(&target.host) else {
         return refuse(BUSY);
     };
     let mut lease = match shared.reserve_inspection(&target.host, &target.device, &target.revision)
@@ -321,22 +328,30 @@ pub(super) async fn read(
         _ = lease.disconnected.cancelled() => Err(LOST),
         _ = revoked(shared, hash) => Err(DENIED),
         _ = tokio::time::sleep_until(until) => Err(TIMEOUT),
-        answer = inspect(shared, hash, &lease, operation) => answer,
+        answer = inspect(shared, hash, &lease, &turn, operation) => answer,
     };
     if !shared.allows_device_agent(hash) {
         return refuse(DENIED);
     }
-    if lease.expired() {
-        return refuse(TIMEOUT);
-    }
+    let result = if lease.expired() {
+        Err(TIMEOUT)
+    } else {
+        result
+    };
     match result {
         Ok((kind, bytes)) => {
+            turn.succeeded();
             let mut response = Response::new(full(bytes));
             response
                 .headers_mut()
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
             secure(shared, response)
         }
-        Err(reason) => refuse(reason),
+        Err(reason) => {
+            if reason == TIMEOUT {
+                turn.timed_out();
+            }
+            refuse(reason)
+        }
     }
 }

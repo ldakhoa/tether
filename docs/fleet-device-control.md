@@ -259,10 +259,12 @@ printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
 
 Each read briefly claims the device, then releases it. It cannot boot a device, take it from
 another holder or attach to your existing MCP connection. Use `query_ui_tree` or `screenshot`
-on that connection instead. A `409` means the device is unavailable; refresh the list. The hub
-allows eight simultaneous inspection requests, four of them for the devices of one Mac (`503` if
-full), sends `Cache-Control: no-store` and does not save the results. The response can still
-reveal anything on the screen.
+on that connection instead. A `409` means the device is unavailable; refresh the list. A `503`
+means no inspection turn is free. The hub inspects up to four devices of one Mac at once, and up
+to eight devices in all once their Macs have answered. A Mac whose inspection ran out of time in
+the last minute gets one turn until an inspection of it succeeds, so Macs that stop answering
+leave the turns to the others. The hub sends `Cache-Control: no-store` and does not save the
+results. The response can still reveal anything on the screen.
 
 ### Watch a fleet agent
 

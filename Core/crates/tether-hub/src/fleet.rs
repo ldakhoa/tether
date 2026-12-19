@@ -502,6 +502,8 @@ mod circuit_tests;
 mod close_reason_tests;
 #[cfg(test)]
 mod control_wait_tests;
+#[cfg(test)]
+mod inspection_tests;
 mod pools;
 mod queue;
 #[cfg(test)]
@@ -576,10 +578,12 @@ pub const BUILD_READS: usize = 8;
 /// Reads of stored builds one person's tokens and sessions do at once: enough for one CI token to
 /// install a build on four devices together.
 pub const BUILD_READS_EACH: usize = 4;
-/// Inspections of devices the hub passes on at once ([`Shared::inspections`]).
+/// Inspections of devices the hub passes on at once, counted from when the device's Mac has
+/// joined the circuit and said the device is ready ([`Shared::inspections`]).
 pub const INSPECTIONS: usize = 8;
 /// Inspections one Mac's devices may have under way at once. A Mac that stops answering keeps
-/// each of its inspections waiting for up to 15 seconds, and must not keep every turn of the hub.
+/// each of its inspections waiting for up to 15 seconds, so once one of them has run out of time
+/// the Mac has a single turn until one succeeds (see [`crate::inspections`]).
 pub const INSPECTIONS_EACH_MAC: usize = 4;
 /// How long a read of a stored build waits for its turn.
 pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
@@ -592,7 +596,7 @@ pub struct Shared {
     /// for its first download. Kept apart from upload turns, which slow uploads hold for minutes.
     pub build_reads: crate::shares::Shares,
     /// Turns at inspecting a device, shared out by Mac rather than by person.
-    pub inspections: crate::shares::Shares,
+    pub inspections: crate::inspections::Inspections,
     pub sign_ins: crate::accounts::SignIns,
     /// Log lines about requests anyone can send, at most one of each kind a minute.
     pub(crate) notices: crate::notices::Notices,
@@ -738,7 +742,7 @@ impl Shared {
             sessions_retry_at: Default::default(),
             uploads: crate::uploads::Uploads::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
-            inspections: crate::shares::Shares::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
+            inspections: crate::inspections::Inspections::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
             pools: pools::Pools::load(
                 state.path(),
                 std::env::var_os("TETHER_HUB_REQUIRE_DEVICE_POOLS").is_some(),
