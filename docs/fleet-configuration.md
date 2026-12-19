@@ -224,7 +224,7 @@ None of these can be changed.
 | Watch feeds; per person | 32; 12 |
 | Watchers of one live view; per person | 4; 2 |
 | Devices waiting in a Mac's queue; per account | 32; 4 |
-| Inspections at once | 4 |
+| Inspections at once; per Mac | 8; 4 |
 | Run videos: the grace after a run; total size; highest chunk number; size of a chunk | 120 seconds; 100 MiB; 10,000; 8 MiB |
 | Run reports: silence after which a run counts as lost; time without an update after which a run is ended; runs without a build are removed after | 180 seconds; 24 hours; 7 days |
 | Review hook destinations | 32 |

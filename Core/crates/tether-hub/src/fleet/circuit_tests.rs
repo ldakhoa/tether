@@ -2014,3 +2014,60 @@ async fn inspection_requires_a_booted_guest_before_dispatch_and_pending_claim() 
     assert!(shared.control_current("one", connection, &client.try_recv().unwrap()));
     assert!(shared.claim_circuit(&wait.circuit, "one").is_ok());
 }
+
+/// An inspection keeps its turn for up to 15 seconds while its Mac answers. A Mac whose devices
+/// never answer holds only the turns of one Mac, however many of its devices are inspected, and
+/// an inspection of a device on another Mac still gets a turn.
+#[tokio::test]
+async fn one_stalled_mac_cannot_hold_every_inspection_slot() {
+    let (_folder, shared) = agent_hub();
+    let (_slow_receiver, _) = agent_host(&shared, "slow");
+    let connection = lock(&shared.hosts)["slow"].connection;
+    let stalled: Vec<String> = (0..INSPECTIONS)
+        .map(|number| format!("s{number}"))
+        .collect();
+    let devices = stalled.iter().map(|id| DeviceSummary {
+        id: id.clone(),
+        name: id.clone(),
+        kind: "simulator".into(),
+        platform: "iOS".into(),
+        os_version: None,
+        service_tier: None,
+        capabilities: Default::default(),
+        state: "booted".into(),
+        session: None,
+        start: None,
+        model: None,
+        unavailable_reason: None,
+    });
+    shared.set_devices("slow", connection, devices.collect());
+    let slow = lock(&shared.hosts)["slow"].agent_revisions.clone();
+    let (_healthy_receiver, healthy) = agent_host(&shared, "healthy");
+
+    // What `read` does for each request: a turn of the device's Mac first, then the device's lease.
+    let mut held = Vec::new();
+    for device in &stalled {
+        let Some(slot) = shared.inspections.try_take("slow") else {
+            break;
+        };
+        let lease = shared
+            .reserve_inspection("slow", device, &slow[device])
+            .unwrap();
+        held.push((slot, lease));
+    }
+    assert_eq!(held.len(), INSPECTIONS_EACH_MAC);
+
+    let slot = shared.inspections.try_take("healthy");
+    assert!(
+        slot.is_some(),
+        "one stalled Mac holds all {INSPECTIONS} of the hub's inspection slots",
+    );
+    assert!(
+        shared
+            .reserve_inspection("healthy", "a", &healthy["a"])
+            .is_ok()
+    );
+    drop((slot, held));
+    shared.inspections.sweep();
+    assert!(shared.inspections.try_take("slow").is_some());
+}
