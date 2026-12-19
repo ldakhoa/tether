@@ -278,7 +278,8 @@ Tether may offer more tools than this file lists.
   sheet). On a Mac that keeps one person per device, a person may take the device from the agents
   while the run goes on: the run stops before its next command with an error that gives the Mac's
   sentence, lists what ran and what did not, and shows no screen. `batch` stops the same way
-  before its next step (or the next run of a `repeat_until`), and `run_goal` before its next
+  before its next step, the next run of a `repeat_until`, or the step a `when` waited for, and
+  gives no screen for `return_ui` once the device is taken; `run_goal` stops before its next
   command or reply, with status taken. Do not run it again on that device; use another.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),

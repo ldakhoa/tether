@@ -74,7 +74,8 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   watched by anyone paired, without sending input, and taken over with Take Control; the agents'
   calls on it are then refused until that person's session ends. A run of the agents' still
   going on it (`run_steps`, `batch` or `run_goal`) stops before its next command, step or model
-  turn, and returns no screen.
+  turn, or as a step's wait ends, and returns no screen; a call that was waiting for the
+  device's turn or for a person's approval is refused.
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
   cannot claim a free device or displace a replacement. Older Macs and pages

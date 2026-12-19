@@ -396,6 +396,8 @@ struct SessionState {
     /// What the next reads of the tree return, one each, before `tree`: a screen that is still
     /// moving.
     earlier_trees: VecDeque<UiElement>,
+    /// How many times the tree was read.
+    tree_reads: usize,
     target_reads: usize,
     tap_decision: crate::device::TapDecision,
     decisions: Vec<Vec<String>>,
@@ -612,6 +614,7 @@ impl FakeSession {
                 tree,
                 hit_test: None,
                 earlier_trees: VecDeque::new(),
+                tree_reads: 0,
                 target_reads: 0,
                 tap_decision: crate::device::TapDecision::Disabled,
                 decisions: Vec::new(),
@@ -801,6 +804,11 @@ impl FakeSession {
 
     pub fn decision_inputs(&self) -> Vec<Vec<String>> {
         self.state().decisions.clone()
+    }
+
+    /// How many times the tree (the screen's elements) has been read.
+    pub fn tree_reads(&self) -> usize {
+        self.state().tree_reads
     }
 
     /// How many reads were allowed to narrow hit testing for a gesture.
@@ -1386,6 +1394,7 @@ impl DeviceSession for FakeSession {
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         let mut state = self.state();
+        state.tree_reads += 1;
         state.tree_read_at = Some(tokio::time::Instant::now());
         if state.tree_process_ids.len() > 1 {
             state.tree_process_id = state.tree_process_ids.pop_front();

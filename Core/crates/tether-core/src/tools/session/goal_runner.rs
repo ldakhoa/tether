@@ -24,9 +24,11 @@
 //! is no longer the agents', or a cancelled call (which stops the model's program at once).
 //!
 //! On a Mac that keeps one person per device, a person may take the device from the agents while
-//! the goal runs. Its holder is asked again before every command (by the [`StepRun`]) and before
-//! every turn sends the model a screen; once it refuses, the goal ends with status `taken` and the
-//! holder's sentence, nothing more is sent to the device or the model, and no screen is returned.
+//! the goal runs. Its holder is asked again before every command, and after the screen each turn
+//! sends the model was read (both by the [`StepRun`]); once it refuses, the goal ends with status
+//! `taken` and the holder's sentence, nothing more is sent to the device or the model, and no
+//! screen is returned. A reply that said `done` ends so too when the device was taken before its
+//! screen was read.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -38,7 +40,7 @@ use std::time::Instant;
 use super::super::step_text::{self, Command, Line, Target};
 use super::super::{Content, ToolFailure, ToolOutput};
 use super::step_runner::{Finished, Flow, StepRun};
-use super::{SCREEN_NOT_SHOWN, ToolSession, no_longer_held, unless_cancelled};
+use super::{SCREEN_NOT_SHOWN, ToolSession, no_longer_held_alone, unless_cancelled};
 use crate::goal::model::ProgramStarter;
 use crate::goal::{Conversation, ModelSetup, ModelStarter, Piece, prompt};
 use crate::model::{DeviceDescriptor, UiElement};
@@ -497,11 +499,6 @@ impl ToolSession {
             if log.replies == max_steps {
                 break Status::StepLimit;
             }
-            // The turn sends the model the screen: a person may have taken the device since it
-            // was read.
-            if let Err(sentence) = self.ask_holder_again(device).await? {
-                break Status::Taken(sentence);
-            }
             log.replies += 1;
             if let Err(error) = unless_cancelled(conversation.send(&message)).await? {
                 break Status::ModelError(error.to_string());
@@ -700,13 +697,10 @@ impl GoalLog {
             Status::Declined => text.push_str(
                 "The person declined a command's approval, so the goal stopped. Do not retry it without asking.\n",
             ),
-            Status::Taken(sentence) => {
-                let mut why = no_longer_held(sentence);
-                why[..1].make_ascii_uppercase();
-                text.push_str(&format!(
-                    "Why: {why} Nothing more was sent to the device or the model.\n"
-                ));
-            }
+            Status::Taken(sentence) => text.push_str(&format!(
+                "Why: {} Nothing more was sent to the device or the model.\n",
+                no_longer_held_alone(sentence)
+            )),
             Status::ModelError(why) => text.push_str(&format!(
                 "The model stopped: {why}\nWhat ran is below; nothing was sent again. Carry on yourself from this screen.\n"
             )),

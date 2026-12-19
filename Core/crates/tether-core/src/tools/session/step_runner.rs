@@ -19,8 +19,11 @@
 //!
 //! On a Mac that keeps one person per device, the device's holder is asked again before every
 //! command, as the call itself asked before the run began: a person may take the device from the
-//! agents with Take Control while a run goes on. Once the holder refuses, the run stops there with
-//! the holder's sentence, nothing more is sent, and the screen is not read for the agents again.
+//! agents with Take Control while a run goes on. It is also asked before the run reads the screen
+//! of its own accord (to start, or after a failed command), and once more after the last read, so
+//! the screen goes back only when it was read while the device was still the agents'. Once the
+//! holder refuses, the run stops there with the holder's sentence, nothing more is sent, and the
+//! screen is not read for the agents again.
 //!
 //! A run that a `wait`, a `launch` or a `back` carries across pages may come to a page and leave
 //! it again. Its caller never saw that page, so the result tells what it showed when the run left
@@ -34,7 +37,9 @@ use serde_json::{Map, Value, json};
 use super::super::call::ParsedCall;
 use super::super::step_text::{AlertAnswer, Command, Line, Target};
 use super::super::{Content, Tool, ToolFailure, ToolOutput, look, navigation, steps};
-use super::{NO_LONGER_HELD, SCREEN_NOT_SHOWN, ToolSession, locked, no_longer_held};
+use super::{
+    NO_LONGER_HELD, SCREEN_NOT_SHOWN, ToolSession, locked, no_longer_held, no_longer_held_alone,
+};
 use crate::activity::ActivityRecorder;
 use crate::ax_refs::{self, Page, SnapshotFilter, page_change};
 use crate::model::{DeviceDescriptor, UiElement};
@@ -298,8 +303,21 @@ impl<'a> StepRun<'a> {
             let progress = |line: String| locked(&recorder).progress(line);
             let note = |line: String| locked(&recorder).note(line);
             self.tools
-                .run_one(&parsed, Some(self.device), true, &progress, &note)
+                .run_unless_taken(&parsed, Some(self.device), true, &progress, &note)
                 .await
+        };
+        let result = match result {
+            Ok(Err(sentence)) => {
+                // Refused after its approval: the command never reached the device.
+                self.lines_run -= group.len();
+                recorder.finish(
+                    crate::host::ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                    None,
+                );
+                return Ok(self.stop_refused(Some(first), sentence));
+            }
+            Ok(Ok(output)) => Ok(output),
+            Err(failure) => Err(failure),
         };
         self.ran += 1;
         let output = match result {
@@ -410,9 +428,9 @@ impl<'a> StepRun<'a> {
 
     /// The run's result in parts: see [`StepRun::finish`].
     pub(crate) async fn conclude(mut self, not_run: &[Line]) -> Result<Finished, ToolFailure> {
-        // No command has read the screen since the holder was last asked: ask before reading it.
+        // Asked after the last read of the screen (or before the read below): the screen goes
+        // back only when it was read while the device was still the agents'.
         if self.refused.is_none()
-            && self.screen_text.is_none()
             && let Err(sentence) = self.tools.ask_holder_again(self.device).await?
         {
             self.stop_refused(None, sentence);
@@ -488,9 +506,11 @@ impl<'a> StepRun<'a> {
 
     /// Stops the run because the device's holder refused it with `sentence`: before `line`, or,
     /// without one, after the last command. A stop already made keeps its line, since it came
-    /// first, but the run now ends in an error.
+    /// first, with the refusal after it, and the run now ends in an error.
     fn stop_refused(&mut self, line: Option<&Line>, sentence: String) -> Flow {
         if let Some(stop) = &mut self.stop {
+            stop.line = format!("{} {}", stop.line, no_longer_held_alone(&sentence));
+            stop.summary = format!("{}; {NO_LONGER_HELD}", stop.summary);
             stop.failed = true;
         } else {
             let (at, summary) = match line {

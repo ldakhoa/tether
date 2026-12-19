@@ -697,7 +697,7 @@ impl Executor<'_> {
                     Err(error) => return Err(error),
                 };
                 if timed_out {
-                    message.push_str(" The latest screen is included.");
+                    message.push_str(SCREEN_INCLUDED);
                 }
                 let shown = Shown {
                     snapshot: true,
@@ -1103,10 +1103,11 @@ impl Executor<'_> {
             if let Some(condition) = &request.wait {
                 let holds = ui::matches(&condition.query, &tree).is_empty() == condition.gone;
                 if timed_out {
+                    message.push_str(" The action was delivered: do not repeat it blindly.");
                     message.push_str(if holds {
-                        " The action was delivered: do not repeat it blindly. The condition holds on the latest screen, which is included."
+                        HOLDS_ON_THE_SCREEN_INCLUDED
                     } else {
-                        " The action was delivered: do not repeat it blindly. The latest screen is included."
+                        SCREEN_INCLUDED
                     });
                 } else if !holds {
                     message.push_str(" That changed again before the screen came to rest.");
@@ -1697,6 +1698,14 @@ pub(crate) fn resolve_clear_of_keyboard<'a>(
 
 /// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen.
 const DRAW_WAIT: Duration = Duration::from_secs(5);
+
+/// The sentence that ends the message of a wait that ran out when the screen it last read
+/// follows the message.
+pub(super) const SCREEN_INCLUDED: &str = " The latest screen is included.";
+
+/// [`SCREEN_INCLUDED`] when the condition holds on that screen after all.
+pub(super) const HOLDS_ON_THE_SCREEN_INCLUDED: &str =
+    " The condition holds on the latest screen, which is included.";
 /// How long an app that is about to be ended may take to act on the touch before.
 const TOUCH_ANSWER: Duration = Duration::from_millis(800);
 

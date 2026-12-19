@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
 use super::catalog::Asking;
-use super::exec::Executor;
+use super::exec::{self, Executor};
 use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
@@ -153,6 +153,13 @@ pub(super) fn no_longer_held(sentence: &str) -> String {
             why.push('.');
         }
     }
+    why
+}
+
+/// [`no_longer_held`] as a sentence of its own.
+pub(super) fn no_longer_held_alone(sentence: &str) -> String {
+    let mut why = no_longer_held(sentence);
+    why[..1].make_ascii_uppercase();
     why
 }
 
@@ -790,7 +797,9 @@ impl ToolSession {
         Ok(matches)
     }
 
-    /// Approval, the device's turn when the tool needs it, then the tool.
+    /// Approval, the device's turn when the tool needs it, then the tool. A call the device's
+    /// holder refuses after its approval fails with the holder's sentence, as [`ToolSession::call`]
+    /// does when it asks first.
     async fn run_one(
         &self,
         parsed: &ParsedCall,
@@ -799,6 +808,22 @@ impl ToolSession {
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
+        self.run_unless_taken(parsed, device, holds_turn, progress, note)
+            .await?
+            .map_err(ToolFailure::Failed)
+    }
+
+    /// [`ToolSession::run_one`] for a run of commands, which tells a call the device's holder
+    /// refused after its approval from one that failed: the inner `Err` is the holder's sentence,
+    /// and nothing of the call reached the device.
+    async fn run_unless_taken(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: &(dyn Fn(String) + Send + Sync),
+        note: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<Result<ToolOutput, String>, ToolFailure> {
         let tool = parsed.tool;
         let call = &parsed.call;
         if let Some((profile, restart)) = &self.service_start {
@@ -816,9 +841,9 @@ impl ToolSession {
             if *restart {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
                 if self.service_profile_matches(device, profile, true).await? {
-                    return Ok(ToolOutput::text(
+                    return Ok(Ok(ToolOutput::text(
                         "The simulator already uses these services.",
-                    ));
+                    )));
                 }
             }
         }
@@ -833,15 +858,30 @@ impl ToolSession {
             return Err(ToolFailure::Cancelled);
         }
         // The person may take a while to answer, and someone may take the device meanwhile: ask
-        // its holder again before the call reaches it. A pinned session asks its lease under the
-        // device's turn instead (see `execute_on`).
+        // its holder again before the call reaches it. Many of these tools never wait for the
+        // device's turn, where `execute_on` asks again; a pinned session asks its lease there.
         if tool.needs_approval()
             && self.virtual_device.is_none()
             && let Some(device) = device
             && let Err(sentence) = self.ask_holder_again(device).await?
         {
-            return Err(ToolFailure::Failed(sentence));
+            return Ok(Err(sentence));
         }
+        self.dispatch(parsed, device, holds_turn, progress)
+            .await
+            .map(Ok)
+    }
+
+    /// The device's start turn when the call starts the device, then the tool: what
+    /// [`ToolSession::run_one`] does once the call is approved.
+    async fn dispatch(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<ToolOutput, ToolFailure> {
+        let call = &parsed.call;
         // An agent's start of a device waits for the Mac's turn (one device starts at a time),
         // and the Mac may refuse it (the agents keep too many devices started). Taken before the
         // device's own turn, so that waiting never holds up the device's other calls.
@@ -887,7 +927,14 @@ impl ToolSession {
             let turn = if holds_turn {
                 None
             } else {
-                Some(unless_cancelled(self.host.locks.lock(&device.id)).await?)
+                let turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                // As in `execute_on`: the device may have been taken while the call waited.
+                if self.virtual_device.is_none()
+                    && let Err(sentence) = self.ask_holder_again(device).await?
+                {
+                    return Err(ToolFailure::Failed(sentence));
+                }
+                Some(turn)
             };
             let (host, id) = (self.host.clone(), device.id.clone());
             return if matches!(call, ToolCall::RestartDevice) {
@@ -944,6 +991,14 @@ impl ToolSession {
                         )) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                // A person may have taken the device while this call waited for its turn (behind
+                // another connection's run, say): ask its holder again, under the turn, before
+                // the call reaches it. A pinned session asks its lease below.
+                if self.virtual_device.is_none()
+                    && let Err(sentence) = self.ask_holder_again(device).await?
+                {
+                    return Err(ToolFailure::Failed(sentence));
+                }
                 if self.virtual_device.is_some() || tool == Tool::ClearAppData {
                     if self
                         .host
@@ -958,7 +1013,9 @@ impl ToolSession {
                     {
                         return Err(ToolFailure::Denied("The virtual device changed.".into()));
                     }
-                    if let Some(lease) = self.device_holds() {
+                    if self.virtual_device.is_some()
+                        && let Some(lease) = self.device_holds()
+                    {
                         unless_cancelled(lease.agent_call(&device.id))
                             .await?
                             .map_err(ToolFailure::Denied)?;
@@ -1655,6 +1712,18 @@ impl ToolSession {
                         ),
                         output.summary.clone(),
                     );
+                    if return_ui
+                        && last
+                        && let Err(sentence) = self.may_show_screen(device).await?
+                    {
+                        return Ok(Self::screen_withheld(
+                            content,
+                            (number, total, name),
+                            &said_without_screen(&output),
+                            true,
+                            &sentence,
+                        ));
+                    }
                     return Ok(Self::stopped_at(
                         content,
                         (number, total, name),
@@ -1664,6 +1733,15 @@ impl ToolSession {
                 }
                 StepOutcome::Stopped { message, tree } => {
                     recorder.finish(ActivityOutcome::Failed(message.clone()), None);
+                    if return_ui && let Err(sentence) = self.may_show_screen(device).await? {
+                        return Ok(Self::screen_withheld(
+                            content,
+                            (number, total, name),
+                            &message,
+                            true,
+                            &sentence,
+                        ));
+                    }
                     let screen = match device {
                         Some(device) if return_ui => Some(steps::final_screen(
                             &self.host,
@@ -1705,6 +1783,15 @@ impl ToolSession {
                     // The last action already acquired the matching tree under the
                     // device lock. Forward its JSON unchanged, without a second read.
                     if return_ui && last {
+                        if let Err(sentence) = self.may_show_screen(device).await? {
+                            return Ok(Self::screen_withheld(
+                                content,
+                                (number, total, name),
+                                &said_without_screen(&output),
+                                false,
+                                &sentence,
+                            ));
+                        }
                         let mut result = output;
                         result.content.extend(content);
                         return Ok(result);
@@ -1717,7 +1804,7 @@ impl ToolSession {
                     skipped.push(number);
                     if return_ui && last {
                         // Nothing was sent after the read that decided the skip, so that read
-                        // is the screen as it is now.
+                        // is the screen as it is now; the holder was asked after it.
                         let device = device.expect("a step with when has a device");
                         let action = format!("Step {number} ({name}) skipped: {reason}.");
                         let mut screen = vec![Content::Text(steps::final_screen(
@@ -1742,6 +1829,15 @@ impl ToolSession {
                     let text = output.joined_text();
                     recorder.finish(ActivityOutcome::Succeeded, Some(text.clone()));
                     if return_ui && last {
+                        if let Err(sentence) = self.may_show_screen(device).await? {
+                            return Ok(Self::screen_withheld(
+                                content,
+                                (number, total, name),
+                                &text,
+                                false,
+                                &sentence,
+                            ));
+                        }
                         let device = device.expect("a repeated step has a device");
                         let mut screen = vec![Content::Text(steps::final_screen(
                             &self.host,
@@ -1867,6 +1963,77 @@ impl ToolSession {
         }
     }
 
+    /// Asks the device's holder once more before a batch hands back a screen it read (the last
+    /// step's with `return_ui`, or the one a step was left at): a screen read once a person had
+    /// taken the device is not the agents' to see. The inner `Err` is the holder's sentence.
+    async fn may_show_screen(
+        &self,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<Result<(), String>, ToolFailure> {
+        match device {
+            Some(device) => self.ask_holder_again(device).await,
+            None => Ok(Ok(())),
+        }
+    }
+
+    /// The result of a batch whose device's holder refused it once step `number` of `total` had
+    /// run, before the screen the batch read was handed back: what the step said (`said`, with no
+    /// screen in it), and why no screen follows. `stopped` when the step also stopped the batch.
+    fn screen_withheld(
+        mut content: Vec<Content>,
+        (number, total, name): (usize, usize, &str),
+        said: &str,
+        stopped: bool,
+        sentence: &str,
+    ) -> ToolOutput {
+        let line = if stopped {
+            let not_run = match total - number {
+                0 => String::new(),
+                1 => format!(" Step {total} did not run."),
+                _ => format!(" Steps {}–{total} did not run.", number + 1),
+            };
+            format!("Stopped at step {number} of {total} ({name}): {said}{not_run}")
+        } else {
+            format!("Step {number} ({name}): {said}")
+        };
+        content.push(Content::Text(line));
+        content.push(Content::Text(format!(
+            "The screen is not shown: {}",
+            no_longer_held(sentence)
+        )));
+        let summary = if stopped {
+            format!("Batch stopped at step {number} of {total}: {NO_LONGER_HELD}")
+        } else {
+            format!("Batch ran, but its screen is not shown: {NO_LONGER_HELD}")
+        };
+        ToolOutput {
+            content,
+            summary: Some(summary),
+            is_error: true,
+        }
+    }
+
+    /// One run of a batch step's tool, after `runs` earlier runs of it under `repeat_until`. A
+    /// call the device's holder refused after its approval did not run: it stops the batch.
+    async fn run_step_once(
+        &self,
+        step: &BatchStep,
+        device: Option<&DeviceDescriptor>,
+        runs: usize,
+        progress: &(dyn Fn(String) + Send + Sync),
+        note: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<StepOutcome, ToolFailure> {
+        Ok(
+            match self
+                .run_unless_taken(&step.parsed, device, true, progress, note)
+                .await?
+            {
+                Ok(output) => StepOutcome::Ran(output),
+                Err(sentence) => StepOutcome::NoLongerHeld { sentence, runs },
+            },
+        )
+    }
+
     /// One step of a batch: its `when` judged on a live read, then the step itself, once or
     /// under `repeat_until`.
     async fn batch_step(
@@ -1877,10 +2044,7 @@ impl ToolSession {
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<StepOutcome, ToolFailure> {
         if step.when.is_none() && step.repeat_until.is_none() {
-            return self
-                .run_one(&step.parsed, device, true, progress, note)
-                .await
-                .map(StepOutcome::Ran);
+            return self.run_step_once(step, device, 0, progress, note).await;
         }
         let device = device.ok_or_else(|| {
             ToolFailure::Invalid("when and repeat_until need a device to read.".into())
@@ -1890,6 +2054,11 @@ impl ToolSession {
         let mut judged = None;
         if let Some(condition) = &step.when {
             let (held, tree) = steps::judge(session, condition).await?;
+            // The wait may have lasted minutes, and a person may have taken the device meanwhile:
+            // ask its holder again before the step runs, or the screen it read is handed back.
+            if let Err(sentence) = self.ask_holder_again(device).await? {
+                return Ok(StepOutcome::NoLongerHeld { sentence, runs: 0 });
+            }
             if !held {
                 let waited = if condition.timeout_ms > 0 {
                     format!(" within {} ms", condition.timeout_ms)
@@ -1903,9 +2072,8 @@ impl ToolSession {
         }
         let Some(repeat) = &step.repeat_until else {
             return self
-                .run_one(&step.parsed, Some(device), true, progress, note)
-                .await
-                .map(StepOutcome::Ran);
+                .run_step_once(step, Some(device), 0, progress, note)
+                .await;
         };
         let condition = &repeat.condition;
         let wanted = steps::describe(condition);
@@ -1935,15 +2103,17 @@ impl ToolSession {
                 "{} (run {run} of at most {max})",
                 step.parsed.call.summary()
             ));
-            let output = self
-                .run_one(&step.parsed, Some(device), true, progress, note)
+            let output = match self
+                .run_step_once(step, Some(device), run - 1, progress, note)
                 .await
-                .map_err(|failure| match failure {
-                    ToolFailure::Failed(message) => {
-                        ToolFailure::Failed(format!("Run {run}: {message}"))
-                    }
-                    other => other,
-                })?;
+            {
+                Ok(StepOutcome::Ran(output)) => output,
+                Ok(other) => return Ok(other),
+                Err(ToolFailure::Failed(message)) => {
+                    return Err(ToolFailure::Failed(format!("Run {run}: {message}")));
+                }
+                Err(other) => return Err(other),
+            };
             last = output.joined_text();
             if output.is_error {
                 return Err(ToolFailure::Failed(format!("Run {run}: {last}")));
@@ -1994,6 +2164,36 @@ impl ToolSession {
     }
 }
 
+/// What a batch step's output says it did, without the screen it may carry: the action and
+/// the wait of an observation, or else its summary. A wait that ran out says the screen follows
+/// it; that sentence is left out.
+fn said_without_screen(output: &ToolOutput) -> String {
+    let said = match serde_json::from_str::<Value>(&output.joined_text()) {
+        Ok(Value::Object(result))
+            if ["action", "wait_for"]
+                .iter()
+                .any(|key| result.get(*key).is_some_and(Value::is_string)) =>
+        {
+            ["action", "wait_for"]
+                .iter()
+                .filter_map(|key| result.get(*key).and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        _ => output
+            .summary
+            .clone()
+            .unwrap_or_else(|| "It ran.".to_owned()),
+    };
+    if let Some(said) = said.strip_suffix(exec::SCREEN_INCLUDED) {
+        said.to_owned()
+    } else if let Some(said) = said.strip_suffix(exec::HOLDS_ON_THE_SCREEN_INCLUDED) {
+        format!("{said} The condition holds on the screen it read last.")
+    } else {
+        said
+    }
+}
+
 /// What one batch step did.
 enum StepOutcome {
     Ran(ToolOutput),
@@ -2013,8 +2213,9 @@ enum StepOutcome {
         message: String,
         tree: UiElement,
     },
-    /// It ran under `repeat_until`, and the device's holder refused the run after `runs` runs
-    /// with `sentence`: a person took the device.
+    /// The device's holder refused the step with `sentence` (a person took the device) after
+    /// `runs` runs of it under `repeat_until`; with 0, before it reached the device, after its
+    /// `when` wait or its approval.
     NoLongerHeld {
         sentence: String,
         runs: usize,
