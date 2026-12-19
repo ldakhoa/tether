@@ -52,6 +52,10 @@ What joining grants:
 - **Every member of the hub can pair a browser with this Mac without anyone at the Mac
   approving.** Starting with `--hub` is that consent. The terminal names who paired ("Design team
   (Chrome on Mac)"), never the code.
+- **A pairing made through the hub lasts only while the Mac is joined.** The Mac keeps it in
+  memory only: when the Mac leaves the hub or `tether serve` stops, the pairing ends, the browser
+  says the link is no longer available, and choosing the device again in Devices pairs it anew.
+  Pairings made at the Mac itself are kept as before.
 - What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
   `--allow` approves them for the run.
 - The Mac holds one pairing code at a time. A member who asks while another member's code is

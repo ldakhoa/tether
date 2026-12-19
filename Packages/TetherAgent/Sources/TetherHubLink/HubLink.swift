@@ -177,7 +177,8 @@ public final class HubLink: Sendable {
     }
 
     /// Closes the link and returns once the hub has been told, so it shows this Mac as not
-    /// connected at once. The object cannot be started again.
+    /// connected at once. The server forgets the pairings made through the hub and closes a code
+    /// opened for a member; pairings made at the Mac stay. The object cannot be started again.
     public func stop() async {
         let (link, tasks) = state.withLock { state -> (FfiHubLink?, [Task<Void, Never>]) in
             state.stopped = true
@@ -190,6 +191,7 @@ public final class HubLink: Sendable {
         }
         tasks.forEach { $0.cancel() }
         await link?.stop()
+        server.forgetMemberPairings()
         setStatus(.stopped)
         statuses.finish()
         eventBroadcaster.finish()

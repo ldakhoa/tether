@@ -142,7 +142,8 @@ tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-h
 ```
 
 Every member of the hub can then pair a browser with this Mac without anyone at the Mac
-approving; tool approvals still come to this terminal or from `--allow`. The hub serves the page,
+approving; tool approvals still come to this terminal or from `--allow`. A pairing made that way
+lasts only while this command runs. The hub serves the page,
 so this needs no built page here. The Mac reports its processor and memory use to the hub, and
 while it is joined it does not sleep when idle, nor does its display unless you add
 `--allow-display-sleep`. A joined Mac leaves out the real iPhones, iPads and Android devices

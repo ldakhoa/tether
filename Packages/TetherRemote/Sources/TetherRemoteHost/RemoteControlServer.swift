@@ -636,6 +636,9 @@ public final class RemoteControlServer: Sendable {
     /// No timer or pairing sheet is needed. The gate still enforces its failure budget.
     public func beginBrowserSession() throws -> String {
         guard browserPageURL != nil else { throw RemoteServerError.browserAccessOff }
+        // The link replaces any code a hub opened for a member; what pairs with it is someone
+        // at the Mac.
+        state.withLock { $0.pairingMember = nil }
         return gate.openSession()
     }
 
@@ -795,6 +798,33 @@ public final class RemoteControlServer: Sendable {
         clientsBroadcaster.send(clients)
         if let person, let deviceSessions {
             Task { await deviceSessions.endSessions(ofPerson: person.key) }
+        }
+        for session in sessions {
+            Task { await session.close(reason: .revoked) }
+        }
+    }
+
+    /// Forgets every pairing made for a fleet member, disconnects those clients and ends their
+    /// sessions, and closes a code a hub opened for a member: what a Mac does when it leaves the
+    /// hub that asked for them. Pairings made at the Mac stay. Members' pairings are never stored
+    /// (see `PairedClient.member`), so no later run has them either.
+    public func forgetMemberPairings() {
+        let (forgotten, clients, sessions, memberCode) = state.withLock { state in
+            let forgotten = state.clients.filter { $0.member != nil }
+            let ids = Set(forgotten.map(\.id))
+            state.clients.removeAll { ids.contains($0.id) }
+            state.browserClientIDs.subtract(ids)
+            let sessions = state.established.compactMap { key, client in
+                ids.contains(client) ? state.sessions[key] : nil
+            }
+            return (forgotten, state.clients, sessions, state.pairingMember != nil)
+        }
+        if memberCode { cancelPairing() }
+        guard !forgotten.isEmpty else { return }
+        clientsBroadcaster.send(clients)
+        if let deviceSessions {
+            let people = Set(forgotten.map { Self.sessionPerson(for: $0).key })
+            Task { for person in people { await deviceSessions.endSessions(ofPerson: person) } }
         }
         for session in sessions {
             Task { await session.close(reason: .revoked) }
