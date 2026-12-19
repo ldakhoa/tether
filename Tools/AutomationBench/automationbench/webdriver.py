@@ -35,9 +35,9 @@ def elements_from_source(source):
         a = node.attrib
         if "type" not in a and "class" not in a:
             continue
+        # UiAutomator2 gives a view's id whole (`package:id/name`), as Tether does; an app's
+        # `identifier_prefix` in apps.json qualifies the fixture's names the same way for both.
         identifier = a.get("name") or a.get("resource-id") or ""
-        if "resource-id" in a and ":id/" in identifier:
-            identifier = identifier.split(":id/", 1)[1]
         label = a.get("label") or a.get("text") or a.get("content-desc") or a.get("name") or ""
         elements.append({
             "identifier": identifier, "label": label, "value": a.get("value", a.get("checked", "")),

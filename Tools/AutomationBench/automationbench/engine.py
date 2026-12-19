@@ -188,10 +188,14 @@ class DriverBackend:
     requests make an equivalent; work that is not equivalent is labelled in the results."""
 
     kind = "driver"
+    # The workloads name an element's attributes as Tether's UI does. UiAutomator2 has no `label`:
+    # the text a view shows is its `text`.
+    ATTRIBUTES = {"android": {"label": "text"}}
 
-    def __init__(self, client, selectors, mobile_tap=False):
+    def __init__(self, client, selectors, platform="ios", mobile_tap=False):
         self.client = client
         self.selectors = selectors
+        self.attributes = self.ATTRIBUTES.get(platform, {})
 
     def locator(self, control, by=None, label=None):
         if by == "label":
@@ -240,10 +244,11 @@ class DriverBackend:
                             time.sleep(0.01)
                 elif op == "wait_attr":
                     expected = ctx.expand(step["equals"])
+                    attribute = self.attributes.get(step["attr"], step["attr"])
                     if control not in handles:
                         handles[control] = self.client.find(self.locator(control))
-                    if not self.client.wait_attribute(handles[control], step["attr"], expected):
-                        outcome.errors.append(Failure("stale", f"{control}.{step['attr']} never became {expected!r}"))
+                    if not self.client.wait_attribute(handles[control], attribute, expected):
+                        outcome.errors.append(Failure("stale", f"{control}.{attribute} never became {expected!r}"))
                 elif op == "source":
                     page = self.client.source()
                     outcome.texts.append(page)
@@ -307,8 +312,9 @@ def expected_event_count(patterns):
     return len([p for p in patterns if p["event"] in ("tap", "state")])
 
 
-def verify_sample(workload, outcome, ctx, log_mark):
-    """All failures of one sample: call errors, the event log and the responses."""
+def verify_sample(workload, outcome, ctx, log_mark, refs=True):
+    """All failures of one sample: call errors, the event log and the responses. A WebDriver server
+    holds element handles instead of refs (`refs=False`), so its responses are not checked for refs."""
     expect = workload.get("expect", {})
     failures = list(outcome.errors)
     refusal_ok = expect.get("errors_ok_when_no_input") and outcome.refused
@@ -337,11 +343,16 @@ def verify_sample(workload, outcome, ctx, log_mark):
             if needle not in outcome.last_text:
                 failures.append(Failure("stale", f"response does not contain {needle!r}"))
     if "ui" in expect and not outcome.refused:
-        failures.extend(check_ui(outcome.last_elements(), ctx.expand(expect["ui"]), ctx.selectors))
+        spec = ctx.expand(expect["ui"])
+        if not refs:
+            spec.pop("unique_refs", None)
+        failures.extend(check_ui(outcome.last_elements(), spec, ctx.selectors))
     for index, spec in expect.get("ui_at", {}).items():
         if outcome.refused and int(index) >= len(outcome.elements):
             continue
         spec = ctx.expand(spec)
+        if not refs:
+            spec.pop("unique_refs", None)
         elements = outcome.elements[int(index)] if int(index) < len(outcome.elements) else None
         if "order_items" in spec:
             names = spec.pop("order_items")
