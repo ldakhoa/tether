@@ -119,13 +119,17 @@ fleet.example.com {
 With nginx, pass them on yourself. `client_max_body_size` has to allow your largest build (the hub
 takes up to 500 MiB unless `TETHER_MAX_BUILD_BYTES` says otherwise), and the timeout has to outlast
 a quiet session. The first server sends anyone who types the name without `https://` to the hub's
-address, which Caddy does by itself:
+address, which Caddy does by itself. `limit_conn` keeps one address from taking all of the hub's
+[4,096 connections](fleet-security.md#limits-against-abuse); 512 leaves room for an office that
+reaches the hub from one address, where every open page, Mac and CI job holds a few:
 
 ```nginx
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
 }
+
+limit_conn_zone $binary_remote_addr zone=fleet_clients:10m;
 
 server {
     listen 80;
@@ -139,6 +143,7 @@ server {
     ssl_certificate     /etc/nginx/tls/fleet.example.com.pem;
     ssl_certificate_key /etc/nginx/tls/fleet.example.com.key;
     client_max_body_size 512m;
+    limit_conn fleet_clients 512;
 
     location / {
         proxy_pass http://127.0.0.1:48640;
@@ -153,6 +158,8 @@ server {
     }
 }
 ```
+
+Caddy has no such limit of its own; with Caddy, set it in the firewall in front.
 
 `--public-origin` has to be exactly what people type: the same scheme and name, and the port when
 it is not 443. [Trusted reverse proxies](fleet-proxy.md) covers client addresses, several proxies

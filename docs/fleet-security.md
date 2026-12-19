@@ -163,7 +163,12 @@ Mac's state folder.
   their own, and holds up nobody else's. A change that cannot start within 5 seconds is answered
   429.
 - **Connections.** At most 4,096 at once. A client must send its request headers within 20
-  seconds, and a Mac must answer a request the hub passes on within 30.
+  seconds, and a Mac must answer a request the hub passes on within 30. The 4,096 are for every
+  client together, with no share for each address: the hub drops any connection over the limit,
+  a Mac's or a member's included, so one address that opens thousands keeps the others out for
+  as long as it holds them. Where people you do not trust can reach the hub, limit the
+  connections of one address in front of it
+  ([HTTPS](fleet-operations.md#https) shows it for nginx).
 - **Requests.** An API request body may be 4 KiB; a Mac's `config.json` 64 KiB.
 - **Uploads.** 8 at once and 4 per person, each at most 20 minutes and averaging at least 32 KiB/s
   over each minute (less for a small file, never under 4 KiB/s), and the sizes in
