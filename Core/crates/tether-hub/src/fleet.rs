@@ -256,6 +256,14 @@ impl<'a> AgentLease<'a> {
         true
     }
 
+    /// Whether the Mac's connection this lease was taken on has gone, rather than the lease
+    /// being ended by a change in the Mac's inventory.
+    pub(crate) fn host_gone(&self) -> bool {
+        lock(&self.shared.hosts)
+            .get(self.host)
+            .is_none_or(|host| host.connection != self.connection || host.cancel.is_cancelled())
+    }
+
     /// Keeps the device for a task that outlives this request: the lease no longer lets it go
     /// when dropped, and the returned one does.
     pub(crate) fn keep(&self, shared: Arc<Shared>) -> KeptLease {
@@ -612,10 +620,10 @@ pub const BUILD_READS_EACH: usize = 4;
 /// joined the circuit and said the device is ready; an inspection waits for one of these turns
 /// within its own time limit ([`Shared::inspections`]).
 pub const INSPECTIONS: usize = 8;
-/// Inspections one Mac's devices may have under way at once. A Mac that stops answering keeps
-/// each of its inspections waiting for up to 15 seconds, so once one of them has run out of time
-/// or been given up after the Mac said it was ready, the Mac has a single turn, and one more for
-/// each inspection that succeeds (see [`crate::inspections`]).
+/// Inspections one Mac's devices may have under way at once, counting devices the hub still keeps
+/// while the Mac lets them go. A Mac that stops answering keeps each of its inspections waiting
+/// for up to 15 seconds, so once it has stalled the Mac has a single turn, and one more for each
+/// inspection let in after the stall that succeeds (see [`crate::inspections`]).
 pub const INSPECTIONS_EACH_MAC: usize = 4;
 /// How long a read of a stored build waits for its turn.
 pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
@@ -1682,6 +1690,14 @@ impl Shared {
     }
 
     // MARK: Circuits
+
+    /// Whether `device` on Mac `id` is being let go at the end of an agent connection or an
+    /// inspection, which takes seconds at most.
+    pub(crate) fn agent_releasing(&self, id: &str, device: &str) -> bool {
+        lock(&self.hosts)
+            .get(id)
+            .is_some_and(|host| matches!(host.agent_leases.get(device), Some(AgentSlot::Releasing)))
+    }
 
     fn end_agent_lease(&self, id: &str, connection: u64, device: &str) {
         if let Some(host) = lock(&self.hosts).get_mut(id)

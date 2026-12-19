@@ -5,29 +5,39 @@
 //! An inspection takes two turns, at two moments:
 //!
 //! - A turn of its Mac, before the hub asks the Mac for a circuit. A Mac has `each` of them, or
-//!   fewer while it is *stalled*: in the last [`STALL_MEMORY`], one of its inspections ran out of
-//!   time, or ended without an answer after the hub had let it in (its client gave up, or the
-//!   circuit was lost). A stall leaves the Mac one turn; each of its inspections that succeeds
-//!   after that gives one back, up to `each`, and another stall takes it down to one again.
+//!   fewer while it is *stalled*. A turn is held until the inspection ends and, if the hub then
+//!   keeps the device while the Mac lets it go, until that ends too (see `http/devices/inspect.rs`),
+//!   so a Mac never has more devices kept for inspections than it has turns.
 //! - A turn of the hub, of which there are `all`, once the Mac has joined the circuit and said its
 //!   device is ready. Only then does the inspection cost the hub anything much: the request, the
 //!   answer of up to a few MiB and the work of checking it. The inspection waits for this turn,
 //!   within its own time limit, rather than ending the session the Mac has just started.
 //!
-//! A Mac that never joins its circuits therefore holds no turn of the hub at all. One that joins
-//! them and then goes quiet holds one turn of the hub once an inspection of it has run out of
-//! time or been given up, and only as many more as its inspections then succeed in a row, so a
-//! few such Macs leave the hub's turns to the rest.
+//! A Mac *stalls* when, in the last [`STALL_MEMORY`], it was given a circuit or a request and
+//! kept it at least [`STALL_FLOOR`] without an answer before the inspection ran out of time or
+//! its client gave up, or when the circuit failed after the hub had let the inspection in. A reply
+//! the hub cannot read at all (too large, or not a message) is a failed circuit; a readable reply
+//! with the wrong content is an answer. A stall leaves the Mac one turn. Each inspection let in
+//! after the latest stall that succeeds gives back one more, up to `each`, and another stall takes
+//! it down to one again.
 //!
-//! Before a Mac answers, the only bound is the Macs' own turns: with N Macs connected, up to
-//! `each` × N inspections can be waiting for their Macs at once. Each holds a client connection,
-//! a circuit request to its Mac (at most 32 per Mac) and its device, which nobody else can use
-//! until the inspection ends: within 10 seconds for a screenshot, 15 for an element tree and a
-//! little more for a reach check. There is no cap on this across the hub, because Macs that never
-//! answer would fill it and leave the Macs that do without a turn.
+//! What this bounds, and what it does not:
+//!
+//! - A Mac that never joins its circuits holds no turn of the hub at all.
+//! - A Mac that joins them and then goes quiet holds one turn of the hub once it has stalled.
+//! - A Mac that answers some inspections and stalls others wins its turns back between stalls,
+//!   so it can hold up to `each` turns of the hub for much of the time.
+//! - `all` or more Macs that each hold their one turn can still fill the hub.
+//!
+//! Before a Mac answers, the only bound is the Macs' own turns: with N Macs connected, up to `each`
+//! × N inspections can be waiting for their Macs at once. Each holds a client connection, a
+//! circuit request to its Mac (at most 32 per Mac) and its device, which nobody else can use until
+//! the inspection ends (within 10 seconds for a screenshot, 15 for an element tree and a little
+//! more for a reach check) and for up to 10 seconds more while the Mac lets it go. There is no cap
+//! on this across the hub, because Macs that never answer would fill it and leave the Macs that do
+//! without a turn.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -37,6 +47,14 @@ use tokio::time::Instant;
 /// How long a stall keeps its Mac short of turns, unless enough of the Mac's inspections succeed
 /// first to give them all back.
 pub const STALL_MEMORY: Duration = Duration::from_secs(60);
+
+/// How long a Mac must have had a circuit request or a device request without answering before
+/// the inspection's end counts against it. A booted simulator answers a screenshot or an element
+/// tree in well under that, so a Mac that has been silent for 3 seconds is already late; an
+/// inspection that ends sooner was cut short by its client, or by the time it spent waiting for
+/// a turn of the hub, and says nothing about the Mac. It is well under the shortest limit (10
+/// seconds), so a Mac that goes quiet still stalls on every inspection it is given.
+pub const STALL_FLOOR: Duration = Duration::from_secs(3);
 
 pub struct Inspections {
     each: usize,
@@ -49,6 +67,9 @@ struct Mac {
     /// When the Mac last stalled, and how many turns it may have had since, while it has not had
     /// all of them back.
     stalled: Option<(Instant, usize)>,
+    /// How many times the Mac has stalled, so that a success can tell whether its inspection was
+    /// let in after the latest stall.
+    stalls: u64,
 }
 
 impl Mac {
@@ -66,19 +87,43 @@ impl Mac {
     }
 }
 
-// Where an inspection is, for what its end says about its Mac.
-const ASKED: u8 = 0;
-const READY: u8 = 1;
-const ADMITTED: u8 = 2;
-const SETTLED: u8 = 3;
+/// Where an inspection is, for what its end says about its Mac.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// The hub has asked the Mac for a circuit.
+    Asked,
+    /// The Mac has said the device is ready; the inspection waits for a turn of the hub.
+    Ready,
+    /// The hub has let the inspection in.
+    Admitted,
+    /// The end has been counted.
+    Settled,
+}
 
-/// A turn of one Mac. Dropping it gives the turn back; if the hub had let the inspection in and
-/// it ended without an answer, that counts as a stall of the Mac.
+struct Progress {
+    stage: Stage,
+    /// Since when the Mac has had something to answer: the circuit request, then the first device
+    /// request. None while the inspection waits for the hub.
+    since: Option<Instant>,
+    /// The Mac's stall count when the hub let the inspection in.
+    stalls: u64,
+    /// The Mac's turn, until the inspection ends or hands it to whatever keeps the device.
+    turn: Option<OwnedSemaphorePermit>,
+}
+
+impl Progress {
+    /// Whether the Mac has kept its request long enough for the end to count against it.
+    fn overdue(&self) -> bool {
+        self.since.is_some_and(|at| at.elapsed() >= STALL_FLOOR)
+    }
+}
+
+/// A turn of one Mac and what its inspection has said about the Mac. Dropped after the hub had let
+/// the inspection in, and with the Mac overdue, it counts as a stall: its client gave up.
 pub struct MacTurn<'a> {
     inspections: &'a Inspections,
     mac: String,
-    state: AtomicU8,
-    _turn: OwnedSemaphorePermit,
+    progress: Mutex<Progress>,
 }
 
 /// A turn of the hub, taken with [`MacTurn::admit`]. Dropping it gives the turn back.
@@ -111,6 +156,7 @@ impl Inspections {
         let entry = macs.entry(mac.to_owned()).or_insert_with(|| Mac {
             turns: Arc::new(Semaphore::new(self.each)),
             stalled: None,
+            stalls: 0,
         });
         // Counted and taken under the same lock, so a stalled Mac never has more than it may.
         let taken = self.each - entry.turns.available_permits();
@@ -121,8 +167,12 @@ impl Inspections {
         Some(MacTurn {
             inspections: self,
             mac: mac.to_owned(),
-            state: AtomicU8::new(ASKED),
-            _turn: turn,
+            progress: Mutex::new(Progress {
+                stage: Stage::Asked,
+                since: Some(Instant::now()),
+                stalls: 0,
+                turn: Some(turn),
+            }),
         })
     }
 
@@ -135,19 +185,39 @@ impl Inspections {
     fn stall(&self, mac: &str) {
         if let Some(mac) = self.macs().get_mut(mac) {
             mac.stalled = Some((Instant::now(), 1));
+            mac.stalls += 1;
         }
+    }
+
+    fn stalls(&self, mac: &str) -> u64 {
+        self.macs().get(mac).map_or(0, |mac| mac.stalls)
     }
 }
 
 impl MacTurn<'_> {
+    fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Ends the inspection's count, returning how far it had got and whether the Mac was overdue.
+    fn settle(&self) -> (Stage, bool) {
+        let mut progress = self.progress();
+        let stage = std::mem::replace(&mut progress.stage, Stage::Settled);
+        (stage, progress.overdue())
+    }
+
     /// The Mac has joined the circuit and said its device is ready.
     pub fn ready(&self) {
-        self.state.store(READY, Ordering::Relaxed);
+        let mut progress = self.progress();
+        progress.stage = Stage::Ready;
+        progress.since = None;
     }
 
     /// Whether the inspection is waiting for a turn of the hub, which is not the Mac's doing.
     pub fn waiting(&self) -> bool {
-        self.state.load(Ordering::Relaxed) == READY
+        self.progress().stage == Stage::Ready
     }
 
     /// A turn of the hub, once one is free. Taken once the Mac has answered.
@@ -159,14 +229,31 @@ impl MacTurn<'_> {
             .acquire_owned()
             .await
             .expect("the hub's turns are never closed");
-        self.state.store(ADMITTED, Ordering::Relaxed);
+        let stalls = self.inspections.stalls(&self.mac);
+        let mut progress = self.progress();
+        progress.stage = Stage::Admitted;
+        progress.stalls = stalls;
         HubTurn { _turn: turn }
     }
 
-    /// The inspection succeeded: a stalled Mac may have one more turn.
+    /// A request is on its way to the Mac. The first one starts the Mac's time to answer.
+    pub fn sent(&self) {
+        self.progress().since.get_or_insert_with(Instant::now);
+    }
+
+    /// The Mac's turn, for whatever keeps the device after the inspection: the turn is then given
+    /// back when that ends.
+    pub fn keep(&self) -> Option<OwnedSemaphorePermit> {
+        self.progress().turn.take()
+    }
+
+    /// The inspection succeeded: a stalled Mac may have one more turn, if the hub let the
+    /// inspection in after the Mac's latest stall.
     pub fn succeeded(&self) {
-        self.state.store(SETTLED, Ordering::Relaxed);
+        self.settle();
+        let since = self.progress().stalls;
         if let Some(mac) = self.inspections.macs().get_mut(&self.mac)
+            && mac.stalls == since
             && let Some((_, allowed)) = &mut mac.stalled
         {
             *allowed += 1;
@@ -176,16 +263,23 @@ impl MacTurn<'_> {
         }
     }
 
-    /// The Mac answered, with a refusal or an error, or the hub ended the inspection for reasons
-    /// of its own. Neither a stall nor a success.
+    /// The Mac answered, with a refusal or an error, or the inspection ended for reasons that are
+    /// not the Mac's. Neither a stall nor a success.
     pub fn answered(&self) {
-        self.state.store(SETTLED, Ordering::Relaxed);
+        self.settle();
     }
 
-    /// The inspection ran out of time: the Mac stalled, unless all it was waiting for was a turn
-    /// of the hub.
+    /// The inspection ran out of time: the Mac stalled if it had been asked for something and
+    /// left it unanswered long enough, not if the inspection was waiting for a turn of the hub.
     pub fn timed_out(&self) {
-        if self.state.swap(SETTLED, Ordering::Relaxed) != READY {
+        if let (Stage::Asked | Stage::Admitted, true) = self.settle() {
+            self.inspections.stall(&self.mac);
+        }
+    }
+
+    /// The circuit to the Mac failed, or the Mac went, after the hub had let the inspection in.
+    pub fn lost(&self) {
+        if self.settle().0 == Stage::Admitted {
             self.inspections.stall(&self.mac);
         }
     }
@@ -193,7 +287,7 @@ impl MacTurn<'_> {
 
 impl Drop for MacTurn<'_> {
     fn drop(&mut self) {
-        if *self.state.get_mut() == ADMITTED {
+        if let (Stage::Admitted, true) = self.settle() {
             self.inspections.stall(&self.mac);
         }
     }
@@ -209,11 +303,22 @@ mod tests {
             .collect()
     }
 
+    /// A turn whose Mac has had its request for long enough to stall.
+    async fn overdue<'a>(inspections: &'a Inspections, mac: &str) -> MacTurn<'a> {
+        let turn = inspections.try_take(mac).unwrap();
+        turn.ready();
+        drop(turn.admit().await);
+        turn.sent();
+        tokio::time::advance(STALL_FLOOR).await;
+        turn
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_mac_gets_its_turns_back_one_success_at_a_time() {
         let inspections = Inspections::new(4, 8);
         let held = take(&inspections, "slow", 4);
         assert!(inspections.try_take("slow").is_none());
+        tokio::time::advance(STALL_FLOOR).await;
         held[0].timed_out();
         drop(held);
 
@@ -222,12 +327,12 @@ mod tests {
             inspections.try_take("slow").is_none(),
             "a stalled Mac has one turn"
         );
-        one.timed_out();
         drop(one);
 
         // Each success gives back one more turn, up to all four.
         for allowed in 2..=4 {
             let one = inspections.try_take("slow").unwrap();
+            drop(one.admit().await);
             one.succeeded();
             drop(one);
             let held = take(&inspections, "slow", allowed);
@@ -236,10 +341,7 @@ mod tests {
         }
 
         // Any stall takes the Mac down to one again.
-        let held = take(&inspections, "slow", 2);
-        held[0].succeeded();
-        held[1].timed_out();
-        drop(held);
+        overdue(&inspections, "slow").await.timed_out();
         let one = inspections.try_take("slow").unwrap();
         assert!(inspections.try_take("slow").is_none());
 
@@ -254,32 +356,69 @@ mod tests {
         drop(take(&inspections, "slow", 4));
     }
 
-    #[tokio::test]
-    async fn an_admitted_inspection_that_ends_without_an_answer_is_a_stall() {
+    #[tokio::test(start_paused = true)]
+    async fn a_success_let_in_before_the_latest_stall_gives_no_turn_back() {
         let inspections = Inspections::new(4, 8);
+        let early = inspections.try_take("mac").unwrap();
+        drop(early.admit().await);
+        overdue(&inspections, "mac").await.timed_out();
+        early.succeeded();
+        drop(early);
+        let one = inspections.try_take("mac").unwrap();
+        assert!(inspections.try_take("mac").is_none(), "still one turn");
+        drop(one);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_overdue_mac_stalls() {
+        let inspections = Inspections::new(4, 8);
+        let full = |inspections: &Inspections| drop(take(inspections, "mac", 4));
         // Given up while the Mac was still to answer, or while waiting for the hub: no stall.
         drop(inspections.try_take("mac").unwrap());
         let waiting = inspections.try_take("mac").unwrap();
         waiting.ready();
+        tokio::time::advance(STALL_FLOOR).await;
         waiting.timed_out();
         drop(waiting);
-        drop(take(&inspections, "mac", 4));
+        full(&inspections);
         // An answer that is an error is no stall either.
-        let answered = inspections.try_take("mac").unwrap();
-        answered.ready();
-        let hub = answered.admit().await;
+        let answered = overdue(&inspections, "mac").await;
         answered.answered();
-        drop((answered, hub));
-        drop(take(&inspections, "mac", 4));
+        drop(answered);
+        full(&inspections);
+        // Given up, or run out of time, soon after the hub let it in: no stall.
+        for time_out in [true, false] {
+            let late = inspections.try_take("mac").unwrap();
+            late.ready();
+            drop(late.admit().await);
+            late.sent();
+            tokio::time::advance(STALL_FLOOR - Duration::from_millis(1)).await;
+            if time_out {
+                late.timed_out();
+            }
+            drop(late);
+            full(&inspections);
+        }
 
-        // Given up once the hub had let it in: a stall.
-        let admitted = inspections.try_take("mac").unwrap();
-        admitted.ready();
-        let hub = admitted.admit().await;
-        drop((admitted, hub));
+        // Given up once the Mac was overdue: a stall.
+        drop(overdue(&inspections, "mac").await);
         let one = inspections.try_take("mac").unwrap();
         assert!(inspections.try_take("mac").is_none());
         drop(one);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_turn_still_counts() {
+        let inspections = Inspections::new(4, 8);
+        let turn = overdue(&inspections, "mac").await;
+        let kept = turn.keep().unwrap();
+        drop(turn);
+        assert!(
+            inspections.try_take("mac").is_none(),
+            "the stalled Mac's one turn is kept with its device"
+        );
+        drop(kept);
+        assert!(inspections.try_take("mac").is_some());
     }
 
     #[tokio::test]

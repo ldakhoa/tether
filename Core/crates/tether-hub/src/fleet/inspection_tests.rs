@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::*;
 use crate::accounts::{self, Action, Client};
+use crate::inspections::STALL_FLOOR;
 
 const DEVICES: [&str; 5] = ["d0", "d1", "d2", "d3", "d4"];
 
@@ -68,16 +69,28 @@ fn hub() -> Hub {
 /// Connects Mac `id` with five booted simulators. Its messages are only read by the test, so the
 /// Mac joins a circuit only when the test does it for the Mac.
 fn mac(shared: &Shared, id: &str) -> mpsc::Receiver<HubMessage> {
-    let (sender, receiver) = mpsc::channel(16);
-    let record = HostRecord {
+    lock(&shared.registry).fleet.hosts.push(record(id));
+    connect(shared, id, CancellationToken::new()).0
+}
+
+fn record(id: &str) -> HostRecord {
+    HostRecord {
         id: id.into(),
         name: id.into(),
         token_hash: id.into(),
         created_at: now(),
-    };
-    lock(&shared.registry).fleet.hosts.push(record.clone());
+    }
+}
+
+/// Connects Mac `id`, already registered, as a new connection that `cancel` ends.
+fn connect(
+    shared: &Shared,
+    id: &str,
+    cancel: CancellationToken,
+) -> (mpsc::Receiver<HubMessage>, u64) {
+    let (sender, receiver) = mpsc::channel(16);
     let connection = shared.attach_host(
-        &record,
+        &record(id),
         sender,
         "test".into(),
         HostFeatures {
@@ -86,9 +99,15 @@ fn mac(shared: &Shared, id: &str) -> mpsc::Receiver<HubMessage> {
             device_agent: true,
             ..Default::default()
         },
-        CancellationToken::new(),
+        cancel,
         Default::default(),
     );
+    inventory(shared, id, connection, "booted");
+    (receiver, connection)
+}
+
+/// Mac `id` reports its devices, the first of them in `first`, the others booted.
+fn inventory(shared: &Shared, id: &str, connection: u64, first: &str) {
     let devices = DEVICES.map(|device| DeviceSummary {
         id: device.into(),
         name: device.into(),
@@ -97,14 +116,18 @@ fn mac(shared: &Shared, id: &str) -> mpsc::Receiver<HubMessage> {
         os_version: None,
         service_tier: None,
         capabilities: Default::default(),
-        state: "booted".into(),
+        state: if device == DEVICES[0] {
+            first
+        } else {
+            "booted"
+        }
+        .into(),
         session: None,
         start: None,
         model: None,
         unavailable_reason: None,
     });
     shared.set_devices(id, connection, devices.into());
-    receiver
 }
 
 /// What the hub answered an inspection.
@@ -378,6 +401,54 @@ async fn stalled_macs_leave_inspections_to_the_macs_that_answer() {
     }
 }
 
+/// How many inspections Mac `host` may have at once now. The ones asked for are given up before
+/// the Mac answers, which neither stalls the Mac nor keeps a device.
+async fn turns(hub: &Hub, host: &str, receiver: &mut mpsc::Receiver<HubMessage>) -> usize {
+    let mut taken = Vec::new();
+    for device in DEVICES {
+        let mut inspection = screenshot(hub, host, device);
+        tokio::select! {
+            biased;
+            message = receiver.recv() => {
+                assert!(matches!(message, Some(HubMessage::OpenAgentCircuit { .. })));
+                taken.push(inspection);
+            }
+            answered = &mut inspection => {
+                assert_eq!(answered.unwrap().status, StatusCode::SERVICE_UNAVAILABLE);
+                break;
+            }
+        }
+    }
+    let count = taken.len();
+    for inspection in taken {
+        inspection.abort();
+    }
+    settle().await;
+    count
+}
+
+/// Starts an inspection of `device` on Mac `host` that the Mac joins, says ready for and is asked,
+/// and returns it with the Mac's end.
+async fn admitted(
+    hub: &Hub,
+    host: &str,
+    receiver: &mut mpsc::Receiver<HubMessage>,
+    device: &str,
+) -> (JoinHandle<Answered>, MacEnd) {
+    let mut inspection = screenshot(hub, host, device);
+    let circuit = asked(receiver, &mut inspection).await;
+    let mut end = join(&hub.shared, host, &circuit).await;
+    assert_eq!(request(&mut end).await, "screenshot");
+    (inspection, end)
+}
+
+/// Whether the hub has closed the Mac's end of the circuit.
+async fn closed(end: &mut MacEnd) -> bool {
+    agent::receive::<agent::Request>(end, MAX_REQUEST)
+        .await
+        .is_err()
+}
+
 /// Takes a turn of Mac `host` for each device in `devices` with an inspection that the Mac joins,
 /// says ready for, is asked and never answers. Each holds a turn of the hub.
 async fn wedge(
@@ -418,9 +489,10 @@ async fn macs_that_go_quiet_after_saying_ready_lose_their_turns() {
     assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.retry_after.as_deref(), Some("2"));
 
-    // A client gives up while its Mac has the request. The hub closes the circuit, which is how
-    // the Mac learns to end the request and let the device go, and keeps the device for the five
-    // seconds the Mac gives itself to do that.
+    // A client gives up once its Mac has had the request for long enough. The hub closes the
+    // circuit, which is how the Mac learns to end the request and let the device go, and keeps
+    // the device for five seconds while it does.
+    tokio::time::sleep(STALL_FLOOR).await;
     let (inspection, mut end) = wedged.remove(0);
     inspection.abort();
     assert!(
@@ -438,7 +510,7 @@ async fn macs_that_go_quiet_after_saying_ready_lose_their_turns() {
     assert_eq!(
         status(screenshot(&hub, "quiet-a", DEVICES[4])).await,
         StatusCode::SERVICE_UNAVAILABLE,
-        "a Mac whose client gave up after it said ready has all of its turns",
+        "a Mac whose client gave up after it had the request for a while has stalled",
     );
     let mut inspection = screenshot(&hub, "healthy", DEVICES[0]);
     let circuit = asked(&mut healthy, &mut inspection).await;
@@ -552,31 +624,6 @@ async fn a_stalled_mac_gets_its_turns_back_one_success_at_a_time_or_after_a_minu
     let shared = &hub.shared;
     let mut slow = mac(shared, "slow");
 
-    // How many inspections the Mac may have at once now. The ones asked for are given up before
-    // the Mac answers, which neither stalls the Mac nor gives a turn back.
-    let turns = async |slow: &mut mpsc::Receiver<HubMessage>| {
-        let mut taken = Vec::new();
-        for device in DEVICES {
-            let mut inspection = screenshot(&hub, "slow", device);
-            tokio::select! {
-                biased;
-                message = slow.recv() => {
-                    assert!(matches!(message, Some(HubMessage::OpenAgentCircuit { .. })));
-                    taken.push(inspection);
-                }
-                answered = &mut inspection => {
-                    assert_eq!(answered.unwrap().status, StatusCode::SERVICE_UNAVAILABLE);
-                    break;
-                }
-            }
-        }
-        let count = taken.len();
-        for inspection in taken {
-            inspection.abort();
-        }
-        settle().await;
-        count
-    };
     let succeed = async |slow: &mut mpsc::Receiver<HubMessage>| {
         let mut inspection = screenshot(&hub, "slow", DEVICES[0]);
         let circuit = asked(slow, &mut inspection).await;
@@ -590,22 +637,26 @@ async fn a_stalled_mac_gets_its_turns_back_one_success_at_a_time_or_after_a_minu
         settle().await;
     };
 
-    assert_eq!(turns(&mut slow).await, 4);
+    assert_eq!(turns(&hub, "slow", &mut slow).await, 4);
     stall(&mut slow).await;
-    assert_eq!(turns(&mut slow).await, 1);
+    assert_eq!(turns(&hub, "slow", &mut slow).await, 1);
     for back in 2..=4 {
         succeed(&mut slow).await;
-        assert_eq!(turns(&mut slow).await, back);
+        assert_eq!(turns(&hub, "slow", &mut slow).await, back);
     }
 
     // Another stall takes the Mac down to one turn; a minute later it has all of them again.
     succeed(&mut slow).await;
     stall(&mut slow).await;
-    assert_eq!(turns(&mut slow).await, 1);
+    assert_eq!(turns(&hub, "slow", &mut slow).await, 1);
     tokio::time::sleep(Duration::from_secs(58)).await;
-    assert_eq!(turns(&mut slow).await, 1, "still within the minute");
+    assert_eq!(
+        turns(&hub, "slow", &mut slow).await,
+        1,
+        "still within the minute"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(turns(&mut slow).await, 4);
+    assert_eq!(turns(&hub, "slow", &mut slow).await, 4);
 }
 
 /// A Mac that drops the circuit after saying its device is ready has stalled, as has one that
@@ -662,4 +713,209 @@ async fn a_mac_that_drops_its_circuit_or_keeps_the_device_has_stalled() {
         );
         one.abort();
     }
+}
+
+/// A device the hub keeps after a client hangs up counts against its Mac's turns, so hanging up
+/// again and again keeps no more of a Mac's devices than it has turns, and an inspection of a
+/// device that is being let go is told when to ask again.
+#[tokio::test(start_paused = true)]
+async fn hang_ups_keep_no_more_devices_than_the_mac_has_turns() {
+    let hub = hub();
+    let shared = &hub.shared;
+    let mut polled = mac(shared, "polled");
+    for device in &DEVICES[..INSPECTIONS_EACH_MAC] {
+        let (inspection, mut end) = admitted(&hub, "polled", &mut polled, device).await;
+        inspection.abort();
+        assert!(closed(&mut end).await);
+        settle().await;
+        assert!(held(shared, "polled", device));
+    }
+    let fifth = screenshot(&hub, "polled", DEVICES[4]).await.unwrap();
+    assert_eq!(fifth.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(fifth.retry_after.as_deref(), Some("2"));
+    let kept = screenshot(&hub, "polled", DEVICES[0]).await.unwrap();
+    assert_eq!(kept.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(kept.retry_after.as_deref(), Some("2"));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        turns(&hub, "polled", &mut polled).await,
+        4,
+        "nobody stalled"
+    );
+
+    // A Mac that stalled has one turn, and a device kept for it uses that turn up.
+    let mut stalling = mac(shared, "stalling");
+    let (inspection, mut end) = admitted(&hub, "stalling", &mut stalling, DEVICES[0]).await;
+    tokio::time::sleep(STALL_FLOOR).await;
+    inspection.abort();
+    assert!(closed(&mut end).await);
+    let given_up = tokio::time::Instant::now();
+    assert_eq!(
+        status(screenshot(&hub, "stalling", DEVICES[1])).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
+    tokio::time::sleep_until(given_up + Duration::from_millis(4_999)).await;
+    assert_eq!(
+        status(screenshot(&hub, "stalling", DEVICES[1])).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
+    tokio::time::sleep_until(given_up + Duration::from_secs(5)).await;
+    settle().await;
+    assert_eq!(turns(&hub, "stalling", &mut stalling).await, 1);
+}
+
+/// A Mac stalls only for requests it has had for a while: not when the hub lets an inspection in
+/// with little of its time left, not when a client hangs up as soon as the Mac has the request,
+/// and not when the inspection ends because the device changed on the Mac.
+#[tokio::test(start_paused = true)]
+async fn a_mac_is_not_stalled_for_time_it_did_not_have() {
+    let hub = hub();
+    let shared = &hub.shared;
+    let mut a = mac(shared, "quiet-a");
+    let mut b = mac(shared, "quiet-b");
+    let mut healthy = mac(shared, "healthy");
+    let started = tokio::time::Instant::now();
+
+    // Seven trees take seven turns of the hub until 15 seconds. The healthy Mac's screenshot,
+    // asked for at 6 seconds, waits for the hub and is let in at 15 with one second left. The Mac
+    // needs a second and a half, so the hub gives up at 16.
+    let wedged = wedge(&hub, "quiet-a", &mut a, &DEVICES[..4], tree).await;
+    let mut wedged_b = wedge(&hub, "quiet-b", &mut b, &DEVICES[..3], tree).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let mut late = screenshot(&hub, "healthy", DEVICES[0]);
+    let circuit = asked(&mut healthy, &mut late).await;
+    wedged_b.extend(wedge(&hub, "quiet-b", &mut b, &DEVICES[3..4], tree).await);
+    let mut end = join(shared, "healthy", &circuit).await;
+    assert_eq!(request(&mut end).await, "screenshot");
+    assert_eq!(started.elapsed(), Duration::from_secs(15));
+    assert_eq!(status(late).await, StatusCode::GATEWAY_TIMEOUT);
+    assert!(closed(&mut end).await);
+    for (inspection, _end) in wedged.into_iter().chain(wedged_b.drain(..3)) {
+        assert_eq!(status(inspection).await, StatusCode::GATEWAY_TIMEOUT);
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(turns(&hub, "healthy", &mut healthy).await, 4, "let in late");
+
+    // A client that hangs up as soon as the Mac has the request.
+    let (inspection, mut end) = admitted(&hub, "healthy", &mut healthy, DEVICES[1]).await;
+    inspection.abort();
+    assert!(closed(&mut end).await);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        turns(&hub, "healthy", &mut healthy).await,
+        4,
+        "given up at once"
+    );
+
+    // The device stops being booted while the Mac has the request: the inspection ends, and the
+    // device is no longer the hub's to keep.
+    lock(&shared.registry).fleet.hosts.push(record("leaving"));
+    let (mut leaving, connection) = connect(shared, "leaving", CancellationToken::new());
+    let (inspection, _end) = admitted(&hub, "leaving", &mut leaving, DEVICES[0]).await;
+    tokio::time::sleep(STALL_FLOOR).await;
+    inventory(shared, "leaving", connection, "shutdown");
+    assert_eq!(status(inspection).await, StatusCode::BAD_GATEWAY);
+    inventory(shared, "leaving", connection, "booted");
+    settle().await;
+    assert_eq!(
+        turns(&hub, "leaving", &mut leaving).await,
+        4,
+        "the device changed"
+    );
+    for (inspection, _end) in wedged_b {
+        assert_eq!(status(inspection).await, StatusCode::GATEWAY_TIMEOUT);
+    }
+}
+
+/// A success gives a stalled Mac a turn back only if the hub let its inspection in after the
+/// Mac's latest stall: inspections that were already under way say nothing about whether the Mac
+/// has recovered.
+#[tokio::test(start_paused = true)]
+async fn a_success_let_in_before_the_stall_gives_no_turn_back() {
+    let hub = hub();
+    let shared = &hub.shared;
+    let mut flaky = mac(shared, "flaky");
+    let (stalled, mut stalled_end) = admitted(&hub, "flaky", &mut flaky, DEVICES[0]).await;
+    let (answered, mut answered_end) = admitted(&hub, "flaky", &mut flaky, DEVICES[1]).await;
+    tokio::time::sleep(STALL_FLOOR).await;
+    stalled.abort();
+    assert!(closed(&mut stalled_end).await);
+    serve(&mut answered_end).await;
+    assert_eq!(status(answered).await, StatusCode::OK);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(turns(&hub, "flaky", &mut flaky).await, 1);
+}
+
+/// A Mac that answers but never says it has let the device go keeps the device for 10 seconds
+/// after its inspection ends, and not a moment longer.
+#[tokio::test(start_paused = true)]
+async fn a_device_the_mac_never_says_it_let_go_is_kept_for_ten_seconds() {
+    let hub = hub();
+    let shared = &hub.shared;
+    let mut keeping = mac(shared, "keeping");
+    let started = tokio::time::Instant::now();
+    let (inspection, mut end) = admitted(&hub, "keeping", &mut keeping, DEVICES[0]).await;
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.resize(64, 0);
+    png.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
+    let image = Reply::Image {
+        mime: "image/png".into(),
+        data: STANDARD.encode(png),
+    };
+    agent::send(&mut end, &image, MAX_REPLY).await.unwrap();
+    assert_eq!(request(&mut end).await, "disconnect_device");
+    assert_eq!(status(inspection).await, StatusCode::GATEWAY_TIMEOUT);
+    let ended = started + Duration::from_secs(10);
+    tokio::time::sleep_until(ended + Duration::from_millis(9_999)).await;
+    assert!(held(shared, "keeping", DEVICES[0]), "kept at 9.999 seconds");
+    tokio::time::sleep_until(ended + Duration::from_secs(10)).await;
+    settle().await;
+    assert!(!held(shared, "keeping", DEVICES[0]), "let go at 10 seconds");
+    assert!(closed(&mut end).await);
+}
+
+/// When the Mac's connection ends while the hub keeps one of its devices, the hub stops waiting
+/// at once, and the Mac finds the device free when it connects again.
+#[tokio::test(start_paused = true)]
+async fn a_kept_device_is_let_go_when_its_mac_disconnects() {
+    let hub = hub();
+    let shared = &hub.shared;
+    lock(&shared.registry).fleet.hosts.push(record("leaving"));
+    let cancel = CancellationToken::new();
+    let (mut leaving, _) = connect(shared, "leaving", cancel.clone());
+    let (inspection, mut end) = admitted(&hub, "leaving", &mut leaving, DEVICES[0]).await;
+    serve_without_release(&mut end).await;
+    inspection.abort();
+    settle().await;
+    assert!(
+        held(shared, "leaving", DEVICES[0]),
+        "kept while the Mac lets it go"
+    );
+    let cancelled = tokio::time::Instant::now();
+    cancel.cancel();
+    assert!(closed(&mut end).await);
+    assert!(
+        cancelled.elapsed() < Duration::from_secs(1),
+        "the hub stopped waiting at once"
+    );
+    assert!(!held(shared, "leaving", DEVICES[0]));
+
+    let (mut again, _) = connect(shared, "leaving", CancellationToken::new());
+    let mut inspection = screenshot(&hub, "leaving", DEVICES[0]);
+    asked(&mut again, &mut inspection).await;
+    inspection.abort();
+}
+
+/// Answers the screenshot the hub has asked for on `mac` and takes the request to let the device
+/// go, without answering it.
+async fn serve_without_release(mac: &mut MacEnd) {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.resize(64, 0);
+    png.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
+    let image = Reply::Image {
+        mime: "image/png".into(),
+        data: STANDARD.encode(png),
+    };
+    agent::send(mac, &image, MAX_REPLY).await.unwrap();
+    assert_eq!(request(mac).await, "disconnect_device");
 }
