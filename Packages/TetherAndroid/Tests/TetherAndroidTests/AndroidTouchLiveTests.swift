@@ -70,11 +70,36 @@ struct AndroidTouchLiveTests {
             }
             throw DeviceError.timedOut("the Settings row \(label)")
         }
+        // Waits until Settings has finished drawing its first screen: the row is there and two
+        // reads in a row return the same whole tree, so nothing is still being laid out.
+        func firstScreen(with label: String) async throws -> UIElement {
+            let deadline = ContinuousClock.now + .seconds(20)
+            var previous: UIElement?
+            while ContinuousClock.now < deadline {
+                let tree = try await session.uiTree()
+                if tree == previous, let match = tree.first(where: { $0.label == label }) { return match }
+                previous = tree
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            throw DeviceError.timedOut("the first Settings screen")
+        }
+        // The search field appears, and takes focus, a moment after "Search settings" is tapped.
+        func textField(focused: Bool = false, within limit: Duration = .seconds(10)) async throws -> UIElement? {
+            let deadline = ContinuousClock.now + limit
+            while ContinuousClock.now < deadline {
+                let tree = try await session.uiTree()
+                if let field = tree.first(where: { $0.role == "TextField" && (!focused || $0.traits.contains("focused")) }) {
+                    return field
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            return nil
+        }
 
         try await session.pressButton(.home)
         _ = try await session.uiTree()
         _ = try await session.launchApp(bundleID: "com.android.settings", options: AppLaunchOptions())
-        let network = try await row("Network & internet", atRest: true)
+        let network = try await firstScreen(with: "Network & internet")
         let hit = try #require(try await session.accessibilityHit(at: network.center))
         try #require(hit.label == network.label && hit.identifier == network.identifier)
         try #require(hit.frame == network.frame)
@@ -107,9 +132,11 @@ struct AndroidTouchLiveTests {
             let search = try await row("Search settings", atRest: true)
             await #expect(throws: DeviceError.self) { try await session.replaceText("not focused") }
             try await session.tap(at: search.center)
-            let field = try #require(try await session.uiTree().first { $0.role == "TextField" })
-            if !field.traits.contains("focused") { try await session.tap(at: field.center) }
-            try #require(try await session.uiTree().first { $0.role == "TextField" && $0.traits.contains("focused") } != nil)
+            let field = try #require(try await textField())
+            if try await textField(focused: true, within: .seconds(3)) == nil {
+                try await session.tap(at: field.center)
+                try #require(try await textField(focused: true) != nil)
+            }
             try await session.replaceText("old query")
             #expect(try await session.uiTree().first { $0.role == "TextField" }?.value == "old query")
             let query = "한글 Tether 👩‍💻"
