@@ -47,6 +47,13 @@ The hub serves the page, so the Mac serves only the three addresses the hub asks
 loopback port. It needs no built browser page for that, and opens no pairing code of its own at
 startup.
 
+`--network` and `--tailscale` (in the app, **Allow on This Network** and **Allow over Tailscale**)
+still work on a Mac that is joined: the Mac then also accepts connections on the local network or
+its tailnet, as a Mac of its own does, and those connections do not pass through the hub. Pairing
+there still takes a code from the Mac or the hub, and a pairing made through the hub still ends
+when the hub no longer lists its member. On a Mac that serves a fleet, leave both off unless
+people need to reach it on that network.
+
 What joining grants:
 
 - **Every member of the hub can pair a browser with this Mac without anyone at the Mac

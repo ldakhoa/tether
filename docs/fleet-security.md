@@ -30,7 +30,9 @@ The hub is trusted with who gets in, and with the page:
   administrators, so a hub that is not trustworthy can name its own member as an administrator,
   who may create and delete simulators on the Mac, and can end or move any member's session.
   The Mac never stores such a pairing; it ends when the Mac leaves the hub, when `tether serve`
-  stops, or when the hub's list of members no longer names that member.
+  stops, or when the hub's list of members no longer names that member. A Mac that also has
+  `--network` or `--tailscale` accepts connections on that network that do not pass through the
+  hub ([Adding Macs](fleet-macs.md#adding-macs)).
 - Build uploads, reviews, recordings and [run reports](fleet-runs.md#flow-runs) go to the hub itself. Unlike
   a paired remote-control session, live flow sharing and fleet agent control let the hub see the
   screen. The hub also sees agent requests and replies. Only share test data that is safe for
