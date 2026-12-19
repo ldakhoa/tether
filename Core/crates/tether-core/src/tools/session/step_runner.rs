@@ -17,6 +17,11 @@
 //!
 //! A command that fails stops the run with its error, and nothing is sent again.
 //!
+//! On a Mac that keeps one person per device, the device's holder is asked again before every
+//! command, as the call itself asked before the run began: a person may take the device from the
+//! agents with Take Control while a run goes on. Once the holder refuses, the run stops there with
+//! the holder's sentence, nothing more is sent, and the screen is not read for the agents again.
+//!
 //! A run that a `wait`, a `launch` or a `back` carries across pages may come to a page and leave
 //! it again. Its caller never saw that page, so the result tells what it showed when the run left
 //! it, before the screen the run ends on. The page the run starts on is the one its commands
@@ -29,7 +34,7 @@ use serde_json::{Map, Value, json};
 use super::super::call::ParsedCall;
 use super::super::step_text::{AlertAnswer, Command, Line, Target};
 use super::super::{Content, Tool, ToolFailure, ToolOutput, look, navigation, steps};
-use super::{ToolSession, locked};
+use super::{NO_LONGER_HELD, SCREEN_NOT_SHOWN, ToolSession, locked, no_longer_held};
 use crate::activity::ActivityRecorder;
 use crate::ax_refs::{self, Page, SnapshotFilter, page_change};
 use crate::model::{DeviceDescriptor, UiElement};
@@ -90,6 +95,8 @@ pub(crate) struct StepRun<'a> {
     stop: Option<Stop>,
     /// Set when the person declined a command's approval.
     declined: bool,
+    /// The sentence the device's holder refused the run with: a person took the device.
+    refused: Option<String>,
     /// The commands that ran, as another run can be given them: a ref, which names an element
     /// of one snapshot only, is written as that element's identifier or label. `None` once a
     /// command named an element by a ref that nothing else can stand for.
@@ -113,6 +120,9 @@ pub(crate) struct Finished {
     pub failed: bool,
     /// The person declined a command's approval.
     pub declined: bool,
+    /// The sentence the device's holder refused the run with: the device is no longer the
+    /// agents', and [`Finished::screen`] is `None`.
+    pub refused: Option<String>,
     /// A line per command that ran.
     pub report: Vec<String>,
     /// Why the run stopped, when it did.
@@ -176,6 +186,12 @@ impl<'a> StepRun<'a> {
             })
         });
         let screen = if groups.len() > 1 || waits_for_a_ref {
+            // The device's turn may have been long in coming: ask its holder before reading.
+            if let Err(sentence) = tools.ask_holder_again(device).await? {
+                let mut run = Self::from_screen(tools, device, None);
+                run.stop_refused(groups.first().and_then(|group| group.first()), sentence);
+                return Ok(run);
+            }
             let session = steps::live_session(&tools.host, device).await?;
             Some(steps::read(session.as_ref()).await?)
         } else {
@@ -203,6 +219,7 @@ impl<'a> StepRun<'a> {
             report: Vec::new(),
             stop: None,
             declined: false,
+            refused: None,
             replay: Some(Vec::new()),
             left_page: None,
             arrived: false,
@@ -212,6 +229,10 @@ impl<'a> StepRun<'a> {
 
     /// Reads the screen at rest now, for a run that starts on what the device shows.
     pub(crate) async fn look(&mut self) -> Result<(), ToolFailure> {
+        if let Err(sentence) = self.tools.ask_holder_again(self.device).await? {
+            self.stop_refused(None, sentence);
+            return Ok(());
+        }
         let (tree, text) = self.read_screen(true).await?;
         self.screen = Some(tree);
         self.screen_text = Some(text);
@@ -243,6 +264,9 @@ impl<'a> StepRun<'a> {
                     return Ok(self.stop_before(line, why));
                 }
             }
+        }
+        if let Err(sentence) = self.tools.ask_holder_again(self.device).await? {
+            return Ok(self.stop_refused(Some(first), sentence));
         }
         // Written now: the refs are those of the screen the commands act on.
         let portable: Option<Vec<Command>> = group
@@ -362,7 +386,9 @@ impl<'a> StepRun<'a> {
     /// Stops the run before `line` for a reason of the caller's: nothing after it runs, and the
     /// result says why.
     pub(crate) fn hold(&mut self, line: &Line, why: String) {
-        self.stop_before(line, why);
+        if self.refused.is_none() {
+            self.stop_before(line, why);
+        }
     }
 
     /// How many of the lines handed over ran, the failed one included; they come first.
@@ -384,6 +410,13 @@ impl<'a> StepRun<'a> {
 
     /// The run's result in parts: see [`StepRun::finish`].
     pub(crate) async fn conclude(mut self, not_run: &[Line]) -> Result<Finished, ToolFailure> {
+        // No command has read the screen since the holder was last asked: ask before reading it.
+        if self.refused.is_none()
+            && self.screen_text.is_none()
+            && let Err(sentence) = self.tools.ask_holder_again(self.device).await?
+        {
+            self.stop_refused(None, sentence);
+        }
         let mut text = self.report.join("\n");
         let mut stop_line = None;
         let (summary, is_error) = match &self.stop {
@@ -412,6 +445,10 @@ impl<'a> StepRun<'a> {
             }
         };
         let screen_text = match self.screen_text.take() {
+            _ if self.refused.is_some() => {
+                self.screen = None;
+                SCREEN_NOT_SHOWN.to_owned()
+            }
             Some(screen) => screen,
             None => {
                 let (tree, text) = self.read_screen(false).await?;
@@ -426,6 +463,7 @@ impl<'a> StepRun<'a> {
             summary,
             failed: is_error,
             declined: self.declined,
+            refused: self.refused,
             report: self.report,
             stop: stop_line,
             screen: self.screen,
@@ -448,6 +486,30 @@ impl<'a> StepRun<'a> {
         Flow::Stopped
     }
 
+    /// Stops the run because the device's holder refused it with `sentence`: before `line`, or,
+    /// without one, after the last command. A stop already made keeps its line, since it came
+    /// first, but the run now ends in an error.
+    fn stop_refused(&mut self, line: Option<&Line>, sentence: String) -> Flow {
+        if let Some(stop) = &mut self.stop {
+            stop.failed = true;
+        } else {
+            let (at, summary) = match line {
+                Some(line) => (
+                    format!("Stopped before line {} ({})", line.number, line.command),
+                    format!("Stopped before line {}: {NO_LONGER_HELD}", line.number),
+                ),
+                None => ("Stopped".to_owned(), format!("Stopped: {NO_LONGER_HELD}")),
+            };
+            self.stop = Some(Stop {
+                line: format!("{at}: {}", no_longer_held(&sentence)),
+                summary,
+                failed: true,
+            });
+        }
+        self.refused = Some(sentence);
+        Flow::Stopped
+    }
+
     /// Records a failed command and reads the screen it left.
     async fn fail(
         &mut self,
@@ -464,6 +526,11 @@ impl<'a> StepRun<'a> {
             summary: format!("Failed at line {line}"),
             failed: true,
         });
+        // The command may have failed because a person took the device (its holder refused it
+        // after an approval, say): ask before reading the screen for the agents.
+        if let Err(sentence) = self.tools.ask_holder_again(self.device).await? {
+            return Ok(self.stop_refused(None, sentence));
+        }
         match self.read_screen(true).await {
             Ok((tree, text)) => {
                 self.screen = Some(tree);

@@ -140,6 +140,30 @@ fn failure_without_folder(failure: ToolFailure, path: &str) -> ToolFailure {
 /// What the activity list says of a failed call whose failure text could repeat typed text.
 const HIDDEN_FAILURE: &str = "Failed. The details are hidden because they could repeat typed text.";
 
+/// Why a run stopped when the device's holder refused it partway (see
+/// [`ToolSession::ask_holder_again`]), followed by the holder's own sentence ("Test iPhone is in
+/// use by Ana."). Starts in lower case, to follow a colon.
+pub(super) fn no_longer_held(sentence: &str) -> String {
+    let sentence = sentence.trim();
+    let mut why = "the device is no longer the agents' to use.".to_owned();
+    if !sentence.is_empty() {
+        why.push(' ');
+        why.push_str(sentence);
+        if !sentence.ends_with(['.', '!', '?']) {
+            why.push('.');
+        }
+    }
+    why
+}
+
+/// The activity list's words for a run its device's holder stopped.
+pub(super) const NO_LONGER_HELD: &str = "the device is no longer the agents'";
+
+/// What a run returns in place of the screen once the device's holder refused it: nothing of the
+/// device is read for the agents after that.
+pub(super) const SCREEN_NOT_SHOWN: &str =
+    "The screen is not shown: the device is no longer the agents'.";
+
 /// A question to put to the user before a call runs.
 struct Approval {
     title: String,
@@ -335,6 +359,27 @@ impl ToolSession {
             .or_default()
             .insert(self.owner);
         Ok(())
+    }
+
+    /// Asks the device's holder again partway through a run that holds the device's turn
+    /// (`run_steps`, `batch`, `run_goal`), as [`ToolSession::call`] asked when the run began: a
+    /// person may have taken the device from the agents since, with Take Control. The inner
+    /// `Err` is the holder's sentence; nothing more of the run may reach the device then. Always
+    /// allowed for a session that does not keep to device holds.
+    ///
+    /// The run holds `host.locks` for the device and [`ToolSession::claim`] takes
+    /// `host.agent_owners.locks` inside it. Nothing takes them the other way round: under
+    /// `agent_owners.locks` only the holder itself is called (`agent_call`, `release`), which
+    /// never comes back to the tools. Claiming again only renews the agents' hold and this
+    /// connection's place among its owners.
+    pub(super) async fn ask_holder_again(
+        &self,
+        device: &DeviceDescriptor,
+    ) -> Result<Result<(), String>, ToolFailure> {
+        match self.device_holds() {
+            Some(holds) => unless_cancelled(self.claim(&device.id, holds.as_ref())).await,
+            None => Ok(Ok(())),
+        }
     }
 
     async fn leave_devices(&self) {
@@ -786,6 +831,16 @@ impl ToolSession {
         self.require_approval(tool, call, device, note).await?;
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
+        }
+        // The person may take a while to answer, and someone may take the device meanwhile: ask
+        // its holder again before the call reaches it. A pinned session asks its lease under the
+        // device's turn instead (see `execute_on`).
+        if tool.needs_approval()
+            && self.virtual_device.is_none()
+            && let Some(device) = device
+            && let Err(sentence) = self.ask_holder_again(device).await?
+        {
+            return Err(ToolFailure::Failed(sentence));
         }
         // An agent's start of a device waits for the Mac's turn (one device starts at a time),
         // and the Mac may refuse it (the agents keep too many devices started). Taken before the
@@ -1544,6 +1599,20 @@ impl ToolSession {
             let number = index + 1;
             let last = number == total;
             let name = step.parsed.tool.name();
+            // A person may have taken the device since the batch began, or since the last step:
+            // its holder is asked again before each step. Giving the device back asks nothing,
+            // as in `call`.
+            if let Some(device) = device
+                && step.parsed.tool != Tool::ReleaseDevice
+                && let Err(sentence) = self.ask_holder_again(device).await?
+            {
+                return Ok(Self::no_longer_held_at(
+                    content,
+                    (number, total, name),
+                    0,
+                    &sentence,
+                ));
+            }
             let mut recorder =
                 ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
             recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
@@ -1613,10 +1682,24 @@ impl ToolSession {
                         None => Self::stopped_at(content, (number, total, name), message, false),
                     });
                 }
+                StepOutcome::NoLongerHeld { sentence, runs } => {
+                    recorder.finish(
+                        ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                        None,
+                    );
+                    return Ok(Self::no_longer_held_at(
+                        content,
+                        (number, total, name),
+                        runs,
+                        &sentence,
+                    ));
+                }
                 other => other,
             };
             let output = match outcome {
-                StepOutcome::Stopped { .. } => unreachable!("handled above"),
+                StepOutcome::Stopped { .. } | StepOutcome::NoLongerHeld { .. } => {
+                    unreachable!("handled above")
+                }
                 StepOutcome::Ran(output) => {
                     recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
                     // The last action already acquired the matching tree under the
@@ -1750,6 +1833,40 @@ impl ToolSession {
         }
     }
 
+    /// The result of a batch whose device's holder refused it at step `number` of `total`: before
+    /// the step when `runs` is 0, or after that many runs of a step under `repeat_until`. Nothing
+    /// more reached the device, and no screen is returned.
+    fn no_longer_held_at(
+        mut content: Vec<Content>,
+        (number, total, name): (usize, usize, &str),
+        runs: usize,
+        sentence: &str,
+    ) -> ToolOutput {
+        let first_not_run = if runs == 0 { number } else { number + 1 };
+        let not_run = match total + 1 - first_not_run {
+            0 => String::new(),
+            1 => format!(" Step {total} did not run."),
+            _ => format!(" Steps {first_not_run}–{total} did not run."),
+        };
+        let at = match runs {
+            0 => format!("Stopped before step {number} of {total} ({name})"),
+            1 => format!("Stopped at step {number} of {total} ({name}) after its first run"),
+            runs => format!("Stopped at step {number} of {total} ({name}) after {runs} runs"),
+        };
+        content.push(Content::Text(format!(
+            "{at}: {}{not_run}",
+            no_longer_held(sentence)
+        )));
+        let at = if runs == 0 { "before" } else { "at" };
+        ToolOutput {
+            content,
+            summary: Some(format!(
+                "Batch stopped {at} step {number} of {total}: {NO_LONGER_HELD}"
+            )),
+            is_error: true,
+        }
+    }
+
     /// One step of a batch: its `when` judged on a live read, then the step itself, once or
     /// under `repeat_until`.
     async fn batch_step(
@@ -1805,6 +1922,15 @@ impl ToolSession {
         let max = usize::from(repeat.max_times);
         let mut last = String::new();
         for run in 1..=max {
+            // Every run is a command of its own: the batch asked the holder before the first.
+            if run > 1
+                && let Err(sentence) = self.ask_holder_again(device).await?
+            {
+                return Ok(StepOutcome::NoLongerHeld {
+                    sentence,
+                    runs: run - 1,
+                });
+            }
             progress(format!(
                 "{} (run {run} of at most {max})",
                 step.parsed.call.summary()
@@ -1886,6 +2012,12 @@ enum StepOutcome {
     Stopped {
         message: String,
         tree: UiElement,
+    },
+    /// It ran under `repeat_until`, and the device's holder refused the run after `runs` runs
+    /// with `sentence`: a person took the device.
+    NoLongerHeld {
+        sentence: String,
+        runs: usize,
     },
 }
 

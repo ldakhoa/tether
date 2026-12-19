@@ -274,8 +274,8 @@ tether goal "Sign in as someone@example.com with password example-password, open
   --app com.example.app
 ```
 
-The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined` or
-`model_error`), then the answer, every command that ran by reply, and the screen with refs.
+The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined`, `taken`
+or `model_error`), then the answer, every command that ran by reply, and the screen with refs.
 `--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
 take more than five minutes. The model's `wait` commands run only for something the goal names or
 a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
@@ -823,8 +823,11 @@ A Mac joined to a fleet hub, or one started with `tether serve --device-sessions
 device for one holder at a time. Every agent and every `tether` command on the Mac counts as one
 holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
-device. `tether release <device>` gives a device back at once; one the agents leave alone for the
-grace period is released by itself. Such a Mac also refuses a free device while it is too busy,
+device. A person may also take a device from the agents while `tether steps`, `tether batch` or
+`tether goal` runs on it: the run stops before its next command (a goal with status `taken`), says
+so with that sentence and what did and did not run, and shows no screen. `tether release <device>`
+gives a device back at once; one the agents leave alone for the grace period is released by
+itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
 long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
 <percent|off>` and `--agent-devices <count|auto>` set both

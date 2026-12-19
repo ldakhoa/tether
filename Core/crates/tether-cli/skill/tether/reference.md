@@ -275,7 +275,11 @@ Tether may offer more tools than this file lists.
   result has one line per command that ran, the line it stopped at, and the screen with refs as
   text, static text included. When the run came to a page and left it again, the result also
   tells what that page showed then, without refs, before the screen it ends on. Use gone only for something known to disappear (a spinner, a
-  sheet).
+  sheet). On a Mac that keeps one person per device, a person may take the device from the agents
+  while the run goes on: the run stops before its next command with an error that gives the Mac's
+  sentence, lists what ran and what did not, and shows no screen. `batch` stops the same way
+  before its next step (or the next run of a `repeat_until`), and `run_goal` before its next
+  command or reply, with status taken. Do not run it again on that device; use another.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
@@ -291,9 +295,10 @@ Tether may offer more tools than this file lists.
   repeats. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
   result begins `Status:` with done, handoff, step_limit (out of replies), failed (a command
   failed or the model wrote nothing that could run twice), declined (the person declined an
-  action) or model_error (the model's program failed or went quiet; nothing is sent again),
-  then the answer, every command that ran by reply, and the screen with refs. Only done and handoff
-  are successes. After done the result ends its log with the commands that ran as one text for
+  action), taken (a person took the device from the agents; see `run_steps`) or model_error (the
+  model's program failed or went quiet; nothing is sent again), then the answer, every command
+  that ran by reply, and the screen with refs (none after taken). Only done and handoff are
+  successes. After done the result ends its log with the commands that ran as one text for
   `run_steps`: the launch first, refs written as identifiers or labels, and a wait for the new
   page wherever the model went on from a page a command had just opened. Give that text to
   `run_steps` to do the same steps again without the model (it stops where a screen differs;
