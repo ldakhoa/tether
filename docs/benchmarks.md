@@ -97,7 +97,7 @@ tapped refs from the screen its previous `tap` returned, the others tapped ident
 
 ### Android 15 emulator
 
-Tether MCP at revision `3018d1d3` against Appium 4.1.0 with UiAutomator2 driver 10.8.8, on an
+Tether MCP at revision `d833feda` against Appium 4.1.0 with UiAutomator2 driver 10.8.8, on an
 Android 15 (API 35) emulator with the Pixel 5 profile, timed with
 [`Tools/AutomationBench`](../Tools/AutomationBench/README.md). Appium ran with zero waits
 (`waitForIdleTimeout` 0, `actionAcknowledgmentTimeout` 0) and with its defaults (10 s and 3 s), and
@@ -112,29 +112,30 @@ from a `describe_ui` read before the timing started:
 
 | Client | Median | p95 | Confirmed |
 | --- | ---: | ---: | ---: |
-| Appium, zero waits | 55.8 | 123.3 | 20 of 20 |
-| Appium, default waits | 541.7 | 551.6 | 20 of 20 |
-| Tether MCP | 822.5 | 859.6 | 20 of 20 |
+| Appium, zero waits | 57.5 | 115.9 | 20 of 20 |
+| Tether MCP | 402.4 | 414.3 | 20 of 20 |
+| Appium, default waits | 546.8 | 629.6 | 20 of 20 |
 
-In a separate run with Tether's trace turned on, about half of its time came before the touch: it
-looked up which element Android's accessibility service had under the point, waited 80 ms, read the
-whole screen and looked again, to make sure the element had not moved. The rest went to reading the
-screen after the touch and waiting for it to settle.
+In a separate run with Tether's trace turned on, about 150 ms of the median tap came before the
+touch: Tether read the screen, looked up which element Android's accessibility service had under
+the point, waited 80 ms, read the whole screen again and looked once more, to make sure the element
+had not moved. About 250 ms came after the touch, reading the screen until it settled.
 
 Reading the whole screen of the Settings app, 20 reads each:
 
 | Client | Median | p95 |
 | --- | ---: | ---: |
-| Appium, zero waits | 19.3 | 24.7 |
-| Appium, default waits | 20.2 | 36.8 |
-| Tether MCP | 23.0 | 25.2 |
+| Appium, zero waits | 19.5 | 176.5 |
+| Appium, default waits | 19.8 | 65.7 |
+| Tether MCP | 22.9 | 24.7 |
 
 ### Limits
 
 - One iOS run and one Android run, on one Mac. Other work on the Mac kept running; the one-minute
-  load before each client's run was at most 5.5 for iOS and 7.6 for Android.
-- In an earlier Android run of the same revision, Tether refused one of its 20 ref taps as unstable
-  and sent no touch. The run is not shown because the instrument then misread Appium's answers.
+  load before each client's run was at most 5.5 for iOS and 7.5 for Android.
+- Medians changed little between runs, p95 more: in three earlier Android runs on the same
+  emulator, every median was within 21 ms of the ones above, while a few slow samples moved some
+  p95 values by up to 220 ms, for Tether and for Appium.
 - XcodeBuildMCP's times changed a lot from one run to the next: in trial runs on the same
   simulator, one of its taps took between 1.5 and 3.9 s.
 - Tether at `3018d1d3` keeps the simulator's input connection open from its first command until

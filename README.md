@@ -153,9 +153,9 @@ a 40 ms hold, and it has no tap at a point. Timings exclude session setup and mo
 
 A tap in Tether holds the finger for 60 ms, which a switch needs, and asks the device what lies
 under the point before it touches an element. Reading the screen first for a fresh ref adds about
-80 ms to a tap. Tether is slower on an Android 15 emulator: a ref tap with the updated screen took
-822.5 ms against 55.8 ms in Appium with zero waits, and reading the Settings app took 23.0 ms
-against 19.3 ms.
+80 ms to a tap. On an Android 15 emulator Tether is slower than Appium with zero waits: a ref tap
+with the updated screen took 402.4 ms against 57.5 ms (546.8 ms with Appium's default waits), and
+reading the Settings app took 22.9 ms against 19.5 ms.
 
 Six taps in a row, each one confirmed and the whole screen read after the last, took **1.24 s** in
 one Tether batch, **1.23 s** with streaming CLI replay, **2.26 s** in WebDriverAgent, **2.30 s** in
