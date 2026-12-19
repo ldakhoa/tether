@@ -73,6 +73,47 @@ when the session ends.
 Do the full and slim runs in separate sessions, so other people can take the slot in between, and
 let memory pressure return to normal before the next run.
 
+## Run several unattended
+
+`run-all.py` runs a list of measurements one after another, each when the Mac is quiet, so they
+can run while nobody uses it:
+
+```sh
+python3 -I Tools/SimulatorCapacity/run-all.py --detach --results capacity-results \
+    --boot-command Packages/TetherSimulator/.build/debug/tether-sim \
+    --run "com.apple.CoreSimulator.SimRuntime.iOS-27-0,iPhone 17,full,24" \
+    --run "com.apple.CoreSimulator.SimRuntime.iOS-27-0,iPhone 17,slim,24"
+```
+
+Start it outside any simulator session or `heavy.sh`. For each run, in order, it:
+
+1. waits, holding no lock, until the Mac has been quiet for 10 minutes without a break: memory
+   pressure normal, swap not growing (`--swap-tolerance-mb`, 64), Memory Used at most
+   `--max-used-gb` (12), no build holding the `heavy.sh` lock and at least `--min-disk-gb` (20)
+   free;
+2. makes the run's devices with `devices.py` (cap plus one), measures with `capacity.py` in its own
+   `with-simulator.sh --no-boot` session wrapped in `heavy.sh`, and deletes the devices, so the
+   locks are held only for the run itself;
+3. waits for memory pressure to return to normal.
+
+It writes as it goes into the `--results` folder: `progress.log`, a JSON file and a log for each
+run, and `runs.csv` with one line per finished run, so whatever was measured survives a crash.
+After `--max-wait-hours` (12) of waiting for quiet it gives up and writes the quietest moment it
+saw to `best-baseline.json`.
+
+`--detach` starts it in the background under `caffeinate -i`, which keeps the Mac from idle
+sleep (the display may still sleep), and returns. To stop it, send SIGTERM to the process in
+`runner-python.pid`. On a signal or an error it stops the measurement under way, which shuts its
+devices down, then deletes every device it created, and only those. If the Mac sleeps during a
+run anyway (the wall clock moves on while the monotonic one stands still; `pmset -g log` is quoted
+as evidence), the run is set aside as `.discarded-sleep.json` and repeated, up to
+`--sleep-retries` (2) times. A run whose measurement finds the Mac busy again before its baseline
+is repeated the same way.
+
+To try it without booting anything, pass `--dry-run` (devices without their first boot) and a boot
+command that only prints a line such as `booted test full in 2 seconds`, with short waits
+(`--quiet-minutes 0.2 --poll 3 --settle 5`) and `--allow-builds`.
+
 ## Read the result
 
 One row per simulator booted, then a summary:
@@ -91,11 +132,13 @@ The last device booted is the one that tipped the Mac over, so it does not count
 
 Two columns give a simulator's memory, and they answer different questions:
 
+- "used +MB" is how much Memory Used grew since the previous row: the simulator's cost as the Mac
+  sees it, plus or minus whatever else changed during that minute. Measured on a quiet Mac it is
+  the main per-simulator cost, and it says how many will fit.
 - "sim MB" is phys_footprint summed over the simulator's processes. Memory that several processes
   share is counted once for each of them, so the sum is larger than what the simulator takes from
-  the Mac, often several times larger. It compares simulators and boot modes with each other.
-- "used +MB" is how much Memory Used grew since the previous row: the simulator's cost as the Mac
-  sees it, plus or minus whatever else changed during that minute. It says how many will fit.
+  the Mac, often several times larger. It is an upper bound, and it compares simulators and boot
+  modes with each other.
 
 `--output` writes everything as JSON, or only the rows as CSV when the name ends in `.csv`. The
 JSON also holds the baseline and the median footprint per simulator.
@@ -103,8 +146,8 @@ JSON also holds the baseline and the median footprint per simulator.
 The number depends on what else the Mac is running. Apps, builds and other simulators use the same
 memory, and macOS compresses and swaps before it reports pressure, so a run on a busy Mac fits
 fewer. Note what was running (the baseline's process list helps) next to the number, and compare
-runs made under similar conditions. The per-simulator footprint is the steadier figure: divide the
-memory you can spare by it for a rough estimate on another Mac.
+runs made under similar conditions. For a rough estimate on another Mac, divide the memory it can
+spare by the median "used +MB".
 
 ## Delete the devices
 
