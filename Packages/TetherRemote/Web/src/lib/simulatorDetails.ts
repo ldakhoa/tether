@@ -120,6 +120,14 @@ export function sharedCacheExplanation(details: SimulatorDetails): string {
     + 'Running simulators use it after a restart.';
 }
 
+/**
+ * `build_shared_cache`'s arguments from the page: none. The host builds the runtime of the
+ * device the call is for; a browser may not name one (`REMOTE_TOOLS` in tools/remote.rs).
+ */
+export function sharedCacheBuildArguments(): Record<string, unknown> {
+  return {};
+}
+
 /** "iOS 26.3" for `com.apple.CoreSimulator.SimRuntime.iOS-26-3`, or null for another form. */
 export function runtimeName(runtime: string | undefined): string | null {
   const match = runtime?.match(/SimRuntime\.([A-Za-z]+)-(\d+(?:-\d+)*)$/);

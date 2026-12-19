@@ -21,6 +21,7 @@ import {
   type SimulatorDetails,
   parseSimulatorDetails,
   sharedCacheCommands,
+  sharedCacheBuildArguments,
   sharedCacheExplanation,
   sharedCacheFailure,
   sharedCacheQuestion,
@@ -280,7 +281,7 @@ function SimulatorRows({ device, details, connection, toolNames, onChange }: {
     if (!runtime || building) return;
     setFailure(null);
     setStarting(true);
-    connection.request((id) => callToolMessage(id, device.id, BUILD_SHARED_CACHE, { runtime }))
+    connection.request((id) => callToolMessage(id, device.id, BUILD_SHARED_CACHE, sharedCacheBuildArguments()))
       .then((result) => { replyText(result, 'build reply'); })
       // A timeout or a dropped connection says nothing about the build itself: the next read of
       // the host's state decides what shows, and the failure only while no build runs.

@@ -10,6 +10,7 @@ import {
   parseSimulatorDetails,
   runtimeName,
   SHARED_CACHE_QUESTION_MESSAGE,
+  sharedCacheBuildArguments,
   sharedCacheCommands,
   sharedCacheExplanation,
   sharedCacheQuestion,
@@ -117,5 +118,16 @@ test('the demo’s simulators show no shared-cache warning, and its emulator is 
     assert.equal(sharedCacheValue(parseSimulatorDetails(call(spec.id, 'describe_simulator'))), null, spec.id);
   }
   assert.ok(DEVICES.some((device) => device.id === IPHONE_ID));
+  // The page's own arguments pass the host's list of what a browser may send, and a runtime
+  // named by the page is refused as the real host refuses it.
+  const build = (json: string) => {
+    requestId += 1;
+    session.handle({ type: 'callTool', requestId, deviceId: IPHONE_ID, tool: 'build_shared_cache', argumentsJson: json } as { type: string });
+    return events.find((event) => event.type === 'reply' && event.requestId === requestId).result as RemoteResult & { isError: boolean; text: string };
+  };
+  assert.equal(build(JSON.stringify(sharedCacheBuildArguments())).isError, false);
+  const named = build(JSON.stringify({ runtime: RUNTIME }));
+  assert.equal(named.isError, true);
+  assert.match(named.text, /build_shared_cache: a browser cannot pass "runtime"\./);
   assert.equal(call(PIXEL_ID, 'describe_simulator').isError, true);
 });
