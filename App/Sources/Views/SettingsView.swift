@@ -41,7 +41,7 @@ struct SettingsView: View {
                 .themedBackground()
                 .navigationTitle(navigation.selection.title)
                 .toolbar {
-                    ToolbarItem(placement: .navigation) { historyControls }
+                    ToolbarItemGroup(placement: .navigation) { historyControls }
                 }
         }
         .navigationSplitViewStyle(.balanced)
@@ -96,15 +96,15 @@ struct SettingsView: View {
         .themedSidebar()
     }
 
+    /// Back and Forward as two buttons of one toolbar group, which the system draws in one capsule
+    /// inside the column's margin. A control group draws a capsule of its own, and the toolbar
+    /// places that one over the sidebar's edge and against the title.
+    @ViewBuilder
     private var historyControls: some View {
-        ControlGroup {
-            Button("Back", systemImage: "chevron.backward") { navigation.goBack() }
-                .disabled(!navigation.canGoBack)
-            Button("Forward", systemImage: "chevron.forward") { navigation.goForward() }
-                .disabled(!navigation.canGoForward)
-        }
-        .controlGroupStyle(.navigation)
-        .labelStyle(.iconOnly)
+        Button("Back", systemImage: "chevron.backward") { navigation.goBack() }
+            .disabled(!navigation.canGoBack)
+        Button("Forward", systemImage: "chevron.forward") { navigation.goForward() }
+            .disabled(!navigation.canGoForward)
     }
 
     @ViewBuilder
