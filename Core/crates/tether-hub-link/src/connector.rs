@@ -457,8 +457,11 @@ impl Link {
                 };
             }
         };
-        let agents = self.cancel.child_token();
-        let _end_agents = agents.clone().drop_guard();
+        // Every circuit opened under this control connection ends with it, however it ends: the
+        // hub ends its side of them too (a host's circuits close with its connection), and what a
+        // roster allowed on this connection does not carry over to the next one.
+        let opened_here = self.cancel.child_token();
+        let _end_circuits = opened_here.clone().drop_guard();
         let mut capabilities = Vec::new();
         let confirm = self.sessions
             && self.actions.supports_confirmation()
@@ -666,12 +669,14 @@ impl Link {
                                     });
                                 }
                             }
-                            Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, None, circuits),
+                            Ok(HubMessage::OpenCircuit { circuit }) => {
+                                self.open_circuit(circuit, None, opened_here.clone(), circuits);
+                            }
                             Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
                                 if self.sessions && self.actions.allows_agents()
                                     && crate::protocol::agent_device_id(&device)
                                     && let Some(agent) = self.actions.agent(device, crate::watch::FrameSize::negotiated(watch_edge)) {
-                                    self.open_circuit(circuit, Some((agent, agents.clone(), library_transfers)), circuits);
+                                    self.open_circuit(circuit, Some((agent, library_transfers)), opened_here.clone(), circuits);
                                 }
                             }
                             Ok(HubMessage::StartPairing { request, requester, member }) => {
@@ -747,11 +752,14 @@ impl Link {
         }
     }
 
-    /// Dials circuit `id` and splices it with a new connection to the page server.
+    /// Dials circuit `id` and splices it with a new connection to the page server, or serves
+    /// `agent` on it. The circuit ends when `ended` is cancelled: when the control connection it
+    /// was opened under ends, or when the connector stops.
     fn open_circuit(
         &self,
         id: String,
-        agent: Option<(Arc<dyn DeviceAgent>, CancellationToken, bool)>,
+        agent: Option<(Arc<dyn DeviceAgent>, bool)>,
+        ended: CancellationToken,
         circuits: &mut JoinSet<()>,
     ) {
         let valid = !id.is_empty()
@@ -768,10 +776,9 @@ impl Link {
         let dialer = self.dialer.clone();
         let token = self.token.clone();
         let page = self.page;
-        let cancel = self.cancel.clone();
         circuits.spawn(async move {
             let _permit = permit;
-            if let Some((agent, ended, library_transfers)) = agent {
+            if let Some((agent, library_transfers)) = agent {
                 tokio::select! {
                     () = ended.cancelled() => {}
                     () = async {
@@ -784,7 +791,7 @@ impl Link {
                 return;
             }
             tokio::select! {
-                () = cancel.cancelled() => {}
+                () = ended.cancelled() => {}
                 () = splice(dialer, token, page, id) => {}
             }
         });
