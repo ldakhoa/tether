@@ -257,6 +257,11 @@ fill #cardholder "Someone Example"'
 Add `wait` only when the next screen takes time to appear, and `wait <target> gone` only for
 something known to disappear, such as a spinner or a sheet.
 
+A run that crosses pages this way may come to a page and leave it again. The result then also
+tells what that page showed when the run left it (its elements, without refs, because nothing
+can act on them any more), between the commands and the screen the run ends on, so a value on
+a page along the way can still be read. The page the run starts on is not told again.
+
 ### Handing a goal to a model
 
 `tether goal` (the `run_goal` tool) takes a goal in words instead of commands. Tether reads the
@@ -289,9 +294,9 @@ The file holds the commands as they ran, whatever they typed included, with the 
 first and a `wait` for the new page's title (or another element only it has) wherever the model
 went on from a page a command had just opened, to another app included. A ref is written as its
 element's identifier or label. `tether steps` stops, without an error, where a screen is not
-what it was that time; hand the goal to the model again from there. It repeats the actions
-only: `tether steps` returns the screen it ends on, so what the model reported from that screen
-can be read there, and what it read on a screen along the way cannot. Nothing is written for a
+what it was that time; hand the goal to the model again from there. It repeats the actions,
+not the answer: read what the model reported from the result of `tether steps`, which tells
+what each page the run passed showed and returns the screen it ends on. Nothing is written for a
 goal that ended another way, or when a command named its element by a ref that no identifier or
 label stands for.
 

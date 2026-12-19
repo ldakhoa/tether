@@ -16,6 +16,11 @@
 //!   current screen, or is disabled.
 //!
 //! A command that fails stops the run with its error, and nothing is sent again.
+//!
+//! A run that a `wait`, a `launch` or a `back` carries across pages may come to a page and leave
+//! it again. Its caller never saw that page, so the result tells what it showed when the run left
+//! it, before the screen the run ends on. The page the run starts on is the one its commands
+//! were written from, and is not told again.
 
 use std::sync::Mutex;
 
@@ -93,6 +98,10 @@ pub(crate) struct StepRun<'a> {
     /// opened that the page before did not have, when one can be named: what a `wait` before
     /// the next command would name.
     left_page: Option<Option<Target>>,
+    /// Whether the run has left the page it started on.
+    arrived: bool,
+    /// The pages the run came to and left: the line that left each, and what it showed then.
+    passed: Vec<(usize, String)>,
 }
 
 /// A finished run, in parts, for a caller that reports it in its own words (`run_goal`).
@@ -117,6 +126,31 @@ pub(crate) struct Finished {
     /// Set when the last command that ran left its page: an element only the new page has, to
     /// wait for before the commands of that page, when one can be named.
     pub left_page: Option<Option<Target>>,
+    /// The pages the run came to and left: the line that left each, and what it showed then,
+    /// without refs.
+    pub passed: Vec<(usize, String)>,
+}
+
+impl Finished {
+    /// What `run_steps` returns: [`Finished::text`], with the pages the run came to and left
+    /// told between the commands and the screen it ends on.
+    fn text_with_pages(&self) -> String {
+        if self.passed.is_empty() {
+            return self.text.clone();
+        }
+        let mut text = self.report.join("\n");
+        if let Some(stop) = &self.stop {
+            text.push_str(&format!("\n{stop}"));
+        }
+        for (line, page) in &self.passed {
+            text.push_str(&format!(
+                "\n\nPage left by line {line}, as it was then (no refs: it is gone):\n{page}"
+            ));
+        }
+        text.push_str("\n\n");
+        text.push_str(&self.screen_text);
+        text.trim_start().to_owned()
+    }
 }
 
 impl<'a> StepRun<'a> {
@@ -171,6 +205,8 @@ impl<'a> StepRun<'a> {
             declined: false,
             replay: Some(Vec::new()),
             left_page: None,
+            arrived: false,
+            passed: Vec::new(),
         }
     }
 
@@ -284,16 +320,28 @@ impl<'a> StepRun<'a> {
             _ => self.read_screen(true).await?,
         };
         let last = group.last().expect("a group has a line").number;
-        if let Some(before) = &self.screen
-            && !matches!(first.command, Command::Launch(_) | Command::Back)
-            && !names_the_next_page(&first.command)
-        {
+        let change = self.screen.as_ref().and_then(|before| {
             let scrolled = matches!(first.command, Command::Scroll { .. });
             let page = |tree| Page {
                 tree,
                 keyboard_top: navigation::keyboard_top(tree),
             };
-            self.moved = page_change(page(before), page(&tree), scrolled).map(|why| (last, why));
+            page_change(page(before), page(&tree), scrolled)
+        });
+        if change.is_some() {
+            // The caller wrote the commands from the first page; a later one it never saw.
+            if self.arrived
+                && let Some(before) = &self.screen
+            {
+                self.passed.push((last, ax_refs::page_text(before)));
+            }
+            self.arrived = true;
+        }
+        // A `launch`, a `back` and a `wait` say themselves that another page follows.
+        if !matches!(first.command, Command::Launch(_) | Command::Back)
+            && !names_the_next_page(&first.command)
+        {
+            self.moved = change.map(|why| (last, why));
         }
         self.left_page = match (&self.moved, &self.screen) {
             (Some(_), Some(before)) => Some(landmark(&tree, before)),
@@ -322,13 +370,13 @@ impl<'a> StepRun<'a> {
         self.lines_run
     }
 
-    /// The result of the run: a line per command that ran, the stop line if it stopped, and the
-    /// screen now. `not_run` are the commands the caller did not hand over because the run
+    /// The result of the run: a line per command that ran, the stop line if it stopped, what
+    /// each page the run came to and left showed, and the screen now. `not_run` are the commands the caller did not hand over because the run
     /// stopped.
     pub(crate) async fn finish(self, not_run: &[Line]) -> Result<ToolOutput, ToolFailure> {
         let finished = self.conclude(not_run).await?;
         Ok(ToolOutput {
-            content: vec![Content::Text(finished.text)],
+            content: vec![Content::Text(finished.text_with_pages())],
             summary: Some(finished.summary),
             is_error: finished.failed,
         })
@@ -384,6 +432,7 @@ impl<'a> StepRun<'a> {
             screen_text,
             replay: self.replay,
             left_page: self.left_page,
+            passed: self.passed,
         })
     }
 

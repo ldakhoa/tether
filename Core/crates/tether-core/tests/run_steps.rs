@@ -373,6 +373,51 @@ async fn a_wait_for_the_next_page_carries_the_run_onto_it() {
     );
     assert_eq!(taps(&h), 2);
     assert_eq!(feed_tools(&h), ["run_steps", "tap", "wait_for", "tap"]);
+    // The run came to one page and ends on it: the screen it returns is that page.
+    assert!(!all.contains("Page left"), "{all}");
+}
+
+/// The page the second `Next` opens.
+fn third_page() -> UiElement {
+    screen(vec![
+        navigation("Receipt"),
+        text("Order 2048", 140.),
+        button("Close", 380.),
+    ])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_the_run_came_to_and_left_is_told_before_the_screen_it_ends_on() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(first_page());
+    phone.set_trees_after_touches(vec![second_page(), third_page()]);
+    let output = h
+        .call(
+            "run_steps",
+            json!({"commands": "tap \"Next\"\nwait \"Payment\"\ntap \"Next\"\nwait \"Receipt\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(!output.is_error, "{all}");
+    assert!(!all.contains("Stopped"), "{all}");
+    // The second page is one the caller never saw: what it showed, without refs or frames.
+    let told = "\n\nPage left by line 3, as it was then (no refs: it is gone):\n";
+    let (commands, rest) = all.split_once(told).unwrap_or_else(|| panic!("{all}"));
+    assert!(commands.contains("\n4. wait \"Receipt\": "), "{all}");
+    let (page, screen_now) = rest.split_once("\n\n").unwrap_or_else(|| panic!("{all}"));
+    assert_eq!(
+        page,
+        "StaticText \"Payment\"\nStaticText \"Enter your card.\"\nButton \"Next\"\nButton \"Cancel\"",
+        "{all}"
+    );
+    // The page the commands were written from is not told again, and the last one comes as
+    // the screen, with refs.
+    assert!(!all.contains("Choose a plan to continue."), "{all}");
+    assert!(screen_now.starts_with("Screen 402×874 points"), "{all}");
+    assert!(screen_now.contains("StaticText \"Order 2048\""), "{all}");
+    assert!(screen_now.contains("@e"), "{all}");
 }
 
 #[tokio::test(start_paused = true)]

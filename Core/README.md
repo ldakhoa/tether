@@ -262,8 +262,10 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   compares the screen the action returned with the one before (`ax_refs/page.rs`) and stops,
   without an error, when it has become another page, unless the command was a `launch` or a
   `back`, or the next one is a `wait` for an element, which names the page the commands after
-  it are for. The parser and the runner are kept apart
-  from the tool so that other callers can drive the same commands.
+  it are for. A page the run came to and left is one its caller never saw, so the result tells
+  what it showed (`ax_refs::page_text`, no refs or frames) before the screen the run ends on.
+  The parser and the runner are kept apart from the tool so that other callers can drive the
+  same commands.
 - **Goals.** `run_goal` drives the same commands from a model. `tether_core::goal` holds the
   setting (`Goals`, off by default, shared by the server's connections), the table of the three
   agents it runs for (`SOURCES`: the client name each sends, its program, model

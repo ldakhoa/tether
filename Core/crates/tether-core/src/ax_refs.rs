@@ -136,7 +136,17 @@ impl RefElement {
     }
 
     fn text(&self) -> String {
-        let mut parts = vec![self.reference.clone(), self.role.clone()];
+        self.described(true)
+    }
+
+    /// The element in words. With `placed`, as a snapshot lists it: under its ref and with its
+    /// frame. Without, only what it says, for a screen nothing can act on any more.
+    fn described(&self, placed: bool) -> String {
+        let mut parts = Vec::new();
+        if placed {
+            parts.push(self.reference.clone());
+        }
+        parts.push(self.role.clone());
         if let Some(label) = &self.label {
             parts.push(format::q(label));
         }
@@ -146,7 +156,9 @@ impl RefElement {
         if let Some(identifier) = &self.identifier {
             parts.push(format!("id={}", format::q(identifier)));
         }
-        parts.push(format::frame(self.frame));
+        if placed {
+            parts.push(format::frame(self.frame));
+        }
         if !self.enabled {
             parts.push("disabled".into());
         }
@@ -161,6 +173,20 @@ impl RefElement {
         }
         parts.join(" ")
     }
+}
+
+/// What `tree` showed, an element with a label or a value per line as a snapshot lists it, but
+/// without refs or frames: the text of a page the device has since left.
+pub(crate) fn page_text(tree: &UiElement) -> String {
+    Nodes::new(tree)
+        .items
+        .iter()
+        .filter(|node| !node.offscreen)
+        .map(|node| RefElement::new(0, node))
+        .filter(|element| element.label.is_some() || element.value.is_some())
+        .map(|element| element.described(false))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn serialize_frame<S: serde::Serializer>(frame: &Rect, serializer: S) -> Result<S::Ok, S::Error> {

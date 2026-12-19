@@ -269,7 +269,8 @@ Tether may offer more tools than this file lists.
   tap or fill whose element is missing or disabled stops the run before it. A failed command
   (a wait that times out is one) stops the run with an error, and nothing is sent again. The
   result has one line per command that ran, the line it stopped at, and the screen with refs as
-  text, static text included. Use gone only for something known to disappear (a spinner, a
+  text, static text included. When the run came to a page and left it again, the result also
+  tells what that page showed then, without refs, before the screen it ends on. Use gone only for something known to disappear (a spinner, a
   sheet).
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
@@ -290,7 +291,7 @@ Tether may offer more tools than this file lists.
   `run_steps`: the launch first, refs written as identifiers or labels, and a wait for the new
   page wherever the model went on from a page a command had just opened. Give that text to
   `run_steps` to do the same steps again without the model (it stops where a screen differs;
-  call `run_goal` again from there); it repeats the actions, not the answer, and returns only the screen it ends on. Codex and Gemini should use it for a goal across screens they have not seen and
+  call `run_goal` again from there); it repeats the actions, not the answer: read that from its result, which tells each page the run passed and the screen it ends on. Codex and Gemini should use it for a goal across screens they have not seen and
   `run_steps` for actions they know; Claude Code drives the tools itself. The text of every screen
   the model works on goes to that agent's vendor.
 
