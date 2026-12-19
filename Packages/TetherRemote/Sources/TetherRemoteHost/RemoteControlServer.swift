@@ -313,6 +313,7 @@ public final class RemoteControlServer: Sendable {
         var beforeRecordingPairing: (@Sendable () async -> Void)?
         var beforeOpeningPairing: (@Sendable () -> Void)?
         var afterOpeningPairing: (@Sendable () -> Void)?
+        var afterStoppingPairing: (@Sendable () -> Void)?
     }
 
     /// A code the pairing gate opened: the gate's generation for it, the fleet member a hub
@@ -359,6 +360,14 @@ public final class RemoteControlServer: Sendable {
     var afterOpeningPairing: (@Sendable () -> Void)? {
         get { state.withLock { $0.afterOpeningPairing } }
         set { state.withLock { $0.afterOpeningPairing = newValue } }
+    }
+
+    /// Runs once, in the next `stop()`, as soon as it has closed and published the open code and
+    /// let go of the state lock, before the rest of the server stops. Tests ask for a code here,
+    /// as another caller might at that very moment. Nil (the default) runs nothing.
+    var afterStoppingPairing: (@Sendable () -> Void)? {
+        get { state.withLock { $0.afterStoppingPairing } }
+        set { state.withLock { $0.afterStoppingPairing = newValue } }
     }
 
     /// `freshPairingCode`, shortened by tests.
@@ -673,7 +682,7 @@ public final class RemoteControlServer: Sendable {
                 await deviceSound.setServing(false)
             }
         }
-        let (listener, sessions, polling, monitor, wasStopped) = state.withLock { state in
+        let (listener, sessions, polling, monitor, wasStopped, afterStoppingPairing) = state.withLock { state in
             state.simulatorAccess?.revoke()
             state.simulatorAccess = nil
             defer {
@@ -682,6 +691,7 @@ public final class RemoteControlServer: Sendable {
                 state.tailnetSessions = []
                 state.established = [:]
                 state.tailnetMonitor = nil
+                state.afterStoppingPairing = nil
             }
             // Marked stopped under the lock every opening checks the status under, and the code
             // open closed and published under it too: a code opened a moment before is closed,
@@ -689,8 +699,12 @@ public final class RemoteControlServer: Sendable {
             let wasStopped = state.status == .stopped
             if state.listener != nil || !state.sessions.isEmpty { state.status = .stopped }
             let polling = closePairing(in: &state)
-            return (state.listener, Array(state.sessions.values), polling, state.tailnetMonitor, wasStopped)
+            return (
+                state.listener, Array(state.sessions.values), polling, state.tailnetMonitor, wasStopped,
+                state.afterStoppingPairing
+            )
         }
+        afterStoppingPairing?()
         polling?.cancel()
         monitor?.cancel()
         stopBrowserAccess()

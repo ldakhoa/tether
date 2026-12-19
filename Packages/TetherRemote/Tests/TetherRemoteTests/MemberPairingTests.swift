@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TetherCore
 import Testing
 @testable import TetherRemoteClient
@@ -471,6 +472,25 @@ struct MemberPairingTests {
         #expect(server.pairingOpening == before)
     }
 
+    @Test func noCodeOpensWhileTheServerIsStopping() async throws {
+        let loop = try await Loopback(deviceSessions: Self.sessions)
+        let server = loop.server
+        let before = server.pairingOpening
+        let asked = Mutex(false)
+        // A hub's request for a member's code, and one at the Mac, arrive just after the server
+        // has closed its code to stop, before the rest of it has stopped.
+        server.afterStoppingPairing = {
+            asked.withLock { $0 = true }
+            #expect(throws: RemoteServerError.notRunning) { try server.beginPairing(member: Self.ana) }
+            #expect(throws: RemoteServerError.notRunning) { try server.beginPairing(when: .always) }
+        }
+        server.stop()
+        #expect(asked.withLock { $0 })
+        #expect(server.status == .stopped)
+        #expect(server.pairingState == .closed)
+        #expect(server.pairingOpening == before)
+    }
+
     @Test func aMembersCodeThatHasJustPairedIsInUseUntilThePairingIsRecorded() async throws {
         let loop = try await Loopback(deviceSessions: Self.sessions)
         defer { loop.server.stop() }
@@ -494,10 +514,10 @@ struct MemberPairingTests {
         let loop = try await Loopback(deviceSessions: Self.sessions)
         defer { loop.server.stop() }
         let server = loop.server
-        server.freshPairingCode = .seconds(1)
+        server.freshPairingCode = .seconds(4)
         _ = try Self.code(server.beginPairing(member: Self.ana))
         // An agent at the Mac asks half-way through the member's code, and is refused.
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .seconds(2))
         #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
         // The member's code goes unused. The member asks again as soon as it is no longer fresh,
         // as the hub link does, and is refused: the next code is the Mac's.
@@ -521,11 +541,11 @@ struct MemberPairingTests {
         let loop = try await Loopback(deviceSessions: Self.sessions)
         defer { loop.server.stop() }
         let server = loop.server
-        server.freshPairingCode = .milliseconds(300)
+        server.freshPairingCode = .seconds(1)
         _ = try Self.code(server.beginPairing(member: Self.ana))
         #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
         // Nobody at the Mac asks again. A member who asks once the hold has lapsed has a code.
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(1200))
         let found = server.pairingOpening
         _ = try Self.code(server.beginPairing(member: Self.ana, when: .nothingOpenedSince(found.generation)))
         #expect(server.pairingState == .openForMember)
