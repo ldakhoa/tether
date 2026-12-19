@@ -259,10 +259,46 @@ printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
 
 Each read briefly claims the device, then releases it. It cannot boot a device, take it from
 another holder or attach to your existing MCP connection. Use `query_ui_tree` or `screenshot`
-on that connection instead. A `409` means the device is unavailable; refresh the list. The hub
-allows eight simultaneous inspection requests, four of them for the devices of one Mac (`503` if
-full), sends `Cache-Control: no-store` and does not save the results. The response can still
-reveal anything on the screen.
+on that connection instead. A `409` means the device is unavailable; refresh the list. A `503`
+means no inspection turn is free, or the device is still being let go after an earlier
+inspection or an agent's connection; ask again after the seconds in its `Retry-After` header.
+
+The hub inspects up to four devices of one Mac at once, and up to eight devices in all once
+their Macs have said the device is ready. An inspection whose Mac is ready waits for one of the
+eight within its own time limit, and gets the `503` only if none comes free by then. A Mac stalls
+when an inspection runs out of time, or its client gives up after the hub has let the inspection
+in, while the Mac still owes an answer and at least 3 seconds after the hub first asked it for
+something. The 3 seconds count from the hub's request for the device and again, once the Mac
+says the device is ready, from the hub's first request; answers do not restart them. Before the
+hub lets an inspection in, a client giving up is never a stall. A Mac also stalls when the
+connection to it fails after the hub has let the inspection in. A reply the hub cannot read at
+all counts as a failed connection; a readable reply with the wrong content counts as an answer.
+Time an inspection spent waiting for the hub does not count against the Mac, nor, as a rule, does
+a device that changes on the Mac; if the Mac closes the connection before the hub hears of the
+change, that counts as a failed connection. For a minute after a stall the Mac gets one turn, and
+one more for each inspection let in after the stall that succeeds, up to four; another stall
+takes it back to one.
+
+This keeps a few Macs that stop answering from holding the hub's turns, with some limits. A Mac
+that answers some inspections quickly and stalls others wins its turns back between stalls.
+Eight or more Macs that each say their device is ready and then go quiet can still hold all eight
+turns, one each. A Mac that says its device is ready less than 3 seconds before the inspection's
+limit and then never answers is never marked stalled, though it holds the hub's turn for less
+than those 3 seconds. And on a device pool whose lease limit is under 3 seconds, the Mac never
+stalls at all. Until its Mac answers, an inspection costs the hub only a connection and keeps
+its device from others; nothing but the four turns of each Mac limits how many there are across
+the hub.
+
+However an inspection ends after the Mac has connected the device, the hub normally keeps the
+device from others until the Mac says it has let it go, for up to 10 seconds, or for 5 seconds if
+the Mac was still working on the request (the hub then closes the connection, which ends the
+request on the Mac). The hub lets the device go at once if the connection to the Mac failed, the
+Mac's reply could not be read, the Mac answered the request to let the device go with anything
+else, or the device changed on the Mac. The Mac itself refuses anyone else until it has let the
+device go. While the hub keeps the device, it also
+keeps the turn of the Mac that the inspection had, so a client that hangs up keeps one of the
+Mac's four turns for up to 5 to 10 seconds. The hub sends `Cache-Control: no-store` and does
+not save the results. The response can still reveal anything on the screen.
 
 ### Watch a fleet agent
 
