@@ -11,7 +11,7 @@ report through the repository's Security tab, not a public issue.
 | --- | --- | --- |
 | The hub's operator, who runs the hub and holds its state folder | Who becomes a member, which Macs may connect, the page members run, the pairing codes members ask Macs for, and everything uploaded to the hub. | Reading a paired session as it passes through: the hub forwards only ciphertext. An operator who changes the page it serves, or pairs a browser of their own, could still see a session, so run a hub only where you trust its operator. |
 | A Mac, and whoever holds its host token | Showing members the devices and pictures on its own address. | Running script on the hub's origin, reading or replacing what the browser keeps for other Macs, or acting as a member on the hub. |
-| A member | What their role allows: see [Adding people](fleet-people.md). Members hold a device one person at a time. | A device that someone else holds. |
+| A member | What their role allows: see [Adding people](fleet-people.md). Members hold a device one person at a time. On a Mac that allows installs, a member's build in an iOS simulator runs as that Mac's user: see [What an installed build can reach](#what-an-installed-build-can-reach). | A device that someone else holds. |
 | A token | What its kind allows: a read-only token reads; a Build write token uploads builds and records runs; a Device control token controls devices and runs flows. See [Create a token](fleet-agents.md#2-create-a-token). | Anything beyond its kind: a read-only token only reads, and the other kinds also read. A Mac's token is not accepted as an API token. |
 
 A Device control token can take any eligible virtual device unless you restrict it by
@@ -132,6 +132,25 @@ test command that `tether-fleet run` starts gets none of the tokens either. See
   every simulator on a Mac shares the Mac's clipboard, so a holder can paste what anyone last copied
   there, and what they copy reaches the Mac. See
   [Simulators and the Mac's clipboard](fleet-sessions.md#simulators-and-the-macs-clipboard).
+
+## What an installed build can reach
+
+An app in an iOS simulator is not inside a separate machine. It is a process of the macOS user who
+runs the simulator, and it can read and write that user's files outside the simulator: source
+code, keys, the Tether state folder. An Android emulator is a virtual machine, and an app in it
+does not see the Mac's files.
+
+Unless told otherwise, a Mac asks the person at it before an install. Once it installs without
+asking (the host was started with `--allow install_app` or `--allow all`, or the person at the Mac
+answered **Always**), those the answer covers can run code as that user: members who hold one of
+that Mac's iOS simulators, and tokens that may
+[install a build](fleet-device-control.md#installing-from-an-agent). So:
+
+- Join a Mac that installs without asking under a macOS account made for the fleet, or use a Mac
+  that holds nothing else. Keep source code, signing keys and personal files out of that account.
+- Leave installs on asking on a Mac that someone also works on, and approve builds you know.
+- Give Build write and Device control tokens only to jobs you would let run a script on those
+  Macs.
 
 ## What the hub stores, and how to delete it
 

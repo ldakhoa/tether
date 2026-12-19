@@ -19,6 +19,10 @@ Without `--allow install_app`, a CI run with a build stops with "Build installat
 approval on the Mac, and nobody there could give it", followed by the option to add. Someone at
 the Mac can also approve the install in Tether and choose **Always**.
 
+An app installed in an iOS simulator runs as the Mac's user, with that user's files. Before a Mac
+installs without asking, read
+[What an installed build can reach](fleet-security.md#what-an-installed-build-can-reach).
+
 On all three, a device keeps its apps, accounts and data after a session. For CI that must start
 clean every time, use [disposable workers](fleet-disposable-workers.md#disposable-workers).
 

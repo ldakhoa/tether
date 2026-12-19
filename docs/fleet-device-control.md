@@ -343,5 +343,7 @@ tether mcp fleet https://hub.example.com --allow-devices --allow-installs
    `query_ui_tree` to check the first screen. Release the device when finished.
 
 Disabling `--allow-installs` restricts this CLI, not the token itself. Use a view-only token
-for an agent that should only see reports. Review unattended Mac approval settings before
-enabling fleet agents. If a connection drops, check whether the install already took effect.
+for an agent that should only see reports. A build installed in an iOS simulator runs as the
+Mac's user: before a Mac installs without asking, read
+[What an installed build can reach](fleet-security.md#what-an-installed-build-can-reach). If a
+connection drops, check whether the install already took effect.
