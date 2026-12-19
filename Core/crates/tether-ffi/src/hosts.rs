@@ -822,6 +822,7 @@ impl DeviceSession for SessionAdapter {
     }
 
     async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
+        let _span = trace::span("hit_testing");
         self.0
             .accessibility_hit(at.into())
             .await?
