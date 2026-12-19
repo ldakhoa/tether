@@ -234,6 +234,57 @@ struct TouchResponseTests {
         #expect(state.touch?.lastFrame == nil)
     }
 
+    /// A tap that soon after another leaves the other button out too: it goes on fading.
+    @Test func theControlOfATouchJustBeforeIsStillFading() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let info = DisplayInfo(pixelSize: CGSize(width: 120, height: 200), scale: 1)
+        var state = SimulatorDisplay.State(surface: surface, seed: surface.seed, sequence: 0, info: info)
+        let first = CGRect(x: 10, y: 20, width: 100, height: 40), second = CGRect(x: 10, y: 80, width: 100, height: 40)
+        state.controls = [first, second]
+        let start = ContinuousClock.now
+        state.touchEnded(at: start, point: CGPoint(x: 50, y: 40))
+        #expect(state.touch?.control == first)
+        #expect(state.touch?.fading == nil)
+        state.touchEnded(at: start + .milliseconds(250), point: CGPoint(x: 50, y: 100))
+        #expect(state.touch?.control == second)
+        #expect(state.touch?.fading == first)
+        state.touchEnded(at: start + .milliseconds(300), point: CGPoint(x: 50, y: 100))
+        #expect(state.touch?.fading == nil, "the same control again")
+        state.touchEnded(at: start + .milliseconds(1000), point: CGPoint(x: 50, y: 40))
+        #expect(state.touch?.fading == nil, "its fade is over")
+    }
+
+    @Test func twoControlsCanBeLeftOut() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let tap = ContinuousClock.now
+        // Overlapping in rows and side by side in one band, the second reaching into the strip.
+        let areas = [CGRect(x: 10.5, y: 20.5, width: 40, height: 60), CGRect(x: 60, y: 50, width: 60, height: 60)]
+        func version() -> UInt64 { SimulatorDisplay.outsideVersion(surface: surface, excluding: areas, strip: 8, touch: tap) }
+        func flip(_ x: Int, _ y: Int) {
+            surface.lock(options: [], seed: nil)
+            let pixel = surface.baseAddress + y * surface.bytesPerRow + x * 4
+            pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+            surface.unlock(options: [], seed: nil)
+        }
+        let first = version()
+        #expect(first >> 63 == 1)
+        for (x, y) in [(11, 21), (49, 79), (30, 55), (60, 50), (100, 109), (115, 150)] {
+            flip(x, y)
+            #expect(version() == first, "\(x), \(y)")
+            flip(x, y)
+        }
+        for (x, y) in [(10, 30), (50, 30), (55, 60), (59, 100), (30, 80), (100, 110), (0, 0), (111, 199)] {
+            flip(x, y)
+            #expect(version() != first, "\(x), \(y)")
+            flip(x, y)
+        }
+        #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: [areas[0], .zero], touch: tap) == 0)
+    }
+
     @Test func onlyTheInteriorOfTheTappedButtonMayAnimate() throws {
         let surface = try #require(IOSurface(properties: [
             .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
