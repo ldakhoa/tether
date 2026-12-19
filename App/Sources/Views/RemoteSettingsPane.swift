@@ -467,7 +467,7 @@ struct PairingSheet: View {
             ContentUnavailableView {
                 Label("A Hub Member Is Pairing", systemImage: "person.2.badge.key")
             } description: {
-                Text("A member of this Mac’s hub is pairing a browser with this Mac. A code appears here once they have paired, or in a few seconds; a new code now stops theirs from working.")
+                Text("A member of this Mac’s hub is pairing a browser with this Mac. A code appears here once they have paired, or within about 20 seconds; a new code now stops theirs from working.")
             } actions: {
                 Button("Show a New Code") { remote.beginPairing(replacingMembers: true) }
             }
