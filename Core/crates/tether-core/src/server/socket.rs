@@ -80,11 +80,25 @@ fn prepare(path: &Path) -> Result<(), SocketError> {
     Ok(())
 }
 
+/// A lock held while updating the initial state or serving the socket.
+pub(super) struct SocketLock(std::fs::File);
+
+impl Drop for SocketLock {
+    fn drop(&mut self) {
+        // A concurrent spawn may have inherited the descriptor until exec. Closing
+        // our copy alone would leave the lock held across the next start.
+        // SAFETY: the file still owns the locked descriptor until this drop returns.
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
 /// Serialize ownership of a socket and its state across processes. Keep the same lock file
 /// across restarts: the socket is unlinked on stop and the state is replaced on each write.
 /// In particular, a second launch cannot mistake a bound but not yet listening socket for a
 /// stale one or publish "off" while the first server is still draining calls.
-pub(super) fn claim(path: &Path) -> Result<std::fs::File, SocketError> {
+pub(super) fn claim(path: &Path) -> Result<SocketLock, SocketError> {
     prepare(path)?;
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
@@ -96,7 +110,7 @@ pub(super) fn claim(path: &Path) -> Result<std::fs::File, SocketError> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(name)
         .map_err(|e| system("open the lock for", path, e))?;
-    // SAFETY: file owns this descriptor. Closing it releases the advisory lock.
+    // SAFETY: file owns this descriptor throughout the call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let error = std::io::Error::last_os_error();
         return Err(if error.kind() == ErrorKind::WouldBlock {
@@ -105,12 +119,12 @@ pub(super) fn claim(path: &Path) -> Result<std::fs::File, SocketError> {
             system("lock", path, error)
         });
     }
-    Ok(file)
+    Ok(SocketLock(file))
 }
 
 pub(super) fn claim_and_listen(
     path: &Path,
-) -> Result<(std::fs::File, tokio::net::UnixListener), SocketError> {
+) -> Result<(SocketLock, tokio::net::UnixListener), SocketError> {
     let ownership = claim(path)?;
     Ok((ownership, bind(path)?))
 }
@@ -186,6 +200,21 @@ mod tests {
             check_length(&long),
             Err(SocketError::PathTooLong { .. })
         ));
+    }
+
+    #[test]
+    fn an_inherited_descriptor_does_not_extend_socket_ownership() {
+        let path = scratch_socket_path("claim");
+        let initial = claim(&path).unwrap();
+        // A concurrent spawn can hold the same open file description until exec.
+        let inherited = initial.0.try_clone().unwrap();
+        assert!(matches!(claim(&path), Err(SocketError::AlreadyRunning(_))));
+        drop(initial);
+        // The constructor has written "off". Starting must be able to claim it now.
+        let next = claim(&path);
+        drop(inherited);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        next.unwrap();
     }
 
     #[tokio::test]

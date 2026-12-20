@@ -22,7 +22,7 @@ pub use socket::{MAX_SOCKET_PATH, SocketError};
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 struct Running {
-    ownership: std::fs::File,
+    ownership: socket::SocketLock,
     shutdown: CancellationToken,
     /// The token the connections accepted now are children of. Cancelling it closes them all and
     /// leaves the listener alone; the next connections get a fresh one.
