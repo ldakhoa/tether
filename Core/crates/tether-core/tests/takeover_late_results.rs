@@ -12,9 +12,10 @@ use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::goal::{Conversation, ModelError, ModelSetup, ModelStarter, Piece};
 use tether_core::model::{
-    AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot, Point, Rect,
-    ScreenshotRequest, TouchPhase, UiElement,
+    AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot,
+    HardwareButton, Point, Rect, ScreenshotRequest, TouchPhase, UiElement,
 };
+use tether_core::settings::DeviceSettingsState;
 use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 use tether_core::tools::{Content, ToolFailure, ToolOutput};
 use tokio::time::sleep;
@@ -108,6 +109,22 @@ impl DeviceSession for SlowPhone {
     async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
         self.wait().await;
         self.phone.screenshot(request).await
+    }
+
+    async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
+        self.wait().await;
+        self.phone.installed_apps().await
+    }
+
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        self.wait().await;
+        self.phone.settings().await
+    }
+
+    async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
+        self.phone.hold_button(button, duration).await?;
+        sleep(duration).await;
+        Ok(())
     }
 
     async fn launch_app(
@@ -575,4 +592,80 @@ async fn a_repeated_launch_reports_the_last_dispatched_process() {
         "{text}"
     );
     assert_eq!(a.phone.launches().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_swipe_or_hold_keeps_its_only_receipt_without_a_screen_request() {
+    for (tool, args, receipt) in [
+        (
+            "swipe",
+            json!({"from_x":80,"from_y":350,"to_x":80,"to_y":170,"duration_ms":1500}),
+            "Swiped from (80, 350) to (80, 170) in 1500 ms.",
+        ),
+        (
+            "press_button",
+            json!({"button":"home","hold_ms":1500}),
+            "Held the home button for 1500 ms.",
+        ),
+    ] {
+        for path in ["direct", "batch"] {
+            for take in [false, true] {
+                let a = Agent::slow("");
+                let sent = || {
+                    touches(&a.phone)
+                        + a.phone
+                            .events()
+                            .iter()
+                            .filter(|e| matches!(e, FakeEvent::HeldButton(..)))
+                            .count()
+                };
+                let change = async {
+                    sleep(Duration::from_millis(750)).await;
+                    assert_eq!(sent(), 1, "{path} {tool}");
+                    if take {
+                        a.holder.0.store(true, Ordering::SeqCst);
+                    }
+                };
+                let (reply, ()) = tokio::join!(a.call(path, tool, args.clone()), change);
+                assert_eq!(sent(), 1, "{path} {tool}");
+                let text = if take {
+                    refused(reply)
+                } else {
+                    let output = reply.unwrap();
+                    assert!(!output.is_error, "{output:?}");
+                    output.joined_text()
+                };
+                assert_eq!(text.matches(receipt).count(), 1, "{path} {tool}: {text}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_read_keeps_the_requested_format_without_a_screen_request() {
+    for tool in ["list_apps", "get_device_settings"] {
+        for path in ["direct", "batch"] {
+            for format in ["text", "json"] {
+                let a = Agent::slow("");
+                let (reply, ()) = tokio::join!(
+                    a.call(path, tool, json!({"format":format})),
+                    a.take_during_read()
+                );
+                let text = refused(reply);
+                let stopped = format!("Stopped at step 1 of 1 ({tool}).");
+                let why = format!(
+                    "How it ended is not shown: the device is no longer the agents' to use. {TAKEN}"
+                );
+                let expected = match (path, format) {
+                    ("batch", "json") => {
+                        json!({"stopped":stopped,"outcome_withheld":why}).to_string()
+                    }
+                    ("batch", _) => format!("{stopped}\n{why}"),
+                    (_, "json") => json!({"outcome_withheld":why}).to_string(),
+                    _ => why,
+                };
+                assert_eq!(text, expected, "{path} {tool} {format}");
+            }
+        }
+    }
 }

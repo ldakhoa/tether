@@ -309,7 +309,9 @@ Tether may offer more tools than this file lists.
   what it touches (its target, the back button, a keyboard key, an alert's buttons, or the text
   size for an accessibility check at the largest size). Input already underway can finish (the
   later fields of a `fill`, the later drags of a scroll search). Do not send it again.
-  `build_and_run` installs nothing when the device was taken during the build. Any call that
+  `build_and_run` skips installation if the device was taken during the build. If the app
+  already launched, the result keeps that receipt, including in a batch. Check for a completed
+  swipe or button hold even when you did not request the screen. Any call that
   took a second or more, whether it succeeded or failed, fails once the device is taken with
   what it sent (`Sent input to field 1 of 2.`), under screen_withheld or outcome_withheld in
   JSON, but not the screen, its changes, anything else it read (an audit, an alert, a web page,

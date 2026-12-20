@@ -2193,6 +2193,48 @@ async fn build_and_run_says_nothing_of_whether_the_app_drew_once_a_person_took_t
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_build_keeps_the_launch_in_a_batch_without_a_screen_request() {
+    for take in [false, true] {
+        let holder = Holder::untaken();
+        let (h, project) = agent_building(&holder);
+        let phone = h.phone();
+        phone.set_tree_process_ids(&[77]);
+        phone.set_launches_stay_behind(true);
+        let person = async {
+            while phone.launches().is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
+            if take {
+                holder.take();
+            }
+        };
+        let output = h.call(
+            "batch",
+            json!({"device": DEVICE, "steps":[{"tool":"build_and_run","project":project}]}),
+        );
+        tokio::pin!(output);
+        let output = tokio::select! {
+            result = &mut output => panic!("build ended before launch: {result:?}"),
+            () = person => output.await,
+        };
+        let output = output.unwrap();
+        let all = output.joined_text();
+        assert_eq!(phone.launches().len(), 1, "{all}");
+        assert_eq!(output.is_error, take, "{all}");
+        assert_eq!(
+            all.matches("Built Notes and launched com.example.Notes (pid 4242)")
+                .count(),
+            1,
+            "{all}"
+        );
+        assert_eq!(all.contains("had not drawn"), !take, "{all}");
+        if take {
+            assert!(all.ends_with(&format!(" s.\n{OUTCOME_WITHHELD}")), "{all}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_repetition_that_ends_after_the_take_says_nothing_of_how_it_ended() {
     let holder = Holder::untaken();
     let h = agent(&holder);

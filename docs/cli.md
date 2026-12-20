@@ -835,21 +835,27 @@ A Mac joined to a fleet hub, or one started with `tether serve --device-sessions
 device for one holder at a time. Every agent and every `tether` command on the Mac counts as one
 holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
-device. A person may also take a device from the agents while `tether steps`, `tether batch` or
-`tether goal` runs on it: the run stops before its next command or step, or as a step that read
-the device ends (a goal with status `taken`), says so with that sentence, what that step did and
-what did not run, and shows no screen and not how the step's wait ended. The model gets no
-further screen, even if it just reported success. A command still waiting for its turn or for
-its first target sends no input, and `tether build-run` installs nothing
-when the device was taken during the build. A command that read the device a second or more
-after it began (`tether wait-for`, `tether settle`, an action with `--settle`, `--return-ui` or a
-wait, a launch, a scroll that searches, an accessibility check at the largest text size) fails,
-printing what it did but not the screen, its changes or how its wait ended. This includes time
-spent reading elements or capturing a screenshot. A withheld screenshot or new review is
-never saved. Input already underway can finish. Do not send it again. When the holder
-refuses a command or withholds its result, the agents lose their refs for that device. Run
-`tether elements --refs` again when the device is back. If no call was refused or withheld,
-earlier refs can still work.
+device.
+
+If someone takes control during `tether steps`, `tether batch` or `tether goal`, the run stops
+before the next command or when the current step finishes reading the device. A goal reports
+status `taken`. The result says what ran and what was skipped. The model gets no further
+screen, even if it just reported success.
+
+A command waiting for a turn or approval sends no input. A command that reads the screen to
+choose a target checks again before its first touch. If control changes during a build,
+`tether build-run` skips the install. If the app has already launched, the result says so.
+A swipe or button hold already in progress can finish. Do not repeat it.
+
+After takeover, a command that ran for a second or more since the last check fails and
+reports what it sent. The Mac withholds the screen, its changes and the outcome of any wait.
+This applies to `tether wait-for`, `tether settle`, actions with `--settle`, `--return-ui` or a
+wait, launches, scroll searches and accessibility checks at the largest text size. Reading
+elements and capturing a screenshot count toward that time. A withheld screenshot or new
+review is never saved. When the holder refuses a command or withholds its result, the agents
+lose their refs for that device. Run `tether elements --refs` again once you have it back.
+If no call was refused or withheld, earlier refs can still work.
+
 `tether release <device>` gives a device back at once; one the agents leave alone for the grace
 period is released by itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how

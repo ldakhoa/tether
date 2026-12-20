@@ -80,7 +80,8 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     not how its wait ended, and returns no screen and no reason about the screen. This includes
     the final read of a goal, even when the model gave no command. The model gets no further screen.
   - A call that was waiting for the device's turn or for a person's approval is refused, and
-    `build_and_run` installs nothing it built meanwhile. A call that reads the screen to decide
+    `build_and_run` skips installation if control changes during the build. A launch that already
+    happened stays in the result, including in a batch. A call that reads the screen to decide
     what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
     again between that read and its first input, and sends no input once the device is taken;
     an `accessibility_audit` with `largest_text` then leaves the text size alone and fails with
@@ -98,9 +99,6 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     of 2.`), never what the screen showed. An `accessibility_audit` with `largest_text` taken
     during the check at the largest size returns the audit read before the switch, without the
     large-text part; the text size is still put back.
-  - Two limits remain. A call that ends within about a second of the take may return what it
-    read in that second. Input already underway checks only once: the later drags of a scroll
-    search and the later fields of a fill can still reach the device.
   - When the holder refuses a call or withholds its result, the caller loses its refs and
     diff baseline for that device. A call already in progress cannot put them back. Old refs
     fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as
@@ -111,10 +109,11 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     get refs for its latest screen, which becomes their next diff baseline. Discarding a draft
     or saving without elements leaves their baseline alone.
 
-  Two limits are accepted. A call that ends within a second of the take can still return a screen
+  A call that ends within about a second of the take can still return a screen
   read in that second. A call whose input is spread over several seconds (a press held up to ten
   seconds, a scroll that searches, a gesture timeline, a fill of several fields) asks once, before
-  its first input, so the rest of its input still reaches the device.
+  its first input. The remaining input can reach the device. Check the result for a completed
+  swipe or button hold before deciding what to do next. Never repeat input already sent.
 
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It

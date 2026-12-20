@@ -2505,7 +2505,7 @@ fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
         ToolCall::Accessibility(audit) => (true, audit.json),
         _ => (
             observation.is_some_and(|o| o.snapshot || o.diff || o.settle),
-            observation.is_some_and(|o| o.json),
+            observation.map_or(parsed.requested_json, |o| o.json),
         ),
     };
     let kind = if screen {

@@ -1152,15 +1152,16 @@ impl Executor<'_> {
                     .await
                     .map_err(failed)?;
                 drop(turn);
-                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
-                let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
+                let process = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let launched = format!(
-                    "Built {} and launched {}{pid} on {} in {:.1} s.",
+                    "Built {} and launched {}{process} on {} in {:.1} s.",
                     product.scheme,
                     product.bundle_id,
                     device.name,
                     started.elapsed().as_secs_f64(),
                 );
+                self.report.sent_once(launched.clone());
+                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
                 // Whether the app drew is how a wait ended, as for `launch_app`.
                 if let Err(sentence) = self.may_show_screen(&device.id, installing).await? {
                     return Ok(withheld(
@@ -1201,15 +1202,11 @@ impl Executor<'_> {
             | ToolCall::ManageBrowser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }?;
-        // Keep the same device turn through the observation. An action that
-        // failed cannot be turned into a success by an unrelated screen change.
-        // A gesture that settled with return_ui has already returned the quiet screen.
-        let Some(request) = observation.filter(|r| !output.is_error && !r.settle) else {
+        if output.is_error {
             return Ok(output);
-        };
-        let action = output.joined_text();
-        // These results describe only what was sent. Other tools also report observations,
-        // such as whether a scroll found its target, or what a field contains afterwards.
+        }
+        // A long input can finish after takeover even without a screen request. Keep only
+        // receipts that describe the input itself. A scroll search also reports what it found.
         if matches!(
             call,
             ToolCall::Swipe { .. }
@@ -1218,10 +1215,19 @@ impl Executor<'_> {
                 | ToolCall::Pinch { .. }
                 | ToolCall::PressKey { .. }
                 | ToolCall::PressButton { .. }
+                | ToolCall::KeySequence { .. }
+                | ToolCall::RotateCrown { .. }
+                | ToolCall::SystemAction { .. }
+                | ToolCall::Gesture(_)
                 | ToolCall::Scroll { search: None, .. }
         ) {
-            self.report.sent_once(action.clone());
+            self.report.sent_once(output.joined_text());
         }
+        // A gesture that settled with return_ui has already returned the quiet screen.
+        let Some(request) = observation.filter(|r| !r.settle) else {
+            return Ok(output);
+        };
+        let action = output.joined_text();
         let (mut observed, withheld) = self
             .observe_action(session, &device.id, began, request, &action, probe, after)
             .await
