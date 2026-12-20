@@ -383,7 +383,10 @@ fn same_hit(node: &UiElement, hit: &UiElement) -> bool {
         && !a.is_empty()
         && !b.is_empty()
     {
-        return a == b;
+        // Repeated rows share identifiers: one in another place is a look-alike, not this one.
+        let shared = intersection(node.frame, hit.frame);
+        let placed = |frame: Rect| frame.width > 0.0 && frame.height > 0.0;
+        return a == b && (!placed(node.frame) || !placed(hit.frame) || placed(shared));
     }
     role_key(&node.role) == role_key(&hit.role)
         && (node.label == hit.label || node.label.is_none() || hit.label.is_none())
