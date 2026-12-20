@@ -33,6 +33,11 @@ a Mac of your own the wrappers cost nothing.
   the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run
   side by side, each on its own device, which is right for checks and wrong for measuring time.
   `Scripts/with-emulator.sh` does the same for Android, always alone.
+- Clean up after yourself to save disk space: each worktree builds 10–30 GB (`Core/target`,
+  `Derived`, `.build`). Once your branch is merged or dropped, remove the worktree you created
+  (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
+  files and folders you wrote. In a worktree you keep across tasks, run `cargo clean` in `Core`
+  when `Core/target` passes about 20 GB. Leave other sessions' worktrees and files alone.
 
 `make` lists the commands that string the scripts together, each already wrapped in `heavy.sh`
 with 8 jobs: `make setup` for a clean checkout, `make build`, `make run`, `make check` for the full

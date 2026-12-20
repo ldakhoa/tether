@@ -28,7 +28,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
     private let foldWatch = Mutex<Task<Void, Never>?>(nil)
     private let angleWatcher = Mutex<FoldableAngleWatcher?>(nil)
-    private let hid: TSBHIDClient?
+    /// Internal so live tests can watch the input connection.
+    let hid: TSBHIDClient?
     private let orientationMonitor: OrientationMonitor?
     let simctl: Simctl
     private let isInvalidated = Mutex(false)

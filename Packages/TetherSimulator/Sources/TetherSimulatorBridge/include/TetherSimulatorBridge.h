@@ -183,11 +183,30 @@ typedef NS_ENUM(NSUInteger, TSBDigitizerEdge) {
     TSBDigitizerEdgeRight = 4,
 };
 
+/// What keeps a simulator input connection open after input stops: a finger or key still down,
+/// or state the guest keeps only while the connection lasts (a foldable's hinge and orientation
+/// sensor). Not thread-safe: `TSBHIDClient` uses it on its send queue.
+@interface TSBInputHold : NSObject
+@property (nonatomic) BOOL contactDown;
+@property (nonatomic, readonly) BOOL pinned;
+/// A key or button, as `(usage page << 32) | usage`, going down or up.
+- (void)noteKey:(uint64_t)key down:(BOOL)down;
+/// Keeps the connection for the rest of the client's life.
+- (void)pin;
+/// The guest dropped the connection, and with it every contact and key that was down.
+- (void)forgetHeldInput;
+@property (nonatomic, readonly) BOOL canRelease;
+@end
+
 /// Sends touch, keyboard and button input to a booted simulator.
 ///
 /// Uses the guest's `dtuhidd` service when CoreSimulator has it (Xcode 27 and later), because
 /// those guests drop SimulatorKit's legacy Indigo input; older toolchains use the legacy client.
 /// Input reaches the device in the order the send methods are called, from any thread.
+///
+/// The dtuhidd connection is closed once input has been idle for `idleReleaseInterval` with
+/// nothing held down, and opened again by the next send: while it is open, another tool's quick
+/// taps on the same simulator can be dropped by the guest.
 NS_SWIFT_SENDABLE
 @interface TSBHIDClient : NSObject
 - (nullable instancetype)initWithDevice:(TSBDevice *)device error:(NSError **)error;
@@ -195,6 +214,11 @@ NS_SWIFT_SENDABLE
 
 /// "dtuhid" or "indigo".
 @property (nonatomic, readonly, copy) NSString *transportName;
+/// Seconds without input after which the dtuhidd connection is closed; 0 keeps it open. Read when
+/// input is sent. The default is 1.
+@property (atomic) NSTimeInterval idleReleaseInterval;
+/// YES while the dtuhidd connection is open.
+@property (nonatomic, readonly) BOOL holdsInputConnection;
 
 /// A single-finger contact at a position given as a fraction (0…1) of the main display, from
 /// its top-left corner.
