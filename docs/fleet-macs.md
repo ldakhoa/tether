@@ -69,9 +69,23 @@ What joining grants:
   Pairings made at the Mac itself are kept as before.
 - What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
   `--allow` approves them for the run.
-- The Mac holds one pairing code at a time. A member who asks while another member's code is
-  still fresh waits a few seconds for it to be used, then is told to try again, so nobody is
-  given a code that another member's request has already replaced.
+- The Mac holds one pairing code at a time. A member who asks while a code opened in the last 20
+  seconds, for another member or by someone at the Mac, is still unused waits up to 10 seconds
+  for it to be used, then is told to try again, so nobody is given a code that another request
+  has already replaced. A code older than that was given up on, and the request replaces it.
+- The Mac never shows or hands out a code the hub opened for a member, so nobody at the Mac pairs
+  as that member. While such a code opened in the last 20 seconds is unused, the member's browser
+  is probably about to use it, and the Mac leaves it: `tether remote browser` and an agent's
+  `start_browser_pairing` are refused with a sentence saying so, on `tether serve` and in the Mac
+  app alike, and so is **Open in Browser** in the Mac app. A member's code older than that is
+  replaced. Such a refusal holds the next code for the Mac: for 20 seconds after it, or until
+  someone at the Mac has a code, a member who asks is told that someone at this Mac asked first
+  and to try again in a few seconds, so members who keep asking cannot keep the Mac's own
+  requests out. The Mac app's pairing sheet says that a hub member is pairing a browser with this
+  Mac instead of showing a code, and shows a code of its own once the member's is used, ends or
+  has gone unused for 20 seconds. Meanwhile it asks again every second, so the next code stays
+  held for it. **Show a New Code** replaces the member's code at once, which stops it from
+  working.
 
 The Mac's devices reach the fleet page as they change: a device that boots, shuts down, appears or
 goes away shows there without a reload.

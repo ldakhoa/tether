@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.ArrayAdapter;
@@ -61,6 +62,16 @@ public class MainActivity extends Activity {
         webFlavour = getPackageName().endsWith("webview");
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
+        // Android 15 draws an app that targets it edge to edge. Keep every screen clear of the system
+        // bars: a label under a tall status bar (one with a display cutout) is hidden from
+        // accessibility clients, and drivers that skip hidden views then cannot find it.
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                return insets.consumeSystemWindowInsets();
+            }
+        });
         setContentView(root);
         showHome();
     }

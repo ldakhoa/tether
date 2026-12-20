@@ -82,6 +82,8 @@ final class AppModel {
     let menuBar: MenuBarSetting
     /// Settings ▸ Agents ▸ Connect an Agent.
     let agentClients: AgentClientsModel
+    /// Settings ▸ Agents ▸ Goals: the `run_goal` switch and each agent's program.
+    let runGoal: RunGoalModel
     /// Settings ▸ Agents ▸ Command-Line Tool and Agent Skill.
     let commandLine: CommandLineToolModel
     /// Mac notifications for requests the person cannot see.
@@ -158,6 +160,9 @@ final class AppModel {
                 ? AgentClientsModel.demoConnections(helperPath: helper.path(percentEncoded: false))
                 : [:],
             server: environment.agentServer
+        )
+        runGoal = RunGoalModel(
+            control: environment.runGoal ?? DemoRunGoalControl(), store: store, canChange: environment.runGoal != nil
         )
         commandLine = CommandLineToolModel.live { text in
             NSPasteboard.general.clearContents()

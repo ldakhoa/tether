@@ -117,9 +117,18 @@ impl Look {
 /// count as well, and so does the last one when the time is over.
 pub(super) async fn at_rest(
     session: &dyn DeviceSession,
-    mut tree: UiElement,
+    tree: UiElement,
 ) -> Result<UiElement, ToolFailure> {
-    let deadline = Instant::now() + SLIDE;
+    at_rest_within(session, tree, None).await
+}
+
+/// [`at_rest`], waiting at most `limit` (by default [`SLIDE`]) for the screen to come to rest.
+pub(super) async fn at_rest_within(
+    session: &dyn DeviceSession,
+    mut tree: UiElement,
+    limit: Option<Duration>,
+) -> Result<UiElement, ToolFailure> {
+    let deadline = Instant::now() + limit.unwrap_or(SLIDE);
     loop {
         // Did anything move since the read began?
         loop {

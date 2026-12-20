@@ -30,9 +30,12 @@ The hub is trusted with who gets in, and with the page:
   administrators, so a hub that is not trustworthy can name its own member as an administrator,
   who may create and delete simulators on the Mac, and can end or move any member's session.
   The Mac never stores such a pairing; it ends when the Mac leaves the hub, when `tether serve`
-  stops, or when the hub's list of members no longer names that member. A Mac that also has
-  `--network` or `--tailscale` accepts connections on that network that do not pass through the
-  hub ([Adding Macs](fleet-macs.md#adding-macs)).
+  stops, or when the hub's list of members no longer names that member. Nor does the Mac show a
+  code opened for a member, or hand it to an agent, so nobody at the Mac pairs as that member. A
+  member's unused code holds off the Mac's own requests for a code for about 20 seconds at most:
+  a request refused meanwhile holds the next code for the Mac, so a hub or members who keep
+  asking cannot keep it out. A Mac that also has `--network` or `--tailscale` accepts connections
+  on that network that do not pass through the hub ([Adding Macs](fleet-macs.md#adding-macs)).
 - Build uploads, reviews, recordings and [run reports](fleet-runs.md#flow-runs) go to the hub itself. Unlike
   a paired remote-control session, live flow sharing and fleet agent control let the hub see the
   screen. The hub also sees agent requests and replies. Only share test data that is safe for
@@ -186,8 +189,8 @@ Mac's state folder.
   4,096 account and address pairs in full, and the waits of up to 200,000 more.
 - **Account changes.** Four changes by signed-in members run at once (passwords, roles, invitations,
   tokens, removing a member), and one per member: a member who sends many at once waits behind
-  their own, and holds up nobody else's. A change that cannot start within 5 seconds is answered
-  429.
+  their own, and holds up nobody else's. Four more of a member's changes may wait for their turn;
+  any more are answered 429 at once. A change that cannot start within 5 seconds is answered 429.
 - **Connections.** At most 4,096 at once. A client must send its request headers within 20
   seconds, and a Mac must answer a request the hub passes on within 30. The 4,096 are for every
   client together, with no share for each address: the hub drops any connection over the limit,

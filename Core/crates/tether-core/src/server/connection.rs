@@ -2,6 +2,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -10,9 +11,9 @@ use rmcp::ErrorData as McpError;
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerConfig, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ContentBlock,
+    DiscoverResult, Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -64,6 +65,82 @@ struct Connection {
     headless: bool,
     /// The host keeps one person per device ([`crate::tools::ToolHost::holds`]).
     sessions: bool,
+    /// The client has said who it is, in `initialize` or in a request's `_meta`.
+    met: AtomicBool,
+}
+
+impl Connection {
+    /// Records who is on the other end and what it declared: its name for the activity feed, the
+    /// software name that picks a goal's model, and the capabilities Tether reads.
+    fn meet(
+        &self,
+        info: &Implementation,
+        capabilities: &ClientCapabilities,
+        peer: &rmcp::service::Peer<RoleServer>,
+    ) {
+        self.met.store(true, Ordering::Relaxed);
+        if capabilities
+            .experimental
+            .as_ref()
+            .is_some_and(|capabilities| {
+                capabilities.contains_key(crate::device_holds::RELEASE_ON_CLOSE)
+            })
+        {
+            self.session.release_on_close();
+        }
+        // The `tether` command names the agent that runs it (see `goal::AGENT_CAPABILITY`), so
+        // `run_goal` follows that agent rather than the command itself.
+        match crate::goal::ModelSource::declared(capabilities) {
+            Some(source) => self
+                .session
+                .identify_software(source.defaults().client_name),
+            None => self.session.identify_software(&info.name),
+        }
+        let name = info
+            .title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&info.name);
+        self.session.identify(
+            name,
+            Some(&info.version)
+                .filter(|v| !v.is_empty())
+                .map(String::as_str),
+        );
+        // The `tether` command declares this only when a person is at its terminal; the server
+        // then asks there when the host has nobody to ask (see `crate::terminal`).
+        if crate::terminal::declared(capabilities) {
+            self.session
+                .attach_terminal(crate::terminal::PeerTerminal::new(peer.clone()));
+        }
+    }
+
+    /// A client of the 2026-07-28 protocol sends no `initialize`: it opens with
+    /// `server/discover`, and every request names it in `_meta`. The first request that does is
+    /// where Tether learns who it is.
+    fn meet_in_request(&self, context: &RequestContext<RoleServer>) {
+        if self.met.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(info) = context.meta.client_info() else {
+            return;
+        };
+        let capabilities = context.meta.client_capabilities().unwrap_or_default();
+        self.meet(&info, &capabilities, &context.peer);
+    }
+
+    /// The instructions for the agent that connected: it is pointed at run_goal when that is
+    /// its better tool.
+    fn instructions(&self) -> String {
+        catalog::instructions_for_agent(self.headless, self.sessions, self.prefers_goals())
+    }
+
+    /// Whether run_goal is on for the agent that connected and is its better tool.
+    fn prefers_goals(&self) -> bool {
+        self.session
+            .goal_source()
+            .is_ok_and(|status| status.source.prefers_goals())
+    }
 }
 
 pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
@@ -102,6 +179,7 @@ pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
             | Tool::Settle
             | Tool::LaunchApp
             | Tool::Batch
+            | Tool::RunSteps
             | Tool::GetAlert
     ) {
         let mut meta = rmcp::model::MetaObject::new();
@@ -144,48 +222,48 @@ impl ServerHandler for Connection {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
         context.peer.set_peer_info(request.clone());
-        if request
-            .capabilities
-            .experimental
-            .as_ref()
-            .is_some_and(|capabilities| {
-                capabilities.contains_key(crate::device_holds::RELEASE_ON_CLOSE)
-            })
-        {
-            self.session.release_on_close();
-        }
-        let info = &request.client_info;
-        let name = info
-            .title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&info.name);
-        self.session.identify(
-            name,
-            Some(&info.version)
-                .filter(|v| !v.is_empty())
-                .map(String::as_str),
-        );
-        // The `tether` command declares this only when a person is at its terminal; the server
-        // then asks there when the host has nobody to ask (see `crate::terminal`).
-        if crate::terminal::declared(&request.capabilities) {
-            self.session
-                .attach_terminal(crate::terminal::PeerTerminal::new(context.peer.clone()));
-        }
-        self.negotiate_initialize(&request)
+        self.meet(&request.client_info, &request.capabilities, &context.peer);
+        let mut result = self.negotiate_initialize(&request)?;
+        result.instructions = Some(self.instructions());
+        Ok(result)
+    }
+
+    async fn discover(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, McpError> {
+        self.meet_in_request(&context);
+        let mut info = self.get_info();
+        info.instructions = Some(self.instructions());
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            info,
+        ))
     }
 
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        self.meet_in_request(&context);
+        let goals = self.prefers_goals();
         Ok(ListToolsResult::with_all_items(
             self.session
                 .offered_tools()
                 .await
                 .into_iter()
-                .map(mcp_tool)
+                .map(|tool| {
+                    let mut definition = mcp_tool(tool);
+                    // Not every agent shows its model the instructions, so the tool says it too.
+                    if goals && tool == Tool::RunGoal {
+                        definition.description = Some(
+                            format!("{} {}", catalog::GOAL_DESCRIPTION_LEAD, tool.description())
+                                .into(),
+                        );
+                    }
+                    definition
+                })
                 .collect(),
         ))
     }
@@ -195,6 +273,7 @@ impl ServerHandler for Connection {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        self.meet_in_request(&context);
         let token = context.ct.clone();
         let session = self.session.clone();
         let name = request.name.to_string();
@@ -247,6 +326,7 @@ pub async fn serve(
         version,
         headless,
         sessions,
+        met: AtomicBool::new(false),
     };
     let transport = AsyncRwTransport::<RoleServer, _, _>::new_server(read, write)
         .with_max_line_length(MAX_LINE);

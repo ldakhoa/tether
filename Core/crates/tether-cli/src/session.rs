@@ -72,6 +72,9 @@ pub struct Options {
     pub no_launch: bool,
     pub timeout: Duration,
     pub verbose: bool,
+    /// The agent whose model `run_goal` uses for this command, by its key (`claude-code`, `codex`,
+    /// `antigravity`): `--agent`, `TETHER_AGENT`, or Claude Code when the command runs inside it.
+    pub agent: Option<String>,
 }
 
 /// The context to connect with: the environment's socket and open command, `--no-launch`, and a
@@ -149,7 +152,7 @@ impl Session {
         let authorization = remote_connect::authorization(&token)?;
         let client = Client::remote(url, authorization, options.verbose)
             .map_err(|error| failure_of(error, "the handshake", options.timeout))?;
-        Self::start_client(client, options.timeout)
+        Self::start_client(client, options)
     }
 
     pub fn open_local(options: &Options) -> Result<Self, Failure> {
@@ -162,7 +165,7 @@ impl Session {
     pub(crate) fn open_replay(options: &Options) -> Result<Self, Failure> {
         let stream = tether_mcp::connect(&context(options))
             .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
-        let mut params = initialize_params(false);
+        let mut params = initialize_params(false, options.agent.as_deref());
         params["capabilities"]["experimental"][tether_core::device_holds::RELEASE_ON_CLOSE] =
             json!({});
         Self::initialize(Client::new(stream, false), options.timeout, params)
@@ -181,7 +184,7 @@ impl Session {
             .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
         let mut client = Client::new(stream, options.verbose);
         client.set_asker(asker);
-        Self::start_client(client, options.timeout)
+        Self::start_client(client, options)
     }
 
     pub fn start(
@@ -192,12 +195,12 @@ impl Session {
         if crate::terminal::available() {
             client.set_asker(Box::new(crate::terminal::Tty));
         }
-        Self::start_client(client, options.timeout)
+        Self::start_client(client, options)
     }
 
-    fn start_client(client: Client, timeout: Duration) -> Result<Self, Failure> {
-        let params = initialize_params(client.can_ask());
-        Self::initialize(client, timeout, params)
+    fn start_client(client: Client, options: &Options) -> Result<Self, Failure> {
+        let params = initialize_params(client.can_ask(), options.agent.as_deref());
+        Self::initialize(client, options.timeout, params)
     }
 
     fn initialize(mut client: Client, timeout: Duration, params: Value) -> Result<Self, Failure> {
@@ -294,13 +297,50 @@ impl Session {
     }
 }
 
+/// The agent whose model `run_goal` should use: `--agent`, else `TETHER_AGENT`, else Claude Code
+/// when the command runs inside it (Claude Code sets `CLAUDECODE=1` for the commands it runs).
+/// Codex and Antigravity are named with `--agent` or `TETHER_AGENT`.
+pub fn agent(
+    chosen: Option<&str>,
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    let (named, from) = match (chosen, environment("TETHER_AGENT")) {
+        (Some(chosen), _) => (chosen.to_owned(), "--agent"),
+        (None, Some(set)) if !set.trim().is_empty() => (set, "TETHER_AGENT"),
+        _ if environment("CLAUDECODE").as_deref() == Some("1") => {
+            return Ok(Some(
+                tether_core::goal::ModelSource::ClaudeCode.word().to_owned(),
+            ));
+        }
+        _ => return Ok(None),
+    };
+    match tether_core::goal::ModelSource::named(&named) {
+        Some(source) => Ok(Some(source.word().to_owned())),
+        None => Err(format!(
+            "{from} must be claude-code, codex or antigravity, not \"{named}\""
+        )),
+    }
+}
+
 /// The `initialize` request's params. With a person at this command's terminal it declares
-/// [`tether_core::terminal::CAPABILITY`], so a Tether with nobody else to ask asks here.
-pub fn initialize_params(terminal: bool) -> Value {
-    let capabilities = if terminal {
-        json!({"experimental": {tether_core::terminal::CAPABILITY: {}}})
-    } else {
+/// [`tether_core::terminal::CAPABILITY`], so a Tether with nobody else to ask asks here. With an
+/// agent named it declares [`tether_core::goal::AGENT_CAPABILITY`], so `run_goal` uses that agent's
+/// model.
+pub fn initialize_params(terminal: bool, agent: Option<&str>) -> Value {
+    let mut experimental = serde_json::Map::new();
+    if terminal {
+        experimental.insert(tether_core::terminal::CAPABILITY.into(), json!({}));
+    }
+    if let Some(agent) = agent {
+        experimental.insert(
+            tether_core::goal::AGENT_CAPABILITY.into(),
+            json!({"source": agent}),
+        );
+    }
+    let capabilities = if experimental.is_empty() {
         json!({})
+    } else {
+        json!({"experimental": experimental})
     };
     json!({
         "protocolVersion": PROTOCOL_VERSION,
@@ -344,6 +384,40 @@ pub fn typed_value(tool: &Value, key: &str, raw: &str) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_for_run_goal_is_chosen_then_set_then_the_one_running_the_command() {
+        let environment = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        let none = environment(&[]);
+        let inside_claude = environment(&[("CLAUDECODE", "1")]);
+        let set = environment(&[("CLAUDECODE", "1"), ("TETHER_AGENT", "Antigravity")]);
+        assert_eq!(agent(None, &none), Ok(None));
+        assert_eq!(agent(None, &inside_claude), Ok(Some("claude-code".into())));
+        assert_eq!(agent(None, &set), Ok(Some("antigravity".into())));
+        assert_eq!(agent(Some("codex"), &set), Ok(Some("codex".into())));
+        assert_eq!(
+            agent(Some("claude_code"), &none),
+            Ok(Some("claude-code".into()))
+        );
+        assert!(
+            agent(Some("cursor"), &none)
+                .unwrap_err()
+                .starts_with("--agent must be")
+        );
+        let wrong = environment(&[("TETHER_AGENT", "cursor")]);
+        assert!(
+            agent(None, &wrong)
+                .unwrap_err()
+                .starts_with("TETHER_AGENT must be")
+        );
+    }
 
     fn tap_tool() -> Value {
         json!({"name": "tap", "inputSchema": {"type": "object", "properties": {

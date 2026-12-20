@@ -110,7 +110,11 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             jevAPIKey: { try await Preferences.jevKeys.apiKey() },
             buildHistoryStore: buildHistoryStore,
             reviewsFolder: reviewsFolder,
-            reviews: reviewCenter
+            reviews: reviewCenter,
+            // Settings ▸ Agents ▸ Goals; the switch changes it while the server runs. The
+            // overrides file is this build's own (the Debug app's is apart from the release's).
+            runGoal: Preferences.runsGoals(),
+            runGoalConfig: Tether.identity.bundleSupportDirectory().appending(path: "run-goal.json")
         )
     )
     reviewService.attach(server: server)
@@ -198,7 +202,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         // The View Inspector's Relaunch to Inspect: Tether's view probe, inserted only then.
         viewProbe: ViewProbeClient(),
         windowControl: window,
-        appControl: appControl
+        appControl: appControl,
+        runGoal: server
     )
 }
 

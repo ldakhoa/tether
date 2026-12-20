@@ -52,6 +52,92 @@ async fn launch_says_so_when_the_app_has_not_drawn_within_the_wait() {
     assert!(text.contains("wait_for"), "{text}");
 }
 
+/// A screen with the app's own content below the status bar.
+fn drawn_screen() -> UiElement {
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new("StaticText", Rect::new(52.0, 21.7, 44.3, 21.7)).label("9:41"),
+        UiElement::new("Button", Rect::new(20.0, 120.0, 362.0, 44.0)).label("New Note"),
+    ])
+}
+
+#[tokio::test]
+async fn launch_trusts_the_process_a_tree_came_from_over_asking_for_the_front_app() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    // The launch reports process 4242; the reads come from it. A session that has read the
+    // screen before knows the device can say.
+    h.phone().set_tree_process_ids(&[4242]);
+    h.text("describe_ui", json!({})).await;
+    let text = h
+        .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
+    assert_eq!(text, "Launched com.example.Notes (pid 4242).");
+    assert_eq!(h.phone().foreground_reads(), 0);
+}
+
+#[tokio::test]
+async fn launch_waits_while_the_tree_is_still_of_another_process() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    // The first reads still describe the app that was in front before, and the device does not
+    // name the launched app as the front one either.
+    h.phone().set_tree_process_ids(&[77, 77, 77, 4242]);
+    h.text("describe_ui", json!({})).await;
+    h.phone().set_launches_stay_behind(true);
+    let text = h
+        .text(
+            "launch_app",
+            json!({"bundle_id": "com.example.Notes", "return_ui": true}),
+        )
+        .await;
+    assert!(!text.contains("had not drawn"), "{text}");
+    assert!(text.contains("New Note"), "{text}");
+    // Asked once the tree showed another process, and once more with the read that followed.
+    assert_eq!(h.phone().foreground_reads(), 2);
+}
+
+#[tokio::test]
+async fn launch_asks_for_the_front_app_when_the_tree_is_of_another_process() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    // A system alert over the launched app comes from the system's process.
+    h.phone().set_tree_process_ids(&[77]);
+    h.text("describe_ui", json!({})).await;
+    let text = h
+        .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
+    assert_eq!(text, "Launched com.example.Notes (pid 4242).");
+    assert_eq!(h.phone().foreground_reads(), 1);
+}
+
+#[tokio::test]
+async fn launch_never_takes_another_process_tree_for_the_app() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    h.phone().set_tree_process_ids(&[77]);
+    h.text("describe_ui", json!({})).await;
+    // The launched app does not come to the front: what is on screen is another app's.
+    h.phone().set_launches_stay_behind(true);
+    let text = h
+        .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
+    assert!(
+        text.starts_with("Launched com.example.Notes (pid 4242). The app had not drawn"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn launch_asks_for_the_front_app_when_the_device_cannot_name_the_tree_process() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    let text = h
+        .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
+    assert_eq!(text, "Launched com.example.Notes (pid 4242).");
+    assert_eq!(h.phone().foreground_reads(), 1);
+}
+
 #[tokio::test]
 async fn the_newest_crash_report_is_read_in_one_step() {
     let h = Harness::new(vec![]);
@@ -281,6 +367,42 @@ async fn a_text_field_is_found_by_its_placeholder_when_it_has_no_label() {
     assert!(
         waited.starts_with("Element with label \"Full name\" appeared"),
         "{waited}"
+    );
+}
+
+/// A Compose text field that holds text lists its label as an element inside it. Filling by that
+/// label fills the field: it touches the field and empties it first, instead of typing into the
+/// middle of what it holds.
+#[tokio::test]
+async fn filling_by_a_label_drawn_inside_a_field_fills_and_clears_the_field() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("TextField", Rect::new(60.0, 374.0, 272.0, 56.0))
+                .value("hello0")
+                .children(vec![
+                    UiElement::new("StaticText", Rect::new(76.0, 382.0, 28.0, 16.0)).label("Note"),
+                ]),
+        ]),
+    );
+    let text = h
+        .text(
+            "fill",
+            json!({"fields": [{"label": "Note", "text": "hello1"}]}),
+        )
+        .await;
+    assert_eq!(text, "Filled TextField \"Note\" with \"hello1\".");
+    let events = h.phone().events();
+    assert!(
+        events.contains(&FakeEvent::Touch(
+            TouchPhase::Began,
+            Point::new(196.0, 402.0)
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&FakeEvent::Key(HidKey::DELETE_BACKWARD, KeyPhase::Down)),
+        "{events:?}"
     );
 }
 

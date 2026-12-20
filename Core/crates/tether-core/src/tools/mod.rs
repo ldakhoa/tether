@@ -37,6 +37,7 @@ mod simulator_controls;
 pub mod simulators;
 pub mod snapshots;
 pub mod standalone;
+pub mod step_text;
 mod steps;
 mod tap;
 pub mod targeting;
@@ -234,8 +235,10 @@ pub struct ToolHost {
     pub approval_timeout: Duration,
     pub paths: HostPaths,
     /// Tether runs headless (`tether headless`): nobody sees its window or a mirror, so the
-    /// instructions ask agents to show the person screenshots of the steps that matter.
+    /// instructions ask agents to show the person a screenshot when a task ends or fails.
     pub headless: bool,
+    /// The `run_goal` setting and what a goal's model runs on ([`crate::goal`]).
+    pub goals: Arc<crate::goal::Goals>,
 }
 
 impl ToolHost {
@@ -264,6 +267,7 @@ impl ToolHost {
             && (self.rolling_buffer.is_some() || !tool.is_buffer())
             && (self.browser.is_some() || tool != Tool::StartBrowserPairing)
             && (self.holds.is_some() || tool != Tool::ReleaseDevice)
+            && (tool != Tool::RunGoal || self.goals.is_enabled())
             && (tool != Tool::ManageBrowserClients
                 || self.browser.as_ref().is_some_and(|b| b.manages_clients()))
     }
@@ -303,6 +307,7 @@ impl ToolHost {
             remote_simulators: remote::RemoteSimulators::default(),
             remote_snapshots: remote::RemoteSnapshots::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
+            goals: Arc::new(crate::goal::Goals::new(paths.home.clone())),
             paths,
             headless: false,
         }

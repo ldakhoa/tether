@@ -438,7 +438,9 @@ private struct PairedClientRow: View {
 }
 
 /// The code and its QR code while pairing is open. Closes by itself once a device pairs; closing
-/// it withdraws the code.
+/// it withdraws the code. While a hub member's code is open instead, which the Mac is never told,
+/// the sheet says a member is pairing and offers a new code, and shows one of its own by itself
+/// once theirs is used, ends, or is no longer fresh.
 struct PairingSheet: View {
     let remote: RemoteModel
 
@@ -461,6 +463,21 @@ struct PairingSheet: View {
 
     @ViewBuilder
     private var content: some View {
+        if remote.pairingIsForMember {
+            ContentUnavailableView {
+                Label("A Hub Member Is Pairing", systemImage: "person.2.badge.key")
+            } description: {
+                Text("A member of this Mac’s hub is pairing a browser with this Mac. A code appears here once they have paired, or within about 20 seconds; a new code now stops theirs from working.")
+            } actions: {
+                Button("Show a New Code") { remote.beginPairing(replacingMembers: true) }
+            }
+        } else {
+            codeContent
+        }
+    }
+
+    @ViewBuilder
+    private var codeContent: some View {
         switch remote.pairing {
         case .open(let code, let uri, let expiresAt, let attemptsLeft):
             codeView(code: code, uri: uri)
@@ -484,7 +501,7 @@ struct PairingSheet: View {
             } actions: {
                 Button("Show a New Code") { remote.beginPairing() }
             }
-        case .closed, .paired:
+        case .closed, .paired, .openForMember:
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

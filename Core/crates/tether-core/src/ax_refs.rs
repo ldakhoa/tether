@@ -9,6 +9,10 @@ use serde_json::json;
 use crate::model::{Point, Rect, UiElement};
 use crate::ui::{checked_state, format, is_interactive, role_key};
 
+mod page;
+
+pub(crate) use page::{Page, new_titles, page_change};
+
 pub(crate) type RefStore = Mutex<HashMap<String, RefState>>;
 
 pub(crate) fn lock(store: &RefStore) -> MutexGuard<'_, HashMap<String, RefState>> {
@@ -132,7 +136,17 @@ impl RefElement {
     }
 
     fn text(&self) -> String {
-        let mut parts = vec![self.reference.clone(), self.role.clone()];
+        self.described(true)
+    }
+
+    /// The element in words. With `placed`, as a snapshot lists it: under its ref and with its
+    /// frame. Without, only what it says, for a screen nothing can act on any more.
+    fn described(&self, placed: bool) -> String {
+        let mut parts = Vec::new();
+        if placed {
+            parts.push(self.reference.clone());
+        }
+        parts.push(self.role.clone());
         if let Some(label) = &self.label {
             parts.push(format::q(label));
         }
@@ -142,7 +156,9 @@ impl RefElement {
         if let Some(identifier) = &self.identifier {
             parts.push(format!("id={}", format::q(identifier)));
         }
-        parts.push(format::frame(self.frame));
+        if placed {
+            parts.push(format::frame(self.frame));
+        }
         if !self.enabled {
             parts.push("disabled".into());
         }
@@ -157,6 +173,20 @@ impl RefElement {
         }
         parts.join(" ")
     }
+}
+
+/// What `tree` showed, an element with a label or a value per line as a snapshot lists it, but
+/// without refs or frames: the text of a page the device has since left.
+pub(crate) fn page_text(tree: &UiElement) -> String {
+    Nodes::new(tree)
+        .items
+        .iter()
+        .filter(|node| !node.offscreen)
+        .map(|node| RefElement::new(0, node))
+        .filter(|element| element.label.is_some() || element.value.is_some())
+        .map(|element| element.described(false))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn serialize_frame<S: serde::Serializer>(frame: &Rect, serializer: S) -> Result<S::Ok, S::Error> {
@@ -236,6 +266,8 @@ pub(crate) struct RefState {
     last: Option<Vec<RefElement>>,
     filter: SnapshotFilter,
     issued: u64,
+    /// Whether `live` is the tree `last` was made from.
+    published: bool,
 }
 
 impl RefState {
@@ -261,7 +293,25 @@ impl RefState {
         Some((only.center(), only.role.clone()))
     }
 
+    /// The screen the latest snapshot showed, as its tree and in the text form of
+    /// `describe_ui` with refs: right after a snapshot, the screen the agent was given. `None`
+    /// before any snapshot, or once a ref lookup has moved the live view past it.
+    pub(crate) fn latest_screen(&self) -> Option<(&UiElement, String)> {
+        if !self.published {
+            return None;
+        }
+        let (tree, elements) = (self.live.as_ref()?, self.last.as_ref()?);
+        let mut lines = vec![format!(
+            "Screen {}×{} points, origin top-left.",
+            format::number(tree.frame.width),
+            format::number(tree.frame.height)
+        )];
+        lines.extend(elements.iter().map(RefElement::text));
+        Some((tree, lines.join("\n")))
+    }
+
     pub fn retire(&mut self) {
+        self.published = false;
         self.live = None;
         self.ids.clear();
     }
@@ -277,6 +327,7 @@ impl RefState {
         if self.last.is_some() && self.live.as_ref() != Some(tree) {
             self.observe(tree, &Nodes::new(tree));
             self.live = Some(tree.clone());
+            self.published = false;
         }
     }
 
@@ -305,6 +356,7 @@ impl RefState {
         }
         let screen = nodes.screen;
         self.live = Some(tree);
+        self.published = true;
         Snapshot {
             pinch_ref: true,
             scroll_search: true,
@@ -363,6 +415,7 @@ impl RefState {
             });
         if self.live.as_ref() != Some(tree) {
             self.live = Some(tree.clone());
+            self.published = false;
         }
         target.unwrap_or(Err(RefError::Stale))
     }
@@ -450,6 +503,8 @@ struct Node<'a> {
     enclosing_heading: Option<usize>,
     named_parent: Option<usize>,
     offscreen: bool,
+    /// Part of the on-screen keyboard.
+    in_keyboard: bool,
 }
 
 impl Node<'_> {
@@ -507,6 +562,7 @@ struct Context {
     clip: Rect,
     parent: Option<usize>,
     in_navigation: bool,
+    in_keyboard: bool,
 }
 
 fn nonempty(text: &Option<String>) -> Option<&str> {
@@ -526,6 +582,7 @@ impl<'a> Nodes<'a> {
             clip: root.frame,
             parent: None,
             in_navigation: false,
+            in_keyboard: false,
         };
         for child in &root.children {
             nodes.visit(child, context, &mut headings);
@@ -564,6 +621,7 @@ impl<'a> Nodes<'a> {
             "adjustable",
         ]);
         let navigation = role == "navigationbar";
+        let keyboard = context.in_keyboard || role == "keyboard";
         let heading = navigation
             || has_role(&["heading", "header"])
             || (context.in_navigation && matches!(role.as_str(), "statictext" | "text"));
@@ -585,6 +643,7 @@ impl<'a> Nodes<'a> {
             enclosing_heading: headings[context.scope],
             named_parent: context.parent,
             offscreen: !has_area(frame) || !context.clip.contains(element.center()),
+            in_keyboard: keyboard,
         });
         if heading && self.items[index].name().is_some() {
             headings[context.scope] = Some(index);
@@ -596,6 +655,7 @@ impl<'a> Nodes<'a> {
                 context.parent
             },
             in_navigation: context.in_navigation || navigation,
+            in_keyboard: self.items[index].in_keyboard,
             ..context
         };
         if scroll {

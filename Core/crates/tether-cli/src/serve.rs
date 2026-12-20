@@ -74,6 +74,8 @@ pub struct Request {
     /// that asks hears the device it shows. `None` leaves it to the daemon, which has it off.
     pub device_sound: Option<bool>,
     pub browser_microphone: bool,
+    /// `--run-goal`: offer `run_goal` to Claude Code, Codex and Gemini in Antigravity.
+    pub run_goal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +189,9 @@ pub fn plan(
     }
     if request.browser_microphone {
         arguments.push("--browser-microphone".into());
+    }
+    if request.run_goal {
+        arguments.push("--run-goal".into());
     }
     match request.device_sound {
         Some(true) => arguments.push("--device-sound".into()),
@@ -794,6 +799,7 @@ mod tests {
                 device_sessions: false,
                 device_sound: None,
                 browser_microphone: false,
+                run_goal: false,
                 session_grace: None,
                 load_limit: None,
                 agent_devices: None,
@@ -932,6 +938,24 @@ mod tests {
             "{:?}",
             kept.arguments
         );
+
+        // run_goal goes to the daemon only when asked for.
+        let goals = |run_goal| {
+            plan(
+                &Request {
+                    run_goal,
+                    ..Request::default()
+                },
+                false,
+                &fake_machine(socket.clone(), false),
+                Some(daemon.clone()),
+            )
+            .unwrap()
+            .arguments
+            .contains(&"--run-goal".to_owned())
+        };
+        assert!(goals(true));
+        assert!(!goals(false));
 
         // Device sound goes to the daemon only when asked for, either way.
         let sound = |device_sound| {

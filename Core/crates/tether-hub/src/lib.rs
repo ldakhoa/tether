@@ -34,6 +34,7 @@ mod control;
 mod fleet;
 pub mod history;
 mod http;
+mod inspections;
 mod library;
 mod notices;
 pub mod origin;

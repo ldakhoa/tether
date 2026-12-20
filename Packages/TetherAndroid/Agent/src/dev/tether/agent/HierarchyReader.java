@@ -21,7 +21,10 @@ import org.xmlpull.v1.XmlSerializer;
 /**
  * Short-lived, read-only UiAutomation session on Android 13+ emulators. Runs separately from
  * the video and input agent so a mirror can stay connected without occupying UiAutomation.
- * The only transport is the launching adb stream. R requests a new hierarchy, Q releases it.
+ * The only transport is the launching adb stream, with one request at a time. R requests a new
+ * hierarchy as XML, T the touch map that TouchMap prints as JSON, and Q releases UiAutomation.
+ * Each reply is a four-byte big-endian length and the payload. A request that fails, or one this
+ * version does not know, ends the stream without a reply, and the host falls back.
  */
 public final class HierarchyReader {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
@@ -82,17 +85,46 @@ public final class HierarchyReader {
 
             DataOutputStream output = new DataOutputStream(System.out);
             boolean first = true;
-            while (System.in.read() == 'R') {
+            for (int request = System.in.read(); request == 'R' || request == 'T'; request = System.in.read()) {
                 expiresAt = SystemClock.elapsedRealtime() + 3400;
-                byte[] xml = read(reader, first);
-                first = false;
-                output.writeInt(xml.length);
-                output.write(xml);
+                byte[] reply;
+                if (request == 'R') {
+                    reply = read(reader, first);
+                    first = false;
+                } else {
+                    reply = touchMap(reader, service);
+                    // The touch map asks for every interactive window, which can change the
+                    // children Android exposes. The next hierarchy is read as if attaching anew.
+                    first = true;
+                }
+                // The reply is complete before its first byte is written: a failure sends nothing.
+                output.writeInt(reply.length);
+                output.write(reply);
                 output.flush();
                 expiresAt = SystemClock.elapsedRealtime() + 2800;
             }
         } finally {
             UiAutomation.class.getDeclaredMethod("disconnect").invoke(reader);
+        }
+    }
+
+    /**
+     * What the one-shot TouchMap program prints, from this connection. Only this request sees
+     * every interactive window: hierarchy reads keep the flags of the dump they replace.
+     */
+    private byte[] touchMap(UiAutomation reader, AccessibilityServiceInfo service) throws Exception {
+        int flags = service.flags;
+        service.flags = flags | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        reader.setServiceInfo(service);
+        try {
+            // A new connection starts with an empty cache; this one may hold the last walk.
+            if (!Boolean.TRUE.equals(clearCache.invoke(reader))) {
+                throw new IOException("Could not clear the accessibility cache");
+            }
+            return TouchMap.encode(reader);
+        } finally {
+            service.flags = flags;
+            reader.setServiceInfo(service);
         }
     }
 

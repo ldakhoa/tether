@@ -1,6 +1,50 @@
 import Foundation
+import OSLog
 import Synchronization
 import TetherCore
+
+/// Which way Tether reads an emulator's screen, for the session's diagnostics. The fast reader
+/// runs `TetherAndroidAgent.dex` on the device and answers in tens of milliseconds; the fallback,
+/// `uiautomator dump`, takes about two seconds a read.
+enum AndroidUIReaderStatus: Sendable, Equatable {
+    /// The fast reader is set up but has not read yet.
+    case ready
+    /// The last read came from the fast reader.
+    case agent
+    /// The fast reader failed on the last read, for this reason, and `uiautomator dump` answered.
+    case fellBack(String)
+    /// The fast reader is not used, for this reason; every read is a `uiautomator dump`.
+    case off(String)
+
+    var summary: String {
+        switch self {
+        case .ready: "On-device reader (\(AndroidAgentLibrary.fileName))"
+        case .agent: "On-device reader (\(AndroidAgentLibrary.fileName))"
+        case .fellBack(let reason): "uiautomator dump (the on-device reader failed: \(reason))"
+        case .off(let reason): "uiautomator dump (\(reason))"
+        }
+    }
+}
+
+/// Warnings about the screen reader, in the unified log and on standard error, where the person
+/// who started `tether serve` sees them.
+enum AndroidUIReaderLog {
+    private static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "AndroidUIReader")
+    private static let warnedMissing = Atomic<Bool>(false)
+
+    static func warn(_ message: String) {
+        logger.warning("\(message, privacy: .public)")
+        FileHandle.standardError.write(Data("warning: \(message)\n".utf8))
+    }
+
+    /// Once per process: every emulator session would say the same.
+    static func missingAgent() {
+        guard !warnedMissing.exchange(true, ordering: .relaxed) else { return }
+        warn(
+            "\(AndroidAgentLibrary.fileName) was not found beside the executable or in the app, so Android emulator "
+                + "screens are read with uiautomator dump (about 2 s a read). Set TETHER_ANDROID_AGENT_DEX to its path.")
+    }
+}
 
 /// A successful input request can precede both the next frame and the accessibility
 /// update. Only a subsequent fast UI read needs to wait. A tap in empty space must
@@ -23,6 +67,10 @@ struct AndroidTouchResponse: Sendable {
 actor AndroidHierarchyReader {
     private let dexURL: URL?
     nonisolated var isEnabled: Bool { dexURL != nil }
+    private let currentStatus: Mutex<AndroidUIReaderStatus>
+    /// Which reader served the last read, or why the fast one is off.
+    nonisolated var status: AndroidUIReaderStatus { currentStatus.withLock { $0 } }
+    private var warnedFallback = false
     private let idleTime: Duration
     private let timeout: Duration
     private var installed = false
@@ -32,8 +80,13 @@ actor AndroidHierarchyReader {
     private var busy = false
     private var queue: [CheckedContinuation<Void, Never>] = []
 
-    init(dexURL: URL?, idleTime: Duration = .milliseconds(1800), timeout: Duration = .seconds(3)) {
+    /// - Parameter offReason: why there is no `dexURL`, for the diagnostics.
+    init(
+        dexURL: URL?, offReason: String = "the on-device reader is not used here",
+        idleTime: Duration = .milliseconds(1800), timeout: Duration = .seconds(3)
+    ) {
         self.dexURL = dexURL
+        self.currentStatus = Mutex(dexURL == nil ? .off(offReason) : .ready)
         self.idleTime = idleTime
         self.timeout = timeout
     }
@@ -93,14 +146,12 @@ actor AndroidHierarchyReader {
                 }
                 try checkActive()
                 if let channel {
-                    let xml = try await channel.read(timeout: timeout)
+                    let xml = try await channel.request(.hierarchy, timeout: timeout)
                     try checkActive()
                     let result = try AndroidAccessibility.tree(fromDump: xml, geometry: geometry)
                     guard !result.children.isEmpty else { throw DeviceError.operationFailed("Empty Android hierarchy.") }
-                    expiry = Task { [weak self, idleTime] in
-                        do { try await Task.sleep(for: idleTime) } catch { return }
-                        await self?.expire()
-                    }
+                    currentStatus.withLock { $0 = .agent }
+                    scheduleExpiry()
                     return result
                 }
             } catch {
@@ -110,9 +161,69 @@ actor AndroidHierarchyReader {
                 installed = false
                 try checkActive()
                 try await checkAvailability(adb)
+                let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                currentStatus.withLock { $0 = .fellBack(reason) }
+                if !warnedFallback {
+                    warnedFallback = true
+                    AndroidUIReaderLog.warn(
+                        "The on-device Android UI reader failed (\(reason)); reading the screen with uiautomator dump "
+                            + "instead, which takes about 2 s. It is tried again on the next read.")
+                }
             }
         }
         return try await dump(over: adb, geometry: geometry)
+    }
+
+    /// The touch map behind accessibility hit testing: the active window's nodes and the windows
+    /// above it. The warm reader answers it on its own UiAutomation connection, so the next read
+    /// needs no reconnect. When the reader is off, another client holds UiAutomation, or the
+    /// request fails (an agent too old to know it, a broken stream, a reply `decode` rejects),
+    /// the reader lets go and `fallback`, which starts a client of its own, answers instead.
+    func touchMap<Value: Sendable>(
+        over adb: any AdbTransport, decode: @Sendable (Data) throws -> Value,
+        fallback: @Sendable () async throws -> Value
+    ) async throws -> Value {
+        await acquire()
+        defer { advance() }
+        try checkActive()
+        expiry?.cancel()
+        if let dexURL {
+            do {
+                if channel == nil {
+                    try await checkAvailability(adb)
+                    if !installed {
+                        try await AndroidAgentClient.deployIfNeeded(dexURL: dexURL, over: adb)
+                        installed = true
+                    }
+                    try checkActive()
+                    channel = try await Channel.open(over: adb)
+                }
+                try checkActive()
+                if let channel {
+                    let reply = try await channel.request(.touchMap, timeout: timeout)
+                    try checkActive()
+                    let value = try decode(reply)
+                    scheduleExpiry()
+                    return value
+                }
+            } catch {
+                // Nothing of a failed request is used. The stream is closed before another
+                // client starts, so no late bytes can reach a later request.
+                await disconnect()
+                installed = false
+                try checkActive()
+            }
+        }
+        await disconnect()
+        try checkActive()
+        return try await fallback()
+    }
+
+    private func scheduleExpiry() {
+        expiry = Task { [weak self, idleTime] in
+            do { try await Task.sleep(for: idleTime) } catch { return }
+            await self?.expire()
+        }
     }
 
     private func checkActive() throws {
@@ -172,10 +283,25 @@ actor AndroidHierarchyReader {
             return Self(stream: stream, replies: replies)
         }
 
-        func read(timeout: Duration) async throws -> Data {
+        /// What the agent's HierarchyReader is asked for: one byte on the stream.
+        enum Request: UInt8 {
+            /// The active window as `uiautomator dump` XML.
+            case hierarchy = 0x52  // R
+            /// The touch map, the JSON that `TouchMap` prints.
+            case touchMap = 0x54  // T
+
+            var operation: String {
+                switch self {
+                case .hierarchy: "reading the Android UI"
+                case .touchMap: "checking the Android touch target"
+                }
+            }
+        }
+
+        func request(_ request: Request, timeout: Duration) async throws -> Data {
             let pending = try replies.begin()
-            try await stream.write(Data("R".utf8))
-            return try await pending.value(timeout: timeout, operation: "reading the Android UI") { stream.close() }
+            try await stream.write(Data([request.rawValue]))
+            return try await pending.value(timeout: timeout, operation: request.operation) { stream.close() }
         }
 
         func close() async {
@@ -186,7 +312,8 @@ actor AndroidHierarchyReader {
         }
     }
 
-    /// The adb callback may split either the four-byte big-endian length or the UTF-8 payload.
+    /// The adb callback may split either the four-byte big-endian length or the UTF-8 payload
+    /// (XML for a hierarchy, JSON for a touch map).
     /// There is at most one outstanding request and unsolicited bytes invalidate the stream.
     private final class Replies: Sendable {
         private struct State {

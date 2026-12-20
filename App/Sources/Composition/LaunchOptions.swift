@@ -148,8 +148,9 @@ struct HeadlessOptions: Equatable, Sendable {
 /// - `-DemoSettingsTab general|appearance|simulators|capture|agents|remote|advanced`: the pane Settings
 ///   opens on. The old tab names still work (`mcp` opens Agents).
 /// - `-DemoSettingsSearch <text>`: start Settings with this search, to show it narrowing the list.
-/// - `-DemoRemote on|pairing`: in the demo, turn remote control on; `pairing` also opens the
-///   pairing sheet once Settings shows the Remote pane.
+/// - `-DemoRemote on|pairing|member`: in the demo, turn remote control on; `pairing` also opens
+///   the pairing sheet once Settings shows the Remote pane, and `member` then has a hub member's
+///   code replace the sheet's.
 /// - `-DemoMenuBar YES`: show the menu bar item (it is off by default; the demo remembers neither).
 /// - `-DemoSnapshot <path.png>`: once the windows have settled, render one window to a PNG,
 ///   write `<path>.json` beside it with the pane widths and toolbar overflow, then quit.
@@ -167,7 +168,7 @@ struct LayoutLaunchOptions: Equatable, Sendable {
     }
 
     enum RemoteDemo: String, Sendable {
-        case on, pairing
+        case on, pairing, member
     }
 
     var windowSize: CGSize?

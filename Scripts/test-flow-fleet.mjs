@@ -1497,8 +1497,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 for (const sample of times.slice(reported)) progress(sample + ' ms')
                 reported = times.length
             }
-            const stage = child.exitCode !== null && (worker || iosLogin)
-                ? lastWorkerCheck(child.errors) : undefined
+            const stage = child.exitCode !== null ? lastWorkerCheck(child.errors) : undefined
             assert.equal(child.exitCode, null, stage || 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
         }, iosLogin ? 6500 : 2200)

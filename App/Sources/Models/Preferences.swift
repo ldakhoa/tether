@@ -27,6 +27,10 @@ enum Preferences {
     /// The all-apps switch supersedes any earlier single-app permission.
     static let jevEnabled = "JevEnabled"
     static let jevBundleID = "JevBundleID"
+    /// Bool, default false: offer `run_goal` to Claude Code, Codex and Gemini in Antigravity
+    /// (Settings ▸ Agents ▸ Goals, `RunGoalModel`). Read when the agent server is made, and
+    /// applied to the running server when the switch changes. Not registered: missing means off.
+    static let runGoalEnabled = "RunGoalEnabled"
     static let jevKeys: JevAPIKeyStore = LaunchOptions.current.usesDemo
         ? JevAPIKeyStore(temporary: MemorySecureStore())
         : JevAPIKeyStore(service: Tether.bundleIdentifier + ".jev")
@@ -161,6 +165,12 @@ enum Preferences {
     /// Whether agents get the `lookin_*` tools; true unless the person turned them off.
     static func offersLookinTools(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: lookinToolsEnabled) as? Bool ?? true
+    }
+
+    /// Whether agents are offered `run_goal`; off unless the person turned it on. A nil store (the
+    /// demo, the test host) keeps nothing, so it is off.
+    static func runsGoals(in defaults: UserDefaults? = .standard) -> Bool {
+        defaults?.bool(forKey: runGoalEnabled) ?? false
     }
 
     static func jevScope(in defaults: UserDefaults = .standard) -> JevScope {

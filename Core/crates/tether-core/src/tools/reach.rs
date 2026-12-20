@@ -11,7 +11,7 @@ use crate::model::{DeviceError, Point, Rect, UiElement};
 use crate::ui::{ElementQuery, is_interactive, role_key};
 
 pub const COVERED: &str = "occluded: the target is covered. No touch was sent.";
-pub const UNSTABLE: &str = "unstable: could not confirm the target. No touch was sent.";
+pub const UNSTABLE: &str = "unstable: could not confirm the target. No touch was sent. Read the screen again (describe_ui with refs=true) and target what it shows.";
 pub const DISABLED: &str = "disabled: the target is disabled. No touch was sent.";
 
 /// What the simulator bridge (`TSBAccessibility.m`) reports when nothing is in front.

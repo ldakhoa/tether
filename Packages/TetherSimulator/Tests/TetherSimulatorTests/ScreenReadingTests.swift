@@ -76,6 +76,65 @@ struct TouchResponseTests {
         #expect(!follower.settled(at: after(210)))
     }
 
+    /// A tap confirmed by a read that did not follow it: its label changed 40 ms after the touch,
+    /// and the first read that follows the touch asks at 150 ms.
+    @Test func anAnswerDrawnBeforeTheFirstReadCounts() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        follower.sample(8, lastFrame: after(40), at: after(150))
+        #expect(follower.answered)
+        #expect(follower.since == after(40), "the picture has rested since the frame that changed it")
+        #expect(follower.readable(at: after(150), for: TouchResponse.restBeforeRead))
+        #expect(follower.settled(at: after(150)))
+    }
+
+    /// The picture as the touch left it is still what the reads see: the touch may yet take effect.
+    @Test func aTouchWithNoEffectWaitsOutTheSilence() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        for time in stride(from: 150, through: 490, by: 10) { follower.sample(7, lastFrame: nil, at: after(time)) }
+        #expect(!follower.answered)
+        #expect(!follower.readable(at: after(349), for: TouchResponse.restBeforeRead))
+        #expect(follower.readable(at: after(350), for: TouchResponse.restBeforeRead))
+        #expect(!follower.settled(at: after(499)))
+        #expect(follower.settled(at: after(500)))
+    }
+
+    /// A control that only highlights has no effect either, though its frames are drawn after the touch.
+    @Test func aHighlightAfterTheTouchIsNotAnAnswer() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        for time in stride(from: 20, through: 200, by: 16) { follower.sample(7, lastFrame: after(time), at: after(time)) }
+        #expect(!follower.answered)
+        #expect(!follower.settled(at: after(299)))
+        #expect(follower.settled(at: after(300)))
+    }
+
+    /// A switch that changes 290 ms after the touch: the reads before it wait, and then the change rests.
+    @Test func anEffectThatStartsLateIsWaitedFor() {
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        follower.sample(7, lastFrame: nil, at: after(100))
+        #expect(!follower.readable(at: after(100), for: TouchResponse.restBeforeRead))
+        follower.sample(8, lastFrame: after(290), at: after(300))
+        #expect(follower.answered)
+        #expect(follower.since == after(290))
+        #expect(!follower.settled(at: after(369)))
+        #expect(follower.settled(at: after(370)))
+        follower.sample(9, lastFrame: after(380), at: after(385))
+        #expect(!follower.settled(at: after(459)))
+        #expect(follower.settled(at: after(460)))
+    }
+
+    /// A read after a confirmed tap compares with the elements from before the tap, not with what
+    /// the confirming read found, which already showed the answer.
+    @Test func elementsAreAwaitedOnlyWhileTheyAreThoseFromBeforeTheTouch() {
+        let before = UIElement(role: "Application", frame: .zero, children: [UIElement(role: "StaticText", label: "Step 1", frame: .zero)])
+        let after = UIElement(role: "Application", frame: .zero, children: [UIElement(role: "StaticText", label: "Step 2", frame: .zero)])
+        var follower = TouchFollower(ended: start, leavesControlOut: true, version: 7, since: start - .seconds(1))
+        #expect(!follower.awaitsElements(found: before, before: before, at: self.after(100)), "nothing has answered")
+        follower.sample(8, lastFrame: self.after(40), at: self.after(100))
+        #expect(follower.awaitsElements(found: before, before: before, at: self.after(100)))
+        #expect(!follower.awaitsElements(found: after, before: before, at: self.after(100)))
+        #expect(!follower.awaitsElements(found: before, before: before, at: self.after(500)), "the silence is over")
+    }
+
     /// Without a control to leave out, its highlight cannot be told from the effect.
     @Test func framesOfAnUnknownControlAreNotItsEffect() {
         var follower = TouchFollower(ended: start, leavesControlOut: false, since: start)
@@ -175,6 +234,95 @@ struct TouchResponseTests {
         #expect(state.touch?.lastFrame == nil)
     }
 
+    /// A tap that soon after another leaves the other button out too: it goes on fading.
+    @Test func theControlOfATouchJustBeforeIsStillFading() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let info = DisplayInfo(pixelSize: CGSize(width: 120, height: 200), scale: 1)
+        var state = SimulatorDisplay.State(surface: surface, seed: surface.seed, sequence: 0, info: info)
+        let first = CGRect(x: 10, y: 20, width: 100, height: 40), second = CGRect(x: 10, y: 80, width: 100, height: 40)
+        state.controls = [first, second]
+        let start = ContinuousClock.now
+        state.touchEnded(at: start, point: CGPoint(x: 50, y: 40))
+        #expect(state.touch?.control == first)
+        #expect(state.touch?.fading == nil)
+        state.touchEnded(at: start + .milliseconds(250), point: CGPoint(x: 50, y: 100))
+        #expect(state.touch?.control == second)
+        #expect(state.touch?.fading == first)
+        state.touchEnded(at: start + .milliseconds(300), point: CGPoint(x: 50, y: 100))
+        #expect(state.touch?.fading == nil, "the same control again")
+        state.touchEnded(at: start + .milliseconds(1000), point: CGPoint(x: 50, y: 40))
+        #expect(state.touch?.fading == nil, "its fade is over")
+    }
+
+    /// The picture taken just before the touch ended is what the first read after it compares with.
+    @Test func theSampleBeforeTheTouchUpIsWhatTheTouchIsComparedWith() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let info = DisplayInfo(pixelSize: CGSize(width: 120, height: 200), scale: 1)
+        var state = SimulatorDisplay.State(surface: surface, seed: surface.seed, sequence: 0, info: info)
+        let button = CGRect(x: 10, y: 80, width: 100, height: 40), point = CGPoint(x: 50, y: 100)
+        state.controls = [button]
+        let areas = SimulatorDisplay.areas(control: button, fading: nil, scale: 1)
+        let strip = SimulatorDisplay.strip(scale: 1)
+        let picture = try #require(SimulatorDisplay.outsidePicture(surface: surface, excluding: areas, strip: strip))
+        let start = ContinuousClock.now
+        state.beforeTouchUp = (point, areas, picture, start - .seconds(1), start)
+        state.touchEnded(at: start + .milliseconds(5), point: point)
+        #expect(state.beforeTouchUp == nil)
+        let surroundings = try #require(state.touch?.surroundings)
+        #expect(surroundings.since == start - .seconds(1))
+        func now() -> UInt64 {
+            SimulatorDisplay.surroundingsVersion(surface: surface, scale: 1, control: button, fading: nil, touch: start + .milliseconds(5))
+        }
+        #expect(surroundings.version == now())
+        // The app answers before the first read: a label above the button changes.
+        surface.lock(options: [], seed: nil)
+        let pixel = surface.baseAddress + 30 * surface.bytesPerRow + 40 * 4
+        pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+        surface.unlock(options: [], seed: nil)
+        #expect(surroundings.version != now())
+
+        // A sample of another place, or from too long before, is not used.
+        state.beforeTouchUp = (CGPoint(x: 60, y: 100), areas, picture, start, start)
+        state.touchEnded(at: start + .seconds(1), point: point)
+        #expect(state.touch?.surroundings == nil)
+        state.beforeTouchUp = (point, areas, picture, start, start)
+        state.touchEnded(at: start + .seconds(2), point: point)
+        #expect(state.touch?.surroundings == nil)
+    }
+
+    @Test func twoControlsCanBeLeftOut() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let tap = ContinuousClock.now
+        // Overlapping in rows and side by side in one band, the second reaching into the strip.
+        let areas = [CGRect(x: 10.5, y: 20.5, width: 40, height: 60), CGRect(x: 60, y: 50, width: 60, height: 60)]
+        func version() -> UInt64 { SimulatorDisplay.outsideVersion(surface: surface, excluding: areas, strip: 8, touch: tap) }
+        func flip(_ x: Int, _ y: Int) {
+            surface.lock(options: [], seed: nil)
+            let pixel = surface.baseAddress + y * surface.bytesPerRow + x * 4
+            pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+            surface.unlock(options: [], seed: nil)
+        }
+        let first = version()
+        #expect(first >> 63 == 1)
+        for (x, y) in [(11, 21), (49, 79), (30, 55), (60, 50), (100, 109), (115, 150)] {
+            flip(x, y)
+            #expect(version() == first, "\(x), \(y)")
+            flip(x, y)
+        }
+        for (x, y) in [(10, 30), (50, 30), (55, 60), (59, 100), (30, 80), (100, 110), (0, 0), (111, 199)] {
+            flip(x, y)
+            #expect(version() != first, "\(x), \(y)")
+            flip(x, y)
+        }
+        #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: [areas[0], .zero], touch: tap) == 0)
+    }
+
     @Test func onlyTheInteriorOfTheTappedButtonMayAnimate() throws {
         let surface = try #require(IOSurface(properties: [
             .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
@@ -200,6 +348,40 @@ struct TouchResponseTests {
         #expect(version() == first)
         #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: button, touch: tap + .milliseconds(1)) != first)
         #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: .zero, touch: tap) == 0)
+    }
+
+    @Test func theScrollIndicatorMayFadeOverAPageAtRest() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let tap = ContinuousClock.now
+        func version(_ control: CGRect) -> UInt64 {
+            SimulatorDisplay.outsideVersion(surface: surface, excluding: control, strip: 8, touch: tap)
+        }
+        func flip(_ x: Int, _ y: Int) {
+            surface.lock(options: [], seed: nil)
+            let pixel = surface.baseAddress + y * surface.bytesPerRow + x * 4
+            pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+            surface.unlock(options: [], seed: nil)
+        }
+        // A button, and a row that reaches into the strip.
+        for control in [CGRect(x: 30, y: 40, width: 40, height: 40), CGRect(x: 0, y: 40, width: 120, height: 40)] {
+            let first = version(control)
+            #expect(first != 0)
+            for y in [0, 39, 60, 80, 199] {
+                for x in [112, 119] {
+                    flip(x, y)
+                    #expect(version(control) == first, "\(x), \(y)")
+                    flip(x, y)
+                }
+            }
+            // Anything that moves further in than the indicator is still seen.
+            for (x, y) in [(111, 0), (111, 39), (111, 80), (0, 199)] {
+                flip(x, y)
+                #expect(version(control) != first, "\(x), \(y)")
+                flip(x, y)
+            }
+        }
     }
 }
 

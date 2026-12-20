@@ -170,6 +170,7 @@ fn globals(command: &Cmd, parsed: &Parsed) -> Result<Globals, String> {
             no_launch: parsed.has("no-launch"),
             timeout: Duration::from_secs_f64(seconds.min(1.0e7)),
             verbose: parsed.has("verbose"),
+            agent: session::agent(parsed.value("agent"), &|name| std::env::var(name).ok())?,
         },
     })
 }

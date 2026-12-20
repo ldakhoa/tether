@@ -19,13 +19,21 @@ protocol RemoteControlService: AnyObject, Sendable {
     /// Stops listening, disconnects every device and closes pairing.
     func stop()
 
+    /// The pairing state the Mac may show: a code a fleet hub opened for one of its members is
+    /// `openForMember`, without the code.
     var pairingState: RemotePairingState { get }
     /// The pairing state now, then every change.
     func pairingUpdates() -> AsyncStream<RemotePairingState>
-    /// Opens pairing with a new code. Throws while the server is off.
+    /// Whether a code a fleet hub opened for one of its members opened moments ago and is still
+    /// open, so that an opening that leaves it alone would be refused now.
+    var memberIsPairing: Bool { get }
+    /// Opens pairing with a new code, in place of any code open. Throws while the server is off,
+    /// and, unless `replacingMembers`, while a hub member's code opened moments ago is open
+    /// (`RemoteServerError.memberIsPairing`), which it leaves as it is.
     @discardableResult
-    func beginPairing(minutes: UInt32) throws -> RemotePairingState
-    /// Closes pairing; the code shown stops working.
+    func beginPairing(minutes: UInt32, replacingMembers: Bool) throws -> RemotePairingState
+    /// Closes pairing; the code shown stops working. A code a fleet hub opened for one of its
+    /// members stays open: only a code this Mac opened closes.
     func cancelPairing()
 
     var pairedClients: [PairedClient] { get }
@@ -38,10 +46,14 @@ protocol RemoteControlService: AnyObject, Sendable {
     var browserStatus: BrowserAccessStatus { get }
     /// The browser access status now, then every change.
     func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus>
-    /// Opens pairing for a browser on this Mac and returns the page's address with the code in it.
-    /// The page uses the code only when that browser is not paired yet. Throws while browser access
-    /// is not running.
-    func beginBrowserPairing(minutes: UInt32) throws -> URL
+    /// Opens pairing for a browser on this Mac and returns the code this call opened, with the
+    /// page's address carrying it. The page uses the code only when that browser is not paired
+    /// yet. Throws while browser access is not running, and while a hub member's code opened
+    /// moments ago is open (`RemoteServerError.memberIsPairing`), which it leaves as it is.
+    ///
+    /// Read the code from what this returns, never from `pairingState` afterwards: a hub member's
+    /// request can open another code in between, and that one is not the Mac's to show.
+    func beginBrowserPairing(minutes: UInt32) throws -> (pairing: RemotePairingState, url: URL)
     /// Sets the host names the browser page may also be reached under besides `localhost`, as
     /// typed (see `BrowserHostName(parsing:)`). Applies at once, running or not, and is kept for a
     /// server made later. Returns how the entries were read.
@@ -166,10 +178,14 @@ final class LiveRemoteControl: RemoteControlService {
         current?.pairingUpdates() ?? Self.just(.closed)
     }
 
-    @discardableResult
-    func beginPairing(minutes: UInt32) throws -> RemotePairingState { try loaded().beginPairing(minutes: minutes) }
+    var memberIsPairing: Bool { current?.memberIsPairing ?? false }
 
-    func cancelPairing() { current?.cancelPairing() }
+    @discardableResult
+    func beginPairing(minutes: UInt32, replacingMembers: Bool) throws -> RemotePairingState {
+        try loaded().beginPairing(minutes: minutes, when: replacingMembers ? .always : .noMemberIsPairing)
+    }
+
+    func cancelPairing() { current?.cancelPairing(keepingMembersCode: true) }
 
     var pairedClients: [PairedClient] { current?.pairedClients ?? [] }
 
@@ -185,7 +201,9 @@ final class LiveRemoteControl: RemoteControlService {
         current?.browserStatusUpdates() ?? Self.just(.off)
     }
 
-    func beginBrowserPairing(minutes: UInt32) throws -> URL { try loaded().beginBrowserPairing(minutes: minutes) }
+    func beginBrowserPairing(minutes: UInt32) throws -> (pairing: RemotePairingState, url: URL) {
+        try loaded().beginBrowserPairing(minutes: minutes, when: .noMemberIsPairing)
+    }
 
     @discardableResult
     func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList {
@@ -280,10 +298,17 @@ final class LiveRemoteControl: RemoteControlService {
 }
 
 /// Remote control for the demo and the tests: no network, no Keychain, no files. It reports what it is
-/// told, and pairing hands out a fixed code until `completePairing` pairs a device.
+/// told, and pairing hands out a code of its own each time it opens one, `demoCode` first, until
+/// `completePairing` pairs a device.
 final class FakeRemoteControl: RemoteControlService {
     static let demoPort: UInt16 = 52_731
     static let demoCode = "428913"
+
+    /// The code the fake's `index`th opening hands out, counting from 0: `demoCode` first, and a
+    /// different one each time after it, so a test sees which opening a code came from.
+    static func code(opening index: Int) -> String {
+        index == 0 ? demoCode : String(format: "%06d", (428_913 + index * 271_829) % 1_000_000)
+    }
     /// The page browser access serves, on this build's port.
     static var browserPage: URL { URL(string: "http://localhost:\(Tether.identity.remoteBrowserPort)/")! }
     /// How the local network reaches the page in the demo: an invented Mac name and address, and
@@ -329,6 +354,15 @@ final class FakeRemoteControl: RemoteControlService {
         var allowsSimulatorNetwork = false
         var deviceOrder: RemoteDeviceOrder?
         var pairingsOpened = 0
+        var lastCodeOpened: String?
+        var afterOpening: (@Sendable () -> Void)?
+        /// When the member's code the fake holds opened, while it holds one (open or not), and
+        /// whether it can still be used.
+        var membersCodeOpenedAt: ContinuousClock.Instant?
+        var membersCodeIsOpen = false
+        var freshPairingCode = RemoteControlServer.freshPairingCode
+        /// When this Mac was last refused a code because a member's was fresh, until it opens one.
+        var macRefusedAt: ContinuousClock.Instant?
     }
 
     private let state: Mutex<State>
@@ -444,6 +478,7 @@ final class FakeRemoteControl: RemoteControlService {
             return state.listening
         }
         guard wasListening else { return }
+        state.withLock { $0.membersCodeIsOpen = false }
         pairingBroadcaster.send(.closed)
         statusBroadcaster.send(.stopped)
         tailnetBroadcaster.send(TailnetNames())
@@ -457,32 +492,109 @@ final class FakeRemoteControl: RemoteControlService {
     /// How many codes `beginPairing` and `beginBrowserPairing` opened.
     var pairingsOpened: Int { state.withLock { $0.pairingsOpened } }
 
+    /// The code `beginPairing` or `beginBrowserPairing` opened last.
+    var lastCodeOpened: String? { state.withLock { $0.lastCodeOpened } }
+
+    /// How long a member's code counts as fresh (`RemoteControlServer.freshPairingCode`),
+    /// shortened by tests.
+    var freshPairingCode: Duration {
+        get { state.withLock { $0.freshPairingCode } }
+        set { state.withLock { $0.freshPairingCode = newValue } }
+    }
+
+    var memberIsPairing: Bool {
+        state.withLock { state in
+            guard state.membersCodeIsOpen, let openedAt = state.membersCodeOpenedAt else { return false }
+            return ContinuousClock.now - openedAt < state.freshPairingCode
+        }
+    }
+
+    /// Runs once, after the next code this Mac opens is published and before the call that opened
+    /// it returns. Tests open a hub member's code here (`openMemberPairing`), as the hub might at
+    /// that very moment.
+    var afterOpening: (@Sendable () -> Void)? {
+        get { state.withLock { $0.afterOpening } }
+        set { state.withLock { $0.afterOpening = newValue } }
+    }
+
     @discardableResult
-    func beginPairing(minutes: UInt32) throws -> RemotePairingState {
+    func beginPairing(minutes: UInt32, replacingMembers: Bool) throws -> RemotePairingState {
         guard state.withLock({ $0.listening }) else { throw RemoteServerError.notRunning }
-        state.withLock { $0.pairingsOpened += 1 }
-        let name = hostName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        let pairing = RemotePairingState.open(
-            code: Self.demoCode,
-            uri: "tether-remote://pair?v=1&host=demo-host&code=\(Self.demoCode)&name=\(name)",
-            expiresAt: Date().addingTimeInterval(TimeInterval(minutes) * 60),
-            attemptsLeft: 5
-        )
+        if !replacingMembers, memberIsPairing {
+            state.withLock { $0.macRefusedAt = .now }
+            throw RemoteServerError.memberIsPairing
+        }
+        let (code, afterOpening) = state.withLock { state in
+            let code = Self.code(opening: state.pairingsOpened)
+            state.pairingsOpened += 1
+            state.lastCodeOpened = code
+            state.membersCodeOpenedAt = nil
+            state.membersCodeIsOpen = false
+            state.macRefusedAt = nil
+            defer { state.afterOpening = nil }
+            return (code, state.afterOpening)
+        }
+        let pairing = Self.openState(code: code, minutes: minutes, hostName: hostName)
         pairingBroadcaster.send(pairing)
+        afterOpening?()
         return pairing
     }
 
+    /// Asks for a code for a hub member, as the hub does when a member's browser asks. Refused,
+    /// as the server refuses it, while the next code is held for this Mac: within
+    /// `freshPairingCode` of a request at this Mac that was refused because a member's code was
+    /// fresh (`RemoteServerError.heldForTheMac`). Otherwise opens one as `openMemberPairing` does.
+    @discardableResult
+    func requestMemberPairing(code: String = "517204") throws -> RemotePairingState {
+        if nextCodeIsHeldForTheMac { throw RemoteServerError.heldForTheMac }
+        return openMemberPairing(code: code)
+    }
+
+    /// Whether the next code is held for this Mac, so that `requestMemberPairing` is refused.
+    var nextCodeIsHeldForTheMac: Bool {
+        state.withLock { state in
+            guard let refused = state.macRefusedAt else { return false }
+            return ContinuousClock.now - refused < state.freshPairingCode
+        }
+    }
+
+    /// Opens a code for a hub member in place of the open one, as a member asking the hub for a
+    /// browser pairing would when nothing is held for this Mac (see `requestMemberPairing`), and
+    /// returns it with its code, as the hub is given it. The Mac is told only `openForMember`.
+    /// Not counted in `pairingsOpened`, which counts this Mac's own codes.
+    @discardableResult
+    func openMemberPairing(code: String = "517204") -> RemotePairingState {
+        state.withLock { state in
+            state.membersCodeOpenedAt = .now
+            state.membersCodeIsOpen = true
+        }
+        pairingBroadcaster.send(.openForMember)
+        return Self.openState(code: code, minutes: 5, hostName: hostName)
+    }
+
+    private static func openState(code: String, minutes: UInt32, hostName: String) -> RemotePairingState {
+        let name = hostName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return .open(
+            code: code,
+            uri: "tether-remote://pair?v=1&host=demo-host&code=\(code)&name=\(name)",
+            expiresAt: Date().addingTimeInterval(TimeInterval(minutes) * 60),
+            attemptsLeft: 5
+        )
+    }
+
     func cancelPairing() {
+        guard state.withLock({ $0.membersCodeOpenedAt == nil }) else { return }
         pairingBroadcaster.send(.closed)
     }
 
     var browserStatus: BrowserAccessStatus { browserBroadcaster.latest ?? .off }
     func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> { browserBroadcaster.stream() }
 
-    func beginBrowserPairing(minutes: UInt32) throws -> URL {
+    func beginBrowserPairing(minutes: UInt32) throws -> (pairing: RemotePairingState, url: URL) {
         guard browserStatus.isRunning else { throw RemoteServerError.browserAccessOff }
-        try beginPairing(minutes: minutes)
-        return URL(string: "\(Self.browserPage.absoluteString)#pair=\(Self.demoCode)")!
+        let pairing = try beginPairing(minutes: minutes, replacingMembers: false)
+        guard case .open(let code, _, _, _) = pairing else { throw RemoteServerError.notRunning }
+        return (pairing, URL(string: "\(Self.browserPage.absoluteString)#pair=\(code)")!)
     }
 
     /// The entries last given to `setBrowserAllowedHosts`.
@@ -569,17 +681,26 @@ final class FakeRemoteControl: RemoteControlService {
         if let running { statusBroadcaster.send(.running(port: Self.demoPort, connected: running)) }
     }
 
-    /// Pairs a device with the open code, as an iPhone entering it would.
+    /// Pairs a device with the open code, as an iPhone entering it would, or a browser a hub
+    /// member opened the code for when `member` is given.
     @discardableResult
-    func completePairing(name: String, id: String = UUID().uuidString) -> PairedClient {
-        let client = PairedClient(id: id, name: name, publicKey: Data(repeating: 1, count: 32), pairedAt: Date())
+    func completePairing(name: String, id: String = UUID().uuidString, member: FleetMember? = nil) -> PairedClient {
+        let client = PairedClient(
+            id: id, name: name, publicKey: Data(repeating: 1, count: 32), pairedAt: Date(), member: member
+        )
         clientsBroadcaster.send(pairedClients + [client])
+        state.withLock { $0.membersCodeIsOpen = false }
         pairingBroadcaster.send(.paired(client))
         return client
     }
 
-    /// Lets the open code run out, as reaching its deadline would.
+    /// Lets the open code run out, as reaching its deadline would. A member's code that ran out
+    /// is closed, as the server tells it.
     func expirePairing() {
-        pairingBroadcaster.send(.expired)
+        let members = state.withLock { state in
+            defer { state.membersCodeIsOpen = false }
+            return state.membersCodeOpenedAt != nil
+        }
+        pairingBroadcaster.send(members ? .closed : .expired)
     }
 }

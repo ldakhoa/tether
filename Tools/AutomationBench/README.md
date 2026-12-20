@@ -77,6 +77,20 @@ launcher from `$GRADLE`, the PATH or `~/.gradle/wrapper/dists`) with its caches 
 
 Lakeside has its own script: `Tools/LakesideDemo/build-ios.sh`.
 
+## Build a server
+
+```sh
+Scripts/heavy.sh python3 Tools/AutomationBench/build_fixtures.py server after
+```
+
+This builds the checkout's standalone server and copies its whole `bin` folder to
+`Tools/AutomationBench/build/servers/after`, then prints the `--mcp` and `--daemon` arguments for
+it. Keep the folder whole: the host finds its helpers beside its executable, and without
+`TetherAndroidAgent.dex` it reads Android screens with `uiautomator dump`, about two seconds a read
+against tens of milliseconds. For Android, `bench.py run` names the reader each server will use and
+refuses a host that lacks the file, unless `--allow-slow-android-reader` is given; then the rows
+of that server are marked `!` in the table and carry `android_reader` in the JSON.
+
 ## Run A/B
 
 Use a dedicated simulator named `TetherTest-...` (the runner refuses any other), booted through
@@ -133,9 +147,11 @@ parse are counted and reported.
 `--driver SESSION_URL` adds a WebDriver server (WebDriverAgent, or Appium with its XCUITest or
 UiAutomator2 driver) beside the MCP servers. The URL is a loopback session URL ending in
 `/session/<id>`; the runner uses the session and leaves it open. Each workload has a `driver`
-entry. Where it is marked equivalent, the same operations run and the same checks apply. Where it
-is not (a web view reachable only through a context switch, say), the table marks the row `*` and
-`driver.note` says why.
+entry. Where it is marked equivalent, the same operations run and the same checks apply, except
+the check for refs: a WebDriver server holds element handles instead. Where it is not (a web view
+reachable only through a context switch, say), the table marks the row `*` and `driver.note` says
+why. The workloads name an element's text `label`, as Tether does; on Android the runner asks
+UiAutomator2 for `text`.
 
 ## Tests
 
@@ -152,6 +168,8 @@ overlay. Each of those faults must be reported.
 
 - The Flutter fixture and the Android sheet workload (`sheet_type_text`) are experimental: the
   runner cannot rely on them yet. Read their failures as questions about the fixture first.
+- On Android, UiAutomator2 gives a switch's state as `checked` (`true` or `false`) and has no
+  `value`, so the WebDriver side of the switch workloads fails there.
 - Real devices, other iOS versions and screen sizes, and landscape.
 - Gestures other than tap, long press, scroll and typing: pinch, rotate, drag and drop.
 - Anything that needs a network, an account or a system permission dialog.

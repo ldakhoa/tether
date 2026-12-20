@@ -21,12 +21,17 @@ public enum RemoteServerStatus: Sendable, Equatable {
 }
 
 /// Where pairing a new device stands. The Mac shows the code (and a QR code of `uri`) while it is
-/// `open` or `coolingDown`.
+/// `open` or `coolingDown`. A code a fleet hub opened for one of its members is never told: it is
+/// `openForMember` while it lasts, and anyone at the Mac who reads this state learns that a member
+/// is pairing, not their code.
 public enum RemotePairingState: Sendable, Equatable {
     case closed
     case open(code: String, uri: String, expiresAt: Date, attemptsLeft: Int)
     /// A wrong code was entered; the next attempt is accepted at `retryAt`.
     case coolingDown(code: String, uri: String, retryAt: Date, attemptsLeft: Int)
+    /// A fleet hub opened a code for one of its members, for their browser alone. It is closed
+    /// once it has paired them (`paired`), was closed or ran out.
+    case openForMember
     /// The code expired or too many wrong codes were entered. Start again for a new code.
     case expired
     /// A device paired; pairing is closed again.
@@ -38,13 +43,64 @@ public enum RemoteServerError: Error, LocalizedError, Equatable {
     case listenerFailed(String)
     /// Browser access was not asked for, or is not running (see `BrowserAccessStatus`).
     case browserAccessOff
+    /// A code a fleet hub opened for one of its members is fresh, and the opening was asked to
+    /// leave it as it is (`PairingCondition.noMemberIsPairing`).
+    case memberIsPairing
+    /// Another code opened since the opening asked for was looked at
+    /// (`PairingCondition.nothingOpenedSince`).
+    case pairingChanged
+    /// A code for a fleet member was asked for while the next code is held for someone at the
+    /// Mac, who was refused one moments ago because a member's was fresh (see
+    /// `RemoteControlServer.beginPairing`).
+    case heldForTheMac
 
     public var errorDescription: String? {
         switch self {
         case .notRunning: "Remote control is off. Turn it on first."
         case .listenerFailed(let message): "Remote control could not start: \(message)"
         case .browserAccessOff: "Remote control in a web browser is not running."
+        case .memberIsPairing:
+            "A hub member is pairing a browser with this Mac, so no code was opened and theirs was left as it is; ask again in a few seconds."
+        case .pairingChanged: "Another pairing code opened meanwhile."
+        case .heldForTheMac:
+            "Someone at this Mac asked for a pairing code first, so none was opened for a hub member; ask again in a few seconds."
         }
+    }
+}
+
+/// When an opening may replace the code that is open (see `RemoteControlServer.beginPairing`).
+/// The server decides under the lock every opening takes, so nothing opens in between.
+public enum PairingCondition: Sendable, Equatable {
+    /// Always: someone at the Mac asked for a new code, whatever is open.
+    case always
+    /// Unless a code a fleet hub opened for one of its members opened less than
+    /// `RemoteControlServer.freshPairingCode` ago and is still open: their browser is probably
+    /// using it, so it stays, and the opening throws `RemoteServerError.memberIsPairing`. Every
+    /// request at the Mac but the person's own on the pairing sheet asks this. A member's code
+    /// older than that was given up on and is replaced. A request at the Mac refused this way
+    /// holds the next code for the Mac, so that members who keep asking cannot keep it out.
+    case noMemberIsPairing
+    /// Only if the gate is still at the opening `generation` names (`PairingOpening.generation`):
+    /// a code opened since makes the opening throw `RemoteServerError.pairingChanged`. A hub's
+    /// request asks this, with the opening it found no longer fresh.
+    case nothingOpenedSince(UInt64)
+}
+
+/// How the pairing gate stands, without its code: which opening it is at, whether that opening's
+/// code can still be used and since when, and whom it was opened for.
+public struct PairingOpening: Sendable, Equatable {
+    /// Changes with every code or browser link opened, not when one closes.
+    public let generation: UInt64
+    /// When the code opened, while it can still be used or has just paired somebody the server
+    /// has not recorded yet; nil once their pairing is recorded, once the code was closed or ran
+    /// out, and for a browser link, which has no deadline.
+    public let openedAt: ContinuousClock.Instant?
+    /// Whether a fleet hub opened it for one of its members.
+    public let isForMember: Bool
+
+    /// Whether the code can still be used and opened less than `fresh` ago.
+    public func isFresh(within fresh: Duration, now: ContinuousClock.Instant = .now) -> Bool {
+        openedAt.map { now - $0 < fresh } ?? false
     }
 }
 
@@ -247,15 +303,35 @@ public final class RemoteControlServer: Sendable {
         /// pairs is recorded for exactly that party, found by its code's generation, or not at
         /// all once the code is no longer listed.
         var openedCodes: [OpenedCode] = []
+        var freshPairingCode = RemoteControlServer.freshPairingCode
+        /// When a request at the Mac was last refused a code because a member's was fresh, until
+        /// someone at the Mac opens one. For `freshPairingCode` after it, the next code is held
+        /// for the Mac: no code opens for a member.
+        var macRefusedAt: ContinuousClock.Instant?
+        /// How many times an open code's state was read from the gate.
+        var pairingPolls = 0
         var beforeRecordingPairing: (@Sendable () async -> Void)?
+        var beforeOpeningPairing: (@Sendable () -> Void)?
+        var afterOpeningPairing: (@Sendable () -> Void)?
+        var afterStoppingPairing: (@Sendable () -> Void)?
     }
 
-    /// A code the pairing gate opened: the gate's generation for it, and the fleet member a hub
-    /// asked for it, or nil for someone at the Mac.
+    /// A code the pairing gate opened: the gate's generation for it, the fleet member a hub
+    /// asked for it, or nil for someone at the Mac, and when it opened (nil for a browser link,
+    /// which has no deadline).
     private struct OpenedCode {
         let generation: UInt64
         let member: FleetMember?
+        let openedAt: ContinuousClock.Instant?
     }
+
+    /// How long a code counts as being entered after it opens: a member's browser uses the code
+    /// it is given within seconds, and a person types one in about as long. A request at the Mac
+    /// that may not replace a member's code (`PairingCondition.noMemberIsPairing`) is refused
+    /// while it is this fresh, and the fleet hub link waits this long for any code before it
+    /// replaces it with one for another member. A request at the Mac that was refused holds the
+    /// next code for the Mac for as long.
+    public static let freshPairingCode: Duration = .seconds(20)
 
     /// How many opened codes are remembered. A client reports the code it paired with as soon as
     /// its handshake ends, so only a code replaced a moment before is ever looked up.
@@ -269,6 +345,40 @@ public final class RemoteControlServer: Sendable {
         get { state.withLock { $0.beforeRecordingPairing } }
         set { state.withLock { $0.beforeRecordingPairing = newValue } }
     }
+
+    /// Runs once, as the next `beginPairing` is about to take the state lock to open its code.
+    /// Tests stop the server here, as another caller might at that very moment. Nil (the
+    /// default) runs nothing.
+    var beforeOpeningPairing: (@Sendable () -> Void)? {
+        get { state.withLock { $0.beforeOpeningPairing } }
+        set { state.withLock { $0.beforeOpeningPairing = newValue } }
+    }
+
+    /// Runs once, after the next `beginPairing` has opened and published its code and let go of
+    /// the state lock. Tests open or close another code here, as another party might at that very
+    /// moment. Nil (the default) runs nothing.
+    var afterOpeningPairing: (@Sendable () -> Void)? {
+        get { state.withLock { $0.afterOpeningPairing } }
+        set { state.withLock { $0.afterOpeningPairing = newValue } }
+    }
+
+    /// Runs once, in the next `stop()`, as soon as it has closed and published the open code and
+    /// let go of the state lock, before the rest of the server stops. Tests ask for a code here,
+    /// as another caller might at that very moment. Nil (the default) runs nothing.
+    var afterStoppingPairing: (@Sendable () -> Void)? {
+        get { state.withLock { $0.afterStoppingPairing } }
+        set { state.withLock { $0.afterStoppingPairing = newValue } }
+    }
+
+    /// `freshPairingCode`, shortened by tests.
+    var freshPairingCode: Duration {
+        get { state.withLock { $0.freshPairingCode } }
+        set { state.withLock { $0.freshPairingCode = newValue } }
+    }
+
+    /// How many times an open code's state was read from the gate, for tests that wait for a
+    /// poll to have happened.
+    var pairingPolls: Int { state.withLock { $0.pairingPolls } }
 
     /// `browserSilenceLimit`, shortened by tests.
     var browserSilenceLimit: Duration {
@@ -572,7 +682,7 @@ public final class RemoteControlServer: Sendable {
                 await deviceSound.setServing(false)
             }
         }
-        let (listener, sessions, pairingTask, monitor) = state.withLock { state in
+        let (listener, sessions, polling, monitor, wasStopped, afterStoppingPairing) = state.withLock { state in
             state.simulatorAccess?.revoke()
             state.simulatorAccess = nil
             defer {
@@ -580,11 +690,22 @@ public final class RemoteControlServer: Sendable {
                 state.sessions = [:]
                 state.tailnetSessions = []
                 state.established = [:]
-                state.pairingTask = nil
                 state.tailnetMonitor = nil
+                state.afterStoppingPairing = nil
             }
-            return (state.listener, Array(state.sessions.values), state.pairingTask, state.tailnetMonitor)
+            // Marked stopped under the lock every opening checks the status under, and the code
+            // open closed and published under it too: a code opened a moment before is closed,
+            // and none opens after. Subscribers are told below, last, as before.
+            let wasStopped = state.status == .stopped
+            if state.listener != nil || !state.sessions.isEmpty { state.status = .stopped }
+            let polling = closePairing(in: &state)
+            return (
+                state.listener, Array(state.sessions.values), polling, state.tailnetMonitor, wasStopped,
+                state.afterStoppingPairing
+            )
         }
+        afterStoppingPairing?()
+        polling?.cancel()
         monitor?.cancel()
         stopBrowserAccess()
         setBrowserStatus(.off)
@@ -593,13 +714,12 @@ public final class RemoteControlServer: Sendable {
         guard listener != nil || !sessions.isEmpty else { return }
         listener?.stateUpdateHandler = nil
         listener?.cancel()
-        pairingTask?.cancel()
-        gate.close()
-        setPairing(.closed)
         for session in sessions {
             Task { await session.close(reason: .serverStopping) }
         }
-        setStatus(.stopped)
+        // Again, in case the listener reported a status since: stopped is the last word.
+        state.withLock { $0.status = .stopped }
+        if !wasStopped { statusBroadcaster.send(.stopped) }
     }
 
     /// Turns device sound on or off for every client (see `DeviceSoundHub`).
@@ -659,11 +779,19 @@ public final class RemoteControlServer: Sendable {
         guard browserPageURL != nil else { throw RemoteServerError.browserAccessOff }
         // The link replaces any code a hub opened for a member; what pairs with it is someone
         // at the Mac.
-        return state.withLock { state in
+        let (token, polling) = state.withLock { state in
             let token = gate.openSession()
-            Self.remember(OpenedCode(generation: gate.generation(), member: nil), in: &state)
-            return token
+            Self.remember(OpenedCode(generation: gate.generation(), member: nil, openedAt: nil), in: &state)
+            // The code it replaced no longer works: nobody is shown it any more.
+            switch state.pairing {
+            case .open, .coolingDown, .openForMember: publish(.closed, in: &state)
+            case .closed, .expired, .paired: break
+            }
+            defer { state.pairingTask = nil }
+            return (token, state.pairingTask)
         }
+        polling?.cancel()
+        return token
     }
 
     /// Notes who the code the gate opened last is for. Called under the state lock that the
@@ -680,75 +808,173 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
-    /// Opens pairing with a new code. Show the code, or a QR code of the `uri`, on
-    /// the Mac; the device enters it.
+    /// How the pairing gate stands now, without its code.
+    public var pairingOpening: PairingOpening { state.withLock { opening(in: $0) } }
+
+    /// Whether a code a fleet hub opened for one of its members is open and fresh, so that an
+    /// opening with `PairingCondition.noMemberIsPairing` would be refused now.
+    public var memberIsPairing: Bool { state.withLock { memberIsPairing(in: $0) } }
+
+    /// The gate's opening, read under the state lock every opening takes.
+    private func opening(in state: State) -> PairingOpening {
+        let generation = gate.generation()
+        let opened = state.openedCodes.last { $0.generation == generation }
+        let usable = switch gate.status() {
+        case .open, .coolingDown: true
+        // Closed while its state is still published as open: only a pairing closes the gate
+        // without publishing that (see `pollPairing`), so the code has just paired somebody, and
+        // is in use until the server has recorded them.
+        case .closed:
+            switch state.pairing {
+            case .open, .coolingDown, .openForMember: true
+            case .closed, .expired, .paired: false
+            }
+        case .spent: false
+        }
+        return PairingOpening(generation: generation, openedAt: usable ? opened?.openedAt : nil, isForMember: opened?.member != nil)
+    }
+
+    private func memberIsPairing(in state: State) -> Bool {
+        let opening = opening(in: state)
+        return opening.isForMember && opening.isFresh(within: state.freshPairingCode)
+    }
+
+    /// Opens pairing with a new code, in place of any code open, and returns the state of this
+    /// opening. Show the code, or a QR code of the `uri`, on the Mac; the device enters it.
     /// `member` is the fleet member a hub asked for the code for: the pairing made with it is
-    /// theirs (see `PairedClient.member`). Nil makes a pairing of someone at the Mac.
+    /// theirs (see `PairedClient.member`), and its code is published as `openForMember`, without
+    /// the code, so only this call's caller has it. Nil makes a pairing of someone at the Mac.
+    /// `condition` says when the code open may be replaced; when it may not, this throws and
+    /// opens nothing.
+    ///
+    /// A request at the Mac refused because a member's code is fresh holds the next code for the
+    /// Mac: for `freshPairingCode` after the refusal, or until someone at the Mac opens a code, a
+    /// code for a member throws `RemoteServerError.heldForTheMac`. So the member's code has its
+    /// time once, and a member who asks again as soon as it is no longer fresh cannot keep the
+    /// Mac's agents and command line out; one who gave up keeps members out no longer than that.
     @discardableResult
-    public func beginPairing(minutes: UInt32 = 5, member: FleetMember? = nil) throws -> RemotePairingState {
-        guard status.isRunning || status == .starting else { throw RemoteServerError.notRunning }
+    public func beginPairing(
+        minutes: UInt32 = 5, member: FleetMember? = nil, when condition: PairingCondition = .always
+    ) throws -> RemotePairingState {
         let addresses = currentPairingAddresses()
-        // The state returned is read under the lock the code was opened under, so it is this
-        // opening's code: read later, it could be the code of another party who opened meanwhile.
-        let pairing = state.withLock { state in
+        state.withLock { state in
+            defer { state.beforeOpeningPairing = nil }
+            return state.beforeOpeningPairing
+        }?()
+        // Whether the server runs and the condition are checked, the code opens, and its state is
+        // read and published, under one lock: a stop, or another party who opens or closes a code,
+        // a moment later neither changes what this call returns nor has its own state overwritten
+        // by this one's.
+        let opened = state.withLock { state -> Result<(RemotePairingState, Task<Void, Never>?, (@Sendable () -> Void)?), RemoteServerError> in
+            guard state.status.isRunning || state.status == .starting else { return .failure(.notRunning) }
+            switch condition {
+            case .always: break
+            case .noMemberIsPairing:
+                if memberIsPairing(in: state) {
+                    if member == nil { state.macRefusedAt = .now }
+                    return .failure(.memberIsPairing)
+                }
+            case .nothingOpenedSince(let generation):
+                if gate.generation() != generation { return .failure(.pairingChanged) }
+            }
+            if member == nil {
+                state.macRefusedAt = nil
+            } else if let refused = state.macRefusedAt, ContinuousClock.now - refused < state.freshPairingCode {
+                return .failure(.heldForTheMac)
+            }
             state.pairingAddresses = addresses
             _ = gate.openForMinutes(minutes: minutes)
-            Self.remember(OpenedCode(generation: gate.generation(), member: member), in: &state)
-            return Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
-        }
-        setPairing(pairing)
-        let task = Task { [weak self] in
-            var spentPolls = 0
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let self, !Task.isCancelled else { return }
-                if !self.pollPairing(spentPolls: &spentPolls) { return }
+            let generation = gate.generation()
+            Self.remember(OpenedCode(generation: generation, member: member, openedAt: .now), in: &state)
+            let pairing = Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
+            let forMember = member != nil
+            publish(Self.published(pairing, forMember: forMember), in: &state)
+            let previous = state.pairingTask
+            state.pairingTask = Task { [weak self] in
+                var unusedPolls = 0
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self, !Task.isCancelled else { return }
+                    if !self.pollPairing(generation: generation, forMember: forMember, unusedPolls: &unusedPolls) { return }
+                }
             }
+            defer { state.afterOpeningPairing = nil }
+            return .success((pairing, previous, state.afterOpeningPairing))
         }
-        let previous = state.withLock { state in
-            defer { state.pairingTask = task }
-            return state.pairingTask
-        }
+        let (pairing, previous, afterOpening) = try opened.get()
         previous?.cancel()
+        afterOpening?()
         return pairing
     }
 
-    /// Closes pairing; the code shown stops working.
-    public func cancelPairing() {
-        let task = state.withLock { state in
-            defer { state.pairingTask = nil }
-            return state.pairingTask
-        }
-        task?.cancel()
-        // A client that has already spent the code is still recorded for whom it was opened.
-        gate.close()
-        setPairing(.closed)
+    /// Closes pairing; the code shown stops working. With `keepingMembersCode`, a code a fleet
+    /// hub opened for one of its members stays open, and only one opened at the Mac closes: what
+    /// the pairing sheet does when it is closed. Whose the code is is read under the lock every
+    /// opening takes, so a member's code opened a moment before is never closed this way.
+    public func cancelPairing(keepingMembersCode: Bool = false) {
+        state.withLock { state -> Task<Void, Never>? in
+            if keepingMembersCode, opening(in: state).isForMember { return nil }
+            return closePairing(in: &state)
+        }?.cancel()
     }
 
-    /// Updates the pairing state from the gate. Returns false once pairing has ended.
-    private func pollPairing(spentPolls: inout Int) -> Bool {
-        let current = state.withLock { $0.pairing }
-        switch current {
-        case .closed, .expired, .paired: return false
-        case .open, .coolingDown: break
-        }
-        let addresses = state.withLock { $0.pairingAddresses }
-        guard let next = Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) else { return false }
-        if next == .expired {
-            // A successful pairing spends the code too, and reports itself a moment later. Only a
-            // code still spent without a pairing after that expired or ran out of attempts.
-            spentPolls += 1
-            guard spentPolls >= 3 else { return true }
-            let stillOpen = state.withLock { state -> Bool in
-                if case .open = state.pairing { return true }
-                if case .coolingDown = state.pairing { return true }
-                return false
+    /// Closes the gate and publishes `.closed`, under the state lock its caller holds. Returns the
+    /// task polling the closed code, for the caller to cancel once the lock is let go. A client
+    /// that has already spent the code is still recorded for whom it was opened.
+    private func closePairing(in state: inout State) -> Task<Void, Never>? {
+        defer { state.pairingTask = nil }
+        gate.close()
+        publish(.closed, in: &state)
+        return state.pairingTask
+    }
+
+    /// Updates the published state of the code opened as `generation` from the gate. Returns
+    /// false once that code's pairing has ended. Reads the gate and publishes under the state
+    /// lock, which every opening and closing publishes under too, so their states are never
+    /// overwritten by this one's.
+    private func pollPairing(generation: UInt64, forMember: Bool, unusedPolls: inout Int) -> Bool {
+        state.withLock { state in
+            state.pairingPolls += 1
+            // Another code or a browser link took the gate since, and published its own state.
+            guard gate.generation() == generation else { return false }
+            switch state.pairing {
+            case .closed, .expired, .paired: return false
+            case .open, .coolingDown, .openForMember: break
             }
-            if stillOpen { setPairing(.expired) }
-            return false
+            let status = gate.status()
+            switch status {
+            case .closed:
+                // Whatever else closes the gate publishes `.closed` itself, under this lock, so
+                // this is a pairing: it closes the code, and the server records it and publishes
+                // `.paired` a moment later. Only a code still closed without that after a few
+                // polls is published closed: it paired somebody the server does not record, a
+                // member the hub dropped meanwhile.
+                unusedPolls += 1
+                guard unusedPolls >= 3 else { return true }
+                publish(.closed, in: &state)
+                return false
+            case .spent:
+                // It ran out of time or attempts, and no pairing can follow.
+                publish(Self.published(.expired, forMember: forMember), in: &state)
+                return false
+            case .open, .coolingDown:
+                let next = Self.pairingState(status, hostID: hostID, hostName: hostName, addresses: state.pairingAddresses) ?? .closed
+                publish(Self.published(next, forMember: forMember), in: &state)
+                return next != .closed
+            }
         }
-        if next != current { setPairing(next) }
-        return true
+    }
+
+    /// What subscribers are told of a code's state. A code a fleet hub opened for one of its
+    /// members is theirs alone: it is `openForMember`, without the code or its link, while it
+    /// lasts, and closed once it ran out.
+    private static func published(_ pairing: RemotePairingState, forMember: Bool) -> RemotePairingState {
+        guard forMember else { return pairing }
+        switch pairing {
+        case .open, .coolingDown, .openForMember: return .openForMember
+        case .expired: return .closed
+        case .closed, .paired: return pairing
+        }
     }
 
     /// The addresses a new pairing link offers: see `NetworkReach.pairingAddresses`, for the
@@ -848,7 +1074,7 @@ public final class RemoteControlServer: Sendable {
             guard let member else { return false }
             return members.map { !$0.contains(member.id) } ?? true
         }
-        let (forgotten, clients, sessions, memberCode) = state.withLock { state in
+        let (forgotten, clients, sessions, polling) = state.withLock { state in
             let forgotten = state.clients.filter { gone($0.member) }
             let ids = Set(forgotten.map(\.id))
             state.clients.removeAll { ids.contains($0.id) }
@@ -856,12 +1082,13 @@ public final class RemoteControlServer: Sendable {
             let sessions = state.established.compactMap { key, client in
                 ids.contains(client) ? state.sessions[key] : nil
             }
-            // The code the gate holds is the one opened last.
-            let memberCode = state.openedCodes.last.map { gone($0.member) } ?? false
+            // The code the gate holds is the one opened last. It closes under the lock it was
+            // found under, so a code someone opens a moment later stays open.
+            let polling = state.openedCodes.last.map { gone($0.member) } == true ? closePairing(in: &state) : nil
             state.openedCodes.removeAll { gone($0.member) }
-            return (forgotten, state.clients, sessions, memberCode)
+            return (forgotten, state.clients, sessions, polling)
         }
-        if memberCode { cancelPairing() }
+        polling?.cancel()
         guard !forgotten.isEmpty else { return }
         clientsBroadcaster.send(clients)
         if let deviceSessions {
@@ -946,12 +1173,15 @@ public final class RemoteControlServer: Sendable {
         guard let (paired, clients) = recorded else { return }
         try? credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
-        let task = state.withLock { state in
+        // Pairing ends with this code only while it is the code the gate holds: a code opened
+        // since stays open, and keeps its state and its polling.
+        let task = state.withLock { state -> Task<Void, Never>? in
+            guard gate.generation() == generation else { return nil }
             defer { state.pairingTask = nil }
+            publish(.paired(paired), in: &state)
             return state.pairingTask
         }
         task?.cancel()
-        setPairing(.paired(paired))
     }
 
     func sessionEstablished(_ session: HostClientSession, clientID: String) -> Bool {
@@ -1030,13 +1260,18 @@ public final class RemoteControlServer: Sendable {
         return list
     }
 
-    /// Opens pairing (as `beginPairing()` does) and returns the page's address with the code in its
-    /// fragment, `http://localhost:<port>/#pair=<code>`: opened in a browser on this Mac, the page
-    /// pairs without asking for the code. The fragment never leaves the browser.
-    public func beginBrowserPairing(minutes: UInt32 = 5) throws -> URL {
+    /// Opens pairing (as `beginPairing(when:)` does) and returns the state of this opening with the
+    /// page's address with its code in the fragment, `http://localhost:<port>/#pair=<code>`: opened
+    /// in a browser on this Mac, the page pairs without asking for the code. The fragment never
+    /// leaves the browser. Read the code from `pairing`, not from `pairingState` afterwards, which
+    /// may already hold a code someone else opened.
+    public func beginBrowserPairing(
+        minutes: UInt32 = 5, when condition: PairingCondition = .always
+    ) throws -> (pairing: RemotePairingState, url: URL) {
         guard let page = browserPageURL else { throw RemoteServerError.browserAccessOff }
-        guard case .open(let code, _, _, _) = try beginPairing(minutes: minutes) else { throw RemoteServerError.notRunning }
-        return BrowserAccess.pairingURL(page: page, code: code)
+        let pairing = try beginPairing(minutes: minutes, when: condition)
+        guard case .open(let code, _, _, _) = pairing else { throw RemoteServerError.notRunning }
+        return (pairing, BrowserAccess.pairingURL(page: page, code: code))
     }
 
     private func startBrowserAccess(port: NWEndpoint.Port) async {
@@ -1672,12 +1907,13 @@ public final class RemoteControlServer: Sendable {
         if changed { statusBroadcaster.send(status) }
     }
 
-    private func setPairing(_ pairing: RemotePairingState) {
-        let changed = state.withLock { state in
-            defer { state.pairing = pairing }
-            return state.pairing != pairing
-        }
-        if changed { pairingBroadcaster.send(pairing) }
+    /// Sets the pairing state and tells subscribers, under the state lock its caller holds, so
+    /// they receive the states in the order they were set and the last one they receive is the
+    /// state now. Sending only hands the value to each stream; no subscriber runs under the lock.
+    private func publish(_ pairing: RemotePairingState, in state: inout State) {
+        guard state.pairing != pairing else { return }
+        state.pairing = pairing
+        pairingBroadcaster.send(pairing)
     }
 
     /// The name clients see by default: the Mac's name for the release, with the build after it

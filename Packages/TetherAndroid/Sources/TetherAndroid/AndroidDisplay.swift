@@ -105,6 +105,11 @@ final class AndroidDisplay: DeviceDisplay {
         var delayCount = 0
         var lastFrameAt: ContinuousClock.Instant?
         var lastGeometry: GeometryUpdate
+        /// The digest of the last picture and when it last differed from the one before.
+        var fingerprint: UInt64?
+        var changedAt: ContinuousClock.Instant?
+        /// When the last touch or key went to the device.
+        var inputAt: ContinuousClock.Instant?
     }
 
     let displayID: Int
@@ -155,6 +160,39 @@ final class AndroidDisplay: DeviceDisplay {
     var info: DisplayInfo { state.withLock { $0.info } }
 
     var latestFrame: DisplayFrame? { state.withLock { $0.latest } }
+
+    /// How long the picture has stayed the same. The emulator sends a frame whenever the guest
+    /// draws one, also when it draws the same picture again, so pictures are compared by
+    /// ``fingerprint(_:width:height:)``. Nil until a frame has come, and while the stream is down.
+    ///
+    /// An app starts an animation a frame or two after the touch that asks for it, and the picture
+    /// until then is about to change, however long it has been the same: after an input the
+    /// display is not still until it draws something new or ``inputResponseTime`` has passed.
+    var stillness: Duration? {
+        state.withLock { state in
+            // A picture that stopped coming is not a still one.
+            guard let stream = state.stream, stream.receivedFrame, !stream.ended, !state.invalidated,
+                let changedAt = state.changedAt
+            else { return nil }
+            return Self.stillness(changedAt: changedAt, inputAt: state.inputAt, now: .now)
+        }
+    }
+
+    /// How long an app is given to start drawing what a touch or key asked for.
+    static let inputResponseTime: Duration = .milliseconds(120)
+
+    static func stillness(
+        changedAt: ContinuousClock.Instant, inputAt: ContinuousClock.Instant?, now: ContinuousClock.Instant
+    ) -> Duration {
+        guard let inputAt, inputAt >= changedAt else { return now - changedAt }
+        let waited = now - inputAt
+        return waited < inputResponseTime ? .zero : waited
+    }
+
+    /// Notes that a touch ended or a key went to the device, which the picture may answer.
+    func inputSent() {
+        state.withLock { $0.inputAt = .now }
+    }
 
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
 
@@ -347,16 +385,21 @@ final class AndroidDisplay: DeviceDisplay {
             }
         }
 
+        var fingerprint: UInt64 = 0
+        let convertAndDigest: (UnsafeRawPointer) -> Bool = { base in
+            fingerprint = Self.fingerprint(base, width: image.width, height: image.height)
+            return convertFromBase(base)
+        }
         let converted: Bool
         if usesInlinePixels {
             converted = image.pixels.withUnsafeBytes { bytes -> Bool in
                 guard let base = bytes.baseAddress else { return false }
-                return convertFromBase(base)
+                return convertAndDigest(base)
             }
         } else if let mmapBuffer {
             converted = mmapBuffer.withBaseAddress { base in
                 guard let base else { return false }
-                return convertFromBase(base)
+                return convertAndDigest(base)
             }
         } else {
             converted = false
@@ -377,6 +420,10 @@ final class AndroidDisplay: DeviceDisplay {
             let frame = DisplayFrame(surface: surface, sequence: state.sequence)
             state.latest = frame
             state.lastFrameAt = now
+            if state.fingerprint != fingerprint {
+                state.fingerprint = fingerprint
+                state.changedAt = now
+            }
             if state.statisticsStart != nil {
                 state.statisticsFrames += 1
                 if let delay, delay >= 0, delay < 5 {
@@ -401,6 +448,33 @@ final class AndroidDisplay: DeviceDisplay {
     static func clockwiseTurnsToNative(emulatorRotation rotation: Int) -> Int {
         let orientation = AndroidParsing.orientation(rotation: rotation)
         return (4 - orientation.quarterTurnsToUpright) % 4
+    }
+
+    /// A digest of an RGBA picture, over every pixel: the last steps of a slide move things by a
+    /// single pixel. Four independent lanes keep it well under a millisecond for a phone screen,
+    /// less than converting the picture.
+    static func fingerprint(_ pixels: UnsafeRawPointer, width: Int, height: Int) -> UInt64 {
+        let prime: UInt64 = 0x100_0000_01B3  // FNV-1a
+        var lanes: (UInt64, UInt64, UInt64, UInt64) = (
+            0xCBF2_9CE4_8422_2325, 0x9E37_79B9_7F4A_7C15, 0x2545_F491_4F6C_DD1D, 0x632B_E59B_D9B4_E019)
+        let byteCount = width * height * 4
+        var offset = 0
+        while offset + 32 <= byteCount {
+            lanes.0 = (lanes.0 ^ pixels.loadUnaligned(fromByteOffset: offset, as: UInt64.self)) &* prime
+            lanes.1 = (lanes.1 ^ pixels.loadUnaligned(fromByteOffset: offset + 8, as: UInt64.self)) &* prime
+            lanes.2 = (lanes.2 ^ pixels.loadUnaligned(fromByteOffset: offset + 16, as: UInt64.self)) &* prime
+            lanes.3 = (lanes.3 ^ pixels.loadUnaligned(fromByteOffset: offset + 24, as: UInt64.self)) &* prime
+            offset += 32
+        }
+        while offset < byteCount {
+            lanes.0 = (lanes.0 ^ UInt64(pixels.load(fromByteOffset: offset, as: UInt8.self))) &* prime
+            offset += 1
+        }
+        var hash = lanes.0
+        for lane in [lanes.1, lanes.2, lanes.3, UInt64(width) << 32 | UInt64(height)] {
+            hash = (hash ^ lane) &* prime
+        }
+        return hash
     }
 
     /// Converts one RGBA picture into the BGRA `surface` (native size), turning it

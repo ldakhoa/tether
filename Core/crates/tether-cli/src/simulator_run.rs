@@ -546,6 +546,17 @@ mod tests {
         )
     }
 
+    /// A command that waits for `signal`, then exits with `code`. It gives up after about 30
+    /// seconds with status 1, so that a signal that never comes fails the test instead of keeping
+    /// it, and the shared build lock it may run under, waiting for ever. Tests started with SIGINT
+    /// ignored, as a job started with `&` by a script is, pass that on to the command, and a shell
+    /// cannot trap a signal it was started without.
+    fn waits_for(signal: &str, code: i32) -> (String, Vec<String>) {
+        sh(&format!(
+            "trap 'exit {code}' {signal}; i=0; while [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done; exit 1"
+        ))
+    }
+
     #[test]
     fn a_real_command_gives_its_status_and_sees_the_environment() {
         let (program, arguments) = sh("test \"$TETHER_DEVICE\" = abc && exit 9; exit 1");
@@ -577,7 +588,7 @@ mod tests {
     #[test]
     fn terminate_reaches_the_command() {
         // The command waits until it is told to stop, then says so with its status.
-        let (program, arguments) = sh("trap 'exit 42' TERM; while :; do sleep 0.05; done");
+        let (program, arguments) = waits_for("TERM", 42);
         let sent = Cell::new(false);
         let status = run_child(
             &program,
@@ -594,12 +605,12 @@ mod tests {
             },
             false,
         );
-        assert_eq!(status, Ok(42));
+        assert_eq!(status, Ok(42), "1 means the command never got SIGTERM");
     }
 
     #[test]
     fn interrupt_reaches_a_command_that_did_not_get_it_from_the_terminal() {
-        let (program, arguments) = sh("trap 'exit 43' INT; while :; do sleep 0.05; done");
+        let (program, arguments) = waits_for("INT", 43);
         let sent = Cell::new(false);
         let status = run_child(
             &program,
@@ -615,6 +626,10 @@ mod tests {
             },
             false,
         );
-        assert_eq!(status, Ok(43));
+        assert_eq!(
+            status,
+            Ok(43),
+            "1 means the command never got SIGINT: were the tests started with SIGINT ignored?"
+        );
     }
 }

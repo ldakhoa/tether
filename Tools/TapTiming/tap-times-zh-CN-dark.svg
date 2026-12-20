@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 408" width="900" height="408" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" role="img">
+<title>确认一次点击的中位耗时，按客户端和测试划分</title>
+<text x="0" y="15.0" font-size="14" font-weight="600" fill="#efefef">ID 点击并确认新标签</text>
+<line x1="214" x2="214" y1="24.0" y2="128.0" stroke="#474747" stroke-width="1"/>
+<text x="204" y="41.5" text-anchor="end" fill="#efefef" font-weight="600">Tether MCP (3018d1d3)</text>
+<path d="M214.5 29.0H255.8A4.0 4.0 0 0 1 259.8 33.0V41.0A4.0 4.0 0 0 1 255.8 45.0H214.5Z" fill="#338ced"/>
+<text x="267.3" y="41.5" fill="#efefef" font-weight="600">162.5 毫秒</text>
+<text x="204" y="67.5" text-anchor="end" fill="#efefef">WebDriverAgent 17.3.2</text>
+<path d="M214.5 55.0H312.6A4.0 4.0 0 0 1 316.6 59.0V67.0A4.0 4.0 0 0 1 312.6 71.0H214.5Z" fill="#6e6e6e"/>
+<text x="324.1" y="67.5" fill="#efefef">366.4 毫秒<tspan fill="#9c9c9c"> · 慢 2.3 倍</tspan></text>
+<text x="204" y="93.5" text-anchor="end" fill="#efefef">Appium 4.1.0</text>
+<path d="M214.5 81.0H315.1A4.0 4.0 0 0 1 319.1 85.0V93.0A4.0 4.0 0 0 1 315.1 97.0H214.5Z" fill="#6e6e6e"/>
+<text x="326.6" y="93.5" fill="#efefef">375.4 毫秒<tspan fill="#9c9c9c"> · 慢 2.3 倍</tspan></text>
+<text x="204" y="119.5" text-anchor="end" fill="#efefef">XcodeBuildMCP 2.7.0</text>
+<path d="M214.5 107.0H700.5A4.0 4.0 0 0 1 704.5 111.0V119.0A4.0 4.0 0 0 1 700.5 123.0H214.5Z" fill="#6e6e6e"/>
+<text x="712.0" y="119.5" fill="#efefef">1,758.3 毫秒<tspan fill="#9c9c9c"> · 慢 10.8 倍</tspan></text>
+<text x="0" y="167.0" font-size="14" font-weight="600" fill="#efefef">元素引用点击并读取新界面</text>
+<line x1="214" x2="214" y1="176.0" y2="280.0" stroke="#474747" stroke-width="1"/>
+<text x="204" y="193.5" text-anchor="end" fill="#efefef" font-weight="600">Tether MCP (3018d1d3)</text>
+<path d="M214.5 181.0H274.0A4.0 4.0 0 0 1 278.0 185.0V193.0A4.0 4.0 0 0 1 274.0 197.0H214.5Z" fill="#338ced"/>
+<text x="285.5" y="193.5" fill="#efefef" font-weight="600">227.9 毫秒</text>
+<text x="204" y="219.5" text-anchor="end" fill="#efefef">WebDriverAgent 17.3.2</text>
+<path d="M214.5 207.0H326.9A4.0 4.0 0 0 1 330.9 211.0V219.0A4.0 4.0 0 0 1 326.9 223.0H214.5Z" fill="#6e6e6e"/>
+<text x="338.4" y="219.5" fill="#efefef">417.8 毫秒<tspan fill="#9c9c9c"> · 慢 1.8 倍</tspan></text>
+<text x="204" y="245.5" text-anchor="end" fill="#efefef">Appium 4.1.0</text>
+<path d="M214.5 233.0H327.2A4.0 4.0 0 0 1 331.2 237.0V245.0A4.0 4.0 0 0 1 327.2 249.0H214.5Z" fill="#6e6e6e"/>
+<text x="338.7" y="245.5" fill="#efefef">418.8 毫秒<tspan fill="#9c9c9c"> · 慢 1.8 倍</tspan></text>
+<text x="204" y="271.5" text-anchor="end" fill="#efefef">XcodeBuildMCP 2.7.0</text>
+<path d="M214.5 259.0H608.3A4.0 4.0 0 0 1 612.3 263.0V271.0A4.0 4.0 0 0 1 608.3 275.0H214.5Z" fill="#6e6e6e"/>
+<text x="619.8" y="271.5" fill="#efefef">1,427.5 毫秒<tspan fill="#9c9c9c"> · 慢 6.3 倍</tspan></text>
+<text x="0" y="319.0" font-size="14" font-weight="600" fill="#efefef">坐标点击并读取新界面</text>
+<line x1="214" x2="214" y1="328.0" y2="406.0" stroke="#474747" stroke-width="1"/>
+<text x="204" y="345.5" text-anchor="end" fill="#efefef" font-weight="600">Tether MCP (3018d1d3)</text>
+<path d="M214.5 333.0H270.7A4.0 4.0 0 0 1 274.7 337.0V345.0A4.0 4.0 0 0 1 270.7 349.0H214.5Z" fill="#338ced"/>
+<text x="282.2" y="345.5" fill="#efefef" font-weight="600">215.9 毫秒</text>
+<text x="204" y="371.5" text-anchor="end" fill="#efefef">WebDriverAgent 17.3.2</text>
+<path d="M214.5 359.0H329.7A4.0 4.0 0 0 1 333.7 363.0V371.0A4.0 4.0 0 0 1 329.7 375.0H214.5Z" fill="#6e6e6e"/>
+<text x="341.2" y="371.5" fill="#efefef">427.6 毫秒<tspan fill="#9c9c9c"> · 慢 2.0 倍</tspan></text>
+<text x="204" y="397.5" text-anchor="end" fill="#efefef">Appium 4.1.0</text>
+<path d="M214.5 385.0H332.9A4.0 4.0 0 0 1 336.9 389.0V397.0A4.0 4.0 0 0 1 332.9 401.0H214.5Z" fill="#6e6e6e"/>
+<text x="344.4" y="397.5" fill="#efefef">439.3 毫秒<tspan fill="#9c9c9c"> · 慢 2.0 倍</tspan></text>
+</svg>

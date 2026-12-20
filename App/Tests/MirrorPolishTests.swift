@@ -402,12 +402,16 @@ struct SlimChoiceTests {
         #expect(SlimDetails.title(full) == "Full Simulator")
         #expect(SlimDetails.restartTitle(full) == "Restart as Slim Simulator")
         #expect(full.canStartSlim)
-        // Only runtimes measured to start slim are offered it.
+        // iPhones and iPads on iOS or iPadOS 18.5 or later are offered it, others are not.
+        var iPad = full
+        iPad.platform = .iPadOS
+        iPad.osVersion = "27.0"
+        #expect(iPad.canStartSlim)
         var watch = full
         watch.platform = .watchOS
         #expect(!watch.canStartSlim)
         var older = full
-        older.osVersion = "18.6"
+        older.osVersion = "18.4"
         #expect(!older.canStartSlim)
         var emulator = full
         emulator.kind = .emulator

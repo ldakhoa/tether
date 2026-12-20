@@ -102,7 +102,7 @@ final class TestDaemon {
     deinit {
         if process.isRunning {
             kill(process.processIdentifier, SIGKILL)
-            process.waitUntilExit()
+            process.waitForExit()
         }
         try? FileManager.default.removeItem(at: directory)
     }
@@ -110,7 +110,7 @@ final class TestDaemon {
     /// Ends the supervising shell the way a crash would, without a chance to stop the daemon.
     func killSupervisor() {
         kill(process.processIdentifier, SIGKILL)
-        process.waitUntilExit()
+        process.waitForExit()
         outlivesProcess = true
     }
 
@@ -138,9 +138,29 @@ final class TestDaemon {
     func stop() async throws {
         process.terminate()
         _ = try await event("stopped")
-        process.waitUntilExit()
+        let deadline = ContinuousClock.now + .seconds(15)
+        while process.isRunning {
+            guard .now < deadline else { throw TestFailure("The daemon said it stopped and is still running") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(process.terminationReason == .exit)
         #expect(process.terminationStatus == 0)
+    }
+}
+
+extension Process {
+    /// Waits for the process to end by asking it every few milliseconds. `waitUntilExit` runs the
+    /// calling thread's run loop instead, and on a Swift concurrency thread it has been seen never
+    /// to return for a process that had already ended, which stalled the whole test run.
+    /// - Returns: false when the process is still running after `timeout` seconds.
+    @discardableResult
+    func waitForExit(timeout: TimeInterval = 15) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while isRunning {
+            if Date() >= deadline { return false }
+            usleep(5_000)
+        }
+        return true
     }
 }
 

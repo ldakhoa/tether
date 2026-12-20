@@ -40,6 +40,17 @@ Each run warms up once. For two blocks, use
 `--count 10` for each client, then reverse client order with `--count 10 --second-block`.
 Pool both sets of samples before computing the median and p95. Avoid other input during a run.
 
+The chart in the repository's README is drawn from the medians listed at the top of `chart.py`.
+Each test has its own group of bars, holding the clients measured in it, so a client that has no
+such action leaves no gap. After each time it says how many times slower or faster the client was
+than Tether in the same test. The script also draws the charts of the Chinese and Japanese
+READMEs. After changing the numbers, draw them all again and copy each printed line into its
+image's `alt` text:
+
+```sh
+python3 Tools/TapTiming/chart.py
+```
+
 ## Six actions with one final screen
 
 Run the same fixture with six taps per sample. Each tap targets an identifier and
@@ -124,3 +135,9 @@ Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/teth
 
 This tests one local page. For network responses or later updates, use a postcondition
 on the new value or element before continuing.
+
+## Results
+
+The latest numbers, each with its p95 and how many taps succeeded, are in
+[Benchmarks](../../docs/benchmarks.md#one-confirmed-tap). Earlier runs on this fixture, among them
+other MCP servers, are in [PR #5](https://github.com/ldakhoa/tether/pull/5).

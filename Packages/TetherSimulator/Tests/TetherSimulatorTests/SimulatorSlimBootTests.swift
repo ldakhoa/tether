@@ -11,13 +11,30 @@ struct SimulatorSlimBootTests {
         return url
     }
 
-    @Test func onlyMeasuredIPhoneRuntimesBootSlim() {
-        #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "26.3"))
-        #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "26.3.1"))
-        #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "26.4"))
-        #expect(!SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "26.3"))
-        #expect(!SimulatorSlimBoot.supports(platform: "watchOS", runtimeVersion: "26.3"))
-        #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: nil))
+    @Test func iPhonesAndIPadsFrom18_5BootSlim() {
+        for version in ["18.5", "18.5.1", "18.6", "26.3", "26.3.1", "27.0", "27.1"] {
+            #expect(SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: version), "iOS \(version)")
+        }
+        #expect(SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "27.0"))
+        #expect(SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "18.5"))
+        #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: "18.4"))
+        #expect(!SimulatorSlimBoot.supports(platform: "iPadOS", runtimeVersion: "17.5"))
+        for platform in ["watchOS", "tvOS", "visionOS", "android", "macOS", "", nil] {
+            #expect(!SimulatorSlimBoot.supports(platform: platform, runtimeVersion: "27.0"), "\(platform ?? "nil")")
+        }
+        for version in [nil, "", "27", "bad", "27..0", "27.0.1.2", "27.+1"] {
+            #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: version), "\(version ?? "nil")")
+        }
+    }
+
+    @Test func slimBootsUseTheServiceTierGate() {
+        for platform in DevicePlatform.allCases {
+            for version in ["17.5", "18.4", "18.5", "26.3", "27.1"] {
+                #expect(
+                    SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: version)
+                        == SimulatorServiceTier.supports(platform: platform, version: version))
+            }
+        }
     }
 
     @Test func slimmingKeepsOtherEntries() throws {
@@ -129,6 +146,33 @@ struct SimulatorSlimBootTests {
         }
         #expect(keeping.contains("com.apple.contactsd"))
         #expect(!slim.contains("com.apple.SpringBoard"))
+    }
+
+    @Test func servicesThatMustStayOnAreNeverDisabled() {
+        let never = SimulatorSlimBoot.neverDisabled
+        #expect(never == ["com.apple.sharingd", "com.apple.assistantd", "com.apple.gamed"])
+        #expect(never.isDisjoint(with: SimulatorSlimBoot.disabledServices))
+        var tiers: [SimulatorServiceTier] = SimulatorServiceTier.Name.allCases.map { .init($0) }
+        for name in SimulatorServiceTier.Name.allCases {
+            tiers += SimulatorServiceTier.Feature.allCases.map { .init(name, keep: [$0]) }
+            tiers.append(.init(name, keep: Set(SimulatorServiceTier.Feature.allCases)))
+        }
+        for tier in tiers {
+            #expect(never.isDisjoint(with: SimulatorSlimBoot.services(for: tier)), "\(tier)")
+        }
+        // Even a caller that passes them gets a store that leaves them on.
+        let store = try? PropertyListSerialization.propertyList(
+            from: SimulatorSlimBoot.slimmed(nil, services: Array(never) + ["com.apple.triald"]), format: nil) as? [String: Bool]
+        #expect(store == ["com.apple.triald": true])
+    }
+
+    @Test func widgetButtonsKeepLinkdOn() {
+        let linkd = "com.apple.linkd"
+        #expect(!SimulatorSlimBoot.disabledServices.contains(linkd))
+        #expect(!SimulatorSlimBoot.services(for: .init(.lean)).contains(linkd))
+        #expect(SimulatorSlimBoot.services(for: .init(.slim)).contains(linkd))
+        #expect(!SimulatorSlimBoot.services(for: .init(.slim, keep: [.widgets])).contains(linkd))
+        #expect(!SimulatorSlimBoot.services(for: .init(.slim, keep: [.siri])).contains(linkd))
     }
 
     @Test func preparingAnotherProfileAfterInterruptionUsesTheOriginalStore() throws {

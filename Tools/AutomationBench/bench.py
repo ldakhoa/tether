@@ -22,6 +22,7 @@ from automationbench import config as cfg  # noqa: E402
 from automationbench import report  # noqa: E402
 from automationbench.devices import AndroidEmulator, IOSSimulator  # noqa: E402
 from automationbench.runner import Run, Server, aggregate  # noqa: E402
+from automationbench.servers import android_reader, is_slow  # noqa: E402
 from automationbench.trace import STAGES, parse_spans, summarize_spans  # noqa: E402
 from automationbench.webdriver import WebDriverClient  # noqa: E402
 from automationbench.webserver import LogServer, PageServer  # noqa: E402
@@ -87,6 +88,18 @@ def command_run(args):
     for name, command in split_named(args.mcp, "--mcp").items():
         servers.append(Server(name, command, envs.get(name), daemons.get(name),
                               trace_dir / f"{name}.trace" if trace_dir else None, device=getattr(device, "mcp_id", device.ident)))
+    readers = {}
+    if args.platform == "android":
+        # A host without the Android agent reads every screen with uiautomator, about 2 s a read:
+        # its numbers measure that fallback, not the server.
+        readers = {s.name: android_reader(s.daemon_path, s.env) for s in servers}
+        for name, reader in readers.items():
+            print(f"{name}: Android UI reader {reader}", flush=True)
+        slow = [name for name, reader in readers.items() if is_slow(reader)]
+        if slow and not args.allow_slow_android_reader:
+            sys.exit(f"{', '.join(slow)} would read Android screens with uiautomator (see above). Build the "
+                     "server with `build_fixtures.py server` so the folder keeps TetherAndroidAgent.dex, or pass "
+                     "--allow-slow-android-reader to measure the fallback on purpose.")
     driver = WebDriverClient(args.driver, strategy=args.driver_strategy) if args.driver else None
     all_servers = list(servers) + (["driver"] if driver else [])
     if not all_servers:
@@ -111,10 +124,15 @@ def command_run(args):
         if driver:
             driver.close()
     rows = aggregate(run.results)
+    for row in rows:
+        if row["server"] in readers:
+            row["android_reader"] = readers[row["server"]]
     meta = {
         "commit": git_commit(), "platform": args.platform, "device": device.name,
         "samples_per_server": args.samples, "blocks": args.blocks, "warmup": args.warmup,
-        "servers": {s.name: {"command": Path(s.command).name} for s in servers},
+        "servers": {s.name: {"command": Path(s.command).name,
+                             **({"android_reader": readers[s.name]} if s.name in readers else {})}
+                    for s in servers},
         "driver": bool(driver), "held_out": args.held_out, "seconds": round(time.time() - started),
     }
     out = Path(args.out) if args.out else Path(__file__).resolve().parent / "results" / f"{args.platform}-{int(time.time())}.json"
@@ -184,6 +202,8 @@ def main():
     run.add_argument("--samples", type=int, default=20, help="samples per server and workload (default 20)")
     run.add_argument("--blocks", type=int, default=2, help="A/B then B/A blocks (default 2)")
     run.add_argument("--warmup", type=int, default=1, help="untimed samples before each block")
+    run.add_argument("--allow-slow-android-reader", action="store_true",
+                     help="run Android against a host without TetherAndroidAgent.dex; its rows are marked")
     run.add_argument("--trace-dir", help="give each server a TETHER_TRACE_FILE here and summarise its stages")
     run.add_argument("--out", help="JSON results path (default results/<platform>-<time>.json)")
     run.set_defaults(fn=command_run)

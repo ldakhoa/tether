@@ -463,7 +463,7 @@ struct BrowserAccessTests {
     @Test func thePairingURLCarriesTheCodeInItsFragment() async throws {
         let loop = try await BrowserLoopback()
         defer { loop.cleanUp() }
-        let url = try loop.server.beginBrowserPairing()
+        let url = try loop.server.beginBrowserPairing().url
         guard case .open(let code, _, _, _) = loop.server.pairingState else { throw TestFailure("pairing did not open") }
         #expect(url.absoluteString == "http://localhost:\(loop.httpPort)/#pair=\(code)")
     }

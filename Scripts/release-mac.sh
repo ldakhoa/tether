@@ -186,6 +186,10 @@ APP="$STAGE/Tether.app"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$OUT/DerivedData/Build/Products/Release/Tether.app" "$APP"
+# Without the Android agent the app reads emulator screens with uiautomator, about 2 s a read, and
+# mirrors real Android devices by screenshots: never ship that by accident.
+[[ -s "$APP/Contents/Resources/TetherAndroidAgent.dex" ]] \
+    || fail "the app has no TetherAndroidAgent.dex; install an Android SDK and a JDK, then run Scripts/build-android-agent.sh"
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist" 2>/dev/null || true; }
 VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"

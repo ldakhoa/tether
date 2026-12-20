@@ -140,6 +140,8 @@ private let iPhone = "FAKE-IPHONE"
     #expect(tools.contains("describe_ui"))
     #expect(tools.contains("set_tether_setting"))
     #expect(!tools.contains(where: { $0.contains("jev") }))
+    // Nor the run_goal switch: the hub's browser is not the person at this Mac.
+    #expect(!tools.contains(where: { $0.contains("run_goal") }))
     for (tool, arguments) in [
         ("get_jev_settings", "{}"),
         ("set_jev_settings", #"{"scope":"all","expected":"off"}"#),

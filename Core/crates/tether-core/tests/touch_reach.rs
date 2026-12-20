@@ -399,7 +399,7 @@ async fn only_an_exact_refusal_for_the_requested_ref_is_safe_to_retry() {
 }
 
 #[tokio::test]
-async fn moving_refs_require_another_snapshot_and_cancellation_prevents_dispatch() {
+async fn moved_refs_are_touched_where_they_rest_and_cancellation_prevents_dispatch() {
     let host = Harness::new(vec![]);
     let phone = host.phone();
     phone.set_ui_tree(screen(vec![button()]));
@@ -408,13 +408,13 @@ async fn moving_refs_require_another_snapshot_and_cancellation_prevents_dispatch
     moved.frame.x += 10.0;
     phone.set_ui_tree(screen(vec![moved.clone()]));
     phone.set_hit_test(move |_| Ok(Some(moved.clone())));
+    let text = host.text("tap", json!({"ref":"@e1"})).await;
     assert_eq!(
-        host.call("tap", json!({"ref":"@e1"}))
-            .await
-            .unwrap_err()
-            .to_string(),
-        reach::UNSTABLE
+        reach::receipt(&text).unwrap()["point"],
+        json!([70.0, 125.0])
     );
+    assert_eq!(phone.touches().len(), 2);
+    phone.clear_events();
     phone.set_ui_tree(screen(vec![button()]));
     snapshot(&host).await;
     let cancel = CancellationToken::new();

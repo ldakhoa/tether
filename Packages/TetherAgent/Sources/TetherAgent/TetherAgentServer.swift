@@ -88,6 +88,12 @@ public final class TetherAgentServer: AgentServer {
         /// `temporary`), so that the next launch deletes what a crash left. Tests pass a scratch
         /// file.
         public var temporarySimulators: TemporarySimulatorRecord
+        /// Offer `run_goal` to Claude Code, Codex and Gemini in Antigravity from the start (see
+        /// ``RunGoalSetting``); change it later with ``TetherAgentServer/setRunGoalEnabled(_:)``.
+        public var runGoal: Bool
+        /// The `run_goal` overrides file. Nil:
+        /// `~/Library/Application Support/dev.tether.Tether/run-goal.json`.
+        public var runGoalConfig: URL?
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -113,7 +119,9 @@ public final class TetherAgentServer: AgentServer {
             temporarySimulators: TemporarySimulatorRecord = .standard,
             buildHistoryStore: URL? = nil,
             reviewsFolder: URL? = nil,
-            reviews: (any ReviewHostProvider)? = nil
+            reviews: (any ReviewHostProvider)? = nil,
+            runGoal: Bool = false,
+            runGoalConfig: URL? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -137,6 +145,8 @@ public final class TetherAgentServer: AgentServer {
             self.buildHistoryStore = buildHistoryStore
             self.reviewsFolder = reviewsFolder
             self.reviews = reviews
+            self.runGoal = runGoal
+            self.runGoalConfig = runGoalConfig
         }
     }
 
@@ -183,7 +193,9 @@ public final class TetherAgentServer: AgentServer {
             cachesFolder: options.cachesFolder?.filePath,
             headless: options.headless,
             buildHistoryStore: options.buildHistoryStore?.filePath,
-            reviewsFolder: options.reviewsFolder?.filePath
+            reviewsFolder: options.reviewsFolder?.filePath,
+            runGoal: options.runGoal,
+            runGoalConfig: options.runGoalConfig?.filePath
         )
         self.socketURL = socketURL
         self.registry = registry

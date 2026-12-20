@@ -56,6 +56,17 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('worker check: state 1 -25300 3 1 2'), 'worker check: probe state failure')
     assert.equal(lastWorkerCheck('worker check: state 1 -25300 3 1 2 private'), undefined)
     assert.equal(lastWorkerCheck('worker check: private token'), undefined)
+    // The stages of the iOS driver before its first probe: listing simulators, then the device.
+    assert.equal(lastWorkerCheck('worker check: ios inventory\nError: worker check: ios inventory timeout'),
+        'worker check: ios inventory timeout')
+    assert.equal(lastWorkerCheck('Error: worker check: ios private inventory failed'),
+        'worker check: ios private inventory failed')
+    assert.equal(lastWorkerCheck('worker check: ios inventory\nError: worker check: ios device not listed'),
+        'worker check: ios device not listed')
+    assert.equal(lastWorkerCheck('worker check: ios inventory\nworker check: ios identity\nAssertionError [ERR_ASSERTION]: Expected values'),
+        'worker check: ios identity')
+    assert.equal(lastWorkerCheck('worker check: ios inventory timeout /private/path'), undefined)
+    assert.equal(lastWorkerCheck('worker check: ios inventory killed'), undefined)
 })
 
 test('suite timings exclude unrelated output and reject ambiguous or unsafe samples', () => {

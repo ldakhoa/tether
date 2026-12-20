@@ -55,6 +55,15 @@ pub struct FfiServerConfig {
     /// `~/Library/Application Support/dev.tether.Tether/Reviews`.
     #[uniffi(default = None)]
     pub reviews_folder: Option<String>,
+    /// Offer `run_goal` to the agents that have a model of their own (Settings ▸ Agents, or
+    /// `tether serve --run-goal`). False by default; change it later with
+    /// `set_run_goal_enabled`.
+    #[uniffi(default = false)]
+    pub run_goal: bool,
+    /// The `run_goal` overrides file. `None`:
+    /// `~/Library/Application Support/dev.tether.Tether/run-goal.json`.
+    #[uniffi(default = None)]
+    pub run_goal_config: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -165,6 +174,12 @@ impl FfiAgentServer {
         }
         host.build_history = Some(BuildHistory::shared(history));
         host.reviews = review_store_for_config(config.reviews_folder, &host.paths.home);
+        host.goals.set_home(host.paths.home.clone());
+        host.goals.set_config_path(Some(
+            optional_path(config.run_goal_config)
+                .unwrap_or_else(|| crate::goal::default_config_path(&host.paths.home)),
+        ));
+        host.goals.set_enabled(config.run_goal);
         let server = AgentServer::new(
             host,
             PathBuf::from(config.socket_path),

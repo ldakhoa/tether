@@ -233,6 +233,7 @@ func describe(_ state: RemotePairingState) -> String {
         "pairing: open code=\(code) attempts=\(attemptsLeft) expires=\(expiresAt.formatted(date: .omitted, time: .standard)) uri=\(uri)"
     case .coolingDown(let code, _, let retryAt, let attemptsLeft):
         "pairing: wrong code; retry at \(retryAt.formatted(date: .omitted, time: .standard)) code=\(code) attempts=\(attemptsLeft)"
+    case .openForMember: "pairing: open for a fleet member"
     case .expired: "pairing: expired"
     case .paired(let client): "pairing: paired \(client.name) id=\(client.id) fingerprint=\(client.fingerprint)"
     }
@@ -382,7 +383,7 @@ func run(_ options: Options) async {
         }
         if server.browserStatus.isRunning {
             do {
-                let url = try server.beginBrowserPairing()
+                let url = try server.beginBrowserPairing().url
                 say("browser: open \(url.absoluteString) in a browser on this Mac to pair")
             } catch {
                 fail(error.localizedDescription)

@@ -15,7 +15,10 @@ func checkWorkerDoctor(state: URL, slot: URL? = nil, occupied: Bool, generation:
         process.standardOutput = pipe
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        guard process.waitForExit() else {
+            Issue.record("The doctor command closed its output and is still running")
+            return
+        }
         #expect(process.terminationReason == .exit)
         #expect(process.terminationStatus == (occupied ? 1 : 0))
         #expect(!String(decoding: data, as: UTF8.self).contains(state.path))

@@ -121,13 +121,21 @@ if (platform === 'android') {
     assert.equal(serial, undefined)
     const privateIOS = isolation === 'ios-private'
     const set = process.env.TETHER_SIM_DEVICE_SET
-    if (privateIOS) console.error('worker check: ios private inventory')
+    // A job log shows only fixed stage names (fleet-diagnostics.mjs), so a failure before the
+    // first probe names its stage instead of leaving a raw error with paths or identifiers.
+    const inventory = privateIOS ? 'ios private inventory' : 'ios inventory'
+    console.error('worker check: ' + inventory)
     const execute = privateIOS
         ? (await import('./ios-session/private.mjs')).privateCommands(set)
         : execFileSync
-    const listing = JSON.parse(execute('xcrun', ['simctl', 'list', 'devices', ...(privateIOS ? [] : ['booted']), '-j'], { timeout: 30000 }))
+    let listing
+    try {
+        listing = JSON.parse(execute('xcrun', ['simctl', 'list', 'devices', ...(privateIOS ? [] : ['booted']), '-j'], { timeout: 30000 }))
+    } catch (error) {
+        throw new Error('worker check: ' + inventory + ' ' + (error.code === 'ETIMEDOUT' ? 'timeout' : 'failed'))
+    }
     const device = Object.values(listing.devices).flat().find(device => device.udid === id)
-    assert.ok(device)
+    if (!device) throw new Error('worker check: ios device not listed')
     if (measure) {
         // Portrait panel dimensions of the two models created by test-flow-live.sh.
         const sizes = new Map([
@@ -140,7 +148,7 @@ if (platform === 'android') {
     }
     if (privateIOS || isolation === 'ios-login') {
         const { checkLogin } = await import('./ios-session/probe.mjs')
-        if (privateIOS) console.error('worker check: ios private identity')
+        console.error(privateIOS ? 'worker check: ios private identity' : 'worker check: ios identity')
         await checkLogin(id, loginProbe, listing, execFileSync, undefined, privateIOS ? set : undefined)
         writeFileSync('login-ios', '', { flag: 'wx' })
     }

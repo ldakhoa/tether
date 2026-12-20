@@ -159,12 +159,185 @@ fn viewport(tree: &UiElement, target: &UiElement) -> Rect {
             .find_map(|child| find(child, target, rect))
     }
     let mut rect = find(tree, target, tree.frame).unwrap_or_default();
+    if let Some(bar) = top_bar(tree, target, target.tap_point())
+        && bar.certain
+        && bar.bottom > rect.y
+    {
+        rect.height = (rect.height - (bar.bottom - rect.y)).max(0.0);
+        rect.y = bar.bottom;
+    }
     if let Some(top) = keyboard_top(tree)
         && target.frame.y < top
     {
         rect.height = rect.height.min((top - rect.y).max(0.0));
     }
     rect
+}
+
+/// How far below the top of the content a navigation bar may reach: the status bar, a bar and a
+/// large title.
+const TOP_BAR_REACH: f64 = 160.0;
+/// The tallest an element of a bar is.
+const BAR_ITEM_HEIGHT: f64 = 100.0;
+
+/// Elements over the top of the content that may belong to a bar the tree does not name. Apps that
+/// draw a list under a translucent navigation bar often report no bar at all, only its back button
+/// and title beside the full-screen container that scrolls under them. A touch there lands on the
+/// bar, while a hit test sees through the bar to the row below it.
+pub(super) struct TopBar<'a> {
+    /// Where the bar ends, in points from the top.
+    bottom: f64,
+    /// The bar's element nearest the target, to name it.
+    beside: &'a UiElement,
+    /// Whether the elements make a navigation bar (a title centred over the content) and the
+    /// content scrolls under it. Without both, the elements may as well be a button floating over
+    /// a map or a list, which a touch beside them reaches.
+    certain: bool,
+}
+
+fn inside(inner: Rect, outer: Rect) -> bool {
+    inner.x >= outer.x - 1.0
+        && inner.y >= outer.y - 1.0
+        && inner.x + inner.width <= outer.x + outer.width + 1.0
+        && inner.y + inner.height <= outer.y + outer.height + 1.0
+}
+
+fn bottom_of(rect: Rect) -> f64 {
+    rect.y + rect.height
+}
+
+/// Whether the content between `node` and `target` scrolls: a container on the way says so, or
+/// holds something that reaches past its own frame.
+fn scrolls(node: &UiElement, target: &UiElement) -> bool {
+    if std::ptr::eq(node, target) {
+        return false;
+    }
+    let sized = |r: Rect| r.width > 0.0 && r.height > 0.0;
+    let says = std::iter::once(&node.role)
+        .chain(&node.traits)
+        .any(|t| ax_refs::SCROLL_ROLES.contains(&role_key(t).as_str()));
+    let overflows = sized(node.frame)
+        && node.children.iter().any(|child| {
+            sized(child.frame)
+                && (child.frame.y < node.frame.y - 1.0
+                    || bottom_of(child.frame) > bottom_of(node.frame) + 1.0)
+        });
+    says || overflows
+        || node
+            .children
+            .iter()
+            .find(|child| contains(child, target))
+            .is_some_and(|child| scrolls(child, target))
+}
+
+/// The bar over the top of the content that holds `target`, as it bears on a touch at `point`.
+pub(super) fn top_bar<'a>(
+    tree: &'a UiElement,
+    target: &UiElement,
+    point: Point,
+) -> Option<TopBar<'a>> {
+    let mut found: Option<TopBar<'a>> = None;
+    let mut node = tree;
+    while !std::ptr::eq(node, target) {
+        let Some(on_path) = node.children.iter().find(|child| contains(child, target)) else {
+            break;
+        };
+        let content = on_path.frame;
+        let items: Vec<&UiElement> = if content.width > 0.0 && content.height > TOP_BAR_REACH * 2.0
+        {
+            node.children
+                .iter()
+                .filter(|child| !std::ptr::eq(*child, on_path))
+                .filter(|child| {
+                    let f = child.frame;
+                    f.width > 0.0
+                        && f.height > 0.0
+                        && f.height <= BAR_ITEM_HEIGHT
+                        && inside(f, content)
+                        && bottom_of(f) <= content.y + TOP_BAR_REACH
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let back = |e: &UiElement| {
+            role_key(&e.role) == "button"
+                && e.frame.x <= content.x + content.width * 0.15
+                && e.frame.width <= content.width * 0.3
+        };
+        let title = |e: &UiElement| {
+            std::iter::once(&e.role)
+                .chain(&e.traits)
+                .any(|t| matches!(role_key(t).as_str(), "heading" | "header"))
+                && (e.frame.center().x - content.center().x).abs() <= content.width * 0.08
+        };
+        // The row of the lowest navigation item: every item level with it.
+        let row = items
+            .iter()
+            .filter(|e| back(e) || title(e))
+            .max_by(|a, b| bottom_of(a.frame).total_cmp(&bottom_of(b.frame)));
+        let level = if let Some(anchor) = row {
+            let (top, bottom) = (anchor.frame.y, bottom_of(anchor.frame));
+            let level = || {
+                items
+                    .iter()
+                    .filter(move |e| e.frame.y < bottom && bottom_of(e.frame) > top)
+            };
+            // A close or menu button alone at the leading edge floats over as many lists as it
+            // sits in a bar of, so only a title proves the bar.
+            let titled = level().any(|e| title(e));
+            let bottom = level().map(|e| bottom_of(e.frame)).fold(bottom, f64::max);
+            // A row nearly as wide as the content that starts under the bar has been scrolled
+            // there: content that does not scroll starts below its bar.
+            let row_under = on_path.children.iter().any(|child| {
+                child.frame.width >= content.width * 0.8
+                    && child.frame.height > 0.0
+                    && child.frame.height < content.height * 0.5
+                    && child.frame.y < bottom
+            });
+            Some(TopBar {
+                bottom,
+                beside: anchor,
+                certain: titled && (row_under || scrolls(on_path, target)),
+            })
+        } else if scrolls(on_path, target) {
+            // No navigation bar: only an item level with the touch may take it.
+            items
+                .iter()
+                .filter(|e| e.frame.y <= point.y && point.y < bottom_of(e.frame))
+                .max_by(|a, b| bottom_of(a.frame).total_cmp(&bottom_of(b.frame)))
+                .map(|e| TopBar {
+                    bottom: bottom_of(e.frame),
+                    beside: e,
+                    certain: false,
+                })
+        } else {
+            None
+        };
+        if let Some(level) = level {
+            let better = match &found {
+                None => true,
+                Some(old) => (level.certain, level.bottom) > (old.certain, old.bottom),
+            };
+            if better {
+                found = Some(level);
+            }
+        }
+        node = on_path;
+    }
+    found
+}
+
+/// A note for a touch at `point` that a bar may take, when the tree does not prove that one does.
+pub(super) fn bar_note(tree: &UiElement, target: &UiElement, point: Point) -> String {
+    match top_bar(tree, target, point) {
+        Some(bar) if !bar.certain && point.y < bar.bottom => format!(
+            " Note: {} is level with {} at the top of the screen; if that is part of a bar, the bar may have taken the touch.",
+            ui::display_name(target),
+            ui::display_name(bar.beside)
+        ),
+        _ => String::new(),
+    }
 }
 
 fn covered(node: &UiElement, target: &UiElement, point: Point) -> bool {
@@ -227,12 +400,31 @@ fn related(node: &UiElement, target: &UiElement, hit: &UiElement, below: bool) -
             .any(|child| related(child, target, hit, below))
 }
 
+/// Refuses a touch at `point` when the elements show a navigation bar over it. Asked before the
+/// live checks, which at best say that they found something else there.
+pub(super) fn check_bar(
+    tree: &UiElement,
+    target: &UiElement,
+    point: Point,
+) -> Result<(), ToolFailure> {
+    match top_bar(tree, target, point) {
+        Some(bar) if bar.certain && point.y < bar.bottom => Err(ToolFailure::Failed(format!(
+            "{} is under the bar at the top of the screen, beside {}, at {}. Scroll it into view. No touch was sent.",
+            ui::display_name(target),
+            ui::display_name(bar.beside),
+            ui::format::point(point)
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub(super) async fn check_point(
     session: &dyn DeviceSession,
     tree: &UiElement,
     target: &UiElement,
     point: Point,
 ) -> Result<(), ToolFailure> {
+    check_bar(tree, target, point)?;
     if !viewport(tree, target).contains(point) || covered(tree, target, point) {
         return Err(ToolFailure::Failed(format!(
             "{} is offscreen or covered. Dismiss the overlay or scroll it into view.",
@@ -253,15 +445,20 @@ pub(super) async fn check_point(
     Ok(())
 }
 
-/// Whether a live hit test at the target's centre finds the target itself. Unlike `check_point`
-/// this takes no answer for a no, since the tree may lack what another process shows there.
+/// Whether a live hit test where a tap on the target lands finds the target itself. Unlike
+/// `check_point` this takes no answer for a no, since the tree may lack what another process shows
+/// there.
 pub(super) async fn is_under_finger(
     session: &dyn DeviceSession,
     tree: &UiElement,
     target: &UiElement,
 ) -> Result<bool, ToolFailure> {
-    let point = target.center();
-    if !viewport(tree, target).contains(point) || covered(tree, target, point) {
+    let point = target.tap_point();
+    // Near a bar the caller takes the full path, which refuses or notes it.
+    if !viewport(tree, target).contains(point)
+        || covered(tree, target, point)
+        || top_bar(tree, target, point).is_some_and(|bar| point.y < bar.bottom)
+    {
         return Ok(false);
     }
     Ok(matches!(

@@ -4,8 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from automationbench import eventlog, resources, stats, trace, verify
+from automationbench import eventlog, report, resources, servers, stats, trace, verify
+from automationbench.engine import Context, DriverBackend, Outcome, verify_sample
 from automationbench.verify import Failure, Selectors, check_log, check_ui, elements_of
+from automationbench.webdriver import elements_from_source
 
 
 class StatsTests(unittest.TestCase):
@@ -31,6 +33,41 @@ class StatsTests(unittest.TestCase):
         self.assertAlmostEqual(stats.parse_cputime("0:01.50"), 1.5)
         self.assertAlmostEqual(stats.parse_cputime("1:02:03.25"), 3723.25)
         self.assertEqual(stats.parse_cputime("1-00:00:00"), 86400)
+
+
+class AndroidReaderTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.daemon = Path(self.folder) / "tether-daemon"
+        self.daemon.write_text("")
+        self.saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("TETHER_ANDROID_")}
+
+    def tearDown(self):
+        os.environ.update(self.saved)
+
+    def test_a_host_without_the_agent_file_reads_with_uiautomator(self):
+        reader = servers.android_reader(str(self.daemon), {})
+        self.assertTrue(servers.is_slow(reader), reader)
+        self.assertIn("TetherAndroidAgent.dex", reader)
+        (Path(self.folder) / "TetherAndroidAgent.dex").write_bytes(b"dex")
+        self.assertEqual(servers.android_reader(str(self.daemon), {}), "agent")
+
+    def test_the_environment_overrides_the_folder(self):
+        (Path(self.folder) / "TetherAndroidAgent.dex").write_bytes(b"dex")
+        self.assertTrue(servers.is_slow(servers.android_reader(str(self.daemon), {"TETHER_ANDROID_UI_READER": "0"})))
+        missing = {"TETHER_ANDROID_AGENT_DEX": str(Path(self.folder) / "nothing.dex")}
+        self.assertTrue(servers.is_slow(servers.android_reader(str(self.daemon), missing)))
+        self.assertFalse(servers.is_slow(servers.android_reader(None, {})))
+
+    def test_slow_rows_are_marked_in_the_table(self):
+        row = {"app": "views", "workload": "tap", "server": "a", "n": 1, "all": {"p50": 1, "p95": 1, "mean": 1},
+               "calls": 1, "success_rate": 1.0, "equivalent": None, "resources": {},
+               "failed_samples": {k: 0 for k in ("stale", "missing", "refs", "duplicate", "exposed", "wrong_hit",
+                                                 "state", "error")}}
+        self.assertNotIn("!", report.table([dict(row, android_reader="agent")]))
+        table = report.table([dict(row, android_reader="uiautomator (no TetherAndroidAgent.dex beside tether-daemon)")])
+        self.assertIn("a!", table)
+        self.assertIn("not read by the on-device Android reader", table)
 
 
 class MeterTests(unittest.TestCase):
@@ -240,6 +277,62 @@ class CheckUiTests(unittest.TestCase):
         self.assertEqual(elements_of({"ui": {"elements": [{"a": 1}]}}), [{"a": 1}])
         self.assertEqual(elements_of({"elements": [{"b": 2}]}), [{"b": 2}])
         self.assertIsNone(elements_of({"action": "x"}))
+
+
+class DriverAttributeTests(unittest.TestCase):
+    """The workloads name attributes as Tether's UI does; each driver is asked for its own name."""
+
+    class Client:
+        def __init__(self):
+            self.asked = []
+
+        def find(self, locator):
+            return "/element/" + locator
+
+        def wait_attribute(self, handle, name, expected):
+            self.asked.append((handle, name, expected))
+            return True
+
+    def asked(self, platform):
+        client = self.Client()
+        selectors = Selectors()
+        steps = [{"op": "wait_attr", "control": "status", "attr": "label", "equals": "Ready"},
+                 {"op": "wait_attr", "control": "sw_flag", "attr": "value", "equals": "1"}]
+        outcome = DriverBackend(client, selectors, platform=platform).run(
+            steps, Context({}, None, selectors, {}, {}))
+        self.assertEqual(outcome.errors, [])
+        return client.asked
+
+    def test_uiautomator2_reads_the_text_a_view_shows(self):
+        self.assertEqual(self.asked("android"), [("/element/status", "text", "Ready"),
+                                                 ("/element/sw_flag", "value", "1")])
+
+    def test_webdriveragent_reads_the_label(self):
+        self.assertEqual(self.asked("ios"), [("/element/status", "label", "Ready"),
+                                             ("/element/sw_flag", "value", "1")])
+
+
+class DriverSourceTests(unittest.TestCase):
+    """A WebDriver page source is checked with the same selectors as Tether's answer."""
+
+    SOURCE = ("<hierarchy><android.widget.Button class='android.widget.Button' text='Apply now' "
+              "resource-id='com.example.bench.views:id/btn_now' enabled='true'/></hierarchy>")
+
+    def setUp(self):
+        self.selectors = Selectors(id_prefix="com.example.bench.views:id/")
+        self.elements = elements_from_source(self.SOURCE)
+
+    def test_android_view_ids_match_the_apps_prefix(self):
+        self.assertEqual(self.elements[0]["identifier"], "com.example.bench.views:id/btn_now")
+        self.assertEqual(check_ui(self.elements, {"present": ["btn_now"]}, self.selectors), [])
+
+    def test_a_driver_answer_is_not_checked_for_refs(self):
+        outcome = Outcome()
+        outcome.elements.append(self.elements)
+        workload = {"expect": {"ui": {"present": ["btn_now"], "unique_refs": True}}}
+        ctx = Context({}, None, self.selectors, {}, {})
+        self.assertEqual(verify_sample(workload, outcome, ctx, None, refs=False), [])
+        self.assertEqual([f.kind for f in verify_sample(workload, outcome, ctx, None)], ["refs"])
 
 
 if __name__ == "__main__":

@@ -382,18 +382,36 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
 
         let first = try await desk.open(member: testMember)
         #expect(first.count == 6)
+        let opening = server.pairingOpening
+        // The Mac is told only that a member is pairing, never their code.
+        #expect(server.pairingState == .openForMember)
         // The first member has not used it yet: the second is not given a code that replaces it.
         await #expect(throws: HubLinkError(message: PairingDesk.busy)) { try await desk.open(member: testMember) }
-        guard case .open(let stillOpen, _, _, _) = server.pairingState else {
-            Issue.record("the first code was closed: \(server.pairingState)")
-            return
-        }
-        #expect(stillOpen == first)
+        #expect(server.pairingOpening == opening)
+        #expect(opening.openedAt != nil)
 
         // Once the first code is used (pairing closes), the next member gets a new one.
         server.cancelPairing()
         let second = try await desk.open(member: testMember)
         #expect(second != first)
+    }
+
+    @Test func aMemberWhoAsksWhileTheNextCodeIsHeldForTheMacIsToldToTryAgainAtOnce() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        // The desk takes every code for given up on, so it never waits for one.
+        let desk = PairingDesk(server: server, fresh: .zero, patience: .seconds(5), poll: .milliseconds(20))
+        _ = try server.beginPairing(member: FleetMember(id: "m_2", name: "Other team"))
+        // An agent at the Mac is refused while that member's code is fresh: the next code is the
+        // Mac's.
+        #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
+        let found = server.pairingOpening
+        let asked = ContinuousClock.now
+        await #expect(throws: HubLinkError(message: PairingDesk.heldForTheMac)) { try await desk.open(member: testMember) }
+        // At once, not after the member's patience: the hub's request does not hold up its next
+        // one to this Mac.
+        #expect(ContinuousClock.now - asked < .seconds(2))
+        #expect(server.pairingOpening == found)
     }
 
     @Test func aSecondMemberWaitsForTheFirstCodeToBeUsed() async throws {
@@ -408,11 +426,8 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         let second = try await desk.open(member: testMember)
         try await using.value
         #expect(second != first)
-        guard case .open(let open, _, _, _) = server.pairingState else {
-            Issue.record("no code is open: \(server.pairingState)")
-            return
-        }
-        #expect(open == second)
+        #expect(server.pairingState == .openForMember)
+        #expect(server.pairingOpening.openedAt != nil)
     }
 
     @Test func membersWhoAskTogetherAreEachAnsweredWithinTheirOwnPatience() async throws {
@@ -420,7 +435,8 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         defer { server.stop() }
         let patience = Duration.seconds(2)
         let desk = PairingDesk(server: server, fresh: .seconds(30), patience: patience, poll: .milliseconds(20))
-        let first = try await desk.open(member: testMember)
+        _ = try await desk.open(member: testMember)
+        let opening = server.pairingOpening
 
         // Two more ask while the first code is fresh. Each waits its own two seconds from when it
         // asked; the one behind does not start waiting only when the one ahead has given up.
@@ -439,11 +455,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(waited >= patience)
         #expect(waited < patience * 2 - .milliseconds(500), "the second request in line waited \(waited)")
         // Neither replaced the code the first member holds.
-        guard case .open(let stillOpen, _, _, _) = server.pairingState else {
-            Issue.record("the first code was closed: \(server.pairingState)")
-            return
-        }
-        #expect(stillOpen == first)
+        #expect(server.pairingOpening == opening)
     }
 
     @Test func aCodeNobodyUsedIsReplacedOnceItIsNoLongerFresh() async throws {
@@ -452,7 +464,6 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         let desk = PairingDesk(server: server, fresh: .milliseconds(200), patience: .seconds(5), poll: .milliseconds(20))
         // A code the person at the Mac opened counts as well.
         let local = try server.beginPairing()
-        await desk.note(local)
         guard case .open(let localCode, _, _, _) = local else {
             Issue.record("no code opened: \(local)")
             return
@@ -519,11 +530,8 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         // A member of the roster still gets a code, and the pairing made with it is theirs.
         let code = try await askForPairing(host, member: "m_1").get()
         #expect(code.count == 6)
-        guard case .open(let open, _, _, _) = server.pairingState else {
-            Issue.record("no code is open: \(server.pairingState)")
-            return
-        }
-        #expect(open == code)
+        #expect(server.pairingState == .openForMember)
+        #expect(server.pairingOpening.isForMember)
         // Leaving the hub closes the code nobody used.
         await link.stop()
         #expect(server.pairingState == .closed)
@@ -551,11 +559,8 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
 
         await host.members(ids: ["m_1"], administrators: [], confirm: false)
         let code = try await askForPairing(host, member: "m_1").get()
-        guard case .open(let open, _, _, _) = server.pairingState else {
-            Issue.record("no code is open: \(server.pairingState)")
-            return
-        }
-        #expect(open == code)
+        #expect(code.count == 6)
+        #expect(server.pairingState == .openForMember)
         await link.stop()
         await sessions.endAll()
     }
@@ -606,13 +611,140 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await sessions.endAll()
     }
 
+    @Test(.timeLimit(.minutes(1))) func aRequestWaitingWhenTheRosterDropsItsMemberOpensNoCode() async throws {
+        let sessions = DeviceSessions { _ in }
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .seconds(10), poll: .milliseconds(20))
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
+        let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: nil)
+        host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        await host.members(ids: ["m_1", "m_2"], administrators: [], confirm: false)
+        _ = try await askForPairing(host, member: "m_1").get()
+        let first = server.pairingOpening
+
+        // m_2 waits behind m_1's fresh code. Meanwhile the hub sends a roster without m_2, over
+        // the same connection, which leaves m_1's code open; then m_1 uses it.
+        let waiting = Task { await askForPairing(host, member: "m_2") }
+        try await Task.sleep(for: .milliseconds(200))
+        await host.members(ids: ["m_1"], administrators: [], confirm: false)
+        guard server.pairingOpening == first, first.openedAt != nil else {
+            Issue.record("m_1's code was closed: \(server.pairingOpening)")
+            return
+        }
+        server.cancelPairing()
+        let answer = await waiting.value
+        #expect(throws: (any Error).self) { try answer.get() }
+        if case .failure(let error) = answer {
+            let description = error.localizedDescription.replacingOccurrences(of: "\\'", with: "'")
+            #expect(description.contains(PairingDesk.linkChanged))
+        }
+        #expect(server.pairingState == .closed)
+        await link.stop()
+        await sessions.endAll()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRequestFromAnEarlierLinkOpensNoCodeWhileTheNewLinkListsItsMember() async throws {
+        let sessions = DeviceSessions { _ in }
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .seconds(10), poll: .milliseconds(20))
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
+        let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: nil)
+        // The connector the link had before it was replaced, still answering a request it took.
+        let earlier = LinkHost(owner: link, generation: -1, desk: desk, sessions: sessions, registry: nil)
+        host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        await host.members(ids: ["m_1", "m_2"], administrators: [], confirm: false)
+        _ = try await askForPairing(host, member: "m_1").get()
+
+        // The current link lists m_2, but the request came over the earlier one: it waits behind
+        // m_1's fresh code, and when that is used it opens nothing.
+        let waiting = Task { await askForPairing(earlier, member: "m_2") }
+        try await Task.sleep(for: .milliseconds(200))
+        server.cancelPairing()
+        let answer = await waiting.value
+        #expect(throws: (any Error).self) { try answer.get() }
+        if case .failure(let error) = answer {
+            let description = error.localizedDescription.replacingOccurrences(of: "\\'", with: "'")
+            #expect(description.contains(PairingDesk.linkChanged))
+        }
+        #expect(server.pairingState == .closed)
+        await link.stop()
+        await sessions.endAll()
+    }
+
+    @Test func aCodeOpenedAtTheMacWhileTheDeskChecksTheMemberIsNotReplaced() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .milliseconds(400), poll: .milliseconds(20))
+        let local = Shared<String?>(nil)
+        // The person at the Mac opens a code while the desk asks whether the member is current.
+        await #expect(throws: HubLinkError(message: PairingDesk.busy)) {
+            try await desk.open(member: testMember) {
+                if local.withLock({ $0 }) == nil, case .open(let code, _, _, _) = try? server.beginPairing() {
+                    local.withLock { $0 = code }
+                }
+                return true
+            }
+        }
+        let opened = try #require(local.withLock { $0 })
+        guard case .open(let stillOpen, _, _, _) = server.pairingState else {
+            Issue.record("the Mac's code was closed: \(server.pairingState)")
+            return
+        }
+        #expect(stillOpen == opened)
+        #expect(!server.pairingOpening.isForMember)
+    }
+
+    @Test func aRequestSentBackToWaitingAsksAgainBeforeItOpens() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .seconds(5), poll: .milliseconds(20))
+        let asked = Shared(0)
+        let code = try await desk.open(member: testMember) {
+            let first = asked.withLock { asked in
+                asked += 1
+                return asked == 1
+            }
+            if first {
+                // The person at the Mac opens a code, and closes it again a moment later.
+                _ = try? server.beginPairing()
+                Task {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    server.cancelPairing()
+                }
+            }
+            return true
+        }
+        #expect(asked.withLock { $0 } == 2)
+        #expect(code.count == 6)
+        #expect(server.pairingState == .openForMember)
+        #expect(server.pairingOpening.openedAt != nil)
+    }
+
+    @Test func aMemberToldToTryAgainWhileTheDeskAskedGetsNoCode() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .milliseconds(200), poll: .milliseconds(20))
+        let before = server.pairingOpening
+        // Nothing is open, so the desk asks at once; the answer comes after the member's patience.
+        await #expect(throws: HubLinkError(message: PairingDesk.busy)) {
+            try await desk.open(member: testMember) {
+                try? await Task.sleep(for: .milliseconds(400))
+                return true
+            }
+        }
+        #expect(server.pairingState == .closed)
+        #expect(server.pairingOpening == before)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aRosterThatLeavesAMemberOutClosesTheirCodeButALostConnectionDoesNot() async throws {
         let sessions = DeviceSessions { _ in }
         let server = try await makeServer(sessions: sessions)
         defer { server.stop() }
         let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
         let host = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: sessions, registry: nil)
-        func codeIsOpen() -> Bool { if case .open = server.pairingState { true } else { false } }
+        func codeIsOpen() -> Bool { server.pairingState == .openForMember }
         host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
         await host.members(ids: ["m_1"], administrators: [], confirm: false)
         _ = try await askForPairing(host, member: "m_1").get()

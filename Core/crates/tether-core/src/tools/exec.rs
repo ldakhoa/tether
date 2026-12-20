@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::call::{
-    ActionObservation, FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget,
-    ToolCall, last_component,
+    ActionObservation, FillField, Motion, ReportChoice, ScreenRequest, ScrollDirection,
+    SettleOptions, TapTarget, ToolCall, last_component,
 };
 use super::look::{self, Look};
 use super::navigation::{self, NavigationCall};
@@ -57,6 +57,18 @@ pub const RAW_REPORT_LIMIT: usize = 64 * 1024;
 /// `LOG_LINE_LIMIT` characters.
 pub const LOG_OUTPUT_LIMIT: usize = 64 * 1024;
 pub const LOG_LINE_LIMIT: usize = 1000;
+
+/// The point a ref is touched at, from `Executor::resolve_ref`.
+struct RefTouch {
+    point: Point,
+    /// Whether hit tests confirmed the point.
+    verified: bool,
+    /// How to name the element in the result.
+    name: String,
+    note: String,
+    /// The element as the read that confirmed it had it.
+    element: UiElement,
+}
 
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
@@ -134,6 +146,8 @@ impl Executor<'_> {
             ToolCall::RequestUser { .. }
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
+            | ToolCall::RunSteps { .. }
+            | ToolCall::RunGoal { .. }
             | ToolCall::RestartDevice
             | ToolCall::EraseDevice => {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
@@ -341,6 +355,7 @@ impl Executor<'_> {
                     session,
                     &device.id,
                     *settle,
+                    settled_screen(observation),
                     format!("{check}Tapped {at}.{note}"),
                     format!("Tap {at}"),
                 )
@@ -355,6 +370,7 @@ impl Executor<'_> {
                     session,
                     &device.id,
                     *settle,
+                    settled_screen(observation),
                     format!("{check}Double-tapped {at}.{note}"),
                     format!("Double tap {at}"),
                 )
@@ -375,6 +391,7 @@ impl Executor<'_> {
                     session,
                     &device.id,
                     *settle,
+                    settled_screen(observation),
                     format!("{check}Long-pressed {at} for {duration_ms} ms.{note}"),
                     format!("Long press {at}"),
                 )
@@ -576,7 +593,9 @@ impl Executor<'_> {
                 )
                 .await
             }
-            ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
+            ToolCall::Fill { fields, submit } => {
+                self.fill(session, &device.id, fields, *submit).await
+            }
             ToolCall::ImeAction => super::navigation::ime_action(session, device).await,
             ToolCall::PressKey {
                 stroke,
@@ -657,9 +676,42 @@ impl Executor<'_> {
                 query,
                 timeout_ms,
                 gone,
-            } => wait_for(session, query, *timeout_ms, *gone, None)
-                .await
-                .map(|(message, _)| ToolOutput::text(message)),
+                screen,
+            } => {
+                let waited = wait_for(session, query, *timeout_ms, *gone, None).await?;
+                let Some(screen) = screen else {
+                    return match waited {
+                        Waited::Met(message, _) => Ok(ToolOutput::text(message)),
+                        Waited::TimedOut { message, .. } => Err(ToolFailure::Failed(message)),
+                    };
+                };
+                let (mut message, tree, timed_out) = match waited {
+                    Waited::Met(message, tree) => (message, tree, false),
+                    Waited::TimedOut { message, tree } => (message, tree, true),
+                };
+                let tree = match look::at_rest(session, tree).await {
+                    Ok(tree) => tree,
+                    // The wait did run out: say so even when the screen cannot be read again.
+                    Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+                    Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
+                    Err(error) => return Err(error),
+                };
+                if timed_out {
+                    message.push_str(" The latest screen is included.");
+                }
+                let shown = Shown {
+                    snapshot: true,
+                    diff: false,
+                    interactive_only: screen.interactive_only,
+                    json: screen.json,
+                };
+                let mut output =
+                    self.observed(&device.id, None, Some(&message), tree, shown, timed_out);
+                if timed_out {
+                    output.summary = Some(message);
+                }
+                return Ok(output);
+            }
             ToolCall::ListApps {
                 include_system,
                 running_only,
@@ -709,8 +761,13 @@ impl Executor<'_> {
                     environment: environment.clone(),
                     terminate_running: *terminate_running,
                 });
-                let pid = session.launch_app(&bundle_id, &options).await?;
-                let drawn = wait_until_drawn(session, &bundle_id, &mut after).await?;
+                if options.terminate_running {
+                    last_touch_answered(session).await?;
+                }
+                let pid =
+                    crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
+                        .await?;
+                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
@@ -723,6 +780,7 @@ impl Executor<'_> {
                 )))
             }
             ToolCall::TerminateApp { bundle_id } => {
+                last_touch_answered(session).await?;
                 session.terminate_app(bundle_id).await?;
                 Ok(ToolOutput::text(format!("Terminated {bundle_id}.")))
             }
@@ -907,7 +965,7 @@ impl Executor<'_> {
                     .await
                     .map_err(failed)?;
                 drop(turn);
-                let drawn = wait_until_drawn(session, &product.bundle_id, &mut None).await?;
+                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 Ok(ToolOutput::text(format!(
                     "Built {} and launched {}{pid} on {} in {:.1} s.{}",
@@ -929,6 +987,8 @@ impl Executor<'_> {
             | ToolCall::RequestUser { .. }
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
+            | ToolCall::RunSteps { .. }
+            | ToolCall::RunGoal { .. }
             | ToolCall::Lookin(_)
             | ToolCall::Buffer(_)
             | ToolCall::Network(_)
@@ -947,7 +1007,8 @@ impl Executor<'_> {
         }?;
         // Keep the same device turn through the observation. An action that
         // failed cannot be turned into a success by an unrelated screen change.
-        let Some(request) = observation.filter(|_| !output.is_error) else {
+        // A gesture that settled with return_ui has already returned the quiet screen.
+        let Some(request) = observation.filter(|r| !output.is_error && !r.settle) else {
             return Ok(output);
         };
         let action = output.joined_text();
@@ -983,6 +1044,8 @@ impl Executor<'_> {
         probe: Option<super::tap::Probe>,
         after: Option<UiElement>,
     ) -> Result<ToolOutput, ToolFailure> {
+        let mut shown = Shown::of(request);
+        let mut timed_out = false;
         let (mut message, mut tree) = if let Some(condition) = &request.wait {
             let start = tokio::time::Instant::now();
             if let Some(probe) = probe
@@ -999,7 +1062,7 @@ impl Executor<'_> {
                     format!("{action}\n{message}")
                 }));
             }
-            wait_for(
+            let waited = wait_for(
                 session,
                 &condition.query,
                 condition
@@ -1008,7 +1071,19 @@ impl Executor<'_> {
                 condition.gone,
                 after,
             )
-            .await?
+            .await?;
+            match waited {
+                Waited::Met(message, tree) => (message, tree),
+                Waited::TimedOut { message, tree } => {
+                    if !(shown.snapshot || shown.diff || request.screen_on_timeout) {
+                        return Err(ToolFailure::Failed(message));
+                    }
+                    // The batch asked for the screen in case a wait runs out.
+                    shown.snapshot |= !shown.diff;
+                    timed_out = true;
+                    (message, tree)
+                }
+            }
         } else {
             let tree = match after {
                 Some(tree) => tree,
@@ -1016,52 +1091,91 @@ impl Executor<'_> {
             };
             (String::new(), tree)
         };
-        if request.snapshot || request.diff {
-            tree = look::at_rest(session, tree).await?;
-            if let Some(condition) = &request.wait
-                && ui::matches(&condition.query, &tree).is_empty() != condition.gone
-            {
-                message.push_str(" That changed again before the screen came to rest.");
+        if shown.snapshot || shown.diff {
+            let rest = request.rest_ms.map(Duration::from_millis);
+            tree = match look::at_rest_within(session, tree, rest).await {
+                Ok(tree) => tree,
+                Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+                // The wait did run out: keep that error when the screen cannot be read again.
+                Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
+                Err(error) => return Err(error),
+            };
+            if let Some(condition) = &request.wait {
+                let holds = ui::matches(&condition.query, &tree).is_empty() == condition.gone;
+                if timed_out {
+                    message.push_str(if holds {
+                        " The action was delivered: do not repeat it blindly. The condition holds on the latest screen, which is included."
+                    } else {
+                        " The action was delivered: do not repeat it blindly. The latest screen is included."
+                    });
+                } else if !holds {
+                    message.push_str(" That changed again before the screen came to rest.");
+                }
             }
         }
-        let mut result = serde_json::json!({"action":action});
-        let mut lines = vec![action.to_owned()];
-        if request.wait.is_some() {
-            result["wait_for"] = serde_json::json!(message);
-            lines.push(message);
+        let wait = request.wait.is_some().then_some(message.as_str());
+        let mut output = self.observed(device_id, Some(action), wait, tree, shown, timed_out);
+        if timed_out {
+            output.summary = Some("Timed out waiting for the element".into());
         }
-        if request.snapshot {
+        Ok(output)
+    }
+
+    /// The result of an observation: the action and the wait's outcome when there are any, and
+    /// the screen as a ref snapshot or as changes since the last one.
+    fn observed(
+        &self,
+        device_id: &str,
+        action: Option<&str>,
+        wait: Option<&str>,
+        tree: UiElement,
+        shown: Shown,
+        is_error: bool,
+    ) -> ToolOutput {
+        let mut result = serde_json::json!({});
+        let mut lines = Vec::new();
+        if let Some(action) = action {
+            result["action"] = serde_json::json!(action);
+            lines.push(action.to_owned());
+        }
+        if let Some(wait) = wait {
+            result["wait_for"] = serde_json::json!(wait);
+            lines.push(wait.to_owned());
+        }
+        if shown.snapshot {
             let snapshot = ax_refs::lock(&self.host.ax_refs)
                 .entry(device_id.to_owned())
                 .or_default()
                 .snapshot(
                     tree,
                     SnapshotFilter {
-                        interactive_only: request.interactive_only,
+                        interactive_only: shown.interactive_only,
                         include_offscreen: false,
                     },
                 );
-            if request.json {
+            if shown.json {
                 result["ui"] = serde_json::json!(snapshot);
             } else {
                 lines.push(snapshot.text());
             }
-        } else if request.diff {
+        } else if shown.diff {
             let diff = ax_refs::lock(&self.host.ax_refs)
                 .entry(device_id.to_owned())
                 .or_default()
                 .diff(tree);
-            if request.json {
+            if shown.json {
                 result["diff"] = serde_json::json!(diff);
             } else {
                 lines.push(diff.text());
             }
         }
-        Ok(ToolOutput::text(if request.json {
+        let mut output = ToolOutput::text(if shown.json {
             result.to_string()
         } else {
             lines.join("\n")
-        }))
+        });
+        output.is_error = is_error;
+        output
     }
 
     async fn gesture_result(
@@ -1069,17 +1183,38 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         options: Option<SettleOptions>,
+        screen: Option<ScreenRequest>,
         text: String,
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
         let text = if let Some(options) = options {
-            let result = settle::run(self.host, device_id, session, options.timeout_ms, false)
+            let mut result = settle::run(self.host, device_id, session, options.timeout_ms, false)
                 .await
                 .map_err(|error| match error {
                     ToolFailure::Cancelled => error,
                     other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
                 })?;
-            result.render(options.json, Some(&text))
+            match screen {
+                // The settled screen with fresh refs, where the diff would have been.
+                Some(screen) => {
+                    let tree = match result.take_tree() {
+                        Some(tree) => tree,
+                        None => unless_cancelled(session.ui_tree()).await??,
+                    };
+                    let snapshot = ax_refs::lock(&self.host.ax_refs)
+                        .entry(device_id.to_owned())
+                        .or_default()
+                        .snapshot(
+                            tree,
+                            SnapshotFilter {
+                                interactive_only: screen.interactive_only,
+                                include_offscreen: false,
+                            },
+                        );
+                    result.render_with_ui(options.json, &text, &snapshot)
+                }
+                None => result.render(options.json, Some(&text)),
+            }
         } else {
             text
         };
@@ -1102,51 +1237,13 @@ impl Executor<'_> {
                 return Ok((*point, format::point(*point), String::new(), String::new()));
             }
             TapTarget::Ref(reference) => {
-                let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
-                let id = ax_refs::lock(&self.host.ax_refs)
-                    .get(device_id)
-                    .ok_or_else(|| failure(RefError::NoSnapshot))?
-                    .check(reference)
-                    .map_err(failure)?;
-                let known = if leased {
-                    None
-                } else {
-                    super::tap::known_ref(self.host, session, id).await?
-                };
-                let (point, verified, name) = if let Some((element, clip)) = known {
-                    let rest = reach::Rest::Proven;
-                    let (point, verified) =
-                        reach::touch(session, &element, clip, element.center(), rest).await?;
-                    (point, verified, ui::display_name(&element))
-                } else {
-                    let tree = unless_cancelled(session.ui_tree_for_target()).await??;
-                    let keyboard = navigation::keyboard_top(&tree);
-                    let target = ax_refs::lock(&self.host.ax_refs)
-                        .get_mut(device_id)
-                        .ok_or_else(|| failure(RefError::NoSnapshot))?
-                        .resolve(id, &tree)
-                        .map_err(failure)?;
-                    let element = target.element;
-                    let center = element.center();
-                    if keyboard.is_some_and(|top| element.frame.y < top && center.y >= top) {
-                        return Err(ToolFailure::Failed(format!(
-                            "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
-                        )));
-                    }
-                    if !element.is_enabled {
-                        return Err(ToolFailure::Failed(reach::DISABLED.into()));
-                    }
-                    let unmoved = target
-                        .previous
-                        .is_some_and(|frame| same_place(element.frame, frame));
-                    let rest = reach::Rest::confirmed(unmoved);
-                    let (point, verified) =
-                        reach::touch(session, element, target.clip, center, rest).await?;
-                    super::targeting::check_point(session, &tree, element, point).await?;
-                    (point, verified, ui::display_name(element))
-                };
-                let at = format!("{reference} {} at {}", name, format::point(point));
-                (point, at, String::new(), verified)
+                let found = self.resolve_ref(session, device_id, reference).await?;
+                let at = format!(
+                    "{reference} {} at {}",
+                    found.name,
+                    format::point(found.point)
+                );
+                (found.point, at, found.note, found.verified)
             }
             TapTarget::Element(query) => {
                 let (tree, at_rest) = match proof {
@@ -1172,9 +1269,11 @@ impl Executor<'_> {
                 } else {
                     reach::Rest::confirmed(at_rest)
                 };
-                let (point, verified) =
-                    reach::touch(session, element, clip, element.tap_point(), rest).await?;
+                let wanted = element.tap_point();
+                super::targeting::check_bar(&tree, element, wanted)?;
+                let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
                 super::targeting::check_point(session, &tree, element, point).await?;
+                note.push_str(&super::targeting::bar_note(&tree, element, point));
                 let at = format!(
                     "{} at {}",
                     element_name(element, query),
@@ -1185,6 +1284,178 @@ impl Executor<'_> {
         };
         let check = self.check_touch(device_id, point, verified).await?;
         Ok((point, at, note, check))
+    }
+
+    /// Where to touch the element a ref names, after the same live checks a tap by ref makes.
+    ///
+    /// The ref must still identify one element (see `RefState::resolve`). An element that is no
+    /// longer where the read that issued the ref had it, because the keyboard came up and moved
+    /// the form, for example, is touched at its new place only once two reads in a row find it
+    /// there and a hit test a moment later still lands on it. Anything else refuses, and no touch
+    /// is sent.
+    async fn resolve_ref(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        reference: &str,
+    ) -> Result<RefTouch, ToolFailure> {
+        let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
+        let id = ax_refs::lock(&self.host.ax_refs)
+            .get(device_id)
+            .ok_or_else(|| failure(RefError::NoSnapshot))?
+            .check(reference)
+            .map_err(failure)?;
+        // Whoever leases the device over the network gets a receipt for the point touched, which
+        // always takes the second full look at the screen.
+        let known = if self.virtual_lease.is_some() {
+            None
+        } else {
+            super::tap::known_ref(self.host, session, id).await?
+        };
+        if let Some((element, clip)) = known {
+            let rest = reach::Rest::Proven;
+            let (point, verified) =
+                reach::touch(session, &element, clip, element.tap_point(), rest).await?;
+            return Ok(RefTouch {
+                point,
+                verified,
+                name: ui::display_name(&element),
+                note: String::new(),
+                element,
+            });
+        }
+        let resolve = |tree: &UiElement| -> Result<(Rect, Option<Rect>), ToolFailure> {
+            let target = ax_refs::lock(&self.host.ax_refs)
+                .get_mut(device_id)
+                .ok_or_else(|| failure(RefError::NoSnapshot))?
+                .resolve(id, tree)
+                .map_err(failure)?;
+            Ok((target.element.frame, target.previous))
+        };
+        let mut tree = unless_cancelled(session.ui_tree_for_target()).await??;
+        let (mut frame, previous) = resolve(&tree)?;
+        let mut unmoved = previous.is_some_and(|before| same_place(frame, before));
+        // Moved since the ref was issued: wait for it to come to rest where it is now.
+        for _ in 1..REST_READS {
+            if unmoved {
+                break;
+            }
+            crate::trace::during("waiting", pause(REST_PAUSE)).await?;
+            tree = unless_cancelled(session.ui_tree_for_target()).await??;
+            let (now, _) = resolve(&tree)?;
+            unmoved = same_place(now, frame);
+            frame = now;
+        }
+        let keyboard = navigation::keyboard_top(&tree);
+        let target = ax_refs::lock(&self.host.ax_refs)
+            .get_mut(device_id)
+            .ok_or_else(|| failure(RefError::NoSnapshot))?
+            .resolve(id, &tree)
+            .map_err(failure)?;
+        let element = target.element;
+        // Where a selector for the same element would touch it: a switch row is
+        // touched on its switch, not in the middle of its label.
+        let wanted = element.tap_point();
+        if keyboard.is_some_and(|top| element.frame.y < top && wanted.y >= top) {
+            return Err(ToolFailure::Failed(format!(
+                "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
+            )));
+        }
+        if !element.is_enabled {
+            return Err(ToolFailure::Failed(reach::DISABLED.into()));
+        }
+        super::targeting::check_bar(&tree, element, wanted)?;
+        let rest = reach::Rest::confirmed(unmoved);
+        let (point, verified) = reach::touch(session, element, target.clip, wanted, rest).await?;
+        super::targeting::check_point(session, &tree, element, point).await?;
+        Ok(RefTouch {
+            point,
+            verified,
+            name: ui::display_name(element),
+            note: super::targeting::bar_note(&tree, element, point),
+            element: element.clone(),
+        })
+    }
+
+    async fn fill(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        fields: &[FillField],
+        submit: bool,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let mut lines = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            let result: Result<String, ToolFailure> = async {
+                let (point, name, needs_clear) = match &field.target {
+                    TapTarget::Ref(reference) => {
+                        // A ref takes the checks a tap by ref takes; its point is the confirmed one.
+                        let found = self.resolve_ref(session, device_id, reference).await?;
+                        self.check_touch(device_id, found.point, false).await?;
+                        let name =
+                            format!("{reference} {}", ui::display_name_with_role(&found.element));
+                        (found.point, name, needs_clearing(&found.element))
+                    }
+                    TapTarget::Element(query) => {
+                        let (tree, _) = tree_with_element_at_rest(session, query).await?;
+                        let element =
+                            resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
+                        let element = field_around(element, &tree);
+                        super::targeting::check_point(session, &tree, element, element.center())
+                            .await?;
+                        (
+                            element.center(),
+                            element_name(element, query),
+                            needs_clearing(element),
+                        )
+                    }
+                    TapTarget::Point(_) => {
+                        return Err(ToolFailure::Invalid(
+                            "fill: a field is found by label, identifier or ref.".into(),
+                        ));
+                    }
+                };
+                session.tap(point).await?;
+                // Give the field a moment to take keyboard focus. A Compose text field on Android
+                // moves the cursor to the touch only once Android's double-tap time (300 ms) is
+                // over, which would undo a selection made before then by the clear.
+                let focus = if session.device().platform == DevicePlatform::Android {
+                    Duration::from_millis(350)
+                } else {
+                    Duration::from_millis(250)
+                };
+                pause(focus).await?;
+                if field.clear && needs_clear {
+                    clear_focused_field(session).await?;
+                }
+                session.type_text(&field.text).await?;
+                Ok(format!(
+                    "Filled {name} with {}.",
+                    format::quoted(&field.text, 60)
+                ))
+            }
+            .await;
+            match result {
+                Ok(line) => lines.push(line),
+                Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+                Err(error) => {
+                    let mut text = format!(
+                        "Could not fill field {} ({}): {error}",
+                        index + 1,
+                        field.target.describe()
+                    );
+                    if !lines.is_empty() {
+                        text.push_str(&format!("\nFilled before it:\n{}", lines.join("\n")));
+                    }
+                    return Err(ToolFailure::Failed(text));
+                }
+            }
+        }
+        if submit {
+            session.press(Keystroke::plain(HidKey::RETURN)).await?;
+            lines.push("Pressed Return.".into());
+        }
+        Ok(ToolOutput::text(lines.join("\n")))
     }
 
     // A target lookup can outlive the holder. Renew the exact virtual
@@ -1426,6 +1697,8 @@ pub(crate) fn resolve_clear_of_keyboard<'a>(
 
 /// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen.
 const DRAW_WAIT: Duration = Duration::from_secs(5);
+/// How long an app that is about to be ended may take to act on the touch before.
+const TOUCH_ANSWER: Duration = Duration::from_millis(800);
 
 /// The band at the top of the screen that the status bar takes; an element below it is the
 /// app's own.
@@ -1465,28 +1738,80 @@ fn shows_app_content(tree: &UiElement) -> bool {
     })
 }
 
+/// Gives an app about to be ended the time to act on the touch before. A tap answers when it is
+/// delivered, and a switch changes up to half a second later: ended before that, the app would
+/// lose a change the agent was told it had made. Waits only while the display is drawing or a
+/// touch has yet to show its effect, and never longer than [`TOUCH_ANSWER`].
+async fn last_touch_answered(session: &dyn DeviceSession) -> DeviceResult<()> {
+    let deadline = tokio::time::Instant::now() + TOUCH_ANSWER;
+    while session
+        .display_still_for()
+        .is_some_and(|still| still < look::SETTLED)
+        && tokio::time::Instant::now() < deadline
+    {
+        crate::trace::during("waiting", pause(Duration::from_millis(10))).await?;
+    }
+    Ok(())
+}
+
+/// Whether a tree shows the launched app, judged by the process the device says the tree came
+/// from. None when the device cannot say, or the launch did not report a process.
+fn tree_of_launched(session: &dyn DeviceSession, launched: Option<i32>) -> Option<bool> {
+    let launched = launched?;
+    session.ui_tree_process_id().map(|read| read == launched)
+}
+
 /// Waits, for at most [`DRAW_WAIT`], until `bundle_id` is the frontmost app and its tree shows
 /// more than the status bar. A launch answers when the process starts, before the first screen
 /// is drawn, so a screenshot or a tree read right after it shows an empty screen. The wait never
 /// fails the launch: a device that cannot tell is not waited on.
+///
+/// A device that says which app was in front for a tree answers whether the tree is the launched
+/// app's by itself, and nothing else is asked: a system alert over the launched app, such as a
+/// permission question at its first launch, counts as the app's screen, and is what the result
+/// shows. Otherwise the frontmost app is asked before each read, so that a tree with content is
+/// known to have been read with the app in front. So is a session's first read, before which the
+/// device has named no process, and every read after one that showed content of another app.
 async fn wait_until_drawn(
     session: &dyn DeviceSession,
     bundle_id: &str,
+    launched: Option<i32>,
     observed: &mut Option<UiElement>,
 ) -> Result<Drawn, ToolFailure> {
     let deadline = tokio::time::Instant::now() + DRAW_WAIT;
+    let mut by_process = true;
     loop {
         let look = Look::begin(session);
-        let in_front = match session.foreground_app().await {
-            Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
-            Err(DeviceError::Unsupported(_)) => true,
-            Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
-            Err(_) => false,
+        let in_front = if by_process && tree_of_launched(session, launched).is_some() {
+            None
+        } else {
+            Some(
+                match crate::trace::during("front_app", session.foreground_app()).await {
+                    Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
+                    Err(DeviceError::Unsupported(_)) => true,
+                    Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+                    Err(_) => false,
+                },
+            )
         };
-        match session.ui_tree().await {
-            Ok(tree) if in_front && shows_app_content(&tree) => {
-                *observed = Some(tree);
-                return Ok(Drawn::Yes);
+        let mut read_again = false;
+        match crate::trace::during("ui_discovery", session.ui_tree()).await {
+            Ok(tree) if shows_app_content(&tree) => {
+                let ours = match (tree_of_launched(session, launched), in_front) {
+                    (Some(true), _) => true,
+                    (_, Some(in_front)) => in_front,
+                    (Some(false), None) => {
+                        // Another process's content: ask for the front app with the next read.
+                        by_process = false;
+                        read_again = true;
+                        false
+                    }
+                    (None, None) => false,
+                };
+                if ours {
+                    *observed = Some(tree);
+                    return Ok(Drawn::Yes);
+                }
             }
             Err(DeviceError::Unsupported(_)) => return Ok(Drawn::CannotTell),
             Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
@@ -1495,7 +1820,9 @@ async fn wait_until_drawn(
         if tokio::time::Instant::now() >= deadline {
             return Ok(Drawn::NotYet);
         }
-        look.next(session, deadline).await?;
+        if !read_again {
+            look.next(session, deadline).await?;
+        }
     }
 }
 
@@ -1671,60 +1998,41 @@ async fn scroll(
     )))
 }
 
-async fn fill(
-    session: &dyn DeviceSession,
-    fields: &[FillField],
-    submit: bool,
-) -> Result<ToolOutput, ToolFailure> {
-    let mut lines = Vec::new();
-    for (index, field) in fields.iter().enumerate() {
-        let result: Result<String, ToolFailure> = async {
-            let (tree, _) = tree_with_element_at_rest(session, &field.query).await?;
-            let element =
-                resolve_clear_of_keyboard(&field.query, &tree).map_err(ToolFailure::Failed)?;
-            let name = element_name(element, &field.query);
-            let needs_clear = match element.value.as_deref() {
-                Some(value) => !value.is_empty(),
-                None => {
-                    element.role == "SecureTextField"
-                        || element.traits.iter().any(|name| name == "secure")
-                }
-            };
-            super::targeting::check_point(session, &tree, element, element.center()).await?;
-            session.tap(element.center()).await?;
-            // Give the field a moment to take keyboard focus.
-            pause(Duration::from_millis(250)).await?;
-            if field.clear && needs_clear {
-                clear_focused_field(session).await?;
-            }
-            session.type_text(&field.text).await?;
-            Ok(format!(
-                "Filled {name} with {}.",
-                format::quoted(&field.text, 60)
-            ))
-        }
-        .await;
-        match result {
-            Ok(line) => lines.push(line),
-            Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
-            Err(error) => {
-                let mut text = format!(
-                    "Could not fill field {} ({}): {error}",
-                    index + 1,
-                    field.query.description()
-                );
-                if !lines.is_empty() {
-                    text.push_str(&format!("\nFilled before it:\n{}", lines.join("\n")));
-                }
-                return Err(ToolFailure::Failed(text));
-            }
+/// Whether a field holds something a clear has to remove. A secure field does not show what
+/// it holds, so it is cleared whenever it reports no value.
+fn needs_clearing(element: &UiElement) -> bool {
+    match element.value.as_deref() {
+        Some(value) => !value.is_empty(),
+        None => {
+            element.role == "SecureTextField" || element.traits.iter().any(|name| name == "secure")
         }
     }
-    if submit {
-        session.press(Keystroke::plain(HidKey::RETURN)).await?;
-        lines.push("Pressed Return.".into());
+}
+
+/// The text field `element` is part of, or `element` itself. A Compose text field that holds
+/// text shows its label as a separate element inside it, which a label finds first; what it holds
+/// and whether it needs clearing are the field's.
+fn field_around<'a>(element: &'a UiElement, tree: &'a UiElement) -> &'a UiElement {
+    fn contains(parent: &UiElement, element: &UiElement) -> bool {
+        parent
+            .children
+            .iter()
+            .any(|child| std::ptr::eq(child, element) || contains(child, element))
     }
-    Ok(ToolOutput::text(lines.join("\n")))
+    fn innermost<'a>(node: &'a UiElement, element: &UiElement) -> Option<&'a UiElement> {
+        if !contains(node, element) {
+            return None;
+        }
+        let inner = node
+            .children
+            .iter()
+            .find_map(|child| innermost(child, element));
+        inner.or(ui::is_text_field(node).then_some(node))
+    }
+    if ui::is_text_field(element) {
+        return element;
+    }
+    innermost(tree, element).unwrap_or(element)
 }
 
 /// Empties the focused field: select all (Command-A, on Android Control-A), then delete.
@@ -1814,13 +2122,49 @@ async fn type_text(
     Ok(ToolOutput::text(sentence))
 }
 
+/// How a wait ended, with the last tree it read.
+enum Waited {
+    Met(String, UiElement),
+    TimedOut { message: String, tree: UiElement },
+}
+
+/// What an observation shows of the screen it read.
+#[derive(Clone, Copy)]
+struct Shown {
+    snapshot: bool,
+    diff: bool,
+    interactive_only: bool,
+    json: bool,
+}
+
+impl Shown {
+    fn of(request: &ActionObservation) -> Self {
+        Self {
+            snapshot: request.snapshot,
+            diff: request.diff,
+            interactive_only: request.interactive_only,
+            json: request.json,
+        }
+    }
+}
+
+/// The screen a settled gesture returns in place of settle's diff, when `return_ui` asked.
+fn settled_screen(observation: Option<&ActionObservation>) -> Option<ScreenRequest> {
+    observation
+        .filter(|o| o.settle && o.snapshot)
+        .map(|o| ScreenRequest {
+            interactive_only: o.interactive_only,
+            json: o.json,
+        })
+}
+
 async fn wait_for(
     session: &dyn DeviceSession,
     query: &ElementQuery,
     timeout_ms: u64,
     gone: bool,
     mut after: Option<UiElement>,
-) -> Result<(String, UiElement), ToolFailure> {
+) -> Result<Waited, ToolFailure> {
     let start = tokio::time::Instant::now();
     let deadline = start + Duration::from_millis(timeout_ms);
     loop {
@@ -1833,7 +2177,7 @@ async fn wait_for(
         if present != gone {
             let elapsed = start.elapsed().as_millis();
             let what = if gone { "is gone" } else { "appeared" };
-            return Ok((
+            return Ok(Waited::Met(
                 format!(
                     "Element with {} {what} after {elapsed} ms.",
                     query.description()
@@ -1842,15 +2186,17 @@ async fn wait_for(
             ));
         }
         if tokio::time::Instant::now() >= deadline {
-            break;
+            let what = if gone { "to disappear" } else { "to appear" };
+            return Ok(Waited::TimedOut {
+                message: format!(
+                    "Timed out after {timeout_ms} ms waiting for the element with {} {what}.",
+                    query.description()
+                ),
+                tree,
+            });
         }
         look.next(session, deadline).await?;
     }
-    let what = if gone { "to disappear" } else { "to appear" };
-    Err(ToolFailure::Failed(format!(
-        "Timed out after {timeout_ms} ms waiting for the element with {} {what}.",
-        query.description()
-    )))
 }
 
 async fn list_apps(

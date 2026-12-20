@@ -369,15 +369,21 @@ mod tests {
 
     #[test]
     fn only_a_terminal_declares_the_capability() {
-        let with = crate::session::initialize_params(true);
+        let with = crate::session::initialize_params(true, None);
         assert_eq!(
             with["capabilities"],
             json!({"experimental": {tether_core::terminal::CAPABILITY: {}}})
         );
-        let without = crate::session::initialize_params(false);
+        let without = crate::session::initialize_params(false, None);
         assert_eq!(without["capabilities"], json!({}));
         // Never the generic MCP form capability, which an agent's own client could answer.
         assert!(with["capabilities"].get("elicitation").is_none());
+        // The agent that runs the command is named beside it, for run_goal.
+        let named = crate::session::initialize_params(false, Some("codex"));
+        assert_eq!(
+            named["capabilities"],
+            json!({"experimental": {tether_core::goal::AGENT_CAPABILITY: {"source": "codex"}}})
+        );
     }
 
     #[test]

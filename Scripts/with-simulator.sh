@@ -3,7 +3,7 @@
 # slot is held for the whole time, so agents and terminals working in this checkout never boot
 # more simulators than the Mac has memory for.
 #
-#   Scripts/with-simulator.sh [--shared] <udid>[,<udid>...] command [arguments...]
+#   Scripts/with-simulator.sh [--shared] [--no-boot] <udid>[,<udid>...] command [arguments...]
 #
 # A session runs alone unless it says --shared. Two shared sessions may run side by side
 # (TETHER_SIM_SLOTS changes how many), each on devices of its own: use it for checks that pass or
@@ -21,6 +21,13 @@
 # "TetherTest-" device that no other session holds is shut down, which also clears what a killed
 # session left behind.
 #
+# With --no-boot the session is the same (names checked, slot and device locks taken, test devices
+# shut down at the start and the end), but the listed devices are left shut down for the command
+# to boot itself, one at a time or with options of its own. Nothing then waits for memory on the
+# command's behalf: before every boot it must check memory pressure itself
+# (`sysctl kern.memorystatus_vm_pressure_level`, 1 is normal) and stop rather than boot on a
+# warning. Tools/SimulatorCapacity does this.
+#
 # Build first with Scripts/heavy.sh, then run here. Do not call this from inside heavy.sh: the
 # two locks are always taken in the order simulator slot, then heavy.
 set -euo pipefail
@@ -28,7 +35,7 @@ set -euo pipefail
 prefix="TetherTest-"
 
 usage() {
-    echo "usage: Scripts/with-simulator.sh [--shared] <udid>[,<udid>...] command [arguments...]" >&2
+    echo "usage: Scripts/with-simulator.sh [--shared] [--no-boot] <udid>[,<udid>...] command [arguments...]" >&2
     exit 64
 }
 
@@ -40,10 +47,18 @@ if [ "${1:-}" = "--inside-slot" ]; then
     shift
 fi
 shared=0
-if [ "${1:-}" = "--shared" ]; then
-    shared=1
+boot=1
+while :; do
+    case "${1:-}" in
+        --shared) shared=1 ;;
+        --no-boot) boot=0 ;;
+        *) break ;;
+    esac
     shift
-fi
+done
+# Passed on unchanged when the script calls itself inside the slot.
+options=()
+if [ "$boot" -eq 0 ]; then options+=(--no-boot); fi
 
 [ "$#" -ge 2 ] || usage
 devices="$1"
@@ -61,10 +76,10 @@ if [ "$inside" -eq 0 ]; then
     export TETHER_SIM_HELD=1
     if [ "$shared" -eq 1 ]; then
         exec /usr/bin/python3 -I "$here/lib/simulator-slot.py" shared "$devices" \
-            "$here/with-simulator.sh" --inside-slot --shared "$devices" "$@"
+            "$here/with-simulator.sh" --inside-slot --shared ${options[@]+"${options[@]}"} "$devices" "$@"
     fi
     exec /usr/bin/python3 -I "$here/lib/simulator-slot.py" alone \
-        "$here/with-simulator.sh" --inside-slot "$devices" "$@"
+        "$here/with-simulator.sh" --inside-slot ${options[@]+"${options[@]}"} "$devices" "$@"
 fi
 
 # Prints "udid<TAB>state<TAB>name" for every simulator.
@@ -149,6 +164,10 @@ if [[ $fleet_ios == 1 && ( ${TETHER_FRAME_MODE:-} == frame ||
     exit 0
 fi
 shutdown_test_devices
+if [ "$boot" -eq 0 ]; then
+    "$@"
+    exit
+fi
 # A booting simulator needs a few gigabytes, so wait for memory pressure to ease first: up to
 # five minutes while macOS reports a warning (heavy.sh does the waiting).
 for udid in "${wanted[@]}"; do

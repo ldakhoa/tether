@@ -254,6 +254,8 @@ pub trait FfiSessionHost: Send + Sync {
     fn display_still_ms(&self) -> Option<u64>;
     /// Milliseconds since the last `ui_tree` asked the app for its elements.
     fn ui_tree_age_ms(&self) -> Option<u64>;
+    /// The process of the app whose elements the last `ui_tree` read, when the backend knows it.
+    fn ui_tree_process_id(&self) -> Option<i32>;
     fn orientation(&self) -> FfiOrientation;
     /// The orientation read from the device now, which can differ from `orientation` when
     /// nobody is watching it.
@@ -637,6 +639,10 @@ impl DeviceSession for SessionAdapter {
         self.0.ui_tree_age_ms().map(Duration::from_millis)
     }
 
+    fn ui_tree_process_id(&self) -> Option<i32> {
+        self.0.ui_tree_process_id()
+    }
+
     fn orientation(&self) -> DeviceOrientation {
         self.0.orientation().into()
     }
@@ -816,6 +822,7 @@ impl DeviceSession for SessionAdapter {
     }
 
     async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
+        let _span = trace::span("hit_testing");
         self.0
             .accessibility_hit(at.into())
             .await?

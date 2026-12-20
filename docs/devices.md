@@ -16,6 +16,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Capture a fleet agent's steps](flows.md#capture-a-fleet-agents-steps) | Capture and verify | No | Capture and verify | No |
 | [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
 | [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
+| Slim Simulators (fewer background services; Settings, or `tether settings`) | iOS and iPadOS 18.5 or later; applies when the simulator next starts | No | Ignored | No |
 | [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | Ignored | No |
 | [MCP tap by intent](../Core/README.md#tap-routing) | Local matching and optional standalone Jev button selection across all apps (Mac or browser Settings → Agents → Jev) | Local matching with a UI tree | Local matching | Local matching |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |

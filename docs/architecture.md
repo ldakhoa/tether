@@ -1,8 +1,6 @@
 # How Tether works
 
-This document describes Tether's architecture. It covers the host processes, the device backends, the local and remote video pipelines, the MCP server, and the build flow.
-
-This guide is also published as a [web page](https://claude.ai/artifact/MTouY21Sua8LkRVvsiSoC6) with drawn diagrams.
+This document describes Tether's architecture. It covers the host processes, the device backends, the local and remote video and audio pipelines, the MCP server and YAML flows, Tether Fleet, and the build flow.
 
 ## Contents
 
@@ -15,11 +13,12 @@ This guide is also published as a [web page](https://claude.ai/artifact/MTouY21S
 - [4. Local mirroring, input and 3D rendering](#4-local-mirroring-input-and-3d-rendering)
 - [5. Remote streaming and control](#5-remote-streaming-and-control)
   - [Protocol and security](#protocol-and-security)
-  - [Host transports and video pipeline](#host-transports-and-video-pipeline)
+  - [Host transports, sessions, video and audio pipeline](#host-transports-sessions-video-and-audio-pipeline)
   - [iOS companion and browser clients](#ios-companion-and-browser-clients)
-- [6. Rust core, UniFFI bridge, MCP server and CLI](#6-rust-core-uniffi-bridge-mcp-server-and-cli)
-- [7. Supporting subsystems](#7-supporting-subsystems)
-- [8. Build and bundling pipeline](#8-build-and-bundling-pipeline)
+- [6. Rust core, UniFFI bridge, MCP server, flows and CLI](#6-rust-core-uniffi-bridge-mcp-server-flows-and-cli)
+- [7. Tether Fleet (self-hosted hub, host link and client)](#7-tether-fleet-self-hosted-hub-host-link-and-client)
+- [8. Supporting subsystems](#8-supporting-subsystems)
+- [9. Build and bundling pipeline](#9-build-and-bundling-pipeline)
 
 ---
 
@@ -52,10 +51,11 @@ All clients share the host's live [`DeviceRegistry`](../Packages/TetherCore/Sour
   │  │ Rust Core (Core/)    │◄─────────────────►│ Swift Host Services       │  │
   │  │ • tether-core (rmcp, │   (TetherAgent)   │ • DeviceRegistry (actor)  │  │
   │  │   tools, locks,      │                   │ • MirrorNSView / Canvas   │  │
-  │  │   approvals, builds) │                   │ • SurfaceRecorder / Buffer│  │
+  │  │   approvals, flows)  │                   │ • SurfaceRecorder / Buffer│  │
   │  │ • tether-net (proxy) │                   │ • ViewProbe / WebInspector│  │
   │  │ • tether-remote      │◄─────────────────►│ • RemoteControlServer     │  │
-  │  │   (Noise/SPAKE2/ABR) │  (TetherRemote)   │ • WebClientServer / Relay │  │
+  │  │   (Noise/SPAKE2/ABR) │  (TetherRemote)   │ • WebClientServer / Sound │  │
+  │  │ • tether-hub-link    │◄─────────────────►│ • DeviceSessions / Link   │  │
   │  └──────────────────────┘                   └─────────────┬─────────────┘  │
   │                                                           │                │
   │                     DeviceBackends (IOSurface + HID)      │                │
@@ -67,21 +67,22 @@ All clients share the host's live [`DeviceRegistry`](../Packages/TetherCore/Sour
   │  │ SimulatorKit /    │  │ AVFoundation,       │  │ (inline), Console,   │  │
   │  │ dtuhidd XPC       │  │ RemoteXPC, XCUITest │  │ TetherAndroidAgent   │  │
   │  └───────────────────┘  └─────────────────────┘  └──────────────────────┘  │
-  └─────────────────────────┬──────────────────────────────┬───────────────────┘
-                            │ TCP + Bonjour                │ HTTP / HTTPS + /ws
-                            │ (Noise KK / XXpsk3)          │ (Noise KK / XXpsk3)
-                            ▼                              ▼
-              ┌───────────────────────────┐  ┌───────────────────────────┐
-              │ iOS Companion App (iOS/)  │  │ Browser SPA (React)       │
-              │ SwiftUI + Rust FFI +      │  │ tether-remote-wasm +      │
-              │ AVSampleBufferDisplayLayer│  │ WebCodecs/MJPEG + WebGL2  │
-              └───────────────────────────┘  └───────────────────────────┘
+  └──────────┬─────────────────────────────┬────────────────────────┬──────────┘
+             │ TCP + Bonjour               │ HTTP / HTTPS + /ws     │ Outbound WSS
+             │ (Noise KK / XXpsk3)         │ (Noise KK / XXpsk3)    │ (tether-hub-link)
+             ▼                             ▼                        ▼
+┌─────────────────────────┐  ┌──────────────────────────┐  ┌─────────────────────────┐
+│ iOS Companion (iOS/)    │  │ Browser SPA (React)      │  │ tether-hub (macOS/Linux)│
+│ SwiftUI + Rust FFI +    │  │ tether-remote-wasm +     │  │ Fleet/Web dashboard +   │
+│ AVSampleBufferDisplay   │  │ WebCodecs/tether-h264-   │  │ proxied /h/<id>/ SPA +  │
+│ Layer                   │  │ wasm/MJPEG + Opus audio  │  │ tether-fleet CLI / MCP  │
+└─────────────────────────┘  └──────────────────────────┘  └─────────────────────────┘
 ```
 
-The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same core, backends, recorder, proxy, and browser page, with three differences:
+The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same core, backends, recorder, proxy, browser page, and optional Fleet hub link, with three differences:
 
 - It has no window, so it has no `MirrorNSView` or canvas. Approvals appear in the terminal.
-- It does not announce itself over Bonjour, so the iOS companion app does not find it. Remote clients use the browser page.
+- It does not announce itself over Bonjour, so the iOS companion app does not find it. Remote clients use the browser page (or a Fleet hub).
 - It does not run the `TetherViewProbe` client. Only the app's View Inspector window uses that client.
 
 ### Repository layout
@@ -89,10 +90,13 @@ The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same c
 | Folder | Contents |
 | --- | --- |
 | [`App/`](../App) | Mac app UI, [`LiveEnvironment.swift`](../App/Sources/Composition/LiveEnvironment.swift), `MirrorNSView`, `DeviceCanvasNSView`, 3D foldable renderer, input pipeline. |
-| [`Packages/`](../Packages) | Swift packages for core types, device backends, agent bridge, daemon, remote host/client, recording, inspectors, prompts, diagnostics, and themes. |
-| [`Core/`](../Core) | Rust workspace: `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-net`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
+| [`Packages/`](../Packages) | 19 Swift packages: core types (`TetherCore`), device backends (`TetherSimulator`, `TetherPhysical`, `TetherAndroid`), agent bridge (`TetherAgent`), daemon (`TetherDaemon`), remote host/client and web SPA (`TetherRemote`), shared browser review/flow UI (`TetherWebShared`), optional offline simulator filter (`TetherNetworkFilter`), app metrics (`TetherNetworkMetrics`), recording (`TetherRecording`), inspectors (`TetherInspector`, `TetherViewInspector`, `TetherViewProbe`, `TetherLookin`, `TetherWebInspector`), prompts (`TetherPrompts`), diagnostics (`TetherDiagnostics`), and themes (`TetherTheme`). |
+| [`Core/`](../Core) | Rust workspace (15 crates): `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-fleet`, `tether-fleet-client`, `tether-hub`, `tether-hub-link`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
+| [`Fleet/`](../Fleet) | Fleet hub React dashboard (`Fleet/Web`) and browser ownership tests. See [`Fleet/README.md`](../Fleet/README.md). |
 | [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
-| [`Scripts/`](../Scripts) | Build scripts for Rust libraries, WASM, browser assets, injected helpers, standalone bundles, and releases. |
+| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), simulator capacity (`SimulatorCapacity`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
+| [`docs/`](./README.md) | User, operator, Fleet, flow and architecture guides, indexed in [`docs/README.md`](./README.md). |
+| [`Scripts/`](../Scripts) | Build scripts for Rust libraries, WASM, browser assets, injected helpers, the network filter app, standalone bundles, CI checks and releases. |
 
 ### Release and Debug isolation
 
@@ -111,8 +115,10 @@ Swift ([`TetherIdentity`](../Packages/TetherCore/Sources/TetherCore/Tether.swift
 - **[`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift)** (Swift `actor`) merges all backends into one `deviceUpdates()` stream. It keeps **one shared `DeviceSession` per booted device**. The Mac window, browser stream, recorder, and MCP tools all use that session. When a device stops or changes control mode, the registry closes the session and sends `sessionClosings()` so active streams open a new one.
   Inventory queries run across backends concurrently, in the background during daemon setup.
   Overlapping callers share the current scan. Each backend retains its last good list on error.
-  A failed Apple lock check leaves the state unknown and suppresses repeated listing probes for
-  five seconds. A transport change or disconnect clears it. Direct checks still retry.
+  A listing shows the last known lock state of a real iPhone or iPad and asks again behind it when
+  the answer is over thirty seconds old (five after a failed check); a changed answer lists again.
+  It waits only for devices it knows nothing about, one second in all. A transport change or
+  disconnect clears the state. Opening a device always has a recent answer.
 - **[`DeviceSession`](../Packages/TetherCore/Sources/TetherCore/DeviceSession.swift)** connects to one booted device. `DeviceCapabilities` lists what the device supports (mirror, touch, keys, buttons, Digital Crown, UI tree, fold, snapshots, camera, proxy route). The session gives access to `display`, `activeDisplayUpdates()`, orientation and posture updates, input calls, `uiTree()`, apps, logs, settings, and location.
 - **[`DeviceDisplay` and `DisplayFrame`](../Packages/TetherCore/Sources/TetherCore/Display.swift)** move video without pixel copies. Each `DisplayFrame` holds a GPU-backed `IOSurface` and a monotonic `sequence: UInt64`. `frames()` uses a [`Broadcaster`](../Packages/TetherCore/Sources/TetherCore/Broadcaster.swift) with `delivery: .latestOnly` and `replaysLatest: true`. Slow consumers skip old frames and never block capture. Foldables also keep a `standInFrame` to show while a newly opened display is still dark.
 
@@ -146,6 +152,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   around the control has changed, or when nothing has for 300 ms (500 ms if the control did not
   draw either), because a switch or a new page can take that long to appear. A screen that never
   rests is read after 800 ms.
+  The trailing edge does not count either: a scroll indicator fades there over a page at rest.
   A web page can draw a change before its elements say so. When a read after a touch finds the
   same elements as before although the picture around the control changed, it is repeated once
   the page has had time to catch up.
@@ -182,7 +189,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **Simulator helpers**:
   - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
   - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.
-  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it. A backup file recovers from interrupted boots.
+  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it, on iOS and iPadOS simulators from 18.5 on. A backup file recovers from interrupted boots.
   - **[`NetworkRouteHelper.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteHelper.swift)**: Runs inside the simulator through `simctl spawn`, saves and sets its `SCDynamicStore` proxy, checks what CFNetwork sees and restores the previous settings on stop. If the runtime disallows this, [`NetworkRouteLibrary.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteLibrary.swift) routes `NSURLSession` in newly launched apps instead. Both binaries are built on demand and cached by SHA-256.
 
 ### Real iPhones and iPads
@@ -202,7 +209,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 [`Packages/TetherAndroid`](../Packages/TetherAndroid/Sources/TetherAndroid) and `TetherAndroidAgent.dex` implement Android support.
 
 - **Pure-Swift clients**: Tether speaks the ADB wire protocol (`AdbConnection`, `AdbServerClient`, `AdbKey`), the Emulator Console, and HTTP/2 gRPC + Protobuf (`GRPCClient`, `EmulatorController`, `SnapshotService`) directly. Emulators need no `adb` binary or Java install. Real devices connect through the ADB server over USB or Wireless Debugging.
-- **Emulator display ([`AndroidDisplay.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidDisplay.swift))**: Calls gRPC `streamScreenshot` with inline pixels by default. Shared memory is opt-in because some emulator builds crash before they can reject an MMAP request. Converts RGBA8888 into a 3-`IOSurface` BGRA ring, removes emulator rotation, and handles both dual-display and sub-region foldables.
+- **Emulator display ([`AndroidDisplay.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidDisplay.swift))**: Calls gRPC `streamScreenshot` with inline pixels by default. Shared memory is opt-in because some emulator builds crash before they can reject an MMAP request. Converts RGBA8888 into a 3-`IOSurface` BGRA ring, removes emulator rotation, and handles both dual-display and sub-region foldables. The emulator sends a frame whenever the guest draws one, so each picture gets a digest over all its pixels, and the display reports how long the picture has stayed the same; after a touch or a button it counts as about to change until the app draws or 120 ms pass. Together with the age of the last on-device read, that lets `return_ui` and `return_diff` read again a screen that was still moving, as on simulators.
 - **Sub-region foldables**: Emulators with `hw.displayRegion.0.1` prefer the agent for video and touches in the logical display's coordinates, avoiding letterboxing in the gRPC screenshot stream. gRPC still controls the hinge and supplies video if the agent cannot start or deliver its first frame. On system images without foldable device states, Tether uses `wm size` for the configured cover when closed and restores the previous size when opened or partly opened.
 - **On-device agent ([`Main.java`](../Packages/TetherAndroid/Agent/src/dev/tether/agent/Main.java), [`AndroidAgentClient.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Agent/AndroidAgentClient.swift), [`H264Decoder.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Display/H264Decoder.swift))**: Real Android devices and emulators without gRPC also use this agent. Tether pushes `TetherAndroidAgent.dex` to `/data/local/tmp/tether-agent.dex` (cached by SHA-256) and starts it with `app_process`. It accepts two `localabstract:` streams over ADB:
   1. **Video**: `VirtualDisplay` feeds Android `MediaCodec` H.264 (≤ 1920 px long edge, 8 Mbps, 60 fps, Annex-B). On macOS, `H264AnnexB` converts NAL units to AVCC. VideoToolbox `VTDecompressionSession` decodes directly into `IOSurface`s and reconfigures on rotation or fold.
@@ -213,12 +220,20 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   gives the app at least 50 ms to respond. If the display is streaming, it also waits for a
   new frame, up to 120 ms total. This adds no delay between consecutive input events. For
   delayed updates use a condition on the expected state. Web views need two complete walks
-  with matching layouts. The reader releases UiAutomation after 1.8 seconds without a read
+  with matching layouts. The same stream answers the touch map behind hit testing (which
+  element holds a point, and which windows lie above the active one), so a tap by ref does not
+  release the reader for a one-shot `TouchMap` process. The reader asks for every interactive
+  window during that request only and reads the next hierarchy as if it had just attached. A
+  touch-map request that fails ends the stream; the host then answers with the one-shot process
+  and reattaches on the next read. The reader releases UiAutomation after 1.8 seconds without a read
   and has its own expiry timer if the host disappears. It also yields to Tether's lock
   screen check, which runs a separate dump. Android allows a single UiAutomation connection.
   If another tool owns it, finish that session and retry. For clients that need
   the original per-call dump, set `TETHER_ANDROID_UI_READER=0` in the host process. Physical
-  devices, older emulators and installations without the dex file use the per-call dump.
+  devices, older emulators and installations without the dex file use the per-call dump. A
+  missing dex file is warned about once on the host's standard error and in its log; a reader
+  that fails falls back to the dump for that read and is warned about too. The session's
+  diagnostics (the inspector's Info card, `tether-android diagnostics`) name the reader in use.
 - **Fallback**: Without gRPC or the agent, [`AndroidSession.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidSession.swift) falls back to `AdbPollingDisplay` (`adb screencap` and `adb input`).
 
 ---
@@ -236,7 +251,7 @@ Inside [`App/`](../App/Sources):
 
 ## 5. Remote streaming and control
 
-Remote streaming uses three Rust crates (`tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`), [`Packages/TetherRemote`](../Packages/TetherRemote), the browser SPA ([`Packages/TetherRemote/Web`](../Packages/TetherRemote/Web)), and the iOS app ([`iOS/`](../iOS)).
+Remote streaming uses four Rust crates (`tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`), [`Packages/TetherRemote`](../Packages/TetherRemote), the browser SPA ([`Packages/TetherRemote/Web`](../Packages/TetherRemote/Web)), shared browser review/flow modules ([`Packages/TetherWebShared`](../Packages/TetherWebShared)), and the iOS app ([`iOS/`](../iOS)).
 
 ```text
                 ┌───────────────────────────────────────────┐
@@ -257,6 +272,7 @@ Remote streaming uses three Rust crates (`tether-remote`, `tether-remote-ffi`, `
       └──────────────┬───────────────┘  └──────────────┬───────────────┘
                      └────────────────┬────────────────┘
                                       │  Rust BitrateController
+                                      │  (+ optional Opus SoundPacket)
                                       ▼  (skips encode if send queue full)
                 ┌───────────────────────────────────────────┐
                 │  tether-remote (Rust sans-I/O framing +   │
@@ -267,8 +283,8 @@ Remote streaming uses three Rust crates (`tether-remote`, `tether-remote-ffi`, `
                      ▼                                 ▼
       ┌──────────────────────────────┐  ┌──────────────────────────────┐
       │ iOS App (tether-remote-ffi)  │  │ Browser (tether-remote-wasm) │
-      │ AVSampleBufferDisplayLayer   │  │ WebCodecs or MJPEG           │
-      │                              │  │ → Presenter → 2D / WebGL2    │
+      │ AVSampleBufferDisplayLayer   │  │ WebCodecs, tether-h264-wasm, │
+      │                              │  │ or MJPEG → Presenter → WebGL2│
       └──────────────────────────────┘  └──────────────────────────────┘
 ```
 
@@ -289,34 +305,49 @@ Remote streaming uses three Rust crates (`tether-remote`, `tether-remote-ffi`, `
   - **v6**: Live MCP agent activity feed (`SubscribeAgents` / `Agents`).
   - **v7**: Animation timestamps (`presentationUs`) on 3D shells.
   - **v8**: Explicit `InputRefused` responses.
+  - **v9**: Browser app uploads (`AppUploadChunk`, `CancelAppUpload`), installed only after host approval.
+  - **v10**: Device sessions for one-person-per-device hosts (`ShowDevices`, `EndSession`, `TakeOver`, `DeviceSessions`, `SessionEnded`).
+  - **v11**: Device audio streaming (`Listen`, `DeviceSound`, Opus `SoundPacket`).
+  - **v12**: Optional browser microphone input.
+  - **v13**: Session links for the holder and exact resume requests.
+  - **v14**: Hold-bound takeover confirmation (binds takeover confirmation to one specific hold rather than only a device ID).
 
-### Host transports and video pipeline
+### Host transports, sessions, video and audio pipeline
 
 - **Transports ([`RemoteControlServer.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/RemoteControlServer.swift), [`WebClientServer.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/WebClientServer.swift))**:
   - Paired iOS apps connect over TCP + Bonjour (and Tailscale if enabled).
   - `WebClientServer` serves the SPA and `/ws` on loopback HTTP (`localhost:48632`). If LAN or Tailscale access is on, it also serves HTTPS with a self-signed certificate (refreshed every 10 s when hostnames change). Strict `Host` and `Origin` checks block DNS rebinding. `/ws` relays bytes through a local `ByteRelay` authenticated by a per-launch `Tether-Relay-Token`.
-- **Pipeline ([`StreamPipeline.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/StreamPipeline.swift))**:
+- **Device sessions and admission ([`DeviceSessions.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/DeviceSessions/DeviceSessions.swift))**:
+  - Always active when joined to a Fleet hub, and opt-in standalone via `--device-sessions`.
+  - Tracks one holder per device, grace periods after a holder leaves, hold-bound takeover confirmation (v14), serialized device starts, Mac processor/memory load limits (`--load-limit`), and agent device-start caps (`--agent-devices`).
+- **Video pipeline ([`StreamPipeline.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/StreamPipeline.swift))**:
   - Consumes `DeviceDisplay.frames()` on demand. An idle screen sends zero frames.
   - **[`FramePacer.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/FramePacer.swift)** uses a token bucket (`burst = max(fps/4, 2)`) and a minimum half-interval gap. One `pending` slot makes sure the last frame of a burst always sends.
   - **[`VideoEncoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/VideoEncoder.swift)** encodes H.264 with `VTCompressionSession` (`ConstrainedHigh`, `RealTime: true`, no B-frames, low-latency rate control, 10 s max keyframe). `VTPixelTransferSession` converts frames to 4:2:0 video range. Foldables keep a `restingEncoder` for the inactive screen so cover ↔ inner switches stay fast.
-  - **[`MjpegEncoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/MjpegEncoder.swift)** encodes scaled JPEGs with `CIContext` (`0.42`–`0.72` quality) when the browser lacks WebCodecs.
+  - **[`MjpegEncoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/MjpegEncoder.swift)** encodes scaled JPEGs with `CIContext` (`0.42`–`0.72` quality) when a browser prefers or falls back to MJPEG.
   - **[`bitrate.rs`](../Core/crates/tether-remote/src/bitrate.rs)** starts near `0.06` bpp (500 kbps – 16 Mbps, ceiling 80 Mbps). Every 250 ms it multiplies by `0.75` if the send queue or client backlog exceeds 3 frame budgets or drops frames. When clear for 1 s, it probes by `×1.25`. While the send queue is full, the pipeline skips encoding.
   - **3D Duo**: `Foldable3DAnimator` sends cropped RealityKit shell PNGs, projected screen meshes, and button hit polygons. `FoldableModelAck` paces delivery.
+- **Audio and browser microphone ([`DeviceSoundHub.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/Sound/DeviceSoundHub.swift), [`SoundEncoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/Sound/SoundEncoder.swift), [`BrowserMicrophone.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/Sound/BrowserMicrophone.swift))**:
+  - Off by default until enabled on the host (`--device-sound` or Settings). Captures iOS, iPadOS and watchOS simulator audio via macOS System Audio Recording (muted locally while captured) and Android emulator audio over gRPC.
+  - `OpusSoundEncoder` mixes and resamples any device sample rate to 48 kHz stereo and encodes 20 ms Opus packets at 96 kbit/s via AudioToolbox `AudioConverter`, sending `SoundPacket` frames only to clients that subscribed with `Listen`.
+  - Optional browser microphone (`--browser-microphone`, v12) receives audio from the browser when explicitly started by the user and feeds Android emulators via gRPC `injectAudio` or experimental loopback capture on iOS/iPadOS simulators.
 
 ### iOS companion and browser clients
 
 - **iOS Companion ([`FrameRenderer.swift`](../iOS/Sources/FrameRenderer.swift), [`MirrorSurface.swift`](../iOS/Sources/MirrorSurface.swift), [`VideoDecoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteClient/VideoDecoder.swift))**: Uses `TetherRemoteClient` (`tether-remote-ffi`). Wraps H.264 frames in `CMSampleBuffer` and enqueues them directly onto an `AVSampleBufferDisplayLayer` off the main thread. `MirrorSurface` rotates the layer upright and sends multi-touch and keyboard input back.
 - **Browser SPA ([`Packages/TetherRemote/Web/README.md`](../Packages/TetherRemote/Web/README.md), [`mirror.ts`](../Packages/TetherRemote/Web/src/lib/mirror.ts), [`presenter.ts`](../Packages/TetherRemote/Web/src/lib/presenter.ts), [`foldable3d.ts`](../Packages/TetherRemote/Web/src/lib/foldable3d.ts))**:
   - Runs `tether-remote-wasm` for end-to-end Noise encryption over `/ws`.
-  - Decodes H.264 with WebCodecs `VideoDecoder`, or switches automatically to MJPEG.
+  - Decodes H.264 with WebCodecs `VideoDecoder`, falls back on demand to software H.264 via [`tether-h264-wasm`](../Core/crates/tether-h264-wasm/src/lib.rs) ([`softwareVideo.ts`](../Packages/TetherRemote/Web/src/lib/softwareVideo.ts)), and falls back to MJPEG when needed.
+  - Plays incoming Opus audio through WebCodecs ([`soundPlayer.ts`](../Packages/TetherRemote/Web/src/lib/soundPlayer.ts)) and captures browser microphone input with an AudioWorklet ([`microphone.ts`](../Packages/TetherRemote/Web/src/lib/microphone.ts)).
   - `Presenter` fits a smooth timeline to host capture times and adds a small jitter buffer. During active touch or key input (plus 1 s after), it lowers that delay to keep control fast.
   - Two Web Workers (`shellDecoder.ts`, `shellPng.ts`) decode 3D Duo shell PNGs off the main thread. `foldable3d.ts` warps live video onto the 3D screen mesh in WebGL2.
   - For Android book foldables, [`androidFold3d.ts`](../Packages/TetherRemote/Web/src/lib/androidFold3d.ts) generates the mesh and renders the shell locally. Layout and input use the logical Android screen size even when the H.264 encoder rounds the video to multiples of eight pixels.
   - Hidden tabs release their stream after 10 s (`HIDDEN_RELEASE_MS`). Swapping `protocol.ts` and `transport.ts` produces a standalone static demo build.
+  - **[`Packages/TetherWebShared`](../Packages/TetherWebShared)** holds build review controls, flow verification checks and the live store shared between Web Remote and the Fleet dashboard, kept independent of the WebAssembly bindings.
 
 ---
 
-## 6. Rust core, UniFFI bridge, MCP server and CLI
+## 6. Rust core, UniFFI bridge, MCP server, flows and CLI
 
 Platform-independent logic lives in [`Core/`](../Core/README.md) so `Tether.app`, `tether-daemon`, and `tether` share the same tools, locking, approvals, and error handling.
 
@@ -353,8 +384,11 @@ Every `tools/call` in [`Core/crates/tether-core/src/tools/`](../Core/crates/teth
     → 7. Emit activity event to ServerObserver (Agent tab & v6 web feed)
 ```
 
-- **Human handoff (`request_user`)**: Pauses the tool and prompts the user when Face ID, a passcode, sign-in, or purchase needs a person.
+- **Human handoff (`request_user`)**: Pauses the tool and prompts the user when Face ID, a passcode, a purchase, or a sign-in with an account the agent was not given needs a person.
 - **Temporary simulators**: Tether tracks each temporary simulator by connection `Owner` and deletes it when that connection closes.
+- **Tool catalog and touch reachability**: [`catalog.rs`](../Core/crates/tether-core/src/tools/catalog.rs) defines all 156 MCP tools. [`tether-reach`](../Core/crates/tether-reach/src/lib.rs) defines the shared touch-inspection records used by both the core tools and the portable Fleet crates.
+- **Tap routing with Jev ([`routing.rs`](../Core/crates/tether-core/src/tools/routing.rs), [`BrowserJevSettings.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/BrowserJevSettings.swift))**: When a tap passes an `intent` instead of an explicit selector, unique exact label and identifier matches resolve locally. On standalone Macs (never when connected to a fleet hub), an opt-in setting can ask OpenCode's `jev-1.13-free` endpoint to choose one visible button on an iOS simulator. The core re-verifies the chosen control against the live tree before dispatching input, and `handoff:*` errors guarantee no tap was sent. See [`Core/README.md#tap-routing`](../Core/README.md#tap-routing).
+- **YAML Flows ([`tether-core/src/flow.rs`](../Core/crates/tether-core/src/flow.rs), [`tether-fleet-client/src/flow.rs`](../Core/crates/tether-fleet-client/src/flow.rs))**: Declarative YAML suites validate locally (`tether flow check`) and run over MCP on one device or distributed across a fleet (`tether flow run`), with offline import, browser capture/verification, and optional silent MP4 run videos. See [`docs/flows.md`](./flows.md) and [`docs/run-videos.md`](./run-videos.md).
 
 ---
 
@@ -368,31 +402,69 @@ uptime clock. `tool_call` holds a whole call and names its tool; inside it are `
 `accessibility_traversal` and `hit_testing`. Stages nest, so their times must not be added up. No
 text from the screen is written.
 
-## 7. Supporting subsystems
+---
+
+## 7. Tether Fleet (self-hosted hub, host link and client)
+
+Tether Fleet puts one or more Macs behind a single self-hosted web address for a team, coding agents and CI. Macs connect outward to the hub, so they can sit behind home routers or office firewalls. See [`docs/fleet.md`](./fleet.md) and [`docs/fleet-security.md`](./fleet-security.md) for the full design and trust boundaries.
+
+```text
+  Team Browser (Fleet/Web + Web Remote)         CI / Remote Agents (`tether-fleet`)
+                │ HTTPS + WSS                                 │ HTTPS + Fleet MCP
+                ▼                                             ▼
+  ┌─────────────────────────────────────────────────────────────────────────────┐
+  │  tether-hub / `tether hub` (macOS or Linux, SQLite, no tether-core dep)     │
+  │  • Accounts, scoped tokens, build library, reviews, webhooks, run reports   │
+  │  • Serves Fleet/Web at /dashboard/ and its own Web Remote copy at /h/<id>/  │
+  └────────────────────────────────────┬────────────────────────────────────────┘
+                                       │  Outbound WebSockets (tether-hub-link)
+                                       │  • Control channel (devices, load, pairing)
+                                       │  • Per-request circuits (config.json,
+                                       │    Noise ciphertext /ws, downloads, agent holds)
+                                       ▼
+  ┌─────────────────────────────────────────────────────────────────────────────┐
+  │  Joined Mac Hosts (Tether.app or `tether serve --hub`, `HostLink.swift`)    │
+  │  • Runs DeviceSessions (one person per device, load limits, agent caps)     │
+  │  • Optional single-use disposable workers (--fleet-simulator / --emulator)  │
+  └─────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **[`tether-hub`](../Core/crates/tether-hub/src/lib.rs)**: Portable server binary (`tether-hub`, also embedded as `tether hub` in `tether-cli`) that builds on Linux as well as macOS and has no dependency on `tether-core`. Stores accounts, invitations, tokens, builds, review state, webhooks, run reports, recordings and Mac load history in SQLite. Serves the React dashboard ([`Fleet/Web`](../Fleet/README.md)) at `/dashboard/` and its own static copy of Web Remote under `/h/<id>/` so a Mac can never serve scripts onto the hub's origin.
+- **[`tether-hub-link`](../Core/crates/tether-hub-link/src/lib.rs)** and **[`HostLink.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/HostLink.swift)**: The Mac's outbound connector and wire protocol. Rather than a numeric protocol version, the hub's `Welcome` and the Mac's `Hello` negotiate named feature capabilities (`load`, `sessions`, `admission`, `end_session`). For browser requests the hub asks the Mac to open short-lived byte circuits to its loopback server (`config.json`, `/ws`, `downloads/<reference>`); inside `/ws`, the browser and Mac run the same end-to-end encrypted Noise session as without a hub, so the hub carries only ciphertext. Authorized Fleet agents use a separate device-hold circuit instead of the browser page.
+- **[`tether-fleet-client`](../Core/crates/tether-fleet-client/src/lib.rs)**: Shared HTTP client, Fleet API, Fleet MCP server, flow runner and report logic used by both `tether` and `tether-fleet`.
+- **[`tether-fleet`](../Core/crates/tether-fleet/src/main.rs)**: Standalone native CLI for Linux or macOS runners (`docs/fleet-cli.md`) that uploads builds, runs flows, serves Fleet MCP and runs local host checks (`doctor`, `setup`, `migrate`) without installing the Mac host or hub.
+
+---
+
+## 8. Supporting subsystems
 
 - **Network capture ([`tether-net`](../Core/crates/tether-net/src/lib.rs))**: Pure-Rust MITM HTTP/HTTPS proxy on its own Tokio runtime, one listener per device. It creates a per-state-directory root CA (`rcgen`) and signs leaf certificates per host. For pinned or refused hosts, it falls back to raw TCP pass-through. It exports HAR/cURL and shapes latency, bandwidth, and failures.
+- **Offline simulator network filter ([`TetherNetworkFilter`](../Packages/TetherNetworkFilter/Sources/TetherNetworkFilter/FilterChannel.swift), [`BrowserSimulatorNetwork.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/BrowserSimulatorNetwork.swift))**: Optional signed and notarized macOS Network Extension (`Tether Network.app`) that blocks new external socket connections for a held iPhone or iPad simulator during a fleet browser session. Mutual Apple team signature checks authenticate the control channel; the host renews each block every 3 seconds and blocks expire within 10 seconds if the host disappears. See [`docs/simulator-network.md`](./simulator-network.md).
 - **App Metrics ([`TetherNetworkMetrics`](../Packages/TetherNetworkMetrics/README.md))**: Opt-in Debug package that logs `URLSessionTaskMetrics` summaries to the simulator unified log. It reports method, status, duration, and byte totals with no proxy or CA.
 - **Recording ([`SurfaceRecorder.swift`](../Packages/TetherRecording/Sources/TetherRecording/SurfaceRecorder.swift), [`RecordingEngine.swift`](../Packages/TetherRecording/Sources/TetherRecording/RecordingEngine.swift), [`IndexedRecordingService.swift`](../Packages/TetherRecording/Sources/TetherRecording/IndexedRecordingService.swift))**: One actor per recording writes `DisplayFrame` surfaces with `AVAssetWriter`. It sets rotation on `AVAssetWriterInput.transform` and selects `.hevcWithAlpha` for transparent device frames. `--index` writes a `.index.jsonl` frame-and-input timeline; `tether-recording-inspect` reads it offline.
 - **Rolling buffer ([`RollingFrameBuffer.swift`](../Packages/TetherRecording/Sources/TetherRecording/RollingFrameBuffer.swift))**: Samples `DeviceDisplay` into an in-memory ring of JPEG frames aligned with input events. Callers inspect recent frames without a movie recording.
 - **View inspection ([`TetherViewProbe`](../Packages/TetherViewProbe/PROTOCOL.md), [`TetherLookin`](../Packages/TetherLookin/Sources/TetherLookin/LookinService.swift))**: On simulators, `simctl launch` injects `TetherViewProbe.dylib` with no app SDK. It listens on a mode-`0600` Unix socket, checks `getpeereid`, and redacts secure text fields. It serves UIKit views, Auto Layout constraints, SwiftUI hosting/drawing layers, and per-layer PNGs. `TetherLookin` talks to apps that embed `LookinServer`.
 - **Web Inspector ([`TetherWebInspector`](../Packages/TetherWebInspector/PROTOCOL.md))**: Connects to each simulator's `webinspectord_sim` socket (`RWI_LISTEN_SOCKET`). It speaks 4-byte-length binary plist RPC and target-wrapped WebKit Inspector JSON. `WebScreenMapping` maps CSS rectangles to screen points.
 - **Prompts ([`TetherPrompts`](../Packages/TetherPrompts/README.md))**: Detects iOS permission alerts and app sheets from `uiTree()`, answers by role or label, and refuses prompts that need a person (`needsPerson`).
-- **Audit, Build & Run, Diagnostics, Themes**: `tether-core` runs accessibility audits, VoiceOver order, `xcodebuild`/Gradle Build & Run, and build history. `TetherDiagnostics` scrubs names, paths, and IDs from bug archives. `TetherTheme` shares 29 built-in themes and JSON import/export between Mac and browser.
+- **Audit, Build & Run, Diagnostics, Themes**: `tether-core` runs accessibility audits, VoiceOver order, `xcodebuild`/Gradle Build & Run, and build history. `TetherDiagnostics` scrubs names, paths, and IDs from bug archives. `TetherTheme` shares 29 built-in colour themes and JSON import/export between Mac and browser.
 
 ---
 
-## 8. Build and bundling pipeline
+## 9. Build and bundling pipeline
 
 [`Makefile`](../Makefile) runs [`Scripts/`](../Scripts) through `Scripts/heavy.sh` (a Mac-wide lock at low priority so concurrent builds stay safe).
 
 1. **Rust core (`Scripts/build-core.sh`)**: Builds `TetherCoreRust.xcframework`, generates UniFFI Swift bindings, and builds `Core/build/{tether,tether-mcp}`.
-2. **Remote & web (`Scripts/build-remote-core.sh`)**: Builds `TetherRemoteRust.xcframework` (macOS, iOS, iOS Simulator), compiles `tether-remote-wasm`, and runs the Vite build into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`.
-3. **Helpers**:
+2. **Remote & web (`Scripts/build-remote-core.sh`)**: Builds `TetherRemoteRust.xcframework` (macOS, iOS, iOS Simulator), compiles `tether-remote-wasm` and `tether-h264-wasm`, and runs the Vite build into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`.
+3. **Fleet dashboard & client**: `make fleet-web` builds [`Fleet/Web`](../Fleet/README.md) into `Fleet/Web/dist/`; `make fleet-cli` and `make package-fleet-cli` build the standalone `tether-fleet` binary for macOS or Linux.
+4. **Helpers**:
    - `Scripts/build-sim-camera.sh` → `TetherSimCamera.dylib` (universal iOS Simulator)
    - `Scripts/build-duo-angle-watcher.sh` → `TetherDuoAngleWatcher` (universal iOS Simulator)
    - `Scripts/build-view-probe.sh` → `TetherViewProbe.dylib` (universal iOS Simulator)
    - `Scripts/build-android-agent.sh` → `TetherAndroidAgent.dex` (`javac` + `d8`)
    - `Scripts/build-recording-inspect.sh` → `tether-recording-inspect`
-4. **Packaging**:
+   - [`Scripts/build-network-filter.sh`](../Scripts/build-network-filter.sh) → optional signed `Tether Network.app` system extension
+5. **Packaging and checks**:
    - **Mac app (`make setup && make run`)**: Tuist generates `Tether.xcworkspace` from [`Project.swift`](../Project.swift) and embeds all CLI binaries, helpers, the agent skill, and `DriverProject/` inside `Tether.app`.
-   - **Standalone (`make standalone` / [`Scripts/build-standalone.sh`](../Scripts/build-standalone.sh))**: Builds `tether-daemon` with SwiftPM and packages `build/standalone/{bin,driver,web}` without `Tether.app`.
+   - **Standalone (`make standalone` / [`Scripts/build-standalone.sh`](../Scripts/build-standalone.sh))**: Builds `tether-daemon`, `tether`, `tether-mcp`, `tether-fleet` and helpers and packages `build/standalone/{bin,driver,web}` without `Tether.app`.
+   - **CI checks**: [`Scripts/check.sh`](../Scripts/check.sh) checks private-data hygiene, Rust formatting/Clippy/tests and middleware tests; [`Scripts/check-doc-links.mjs`](../Scripts/check-doc-links.mjs) verifies every relative Markdown link and heading anchor across tracked guides.
