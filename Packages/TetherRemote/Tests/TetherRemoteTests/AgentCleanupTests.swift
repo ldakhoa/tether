@@ -49,9 +49,10 @@ struct AgentCleanupTests {
         let sessions = f.sessions
         try #require(await sessions.agentCall(Self.phone) == nil)
         let recording = Cleanup(), capture = Cleanup(), buffer = Cleanup()
-        await sessions.leaveAgentCleanup(Self.phone, kind: "recording") { await recording.run() }
-        await sessions.leaveAgentCleanup(Self.phone, kind: "network") { await capture.run() }
-        await sessions.leaveAgentCleanup(Self.phone, kind: "buffer") { await buffer.run() }
+        // What the agents hold runs on until their session ends.
+        #expect(await sessions.leaveAgentCleanup(Self.phone, kind: "recording") { await recording.run() })
+        #expect(await sessions.leaveAgentCleanup(Self.phone, kind: "network") { await capture.run() })
+        #expect(await sessions.leaveAgentCleanup(Self.phone, kind: "buffer") { await buffer.run() })
         // Further calls renew the agents' session and leave its cleanup alone.
         try #require(await sessions.agentCall(Self.phone) == nil)
         #expect(Self.runs(recording, capture, buffer) == [0, 0, 0])
@@ -153,9 +154,16 @@ struct AgentCleanupTests {
         try #require(await sessions.agentCall(Self.phone) == nil)
         let ana = await f.connect(DeviceSessionsTests.ana)
         #expect(await sessions.takeOver(ana, Self.phone) == nil)
+        // Ana records the phone in her session.
+        await sessions.show(ana, devices: [Self.phone])
+        let grant = try #require(await sessions.currentAccess(ana, Self.phone))
+        let ticket = try #require(await sessions.beginWork(on: Self.phone, under: grant, limit: .seconds(30)) {})
+        let hers = Cleanup()
+        await sessions.leaveCleanup("recording", for: ticket) { await hers.run() }
+        await sessions.endWork(ticket)
 
         let recording = Cleanup(gated: true)
-        await sessions.leaveAgentCleanup(Self.phone, kind: "recording") { await recording.run() }
+        #expect(await !sessions.leaveAgentCleanup(Self.phone, kind: "recording") { await recording.run() })
         try await eventually("the cleanup to start") { recording.count == 1 }
         #expect(await sessions.cleanupRefusal(Self.phone) == .cleaningUp)
         #expect(await sessions.agentCall(Self.phone) == .cleaningUp)
@@ -167,6 +175,12 @@ struct AgentCleanupTests {
         #expect(await sessions.cleanupRefusal(Self.phone) == nil)
         #expect(await sessions.state(of: Self.phone)?.holder == .person(DeviceSessionsTests.ana))
         #expect(recording.count == 1)
+        #expect(hers.count == 0)
+
+        // Ana's own recording stops when her session ends.
+        #expect(await sessions.endSession(ana, Self.phone) == nil)
+        await sessions.finishCleanup(Self.phone)
+        #expect(hers.count == 1)
     }
 
     private static func runs(_ cleanups: Cleanup...) -> [Int] { cleanups.map(\.count) }

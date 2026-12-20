@@ -28,8 +28,9 @@ pub trait FfiDeviceHolds: Send + Sync {
 
     /// The agents' call started `work` on the device, and it runs on after the call: stop it
     /// when the agents' session on the device ends, before anyone else gets the device, or at
-    /// once when that session already ended.
-    async fn left_running(&self, device_id: String, work: FfiLeftRunning);
+    /// once when that session already ended. Returns whether the work runs on: `false` when it
+    /// is stopped at once.
+    async fn left_running(&self, device_id: String, work: FfiLeftRunning) -> bool;
 
     /// The agents stopped what they had left running of `work`'s kind on the device themselves:
     /// the end of their session stops nothing of that kind.
@@ -92,8 +93,8 @@ impl DeviceHolds for DeviceHoldsAdapter {
         self.0.end_start(device_id.to_owned()).await;
     }
 
-    async fn left_running(&self, device_id: &str, work: LeftRunning) {
-        self.0.left_running(device_id.to_owned(), work.into()).await;
+    async fn left_running(&self, device_id: &str, work: LeftRunning) -> bool {
+        self.0.left_running(device_id.to_owned(), work.into()).await
     }
 
     async fn stopped_running(&self, device_id: &str, work: LeftRunning) {

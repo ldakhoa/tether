@@ -828,10 +828,9 @@ grace period is released by itself. A recording, network capture or rolling fram
 left running on a device stops when it is released, taken over or left alone that long. Such a Mac
 also refuses a free device while it is too busy, starts one device at a time (`tether boot` then
 waits its turn, at most 30 seconds, and says how long it waited), and lets agents keep only so many
-devices started; `tether serve --load-limit
-<percent|off>` and `--agent-devices <count|auto>` set both
-([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)). [One person per device](fleet-sessions.md#one-person-per-device) says how sessions
-work.
+devices started; `tether serve --load-limit <percent|off>` and `--agent-devices <count|auto>` set
+both ([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)).
+[One person per device](fleet-sessions.md#one-person-per-device) says how sessions work.
 
 ## Device sound
 

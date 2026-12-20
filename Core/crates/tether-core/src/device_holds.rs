@@ -62,8 +62,13 @@ pub trait DeviceHolds: Send + Sync {
     /// The agents' call started `work` on the device, and it runs on after the call. The Mac
     /// stops it when the agents' session on the device ends (they let the device go, stop
     /// calling, or a person takes it over), before anyone else gets the device, and at once when
-    /// that session already ended while the call ran. Reported only once the start succeeded.
-    async fn left_running(&self, _device_id: &str, _work: LeftRunning) {}
+    /// that session already ended while the call ran. Reported once the start is over, even when
+    /// the call that asked for it was cancelled meanwhile.
+    ///
+    /// Returns whether the work runs on: `false` when the Mac stopped it at once.
+    async fn left_running(&self, _device_id: &str, _work: LeftRunning) -> bool {
+        true
+    }
 
     /// The agents stopped what they had left running of `work`'s kind on the device themselves,
     /// so the end of their session stops nothing of that kind: not even something of the kind
@@ -110,6 +115,7 @@ pub mod fake {
 
     use std::collections::HashSet;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use async_trait::async_trait;
 
@@ -132,6 +138,9 @@ pub mod fake {
         /// What the agents' calls reported left running and stopped, in order:
         /// `("left" | "stopped", device, work)`.
         pub running: Mutex<Vec<(&'static str, String, LeftRunning)>>,
+        /// Whether what the agents leave running is stopped at once, as when their session on
+        /// the device ended while the call ran.
+        pub stops_at_once: AtomicBool,
     }
 
     impl FakeDeviceHolds {
@@ -181,11 +190,12 @@ pub mod fake {
                 .push(("end", device_id.to_owned()));
         }
 
-        async fn left_running(&self, device_id: &str, work: LeftRunning) {
+        async fn left_running(&self, device_id: &str, work: LeftRunning) -> bool {
             self.running
                 .lock()
                 .unwrap()
                 .push(("left", device_id.to_owned(), work));
+            !self.stops_at_once.load(Ordering::Relaxed)
         }
 
         async fn stopped_running(&self, device_id: &str, work: LeftRunning) {

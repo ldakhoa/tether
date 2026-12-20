@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
@@ -99,30 +100,51 @@ pub(super) async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &BufferCall,
-    holds: Option<&dyn DeviceHolds>,
+    holds: Option<&Arc<dyn DeviceHolds>>,
 ) -> Result<ToolOutput, ToolFailure> {
     let service = host
         .rolling_buffer
         .as_ref()
         .ok_or_else(|| ToolFailure::Failed("Rolling frame buffers are unavailable.".into()))?;
-    let result = service
-        .buffer(&device.id, call)
-        .await
-        .map_err(ToolFailure::Failed)?;
-    if let Some(holds) = holds {
-        match call.tool {
-            Tool::BufferStart => {
-                holds
-                    .left_running(&device.id, LeftRunning::RollingBuffer)
-                    .await;
+    let result = match holds {
+        Some(holds) if call.tool == Tool::BufferStart => {
+            let (starter, id, start) = (service.clone(), device.id.clone(), call.clone());
+            let (stopper, stopping) = (service.clone(), device.id.clone());
+            let buffer = async move {
+                let started = starter.buffer(&id, &start).await;
+                let left = started.is_ok().then_some(LeftRunning::RollingBuffer);
+                (started, left)
+            };
+            let stop = move || async move {
+                let stop = BufferCall {
+                    tool: Tool::BufferStop,
+                    arguments: Map::new(),
+                };
+                stopper.buffer(&stopping, &stop).await.is_ok()
+            };
+            let (started, runs_on) =
+                super::left_running::start(holds, &device.id, buffer, stop).await?;
+            let started = started.map_err(ToolFailure::Failed)?;
+            if !runs_on {
+                let stopped =
+                    super::left_running::stopped_at_once("The rolling frame buffer", &device.name);
+                return Ok(ToolOutput::text(format!(
+                    "{stopped} Its frames were dropped."
+                )));
             }
-            Tool::BufferStop => {
-                holds
-                    .stopped_running(&device.id, LeftRunning::RollingBuffer)
-                    .await;
-            }
-            _ => {}
+            started
         }
+        _ => service
+            .buffer(&device.id, call)
+            .await
+            .map_err(ToolFailure::Failed)?,
+    };
+    if let Some(holds) = holds
+        && call.tool == Tool::BufferStop
+    {
+        holds
+            .stopped_running(&device.id, LeftRunning::RollingBuffer)
+            .await;
     }
     let mut output = ToolOutput::text(result.json);
     if let Some(data) = result.jpeg {

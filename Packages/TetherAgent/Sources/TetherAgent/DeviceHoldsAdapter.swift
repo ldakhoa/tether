@@ -30,8 +30,12 @@ public protocol AgentDeviceHolds: Sendable {
     /// it still runs. Keep `cleanup`, under `kind`, for the end of the agents' session on the
     /// device: run it then, before anyone else gets the device, or at once when that session
     /// already ended while the call ran. It replaces the agents' earlier cleanup of the same
-    /// kind. Called only once the start succeeded.
-    func leaveCleanup(deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void) async
+    /// kind. A recording's kind names its movie, so that the agents' stop of one recording never
+    /// takes off the cleanup of the next. Called once the start is over, even when the call was
+    /// cancelled meanwhile.
+    ///
+    /// Returns whether the work runs on: `false` when `cleanup` runs at once.
+    func leaveCleanup(deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void) async -> Bool
 
     /// The agents stopped what they had left running under `kind` on the device themselves: the
     /// end of their session stops nothing of that kind.
@@ -90,31 +94,35 @@ final class DeviceHoldsAdapter: FfiDeviceHolds {
         await holds.endStart(deviceID: deviceId)
     }
 
-    func leftRunning(deviceId: String, work: FfiLeftRunning) async {
+    func leftRunning(deviceId: String, work: FfiLeftRunning) async -> Bool {
         let device = DeviceID(deviceId)
         let cleanup: @Sendable () async throws -> Void
         switch work {
         case .recording(let path):
-            guard let recording else { return }
+            // Without the service nothing here started it, and nothing here could stop it.
+            guard let recording else { return true }
             let movie = URL(filePath: path)
             cleanup = { try await Self.stopRecording(writing: movie, on: device, recording) }
         case .networkCapture:
-            guard let network else { return }
+            guard let network else { return true }
             cleanup = { try await Self.stopCapture(on: device, network) }
         case .rollingBuffer:
-            guard let buffers else { return }
+            guard let buffers else { return true }
             cleanup = { try await Self.stopBuffer(on: device, buffers) }
         }
-        await holds.leaveCleanup(deviceID: deviceId, kind: Self.kind(of: work), cleanup)
+        return await holds.leaveCleanup(deviceID: deviceId, kind: Self.kind(of: work), cleanup)
     }
 
     func stoppedRunning(deviceId: String, work: FfiLeftRunning) async {
         await holds.removeCleanup(deviceID: deviceId, kind: Self.kind(of: work))
     }
 
+    /// What the agents' session keeps `work`'s cleanup under. A recording's names its movie: a
+    /// stop that reports late takes off only its own recording's cleanup, never that of a
+    /// recording the agents started since.
     private static func kind(of work: FfiLeftRunning) -> String {
         switch work {
-        case .recording: "recording"
+        case .recording(let path): "recording \(URL(filePath: path).standardizedFileURL.path(percentEncoded: false))"
         case .networkCapture: "network"
         case .rollingBuffer: "buffer"
         }

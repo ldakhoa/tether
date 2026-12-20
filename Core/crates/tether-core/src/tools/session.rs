@@ -876,7 +876,7 @@ impl ToolSession {
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             network_since: self.network_since.get().copied(),
-            holds: self.device_holds().map(|holds| holds.as_ref()),
+            holds: self.device_holds(),
         };
         match device {
             Some(device)

@@ -193,24 +193,27 @@ extension DeviceSessions {
     }
 
     /// Leaves `cleanup` to stop what an agent's call started on the device and left running
-    /// there, under `kind` ("recording", "network", "buffer"): it runs when the agents' session
-    /// on the device ends, however it ends, before anyone else gets the device, as a person's
-    /// session's cleanup does (`leaveCleanup`). It replaces the agents' earlier cleanup of the
-    /// same kind.
+    /// there, under `kind` (such as "network" or "buffer", or a recording's movie): it runs when
+    /// the agents' session on the device ends, however it ends, before anyone else gets the
+    /// device, as a person's session's cleanup does (`leaveCleanup`). It replaces the agents'
+    /// earlier cleanup of the same kind.
     ///
-    /// Call it once the start succeeded. When the agents no longer hold the device by then (their
+    /// Call it once the start is over. When the agents no longer hold the device by then (their
     /// session ended while the call ran), `cleanup` runs at once, and the device is refused as
-    /// being cleaned up until it is done, also to whoever holds it now.
+    /// being cleaned up until it is done, also to whoever holds it now. Returns whether the work
+    /// runs on: `false` when its cleanup runs at once.
+    @discardableResult
     public func leaveAgentCleanup(
         _ deviceID: String, agent: SessionHolder = .anAgent, kind: String,
         _ cleanup: @escaping @Sendable () async throws -> Void
-    ) {
+    ) -> Bool {
         if holds[deviceID]?.holder.key == agent.key {
             holds[deviceID]?.work.cleanups[kind] = cleanup
-        } else {
-            // Joins the cleanup under way on the device, if there is one.
-            startDrain(deviceID, sessions: [], calls: [:], cleanups: [cleanup])
+            return true
         }
+        // Joins the cleanup under way on the device, if there is one.
+        startDrain(deviceID, sessions: [], calls: [:], cleanups: [cleanup])
+        return false
     }
 
     /// The agents stopped what they had left running under `kind` on the device themselves: the

@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
-import TetherAgent
+@testable import TetherAgent
 import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
@@ -15,6 +15,13 @@ final class RecordedDeviceHolds: AgentDeviceHolds {
     }
 
     private let state = Mutex(State())
+    /// Whether what the agents leave running is stopped at once, as when their session on the
+    /// device ended while the call ran.
+    private let stopsAtOnce: Bool
+
+    init(stopsAtOnce: Bool = false) {
+        self.stopsAtOnce = stopsAtOnce
+    }
 
     /// What the agents stopped themselves, as "device kind".
     var removed: [String] { state.withLock { $0.removed } }
@@ -23,12 +30,18 @@ final class RecordedDeviceHolds: AgentDeviceHolds {
         state.withLock { $0.cleanups["\(deviceID) \(kind)"] }
     }
 
+    /// The kind a recording's cleanup is kept under: its movie.
+    static func recording(_ movie: URL) -> String {
+        "recording \(movie.standardizedFileURL.path(percentEncoded: false))"
+    }
+
     func agentCall(deviceID: String) async -> String? { nil }
 
     func release(deviceID: String) async -> Bool { true }
 
-    func leaveCleanup(deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void) async {
+    func leaveCleanup(deviceID: String, kind: String, _ cleanup: @escaping @Sendable () async throws -> Void) async -> Bool {
         state.withLock { $0.cleanups["\(deviceID) \(kind)"] = cleanup }
+        return !stopsAtOnce
     }
 
     func removeCleanup(deviceID: String, kind: String) async {
@@ -53,6 +66,74 @@ final class RecordedBuffers: RollingBufferService {
     }
 }
 
+/// A recording of the phone writing `movie` that its service cannot finish. With `endsAnyway`, it
+/// ends all the same, as a recording that stopped another way meanwhile.
+final class StuckRecording: RecordingService {
+    let movie: URL
+    private let endsAnyway: Bool
+    private let running = Mutex(true)
+
+    init(movie: URL, endsAnyway: Bool = false) {
+        self.movie = movie
+        self.endsAnyway = endsAnyway
+    }
+
+    func startRecording(of session: any DeviceSession, to url: URL?) async throws -> Recording {
+        throw DeviceError.unsupported("starting a recording")
+    }
+
+    func stopRecording(deviceID: DeviceID) async throws -> URL {
+        if endsAnyway { running.withLock { $0 = false } }
+        throw DeviceError.operationFailed("The movie could not be finished.")
+    }
+
+    func activeRecordings() async -> [Recording] {
+        running.withLock { $0 } ? [Recording(deviceID: "FAKE-IPHONE", url: movie)] : []
+    }
+
+    func recordingUpdates() -> AsyncStream<[Recording]> { AsyncStream { $0.finish() } }
+}
+
+/// A network capture on the phone whose stop fails. With `endsAnyway`, the capture goes off all
+/// the same.
+final class StuckCapture: NetworkCaptureService {
+    private let endsAnyway: Bool
+    private let capturing = Mutex(true)
+
+    init(endsAnyway: Bool = false) {
+        self.endsAnyway = endsAnyway
+    }
+
+    func status(for deviceID: DeviceID) async -> NetworkCaptureStatus {
+        NetworkCaptureStatus(deviceID: deviceID, isCapturing: capturing.withLock { $0 })
+    }
+
+    func statusUpdates(for deviceID: DeviceID) -> AsyncStream<NetworkCaptureStatus> { AsyncStream { $0.finish() } }
+
+    func startCapture(on session: any DeviceSession) async throws -> NetworkCaptureStatus {
+        throw DeviceError.unsupported("starting a capture")
+    }
+
+    func stopCapture(deviceID: DeviceID) async throws {
+        if endsAnyway { capturing.withLock { $0 = false } }
+        throw DeviceError.operationFailed("The proxy did not answer.")
+    }
+
+    func requests(for deviceID: DeviceID) async -> [NetworkRequest] { [] }
+
+    func events(for deviceID: DeviceID) -> AsyncStream<NetworkEvent> { AsyncStream { $0.finish() } }
+
+    func body(_ part: NetworkBodyPart, of requestID: NetworkRequest.ID) async throws -> NetworkBody? { nil }
+
+    func clear(deviceID: DeviceID) async {}
+
+    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data { Data() }
+
+    func curlCommand(for requestID: NetworkRequest.ID) async throws -> String { "" }
+
+    func rootCertificateURL() async throws -> URL { URL(filePath: "/Users/someone/Tether.pem") }
+}
+
 /// What an agent's call leaves running on a device is handed to the device sessions with what
 /// stops it, so the end of the agents' session there stops it (see `AgentDeviceHolds`).
 @Suite("Agent leftovers")
@@ -66,7 +147,7 @@ struct AgentLeftoversTests {
         let start = try await client.call("start_recording")
         #expect(!start.isError, "\(start.text)")
         let movie = try #require(fixture.recording.started.first?.url)
-        let cleanup = try #require(holds.cleanup("recording", on: "FAKE-IPHONE"))
+        let cleanup = try #require(holds.cleanup(RecordedDeviceHolds.recording(movie), on: "FAKE-IPHONE"))
         try await cleanup()
         #expect(await fixture.recording.activeRecordings().isEmpty)
         // The movie stays on the Mac, and the agent's own stop finds nothing to stop.
@@ -84,16 +165,79 @@ struct AgentLeftoversTests {
 
         let start = try await client.call("start_recording")
         #expect(!start.isError, "\(start.text)")
-        let cleanup = try #require(holds.cleanup("recording", on: "FAKE-IPHONE"))
+        let first = RecordedDeviceHolds.recording(try #require(fixture.recording.started.first?.url))
+        let cleanup = try #require(holds.cleanup(first, on: "FAKE-IPHONE"))
         let stop = try await client.call("stop_recording")
         #expect(!stop.isError, "\(stop.text)")
-        #expect(holds.cleanup("recording", on: "FAKE-IPHONE") == nil)
-        #expect(holds.removed == ["FAKE-IPHONE recording"])
+        #expect(holds.cleanup(first, on: "FAKE-IPHONE") == nil)
+        #expect(holds.removed == ["FAKE-IPHONE \(first)"])
 
         // Someone at the Mac records the phone next: a late cleanup leaves their recording alone.
         let theirs = try await fixture.recording.startRecording(of: try await fixture.phone(), to: nil)
         try await cleanup()
         #expect(await fixture.recording.activeRecordings() == [theirs])
+    }
+
+    /// Each recording's cleanup is kept under its movie, so a stop that reports late takes off
+    /// only its own recording's, never that of the recording the agents started since.
+    @Test func aStopTakesOffOnlyItsOwnRecordingsCleanup() async throws {
+        let holds = RecordedDeviceHolds()
+        let fixture = Fixture(options: { $0.deviceHolds = holds })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        for _ in 0..<2 {
+            let start = try await client.call("start_recording")
+            #expect(!start.isError, "\(start.text)")
+            let stop = try await client.call("stop_recording")
+            #expect(!stop.isError, "\(stop.text)")
+        }
+        let start = try await client.call("start_recording")
+        #expect(!start.isError, "\(start.text)")
+        let movies = fixture.recording.started.map { RecordedDeviceHolds.recording($0.url) }
+        #expect(Set(movies).count == 3)
+        #expect(holds.removed == movies.prefix(2).map { "FAKE-IPHONE \($0)" })
+        #expect(holds.cleanup(movies[2], on: "FAKE-IPHONE") != nil)
+    }
+
+    /// A start that comes back after the agents' session on the device ended is stopped at once,
+    /// and the agent is told so rather than how to stop it.
+    @Test func aStartTheMacStopsAtOnceIsNotSaidToRun() async throws {
+        let holds = RecordedDeviceHolds(stopsAtOnce: true)
+        let fixture = Fixture(options: { $0.deviceHolds = holds })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let start = try await client.call("start_recording")
+        #expect(!start.isError, "\(start.text)")
+        #expect(start.text.hasPrefix("The recording on Fake iPhone was stopped as soon as it started"), "\(start.text)")
+        #expect(!start.text.contains("stop_recording"), "\(start.text)")
+    }
+
+    /// A cleanup that cannot stop what still runs fails, which keeps the device from the next
+    /// person (see `DeviceSessions.cleanupRefusal`); one whose work ended another way meanwhile
+    /// does not.
+    @Test(arguments: [false, true])
+    func aRecordingsCleanupFailsOnlyWhileTheRecordingStillRuns(endsAnyway: Bool) async throws {
+        let movie = URL(filePath: "/Users/someone/Movies/Test iPhone.mov")
+        let service = StuckRecording(movie: movie, endsAnyway: endsAnyway)
+        let stop = { try await DeviceHoldsAdapter.stopRecording(writing: movie, on: "FAKE-IPHONE", service) }
+        if endsAnyway {
+            try await stop()
+        } else {
+            await #expect(throws: DeviceError.self) { try await stop() }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aCapturesCleanupFailsOnlyWhileTheCaptureStillRuns(endsAnyway: Bool) async throws {
+        let service = StuckCapture(endsAnyway: endsAnyway)
+        let stop = { try await DeviceHoldsAdapter.stopCapture(on: "FAKE-IPHONE", service) }
+        if endsAnyway {
+            try await stop()
+        } else {
+            await #expect(throws: DeviceError.self) { try await stop() }
+        }
     }
 
     @Test func aRollingBufferAnAgentLeavesRunningIsStoppedWithTheAgentsSession() async throws {

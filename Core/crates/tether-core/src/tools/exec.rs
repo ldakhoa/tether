@@ -85,7 +85,7 @@ pub struct Executor<'a> {
     /// device and what it stops ([`crate::device_holds::DeviceHolds::left_running`]). `None` for
     /// a call that keeps to none, such as a paired browser's: the remote control looks after
     /// what a browser leaves running itself.
-    pub holds: Option<&'a dyn crate::device_holds::DeviceHolds>,
+    pub holds: Option<&'a Arc<dyn crate::device_holds::DeviceHolds>>,
 }
 
 impl Executor<'_> {
@@ -858,15 +858,19 @@ impl Executor<'_> {
             }
             ToolCall::StartRecording { path, write_index } => {
                 let service = self.recording()?;
-                let recording = service
-                    .start_recording_with_index(&device.id, path.clone(), *write_index)
-                    .await
-                    .map_err(ToolFailure::Failed)?;
-                if let Some(holds) = self.holds {
-                    let path = recording.path.clone();
-                    holds
-                        .left_running(&device.id, LeftRunning::Recording { path })
-                        .await;
+                let (path, index) = (path.clone(), *write_index);
+                let (started, runs_on) = super::left_running::start_recording(
+                    service, self.holds, &device.id, path, index,
+                )
+                .await?;
+                let recording = started.map_err(ToolFailure::Failed)?;
+                if !runs_on {
+                    let stopped =
+                        super::left_running::stopped_at_once("The recording", &device.name);
+                    return Ok(ToolOutput::text(format!(
+                        "{stopped} What it recorded is at {}.",
+                        recording.path
+                    )));
                 }
                 Ok(ToolOutput::text(format!(
                     "Recording {} to {}. Call stop_recording to finish the movie.",
