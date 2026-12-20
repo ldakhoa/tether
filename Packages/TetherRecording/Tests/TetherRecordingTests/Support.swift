@@ -69,7 +69,14 @@ final class ScriptedDisplay: DeviceDisplay {
     }
 
     var latestFrame: DisplayFrame? { broadcaster.latest }
-    func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
+
+    private let subscription = Mutex<ContinuousClock.Instant?>(nil)
+    var subscribedAt: ContinuousClock.Instant? { subscription.withLock { $0 } }
+
+    func frames() -> AsyncStream<DisplayFrame> {
+        subscription.withLock { $0 = .now }
+        return broadcaster.stream()
+    }
 
     /// Fills the screen with one colour and delivers it as a new frame.
     func show(blue: UInt8, green: UInt8 = 0x40, red: UInt8 = 0x20) {
