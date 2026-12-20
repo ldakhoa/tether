@@ -136,7 +136,9 @@ import TetherViewProbeTesting
         // Opening and closing again asks nothing new.
         model.toggleExpanded("button")
         model.toggleExpanded("button")
-        #expect(source.asked.withLock { $0.flatMap { $0 } }.filter { $0 == "button" }.count == 1)
+        let afterReopening = source.asked.withLock { $0.flatMap { $0 } }
+        let buttonRequests = afterReopening.filter { $0 == "button" }.count
+        #expect(buttonRequests == 1)
 
         // A branch with something hidden from the canvas inside it is composed instead.
         model.hideFromCanvas("buttonLabel")
