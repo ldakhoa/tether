@@ -338,8 +338,9 @@ NS_SWIFT_SENDABLE
 /// Zero means the frame is unknown.
 /// The part of a leaf of the app's tree that hit-test sampling takes as answering for itself, so
 /// no hit test there looks for elements the tree lacks. Never the top of the screen, where the
-/// status bar and a navigation bar draw over content scrolled under them. NSZeroRect for none.
-FOUNDATION_EXPORT NSRect TSBAXLeafCover(NSRect frame);
+/// status bar and a navigation bar draw over content scrolled under them, nor the bottom, where a
+/// tab bar or a bottom toolbar does. NSZeroRect for none.
+FOUNDATION_EXPORT NSRect TSBAXLeafCover(NSRect frame, CGFloat screenHeight);
 
 NS_SWIFT_SENDABLE
 @interface TSBAXSamplingPlan : NSObject
