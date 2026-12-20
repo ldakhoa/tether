@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::args::Args;
 use super::{Tool, ToolFailure, ToolHost, ToolOutput};
-use crate::ax_refs::{self, SnapshotFilter};
+use crate::ax_refs::{self, RefOwner, SnapshotFilter};
 use crate::host::AgentClient;
 use crate::model::{
     DeviceDescriptor, ImageFormat, ImageResolution, Point, Rect, ScreenshotRequest, Size,
@@ -796,9 +796,10 @@ fn parse_rect(v: &Value) -> Option<Rect> {
 }
 
 /// Runs `list_reviews`, `get_review`, `resolve_note`, and `save_review`.
-pub async fn run(
+pub(crate) async fn run(
     host: &ToolHost,
     client: &AgentClient,
+    refs: &RefOwner,
     device: Option<&DeviceDescriptor>,
     call: &ReviewCall,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -995,7 +996,7 @@ pub async fn run(
                 ToolFailure::Failed("No device is booted to capture a review from.".into())
             })?;
             let (png_bytes, size, scale, fg_title, bundle_id, elements) =
-                capture_screen_context(host, device).await;
+                capture_screen_context(host, refs, device).await;
 
             let draft = ReviewDraft {
                 device_id: device.id.clone(),
@@ -1039,9 +1040,11 @@ pub async fn run(
 
 /// Captures a frozen upright screenshot, foreground app, and accessibility `@e…` element snapshot
 /// from `device` so reviews created via `save_review` (including from paired browsers) carry rich
-/// context and live refs.
+/// context and live refs. The refs are the caller's; a person's review is made for the local
+/// agents to act on, so the refs in it are theirs.
 async fn capture_screen_context(
     host: &ToolHost,
+    refs: &RefOwner,
     device: &DeviceDescriptor,
 ) -> (
     Vec<u8>,
@@ -1075,9 +1078,12 @@ async fn capture_screen_context(
 
     let mut elements = Vec::new();
     if let Ok(tree) = session.ui_tree().await {
-        let snapshot = ax_refs::lock(&host.ax_refs)
-            .entry(device.id.clone())
-            .or_default()
+        let refs = match refs {
+            RefOwner::Person => &RefOwner::Agents,
+            owner => owner,
+        };
+        let snapshot = ax_refs::lock(&host.ax_refs, refs)
+            .entry(&device.id)
             .snapshot(tree, SnapshotFilter::default());
         if size.width <= 0.0 || size.height <= 0.0 {
             size = Size::new(snapshot.screen.width, snapshot.screen.height);

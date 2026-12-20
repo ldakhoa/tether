@@ -119,6 +119,7 @@ impl Settled {
 
 pub(super) async fn run(
     host: &ToolHost,
+    refs: &ax_refs::RefOwner,
     device_id: &str,
     session: &dyn DeviceSession,
     timeout_ms: u64,
@@ -150,7 +151,7 @@ pub(super) async fn run(
         let layout_quiet = layout_run.as_ref().is_some_and(|run| {
             run.changes + 1 >= LAYOUT_READS && run.since.elapsed() >= LAYOUT_QUIET
         });
-        if let Some(state) = ax_refs::lock(&host.ax_refs).get_mut(device_id) {
+        if let Some(state) = ax_refs::lock(&host.ax_refs, refs).get_mut(device_id) {
             state.track(&tree);
         }
         last = Some((tree, token));
@@ -178,9 +179,8 @@ pub(super) async fn run(
     let waited_ms = started.elapsed().as_millis() as u64;
     let tree = last.map(|(tree, _)| tree);
     let diff = tree.as_ref().map_or_else(UiDiff::default, |tree| {
-        ax_refs::lock(&host.ax_refs)
-            .entry(device_id.to_owned())
-            .or_default()
+        ax_refs::lock(&host.ax_refs, refs)
+            .entry(device_id)
             .diff(tree.clone())
     });
     Ok(Settled {
@@ -328,7 +328,14 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            run(&host, "test-device", &StalledTree, 10, false),
+            run(
+                &host,
+                &ax_refs::RefOwner::Agents,
+                "test-device",
+                &StalledTree,
+                10,
+                false,
+            ),
         )
         .await
         .expect("settle must bound the tree read")

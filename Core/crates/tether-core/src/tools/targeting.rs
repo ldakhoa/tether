@@ -511,7 +511,7 @@ impl Executor<'_> {
             }
             TapTarget::Ref(reference) => {
                 let fail = |error: RefError| ToolFailure::Failed(error.message(reference));
-                let mut refs = ax_refs::lock(&self.host.ax_refs);
+                let mut refs = ax_refs::lock(&self.host.ax_refs, self.refs);
                 let state = refs
                     .get_mut(device)
                     .ok_or_else(|| fail(RefError::NoSnapshot))?;
@@ -803,7 +803,7 @@ impl Executor<'_> {
                 Ok(Located::Offscreen(found.iter().map(|e| e.frame).collect()))
             }
             TapTarget::Ref(reference) => {
-                let mut refs = ax_refs::lock(&self.host.ax_refs);
+                let mut refs = ax_refs::lock(&self.host.ax_refs, self.refs);
                 let fail = |e: RefError| ToolFailure::Failed(e.message(reference));
                 let state = refs
                     .get_mut(device)

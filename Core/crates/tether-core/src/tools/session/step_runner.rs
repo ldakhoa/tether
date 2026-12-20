@@ -402,7 +402,7 @@ impl<'a> StepRun<'a> {
         self.report.push(format!("{numbers}. {written}: {said}"));
         self.unread = unread.map(|unread| (self.report.len() - 1, unread));
         // The action's own read of the screen, when it returned one; a read here otherwise.
-        let published = ax_refs::lock(&self.tools.host.ax_refs)
+        let published = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner())
             .get(&self.device.id)
             .and_then(|state| state.latest_screen().map(|(t, s)| (t.clone(), s)));
         let fresh = parsed.observation.is_some() || matches!(first.command, Command::Wait { .. });
@@ -635,9 +635,8 @@ impl<'a> StepRun<'a> {
         if rest {
             tree = look::at_rest(session.as_ref(), tree).await?;
         }
-        let snapshot = ax_refs::lock(&self.tools.host.ax_refs)
-            .entry(self.device.id.clone())
-            .or_default()
+        let snapshot = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner())
+            .entry(&self.device.id)
             .snapshot(tree.clone(), SnapshotFilter::default());
         Ok((tree, snapshot.text()))
     }
@@ -650,7 +649,7 @@ impl<'a> StepRun<'a> {
         };
         let found: Vec<&UiElement> = match target {
             Target::Ref(reference) => {
-                let refs = ax_refs::lock(&self.tools.host.ax_refs);
+                let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
                 refs.get(&self.device.id)
                     .and_then(|state| state.locate(state.check(reference).ok()?, screen))
                     .into_iter()
@@ -801,7 +800,7 @@ impl<'a> StepRun<'a> {
 
     fn ref_as_target(&self, reference: &str) -> Option<Target> {
         let screen = self.screen.as_ref()?;
-        let refs = ax_refs::lock(&self.tools.host.ax_refs);
+        let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
         let state = refs.get(&self.device.id)?;
         let element = state.locate(state.check(reference).ok()?, screen)?;
         name_alone(element, screen)
@@ -810,7 +809,7 @@ impl<'a> StepRun<'a> {
     /// `wait_for` takes no ref: the identifier, or failing that the label, of the element the
     /// ref names on the current screen.
     fn ref_as_query(&self, reference: &str) -> Result<(&'static str, String), ToolFailure> {
-        let refs = ax_refs::lock(&self.tools.host.ax_refs);
+        let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
         let element = refs.get(&self.device.id).and_then(|state| {
             let id = state.check(reference).ok()?;
             state.locate(id, self.screen.as_ref()?)

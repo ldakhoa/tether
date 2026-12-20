@@ -96,6 +96,8 @@ pub struct Executor<'a> {
     pub(super) asks_before_screens: bool,
     /// The connection making the call (see [`crate::temporary`]).
     pub owner: crate::temporary::Owner,
+    /// Whose refs the call reads and uses (see [`ax_refs::RefOwner`]).
+    pub(super) refs: &'a ax_refs::RefOwner,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
     /// The network tools see only requests that started after this (see
@@ -325,9 +327,8 @@ impl Executor<'_> {
                         voiceover::describe(&tree, reader)
                     }
                 } else if *refs {
-                    let snapshot = ax_refs::lock(&self.host.ax_refs)
-                        .entry(device.id.clone())
-                        .or_default()
+                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs)
+                        .entry(&device.id)
                         .snapshot(
                             tree,
                             SnapshotFilter {
@@ -350,6 +351,7 @@ impl Executor<'_> {
             ToolCall::Settle(options) => {
                 let result = settle::run(
                     self.host,
+                    self.refs,
                     &device.id,
                     session,
                     options.timeout_ms,
@@ -365,9 +367,12 @@ impl Executor<'_> {
                 let (point, at, note, check) = match target {
                     super::call::TapRequest::Direct(t) => {
                         if let Some(request) = observation {
-                            probe = super::tap::Probe::prepare(self.host, session, request).await?;
+                            probe =
+                                super::tap::Probe::prepare(self.host, self.refs, session, request)
+                                    .await?;
                         }
-                        let proof = super::tap::known_button(self.host, session, t).await?;
+                        let proof =
+                            super::tap::known_button(self.host, self.refs, session, t).await?;
                         self.resolve(session, &device.id, t, proof).await?
                     }
                     super::call::TapRequest::Intent(intent) => {
@@ -1122,9 +1127,7 @@ impl Executor<'_> {
     }
 
     fn retire_refs(&self, device_id: &str) {
-        if let Some(state) = ax_refs::lock(&self.host.ax_refs).get_mut(device_id) {
-            state.retire();
-        }
+        self.host.ax_refs.retire(device_id);
     }
 
     /// The action's result with what its observation asked for. The `bool` is true when that is
@@ -1301,9 +1304,8 @@ impl Executor<'_> {
             lines.push(wait.to_owned());
         }
         if shown.snapshot {
-            let snapshot = ax_refs::lock(&self.host.ax_refs)
-                .entry(device_id.to_owned())
-                .or_default()
+            let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs)
+                .entry(device_id)
                 .snapshot(
                     tree,
                     SnapshotFilter {
@@ -1317,9 +1319,8 @@ impl Executor<'_> {
                 lines.push(snapshot.text());
             }
         } else if shown.diff {
-            let diff = ax_refs::lock(&self.host.ax_refs)
-                .entry(device_id.to_owned())
-                .or_default()
+            let diff = ax_refs::lock(&self.host.ax_refs, self.refs)
+                .entry(device_id)
                 .diff(tree);
             if shown.json {
                 result["diff"] = serde_json::json!(diff);
@@ -1348,12 +1349,19 @@ impl Executor<'_> {
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
         let text = if let Some(options) = options {
-            let mut result = settle::run(self.host, device_id, session, options.timeout_ms, false)
-                .await
-                .map_err(|error| match error {
-                    ToolFailure::Cancelled => error,
-                    other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
-                })?;
+            let mut result = settle::run(
+                self.host,
+                self.refs,
+                device_id,
+                session,
+                options.timeout_ms,
+                false,
+            )
+            .await
+            .map_err(|error| match error {
+                ToolFailure::Cancelled => error,
+                other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
+            })?;
             if let Err(sentence) = self.may_show_screen(device_id, began).await? {
                 return Ok(withheld(
                     options.json,
@@ -1369,9 +1377,8 @@ impl Executor<'_> {
                         Some(tree) => tree,
                         None => unless_cancelled(session.ui_tree()).await??,
                     };
-                    let snapshot = ax_refs::lock(&self.host.ax_refs)
-                        .entry(device_id.to_owned())
-                        .or_default()
+                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs)
+                        .entry(device_id)
                         .snapshot(
                             tree,
                             SnapshotFilter {
@@ -1468,7 +1475,7 @@ impl Executor<'_> {
         reference: &str,
     ) -> Result<RefTouch, ToolFailure> {
         let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
-        let id = ax_refs::lock(&self.host.ax_refs)
+        let id = ax_refs::lock(&self.host.ax_refs, self.refs)
             .get(device_id)
             .ok_or_else(|| failure(RefError::NoSnapshot))?
             .check(reference)
@@ -1478,7 +1485,7 @@ impl Executor<'_> {
         let known = if self.virtual_lease.is_some() {
             None
         } else {
-            super::tap::known_ref(self.host, session, id).await?
+            super::tap::known_ref(self.host, self.refs, session, id).await?
         };
         if let Some((element, clip)) = known {
             let rest = reach::Rest::Proven;
@@ -1493,7 +1500,7 @@ impl Executor<'_> {
             });
         }
         let resolve = |tree: &UiElement| -> Result<(Rect, Option<Rect>), ToolFailure> {
-            let target = ax_refs::lock(&self.host.ax_refs)
+            let target = ax_refs::lock(&self.host.ax_refs, self.refs)
                 .get_mut(device_id)
                 .ok_or_else(|| failure(RefError::NoSnapshot))?
                 .resolve(id, tree)
@@ -1515,7 +1522,7 @@ impl Executor<'_> {
             frame = now;
         }
         let keyboard = navigation::keyboard_top(&tree);
-        let target = ax_refs::lock(&self.host.ax_refs)
+        let target = ax_refs::lock(&self.host.ax_refs, self.refs)
             .get_mut(device_id)
             .ok_or_else(|| failure(RefError::NoSnapshot))?
             .resolve(id, &tree)

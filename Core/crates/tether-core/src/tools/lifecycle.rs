@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use tokio::sync::OwnedMutexGuard;
 
-use crate::ax_refs;
 use crate::device_holds::StartTurn;
 use crate::model::{DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState};
 
@@ -246,7 +245,5 @@ fn failed(what: String, error: DeviceError) -> ToolFailure {
 
 /// Element refs read before the device stopped mean nothing on the screen it starts with.
 pub(super) fn retire_refs(host: &ToolHost, id: &str) {
-    if let Some(state) = ax_refs::lock(&host.ax_refs).get_mut(id) {
-        state.retire();
-    }
+    host.ax_refs.retire(id);
 }

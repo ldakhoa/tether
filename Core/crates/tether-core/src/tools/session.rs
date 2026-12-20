@@ -20,6 +20,7 @@ use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, steps};
 mod goal_runner;
 mod step_runner;
 use crate::activity::ActivityRecorder;
+use crate::ax_refs::RefOwner;
 use crate::device::current_cancellation;
 use crate::device_holds::{DeviceHolds, StartTurn};
 use crate::host::{
@@ -60,6 +61,9 @@ pub struct ToolSession {
     confirmed: Mutex<HashSet<Tool>>,
     /// This connection, as the owner of the temporary simulators it makes.
     owner: crate::temporary::Owner,
+    /// Whose refs, diff baseline and tap hints this session's calls read and use: the local
+    /// agents, a pinned session's lease or a person.
+    refs: RefOwner,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
     /// Set by [`ToolSession::show_network_since`].
@@ -210,6 +214,7 @@ impl ToolSession {
             approved: Mutex::new(HashSet::new()),
             confirmed: Mutex::new(HashSet::new()),
             owner,
+            refs: RefOwner::Agents,
             returns_app_files: AtomicBool::new(false),
             network_since: OnceLock::new(),
             virtual_only: false,
@@ -232,22 +237,37 @@ impl ToolSession {
     }
 
     /// Pins the session to the virtual device `id`, which an agent leases with `lease` (a fleet
-    /// hub's agent, say): every call asks the lease first.
+    /// hub's agent, say): every call asks the lease first. What the session reads from the device
+    /// is the lease's own, under its client's id, until the lease refuses it or the session
+    /// closes.
     pub fn pin_virtual_device(mut self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+        self.refs = RefOwner::Lease(locked(&self.client).id.clone());
         let lease = Arc::new(ForgetsOnRefusal {
             host: self.host.clone(),
             lease,
+            owner: self.refs.clone(),
         });
         self.virtual_device = Some((id, lease));
         self
     }
 
     /// [`ToolSession::pin_virtual_device`] for a person's own calls (a browser's flow replay):
-    /// what the lease answers says nothing about whether the agents may see what was read, so
-    /// the device's refs are left to the caller (see [`ToolHost::not_the_agents`]).
+    /// what they read is the person's, never an agent's.
     pub(crate) fn pin_device_for_person(mut self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+        self.reads_for_person();
         self.virtual_device = Some((id, lease));
         self
+    }
+
+    /// Makes what this session reads a person's (a paired browser's calls): no refs, diff
+    /// baseline or tap hint of theirs reaches an agent, and none of the agents' reaches them.
+    pub(crate) fn reads_for_person(&mut self) {
+        self.refs = RefOwner::Person;
+    }
+
+    /// Whose refs this session's calls read and use (see [`RefOwner`]).
+    pub(crate) fn ref_owner(&self) -> &RefOwner {
+        &self.refs
     }
 
     pub async fn prepare_flow_network(&self) -> Result<(), ToolFailure> {
@@ -367,8 +387,8 @@ impl ToolSession {
 
     /// Asks the device's holder whether the agents may use the device now. Every ask of a call
     /// on the Mac's device sessions comes here, early or late; a pinned session's lease answers
-    /// through [`ForgetsOnRefusal`]. A refusal drops what was read from the device, and so does
-    /// the first answer that lets the agents in again (see [`ToolHost::holder_answered`]).
+    /// through [`ForgetsOnRefusal`]. A refusal drops what the agents read from the device, and
+    /// only that: another holder's refs are its own.
     async fn claim(
         &self,
         device: &str,
@@ -380,7 +400,9 @@ impl ToolSession {
         let owners = &self.host.agent_owners;
         let _turn = owners.locks.lock(device).await;
         let answer = holds.agent_call(device).await;
-        self.host.holder_answered(device, answer.is_ok());
+        if answer.is_err() {
+            self.host.ax_refs.forget(device, &self.refs);
+        }
         answer?;
         locked(&owners.devices)
             .entry(device.to_owned())
@@ -523,6 +545,10 @@ impl ToolSession {
     pub async fn close(&self) -> Vec<String> {
         self.watching.end_all();
         self.leave_devices().await;
+        // A lease's refs end with its session; the agents' outlive any one connection.
+        if matches!(self.refs, RefOwner::Lease(_)) {
+            self.host.ax_refs.forget_everywhere(&self.refs);
+        }
         self.host
             .temporary
             .delete_owned_by(&self.host.registry, self.owner)
@@ -692,7 +718,14 @@ impl ToolSession {
                 self.request_review(message, *json, device.as_ref()).await
             }
             ToolCall::Review(call) => {
-                super::review::run(&self.host, &self.client(), device.as_ref(), call).await
+                super::review::run(
+                    &self.host,
+                    &self.client(),
+                    &self.refs,
+                    device.as_ref(),
+                    call,
+                )
+                .await
             }
             ToolCall::Batch { steps, return_ui } => {
                 self.batch(steps, device.as_ref(), *return_ui).await
@@ -995,6 +1028,7 @@ impl ToolSession {
                 .as_ref()
                 .map(|(_, lease)| lease.as_ref()),
             owner: self.owner,
+            refs: &self.refs,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             network_since: self.network_since.get().copied(),
             holder: self,
@@ -1794,6 +1828,7 @@ impl ToolSession {
                     let screen = match device {
                         Some(device) if return_ui => Some(steps::final_screen(
                             &self.host,
+                            &self.refs,
                             &device.id,
                             tree,
                             steps.iter().last().is_some_and(|s| s.ui_interactive_only),
@@ -1860,6 +1895,7 @@ impl ToolSession {
                         let action = format!("Step {number} ({name}) skipped: {reason}.");
                         let mut screen = vec![Content::Text(steps::final_screen(
                             &self.host,
+                            &self.refs,
                             &device.id,
                             tree,
                             step.ui_interactive_only,
@@ -1893,6 +1929,7 @@ impl ToolSession {
                         let device = device.expect("a repeated step has a device");
                         let mut screen = vec![Content::Text(steps::final_screen(
                             &self.host,
+                            &self.refs,
                             &device.id,
                             tree,
                             step.ui_interactive_only,
@@ -2241,19 +2278,21 @@ impl ToolSession {
 }
 
 /// An agent's lease on a pinned device, which answers as [`ToolSession::claim`] does for the
-/// Mac's device sessions: a refusal drops what was read from the device, and so does the first
-/// answer that lets the agents in again (see [`ToolHost::holder_answered`]). Every ask of the
-/// session, early, late or just before a touch, goes through it.
+/// Mac's device sessions: a refusal drops what the lease's session read from the device, and
+/// only that. Every ask of the session, early, late or just before a touch, goes through it.
 struct ForgetsOnRefusal {
     host: Arc<ToolHost>,
     lease: Arc<dyn DeviceHolds>,
+    owner: RefOwner,
 }
 
 #[async_trait::async_trait]
 impl DeviceHolds for ForgetsOnRefusal {
     async fn agent_call(&self, device_id: &str) -> Result<(), String> {
         let answer = self.lease.agent_call(device_id).await;
-        self.host.holder_answered(device_id, answer.is_ok());
+        if answer.is_err() {
+            self.host.ax_refs.forget(device_id, &self.owner);
+        }
         answer
     }
 

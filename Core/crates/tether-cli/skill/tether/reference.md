@@ -126,8 +126,11 @@ Tether may offer more tools than this file lists.
   `have`. A run of these calls on a device is one "Watching the screen" entry in the activity list.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
-  with their refs, roles, frames and centers, and sets the baseline for the device's next diff.
-  For taps, prefer a ref from the most recent snapshot or diff.
+  with their refs, roles, frames and centers, and sets the baseline for your next diff on the
+  device. Refs and that baseline are your own: the local agents share one set, a fleet agent has
+  its own, and what a person reads is in neither, so a ref read by someone else, or one issued
+  before the device changed hands, fails with stale_ref. For taps, prefer a ref from the most
+  recent snapshot or diff.
   `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.

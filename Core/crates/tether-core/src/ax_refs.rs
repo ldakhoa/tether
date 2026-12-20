@@ -1,4 +1,5 @@
-//! Accessibility refs belong to one device and are never recycled by the host.
+//! Accessibility refs belong to one device and to whoever read them (see [`RefOwner`]), and are
+//! never recycled by the host.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
@@ -13,12 +14,119 @@ mod page;
 
 pub(crate) use page::{Page, new_titles, page_change};
 
-pub(crate) type RefStore = Mutex<HashMap<String, RefState>>;
+/// Whose calls read a device's screen. Each keeps its own refs, diff baseline and tap hints for
+/// the device, so what one reads is never handed to another: a ref resolves, a diff starts and a
+/// hint comes only from the owner's own reads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RefOwner {
+    /// The local agents: every MCP and command-line connection to this host, as one holder.
+    Agents,
+    /// A session pinned to a device by a lease (a fleet hub's agent), by its client's id.
+    Lease(String),
+    /// A person's own calls: a paired browser's, and a flow step it replays.
+    Person,
+}
 
-pub(crate) fn lock(store: &RefStore) -> MutexGuard<'_, HashMap<String, RefState>> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Every device's refs, by owner.
+#[derive(Default)]
+pub(crate) struct RefStore(Mutex<HashMap<String, DeviceRefs>>);
+
+#[derive(Default)]
+struct DeviceRefs {
+    /// The last ref issued by an owner whose state is gone.
+    issued: u64,
+    owners: HashMap<RefOwner, RefState>,
+}
+
+impl DeviceRefs {
+    /// The owner's state, empty if it has not read the device yet. Its numbering carries on from
+    /// the last ref any owner was issued on the device, so a ref never comes to name an element
+    /// other than the one it was issued for, and another owner's ref is stale to this one.
+    fn state(&mut self, owner: &RefOwner) -> &mut RefState {
+        let issued = self
+            .owners
+            .values()
+            .map(|state| state.issued)
+            .fold(self.issued, u64::max);
+        let state = self.owners.entry(owner.clone()).or_default();
+        state.issued = issued;
+        state
+    }
+
+    fn remove(&mut self, owner: &RefOwner) {
+        if let Some(state) = self.owners.remove(owner) {
+            self.issued = self.issued.max(state.issued);
+        }
+    }
+}
+
+impl RefStore {
+    fn devices(&self) -> MutexGuard<'_, HashMap<String, DeviceRefs>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Retires every owner's refs on the device: its screen changed under all of them.
+    pub(crate) fn retire(&self, device_id: &str) {
+        if let Some(device) = self.devices().get_mut(device_id) {
+            device.owners.values_mut().for_each(RefState::retire);
+        }
+    }
+
+    /// Forgets everything `owner` read from the device, because the device's holder refused
+    /// it: a person may have the device now, and what the owner's calls read from it since may
+    /// be theirs. Nothing of it stays to be handed back later as a diff's baseline (what a diff
+    /// lists as removed), a ref or a tap hint. Other owners keep what they read.
+    pub(crate) fn forget(&self, device_id: &str, owner: &RefOwner) {
+        if let Some(state) = self
+            .devices()
+            .get_mut(device_id)
+            .and_then(|device| device.owners.get_mut(owner))
+        {
+            state.forget();
+        }
+    }
+
+    /// Forgets everything `owner` read from any device, and the owner with it: its lease ended.
+    pub(crate) fn forget_everywhere(&self, owner: &RefOwner) {
+        for device in self.devices().values_mut() {
+            device.remove(owner);
+        }
+    }
+}
+
+/// `owner`'s refs on every device, while the store is locked.
+pub(crate) struct Refs<'a> {
+    devices: MutexGuard<'a, HashMap<String, DeviceRefs>>,
+    owner: &'a RefOwner,
+}
+
+impl Refs<'_> {
+    /// The owner's state on the device, if anyone read the device with refs before.
+    pub(crate) fn get(&mut self, device_id: &str) -> Option<&RefState> {
+        self.get_mut(device_id).map(|state| &*state)
+    }
+
+    /// [`Refs::get`], to change.
+    pub(crate) fn get_mut(&mut self, device_id: &str) -> Option<&mut RefState> {
+        Some(self.devices.get_mut(device_id)?.state(self.owner))
+    }
+
+    /// The owner's state on the device, made empty if nobody read it yet.
+    pub(crate) fn entry(&mut self, device_id: &str) -> &mut RefState {
+        self.devices
+            .entry(device_id.to_owned())
+            .or_default()
+            .state(self.owner)
+    }
+}
+
+pub(crate) fn lock<'a>(store: &'a RefStore, owner: &'a RefOwner) -> Refs<'a> {
+    Refs {
+        devices: store.devices(),
+        owner,
+    }
 }
 
 pub fn is_element_ref(text: &str) -> bool {
@@ -268,9 +376,6 @@ pub(crate) struct RefState {
     issued: u64,
     /// Whether `live` is the tree `last` was made from.
     published: bool,
-    /// The device stopped being the agents' since this state was last forgotten: a person has
-    /// it, and anything read until the agents are let back in is theirs.
-    refused: bool,
 }
 
 impl RefState {
@@ -319,27 +424,14 @@ impl RefState {
         self.ids.clear();
     }
 
-    /// Forgets every screen read so far: the device is not the agents' now (its holder refused
-    /// them, or a person's own call reaches it), and what was read from it may be a person's.
-    /// Nothing of it stays to be handed back later as a diff's baseline (what a diff lists as
-    /// removed), a ref or a tap hint. Refs keep their numbering, so one issued before never
+    /// Forgets every screen read so far. Refs keep their numbering, so one issued before never
     /// names an element read after.
-    pub fn forget_after_refusal(&mut self) {
+    fn forget(&mut self) {
         *self = Self {
             filter: self.filter,
             issued: self.issued,
-            refused: true,
             ..Self::default()
         };
-    }
-
-    /// The device's holder let the agents in again. Forgets, once, what was read since the device
-    /// stopped being theirs: by a call that was already running then, or by the person.
-    pub fn allowed_again(&mut self) {
-        if self.refused {
-            self.forget_after_refusal();
-            self.refused = false;
-        }
     }
 
     pub fn snapshot(&mut self, tree: UiElement, filter: SnapshotFilter) -> Snapshot {
@@ -396,7 +488,8 @@ impl RefState {
 
     pub fn check(&self, reference: &str) -> Result<u64, RefError> {
         if self.last.is_none() {
-            // Refs were issued, and then forgotten when a person took the device.
+            // Refs were issued on the device, but none of them to this owner since it last
+            // read: they were another owner's, or forgotten when its holder refused it.
             return Err(if self.issued == 0 {
                 RefError::NoSnapshot
             } else {
@@ -499,8 +592,8 @@ pub(crate) fn clipped_elements(tree: &UiElement) -> impl Iterator<Item = (&UiEle
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RefError {
     NoSnapshot,
-    /// The refs were dropped when the device was taken from the agents (see
-    /// [`RefState::forget_after_refusal`]), and no screen was read for them since.
+    /// Refs were issued on the device, but the caller has none: they were another holder's, or
+    /// the caller's were forgotten when its holder refused it (see [`RefStore::forget`]).
     Forgotten,
     Unknown,
     Stale,
@@ -512,7 +605,7 @@ impl RefError {
         match self {
             Self::NoSnapshot => "no_snapshot: Call describe_ui with refs enabled first.".into(),
             Self::Forgotten => format!(
-                "stale_ref: {reference} was issued before the device was taken from the agents, and its refs were dropped then. Call describe_ui with refs enabled to read the screen again."
+                "stale_ref: {reference} was issued before the device changed hands. Call describe_ui with refs enabled to read the screen again."
             ),
             Self::Unknown => format!("unknown_ref: {reference} was never issued on this device."),
             Self::Stale => format!(

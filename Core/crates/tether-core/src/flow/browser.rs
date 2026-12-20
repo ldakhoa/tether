@@ -253,9 +253,7 @@ pub async fn replay(
         if mode == Mode::Check {
             return Ok(ToolOutput::text(json!({"status":"ready"}).to_string()));
         }
-        // On a Mac that keeps one person per device, the browser's person holds the device: what
-        // the step read there is theirs, and none of it may stay for the agents' next diff.
-        let persons = host.holds.is_some().then(|| (host.clone(), device.clone()));
+        // What the step reads is the browser's person's, never an agent's.
         let session = ToolSession::new(host, client).pin_device_for_person(device, lease.clone());
         tokio::task::spawn_blocking(move || {
             let mut browser = Browser {session, lease, input};
@@ -263,9 +261,6 @@ pub async fn replay(
             let start = Instant::now();
             let result = Runner { driver: &mut browser, within: Duration::from_secs(10), private: true }
                 .perform(&step, step.viewport, &mut evidence);
-            if let Some((host, device)) = persons {
-                host.not_the_agents(&device);
-            }
             if browser.cancelled() { return Err(ToolFailure::Cancelled); }
             let mut report = json!({"status":"passed", "elapsed_ms":start.elapsed().as_millis(), "evidence": evidence});
             if let Err(problem) = result {

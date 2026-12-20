@@ -1722,7 +1722,7 @@ async fn a_ref_issued_before_the_device_was_taken_asks_for_a_new_read() {
         .to_string();
     assert_eq!(
         failure,
-        "stale_ref: @e1 was issued before the device was taken from the agents, and its refs were dropped then. Call describe_ui with refs enabled to read the screen again."
+        "stale_ref: @e1 was issued before the device changed hands. Call describe_ui with refs enabled to read the screen again."
     );
     assert_eq!(began(&phone), 0);
     // A fresh read gives refs that work. They are numbered on from the dropped ones, so the old
@@ -2237,4 +2237,293 @@ async fn run_steps_keeps_what_a_command_read_before_the_holder_last_let_it_go_on
         all.contains("\n2. launch \"com.example.Missing\": failed. "),
         "{all}"
     );
+}
+
+// MARK: Refs belong to whoever read them
+
+/// A fleet session pinned to the device, which asks `lease` before every call.
+fn pinned(h: &Harness, lease: &Arc<Holder>, name: &str) -> ToolSession {
+    let _ = lease.phone.set(h.phone());
+    let lease: Arc<dyn DeviceHolds> = lease.clone();
+    ToolSession::new(h.host.clone(), AgentClient::new(name))
+        .pin_virtual_device(DEVICE.into(), lease)
+}
+
+async fn call(
+    session: &ToolSession,
+    tool: &str,
+    arguments: Value,
+) -> Result<ToolOutput, ToolFailure> {
+    session.call(tool, arguments.as_object().unwrap()).await
+}
+
+/// The ref a fresh read by `session` gives the element labelled `label`.
+async fn ref_of(session: &ToolSession, label: &str) -> String {
+    let read = call(
+        session,
+        "describe_ui",
+        json!({"device": DEVICE, "refs": true, "format": "json"}),
+    )
+    .await
+    .unwrap()
+    .joined_text();
+    let read: Value = serde_json::from_str(&read).unwrap();
+    read["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|element| element["label"] == label)
+        .unwrap_or_else(|| panic!("no {label} in {read}"))["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Taps `reference` for `session`, and says whether the tap reached the device.
+async fn taps(session: &ToolSession, reference: &str) -> Result<ToolOutput, ToolFailure> {
+    call(session, "tap", json!({"device": DEVICE, "ref": reference})).await
+}
+
+/// What changed, for `session`, since the last screen it was shown.
+async fn diff_of(session: &ToolSession) -> String {
+    call(
+        session,
+        "tap",
+        json!({"device": DEVICE, "label": "One", "return_diff": true}),
+    )
+    .await
+    .unwrap()
+    .joined_text()
+}
+
+/// A diff in which nothing changed: its baseline is the screen as it is.
+fn assert_unchanged(diff: &str) {
+    let diff: Value = serde_json::from_str(diff).unwrap();
+    assert_eq!(
+        diff["diff"],
+        json!({"added": [], "changed": [], "removed": []}),
+        "{diff}"
+    );
+}
+
+/// A call the holder refused.
+fn assert_refused(result: Result<ToolOutput, ToolFailure>) {
+    match result {
+        Err(failure) => assert_eq!(failure, ToolFailure::Failed(IN_USE.into())),
+        Ok(output) => assert!(output.is_error, "{}", output.joined_text()),
+    }
+}
+
+/// The screen a fleet session's continuous-integration run drives.
+fn fleet_screen() -> UiElement {
+    screen(vec![
+        button("Fleet Sign In", 200.),
+        button("Fleet Build 7", 260.),
+    ])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_agents_call_leaves_a_pinned_sessions_refs_alone() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let lease = Holder::untaken();
+    let fleet = pinned(&h, &lease, "Fleet Agent");
+    let two = ref_of(&fleet, "Two").await;
+    // The fleet session holds the device, so the Mac refuses the local agents.
+    agents.take();
+    assert_refused(
+        h.call("tap", json!({"device": DEVICE, "label": "One"}))
+            .await,
+    );
+    let tapped = taps(&fleet, &two).await.unwrap();
+    assert!(!tapped.is_error, "{}", tapped.joined_text());
+    assert_eq!(began(&h.phone()), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_stale_lease_leaves_the_agents_refs_alone() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let two = ref_of(&h.session, "Two").await;
+    let lease = Holder::untaken();
+    let stale = pinned(&h, &lease, "Fleet Agent");
+    lease.take();
+    assert_refused(call(&stale, "tap", json!({"device": DEVICE, "label": "One"})).await);
+    let tapped = taps(&h.session, &two).await.unwrap();
+    assert!(!tapped.is_error, "{}", tapped.joined_text());
+    assert_eq!(began(&h.phone()), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_stale_lease_leaves_the_agents_baseline_alone() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    ref_of(&h.session, "Two").await;
+    let lease = Holder::untaken();
+    let stale = pinned(&h, &lease, "Fleet Agent");
+    lease.take();
+    assert_refused(call(&stale, "tap", json!({"device": DEVICE, "label": "One"})).await);
+    let diff = diff_of(&h.session).await;
+    assert_unchanged(&diff);
+}
+
+/// A fleet session reads its own screen with refs, and its lease then ends without a refusal.
+/// Returns the ref it was given for "Fleet Sign In".
+async fn fleet_session_came_and_went(h: &Harness) -> String {
+    h.phone().set_ui_tree(fleet_screen());
+    let lease = Holder::untaken();
+    let fleet = pinned(h, &lease, "Fleet Agent");
+    let sign_in = ref_of(&fleet, "Fleet Sign In").await;
+    fleet.close().await;
+    sign_in
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_agents_first_diff_shows_nothing_of_a_fleet_sessions_screen() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    fleet_session_came_and_went(&h).await;
+    h.phone().set_ui_tree(three_buttons());
+    let diff = diff_of(&h.session).await;
+    assert!(!diff.contains("Fleet"), "{diff}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fleet_sessions_refs_do_not_resolve_for_the_agents() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let sign_in = fleet_session_came_and_went(&h).await;
+    assert!(taps(&h.session, &sign_in).await.is_err());
+    assert_eq!(began(&h.phone()), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fleet_sessions_refs_do_not_resolve_for_the_next_fleet_session() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let sign_in = fleet_session_came_and_went(&h).await;
+    let lease = Holder::untaken();
+    let next = pinned(&h, &lease, "Next Fleet Agent");
+    assert!(taps(&next, &sign_in).await.is_err());
+    assert_eq!(began(&h.phone()), 0);
+    // Its own read gives it refs that were never another session's.
+    let own = ref_of(&next, "Fleet Sign In").await;
+    assert_ne!(own, sign_in);
+    taps(&next, &own).await.unwrap();
+    assert_eq!(began(&h.phone()), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fleet_sessions_refs_do_not_resolve_for_the_next_one_while_it_is_still_open() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    h.phone().set_ui_tree(fleet_screen());
+    let first = Holder::untaken();
+    let fleet = pinned(&h, &first, "Fleet Agent");
+    let sign_in = ref_of(&fleet, "Fleet Sign In").await;
+    // Its lease ended at the hub, which has not closed its session yet.
+    let second = Holder::untaken();
+    let next = pinned(&h, &second, "Next Fleet Agent");
+    assert!(taps(&next, &sign_in).await.is_err());
+    assert_eq!(began(&h.phone()), 0);
+    drop(fleet);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_agents_refs_last_across_their_calls_and_connections() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let two = ref_of(&h.session, "Two").await;
+    let three = ref_of(&h.session, "Three").await;
+    taps(&h.session, &two).await.unwrap();
+    let second = ToolSession::new(h.host.clone(), AgentClient::new("Second Agent"));
+    second.keep_to_device_holds();
+    taps(&second, &three).await.unwrap();
+    taps(&h.session, &three).await.unwrap();
+    assert_eq!(began(&h.phone()), 3);
+    // The second connection's diff starts from the first one's read: one set of agents.
+    let diff = diff_of(&second).await;
+    assert_unchanged(&diff);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_persons_browser_read_leaves_the_agents_refs_alone() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let two = ref_of(&h.session, "Two").await;
+    h.phone().set_ui_tree(persons_screen());
+    browser_reads(&h).await;
+    h.phone().set_ui_tree(three_buttons());
+    taps(&h.session, &two).await.unwrap();
+    assert_eq!(began(&h.phone()), 1);
+    let diff = diff_of(&h.session).await;
+    assert_unchanged(&diff);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_keeps_no_refs_once_its_session_closes() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let lease = Holder::untaken();
+    let fleet = pinned(&h, &lease, "Fleet Agent");
+    let two = ref_of(&fleet, "Two").await;
+    let client = fleet.client();
+    fleet.close().await;
+    // Another session of the same client (the hub installs a build through one) starts afresh.
+    let lease: Arc<dyn DeviceHolds> = lease.clone();
+    let again = ToolSession::new(h.host.clone(), client).pin_virtual_device(DEVICE.into(), lease);
+    let failure = taps(&again, &two).await.unwrap_err().to_string();
+    assert!(failure.starts_with("stale_ref: "), "{failure}");
+    assert_eq!(began(&h.phone()), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_review_made_at_the_mac_gives_the_agents_refs_they_can_tap() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let anchors = h.host.snapshot_review_elements(DEVICE, three_buttons());
+    let two = anchors
+        .iter()
+        .find(|anchor| anchor.label.as_deref() == Some("Two"))
+        .and_then(|anchor| anchor.reference.clone())
+        .unwrap();
+    taps(&h.session, &two).await.unwrap();
+    assert_eq!(began(&h.phone()), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_review_a_person_saves_in_a_browser_gives_the_agents_refs_they_can_tap() {
+    let agents = Holder::untaken();
+    let h = agent(&agents);
+    let note = json!({"format": "json", "notes": [{
+        "number": 1,
+        "kind": "change",
+        "text": "Make Two bigger",
+        "shapes": [{"kind": "rect", "frame": {"x": 25, "y": 260, "width": 150, "height": 40},
+                    "color": "#ff3b30"}],
+    }]});
+    let saved = RemoteTools::new(h.host.clone())
+        .call(
+            AgentClient::new("Test Browser"),
+            DEVICE,
+            "save_review",
+            &note.to_string(),
+            Duration::from_secs(60),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .joined_text();
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    let two = saved["screens"][0]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|element| element["label"] == "Two")
+        .unwrap_or_else(|| panic!("no Two in {saved}"))["reference"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    taps(&h.session, &two).await.unwrap();
+    assert_eq!(began(&h.phone()), 1);
 }
