@@ -365,7 +365,7 @@ struct AgentSettingsPane: View {
                         LabeledContent {
                             Button("Try Again") { server.retryAfterConflict() }
                         } label: {
-                            Text("Check for active sessions before stopping the other host. If you started it with `tether serve`, press Control-C in its terminal when you’re ready.")
+                            Text("Stopping the other host disconnects its agents and browsers. Finish their work first. To stop `tether serve`, press Control-C in its terminal.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

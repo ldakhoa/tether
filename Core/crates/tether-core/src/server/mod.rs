@@ -149,6 +149,11 @@ impl AgentServer {
             ..
         }) = running.take()
         else {
+            // Turning off after a failed start clears this host's error. The socket
+            // and state may still belong to another process.
+            if matches!(self.status(), ServerStatus::Failed(_)) {
+                set_status(&self.host, &self.status, ServerStatus::Stopped);
+            }
             return;
         };
         shutdown.cancel();

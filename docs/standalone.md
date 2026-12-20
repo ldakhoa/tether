@@ -94,10 +94,11 @@ tether serve --http-port 48630                        # browser page + remote HT
 ```
 
 Only one host can serve agents on a given MCP socket. Opening Tether.app leaves a running
-daemon and its sessions in place. To switch to the app, finish any work in connected clients,
-press Control-C in the terminal running `tether serve`, then choose **Try Again** in the app’s
-**Settings ▸ Agents** if it reported that the socket was in use. A separate `--socket` changes
-where agents connect. Use `--state-dir` as well to keep a separate standalone profile.
+daemon and its sessions in place. To switch to the app, use `tether remote clients` to check
+for connected browsers and finish any work in those browsers and your agents. Press Control-C
+in the terminal running `tether serve`, then choose **Try Again** in **Settings ▸ Agents** if
+the app reported that the socket was in use. A separate `--socket` changes where agents
+connect. Use `--state-dir` as well to keep a separate standalone profile.
 
 With `--tailscale`, the page is also served over HTTPS to machines on the Mac's Tailscale tailnet,
 at `https://<name>.<tailnet>.ts.net:<port>/` (the Mac's MagicDNS name) and its `100.x.y.z` address,

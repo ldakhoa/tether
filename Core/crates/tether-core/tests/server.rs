@@ -543,7 +543,10 @@ async fn stop_start_restart_and_the_state_file() {
         Err(SocketError::AlreadyRunning(_))
     ));
     assert!(matches!(rival.status(), ServerStatus::Failed(_)));
-    assert_eq!(read_state(&s.path).unwrap().server, ServerSwitch::On);
+    rival.stop().await;
+    assert_eq!(rival.status(), ServerStatus::Stopped);
+    assert_eq!(read_state(&s.path).unwrap(), owner);
+    assert!(s.path.exists());
 
     s.server.stop().await;
     assert!(!s.path.exists());

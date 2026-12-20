@@ -191,7 +191,7 @@ mod tests {
     #[tokio::test]
     async fn listens_privately_and_recovers_a_stale_socket() {
         let path = scratch_socket_path("sock");
-        let listener = listen(&path).unwrap();
+        let (ownership, listener) = claim_and_listen(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         let folder_mode = std::fs::metadata(path.parent().unwrap())
@@ -203,10 +203,18 @@ mod tests {
         // A live socket is not stolen.
         assert!(matches!(listen(&path), Err(SocketError::AlreadyRunning(_))));
 
-        // Dropping the listener leaves the file behind, like a crash would.
+        // Stop drops the listener before the last connections have drained. The
+        // socket looks stale, but the host still owns it and its state file.
         drop(listener);
+        assert!(matches!(
+            claim_and_listen(&path),
+            Err(SocketError::AlreadyRunning(_))
+        ));
         assert!(path.exists());
-        let again = listen(&path).unwrap();
+
+        // A crash closes both handles but leaves the socket on disk.
+        drop(ownership);
+        let again = claim_and_listen(&path).unwrap();
         drop(again);
 
         // A regular file is left alone.

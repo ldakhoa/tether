@@ -38,6 +38,12 @@ private func eventually(_ condition: () -> Bool) async throws {
     model.setEnabled(true)
     try await eventually { model.socketInUse }
     try #require(model.socketInUse)
+    model.setEnabled(false)
+    try await eventually { model.isHealthy && model.statusText == "Off" }
+    #expect(model.isHealthy && model.statusText == "Off" && !model.socketInUse)
+    model.setEnabled(true)
+    try await eventually { model.socketInUse }
+    try #require(model.socketInUse)
     #expect(try Data(contentsOf: state) == owner)
     #expect(first.status == .running(clientCount: 0))
     await first.stop()
