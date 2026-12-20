@@ -18,7 +18,10 @@ struct RecordingContentTests {
             let recording = try await recorder.startRecording(of: session, to: nil)
             let clock = ContinuousClock()
             let began = clock.now
-            try await animate(session, for: 1.0)
+            // Use paced frames so drawing the entire test pattern does not add to each interval.
+            session.fakeDisplay.startAnimating(framesPerSecond: 33)
+            defer { session.fakeDisplay.stopAnimating() }
+            try await Task.sleep(for: .seconds(1))
             let url = try await recorder.stopRecording(deviceID: session.device.id)
             let wallTime = (clock.now - began).seconds
 

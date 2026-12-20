@@ -173,8 +173,20 @@ struct SimulatorSessionLiveTests {
     /// same place, which is where a tap will find it too.
     func waitForElement(labelled label: String, in session: SimulatorSession) async throws -> UIElement {
         var previous: UIElement?
+        var timeouts = 0
         for _ in 0..<30 {
-            let element = try await session.uiTree().flattened().first { $0.label == label && $0.frame.height > 0 }
+            let tree: UIElement
+            do {
+                tree = try await session.uiTree()
+            } catch DeviceError.timedOut where timeouts < 2 {
+                // Settings can stop answering accessibility queries while it loads on first boot.
+                // Require two fresh, stable reads after a timeout. Never repeat the tap.
+                timeouts += 1
+                previous = nil
+                try await Task.sleep(for: .milliseconds(500))
+                continue
+            }
+            let element = tree.flattened().first { $0.label == label && $0.frame.height > 0 }
             if let element, element.frame == previous?.frame { return element }
             previous = element
             try await Task.sleep(for: .milliseconds(500))
