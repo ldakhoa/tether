@@ -164,11 +164,17 @@ JavaScript with no build step and no third-party requests).
 
 ## Sending a change
 
-GitHub Actions runs `make test-packages` and `make test-app` on separate macOS runners for
-each pull request and push to `main`. The Core workflow runs `Scripts/check.sh` on every pull
-request and on pushes that touch its listed paths. The app job builds the Debug app and runs
-its unit and snapshot tests. The iOS Simulator workflow runs live backend and session tests
-nightly and on manual dispatch using a disposable iPhone simulator.
+The Core workflow runs `Scripts/check.sh` on every pull request and on pushes that touch its
+listed paths. The Swift workflow checks the app and packages on separate Macs. On pull requests,
+an app-only change runs the app tests, and an edit to package tests runs that package. A change
+to Swift sources also tests packages that depend on them and the app. Changes to Rust sources
+follow both bindings into their Swift consumers. Changes to shared build inputs, pushes to
+`main` and manual Swift runs test the app and every package.
+
+Fleet host runs the demo integration tests. Standalone host checks the release build and first
+start. The Mac jobs share cached Cargo builds by toolchain and profile. The Swift jobs can reuse
+generated bindings and browser assets when the inputs match. The iOS Simulator workflow runs
+live backend and session tests nightly and on manual dispatch using a disposable iPhone simulator.
 
 Open a pull request against `main`. Before you do:
 

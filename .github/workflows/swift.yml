@@ -21,50 +21,81 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  plan:
+    name: Select Swift checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      sources: ${{ steps.plan.outputs.sources }}
+      tests: ${{ steps.plan.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B Scripts/ci/test_swift_checks.py
+      - id: plan
+        run: python3 -B Scripts/ci/swift_checks.py
+
   swift:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     name: ${{ matrix.name }}
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Swift packages
-            target: test-packages
-          - name: macOS app
-            target: test-app
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: 26
+      - uses: ./.github/actions/mac-build
+        id: build
 
       # Only the app needs Tuist. mise.toml pins the version used by Xcode Cloud.
       - uses: jdx/mise-action@v3
         if: matrix.target == 'test-app'
 
-      - name: Install Rust and the targets for the Swift bindings and browser client
+      # Hash tracked inputs, including their paths. Cargo's dependency cache may
+      # survive a source edit, but generated code must match this checkout exactly.
+      - name: Identify binding and browser inputs
+        id: inputs
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
-            --target aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
+          set -euo pipefail
+          digest=$(git ls-tree -r -z HEAD -- Core Scripts Makefile .cargo \
+            Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web .github/actions/mac-build \
+            .github/workflows/swift.yml | shasum -a 256 | cut -d ' ' -f 1)
+          echo "key=${digest}-$(node --version)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
+        id: bindings
         with:
-          path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+          key: bindings-${{ steps.build.outputs.key }}-${{ steps.inputs.outputs.key }}
+          path: |
+            Core/build/tether
+            Core/build/tether-mcp
+            Packages/TetherAgent/Frameworks/TetherCoreRust.xcframework
+            Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift
+            Packages/TetherRemote/Frameworks/TetherRemoteRust.xcframework
+            Packages/TetherRemote/Sources/TetherRemoteFFI/TetherRemoteFFI.swift
+            Packages/TetherRemote/Sources/TetherRemoteHost/Web
+            Packages/TetherRemote/Web/src/pkg
 
-      - name: Match wasm-bindgen to the browser client
-        run: |
-          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)
-          test -n "$version"
-          if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
-            Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
-          fi
+      - name: Build bindings and browser client
+        if: steps.bindings.outputs.cache-hit != 'true'
+        run: make bindings
 
-      # On a fresh checkout both targets build the bindings. test-app also generates the workspace.
-      - run: make ${{ matrix.target }}
+      - name: Test Swift packages
+        if: matrix.target == 'test-packages'
+        env:
+          SOURCES: ${{ needs.plan.outputs.sources }}
+          TESTS: ${{ needs.plan.outputs.tests }}
+        run: python3 -B Scripts/ci/swift_checks.py test-packages
+
+      - name: Test the Mac app
+        if: matrix.target == 'test-app'
+        run: make test-app
