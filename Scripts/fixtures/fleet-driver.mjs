@@ -1,6 +1,7 @@
 // Stand in for a foreground test suite. Use only the native identity the CLI supplied.
 import assert from 'node:assert/strict'
-import { verifyLogin } from './android-session/receipt.mjs'
+import { checkLogin } from './android-session/login.mjs'
+import { privateGuest } from './android-session/private-guest.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,13 +19,26 @@ for (const key of ['TETHER_HUB_API_TOKEN', 'TETHER_HUB_RUN_TOKEN', 'TETHER_HUB_T
     assert.ok(!(key in process.env), 'driver inherited a Fleet credential')
 }
 if (platform === 'android') {
-    assert.match(id, /^emulator-\d+$/)
-    assert.equal(serial, id)
     const adb = join(process.env.ANDROID_HOME, 'platform-tools/adb')
-    const output = execFileSync(adb, ['-s', serial, 'emu', 'avd', 'name'], { timeout: 10000, encoding: 'utf8' })
-    assert.deepEqual(output.trim().split(/\r?\n/), [expected, 'OK'])
+    let guest
+    if (loginProbe === 'login') {
+        assert.ok(isolation === 'seed' || isolation === 'verify', 'Login requires a private worker lease')
+        console.error('worker check: login install')
+    }
+    if (isolation === 'seed' || isolation === 'verify') {
+        guest = privateGuest(expected)
+    } else {
+        assert.match(id, /^emulator-\d+$/)
+        assert.equal(serial, id)
+        const output = execFileSync(adb, ['-s', serial, 'emu', 'avd', 'name'], { timeout: 10000, encoding: 'utf8' })
+        assert.deepEqual(output.trim().split(/\r?\n/), [expected, 'OK'])
+    }
+    const call = guest?.call ?? ((...args) => execFileSync(adb, ['-s', serial, ...args], {
+        timeout: 20000, encoding: 'utf8',
+    }).trim())
     if (measure) {
-        const screen = execFileSync(adb, ['-s', serial, 'shell', 'wm', 'size'], { timeout: 10000, encoding: 'utf8' })
+        const screen = guest ? call('shell', 'wm', 'size') :
+            execFileSync(adb, ['-s', serial, 'shell', 'wm', 'size'], { timeout: 10000, encoding: 'utf8' })
         const size = /^Physical size: (\d+x\d+)$/m.exec(screen)?.[1]
         assert.ok(size)
         writeFileSync('native-size', size, { flag: 'wx' })
@@ -34,29 +48,9 @@ if (platform === 'android') {
         assert.ok(['seed', 'verify'].includes(isolation))
         const apk = 'isolation.apk'
         const app = 'dev.tether.testapp.debuggable'
-        const call = (...args) => execFileSync(adb, ['-s', serial, ...args], { timeout: 20000, encoding: 'utf8' }).trim()
         const shell = (...args) => call('shell', ...args)
         if (loginProbe === 'login') {
-            const probe = 'dev.tether.sessionprobe'
-            console.error('worker check: login install')
-            assert.equal(shell('pm', 'list', 'packages', probe), '')
-            assert.match(call('install', 'login.apk'), /Success/)
-            const check = (mode, state, granted) => {
-                console.error('worker check: login ' + mode)
-                const result = shell('am', 'instrument', '-w', '-e', 'mode', mode, probe + '/.SessionProbe')
-                verifyLogin(result, state, granted)
-            }
-            check('fresh', 'empty', false)
-            if (isolation === 'seed') {
-                shell('pm', 'grant', probe, 'android.permission.RECORD_AUDIO')
-                shell('pm', 'grant', probe, 'android.permission.ACCESS_COARSE_LOCATION')
-                check('login', 'authenticated', true)
-                shell('am', 'force-stop', probe)
-                check('resume', 'authenticated', true)
-                assert.match(call('install', '-r', 'login.apk'), /Success/)
-                check('resume', 'authenticated', true)
-                check('fresh', 'inherited', true)
-            }
+            checkLogin(isolation, guest)
             writeFileSync('login-' + isolation, '', { flag: 'wx' })
         }
         console.error('worker check: fresh install')

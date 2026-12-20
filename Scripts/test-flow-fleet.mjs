@@ -1493,7 +1493,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 bootCount = stages.length
             }
             if (iosLogin) {
-                const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
+                const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate|spawn) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
                 for (const sample of times.slice(reported)) progress(sample + ' ms')
                 reported = times.length
             }
@@ -1503,11 +1503,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }, iosLogin ? 6500 : 2200)
         if (iosLogin) {
             assert.ok(existsSync(join(directory, 'login-ios')))
-            if (privateIOS) progress('Private simulator clipboard empty before seed and marker retained through reinstall')
+            if (privateIOS) {
+                progress('Private simulator clipboard empty before seed and marker retained through reinstall')
+                progress('Private simulator proxy fields and HTTP cache fresh, seeded and retained through reinstall')
+            }
             progress('iOS sandbox, Keychain, login cookie, camera, microphone and location fresh at first launch and retained on reinstall')
         }
         if (loginProbe) {
             assert.ok(existsSync(join(directory, previousRun ? 'login-verify' : 'login-seed')))
+            progress(previousRun ? 'Replacement Android worker clipboard initially empty, positive control verified and removed'
+                : 'First Android worker clipboard initially empty, positive control verified and marker retained')
             progress(previousRun ? 'Replacement has no login token, key or WebView cookie'
                 : 'Signed login and WebView cookie survived process restart and reinstall')
         }
