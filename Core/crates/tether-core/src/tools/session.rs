@@ -1809,12 +1809,12 @@ impl ToolSession {
             let mut recorder =
                 ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
             recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
-            let report = exec::CallReport::default();
+            let mut report = exec::CallReport::default();
             let result = {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.batch_step(step, device, &progress, &note, &report)
+                self.batch_step(step, device, &progress, &note, &mut report)
                     .await
             };
             // A step that took a while may have read the screen after a person took the device:
@@ -2246,7 +2246,7 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
-        report: &exec::CallReport,
+        report: &mut exec::CallReport,
     ) -> Result<StepOutcome, ToolFailure> {
         if step.when.is_none() && step.repeat_until.is_none() {
             return self
@@ -2311,6 +2311,11 @@ impl ToolSession {
                     sentence,
                     runs: run - 1,
                 });
+            }
+            // Each repetition can send a different action, including a different launch PID.
+            // Only the current attempt can describe the result we are about to withhold.
+            if run > 1 {
+                *report = exec::CallReport::default();
             }
             progress(format!(
                 "{} (run {run} of at most {max})",
@@ -2448,7 +2453,8 @@ fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, 
             screen: Some(screen),
             ..
         } => (true, screen.json),
-        ToolCall::DescribeUi { .. } | ToolCall::Screenshot { .. } => (true, false),
+        ToolCall::DescribeUi { json, .. } => (true, *json),
+        ToolCall::Screenshot { .. } => (true, false),
         _ => (
             observation.is_some_and(|o| o.snapshot || o.diff || o.settle),
             observation.is_some_and(|o| o.json),

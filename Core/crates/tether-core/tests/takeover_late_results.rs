@@ -12,10 +12,10 @@ use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::goal::{Conversation, ModelError, ModelSetup, ModelStarter, Piece};
 use tether_core::model::{
-    Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot, Point, Rect,
+    AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot, Point, Rect,
     ScreenshotRequest, TouchPhase, UiElement,
 };
-use tether_core::testing::{FakeBackend, FakeSession};
+use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 use tether_core::tools::{Content, ToolFailure, ToolOutput};
 use tokio::time::sleep;
 
@@ -108,6 +108,18 @@ impl DeviceSession for SlowPhone {
     async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
         self.wait().await;
         self.phone.screenshot(request).await
+    }
+
+    async fn launch_app(
+        &self,
+        bundle_id: &str,
+        options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        self.phone.launch_app(bundle_id, options).await?;
+        let run = self.phone.launches().len();
+        self.phone.set_ui_tree(screen(&["Opened", "Next"]));
+        self.delay.store(run == 2, Ordering::SeqCst);
+        Ok(Some(7000 + run as i32))
     }
 
     async fn send_touch(&self, phase: TouchPhase, point: Point) -> DeviceResult<()> {
@@ -482,4 +494,85 @@ async fn a_successful_scroll_withholds_the_match_and_number_of_drags() {
 async fn an_unchanged_holder_gets_the_launch_and_scroll_outcomes() {
     observed(false, false).await;
     observed(true, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_keeps_the_requested_json_format_for_a_withheld_description() {
+    let a = Agent::slow("");
+    let (reply, ()) = tokio::join!(
+        a.call("batch", "describe_ui", json!({"format":"json","refs":true})),
+        a.take_during_read()
+    );
+    let text = refused(reply);
+    let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+    assert_eq!(value["stopped"], "Stopped at step 1 of 1 (describe_ui).");
+    assert!(value["screen_withheld"].as_str().unwrap().contains(TAKEN));
+    assert_eq!(value.as_object().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_observed_edit_reports_only_the_input_already_sent() {
+    for (tool, args) in [
+        ("type_text", json!({"text":"abc"})),
+        ("fill", json!({"fields":[{"label":"One","text":"abc"}]})),
+    ] {
+        for submit in [false, true] {
+            let a = Agent::new("", None);
+            let mut args = args.clone();
+            args["submit"] = json!(submit);
+            args["wait_for"] = json!({"label":"Wanted","timeout_ms":3000});
+            args["return_ui"] = json!(true);
+            let take = async {
+                sleep(Duration::from_millis(800)).await;
+                assert!(
+                    a.phone
+                        .events()
+                        .iter()
+                        .any(|e| matches!(e, FakeEvent::Key(..)))
+                );
+                a.holder.0.store(true, Ordering::SeqCst);
+                sleep(Duration::from_millis(600)).await;
+                a.phone.set_ui_tree(screen(&["Wanted", PRIVATE]));
+            };
+            let (reply, ()) = tokio::join!(a.call("batch", tool, args), take);
+            let text = refused(reply);
+            let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+            let action = value["action"].as_str().unwrap_or_else(|| panic!("{text}"));
+            assert!(action.contains("Sent"), "{text}");
+            assert_eq!(action.contains("Return"), submit, "{text}");
+            assert!(!text.contains("abc") && !text.contains("Wanted"), "{text}");
+            assert!(value["screen_withheld"].is_string());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeated_launch_reports_the_last_dispatched_process() {
+    let a = Agent::slow("launch");
+    let take = async {
+        for _ in 0..100 {
+            if a.phone.launches().len() == 2 {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(a.phone.launches().len(), 2);
+        a.holder.0.store(true, Ordering::SeqCst);
+    };
+    let (reply, ()) = tokio::join!(
+        a.h.call(
+            "batch",
+            json!({"device":DEVICE, "steps":[
+                {"tool":"launch_app","bundle_id":"com.example.Notes",
+                 "repeat_until":{"label":"Done","max_times":2}}
+            ]})
+        ),
+        take
+    );
+    let text = refused(reply);
+    assert!(
+        text.contains("pid 7002") && !text.contains("pid 7001"),
+        "{text}"
+    );
+    assert_eq!(a.phone.launches().len(), 2);
 }

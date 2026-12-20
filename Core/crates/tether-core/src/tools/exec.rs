@@ -1142,6 +1142,34 @@ impl Executor<'_> {
             | ToolCall::ManageBrowser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }?;
+        // A text result can name the field and its value after the edit. A receipt for
+        // an interrupted observation describes only the input already sent.
+        let edit = match call {
+            ToolCall::TypeText {
+                text,
+                clear,
+                submit,
+                ..
+            } => {
+                let sent = match (*clear, text.is_empty()) {
+                    (true, true) => "Sent a request to clear the field.",
+                    (true, false) => "Sent replacement text.",
+                    (false, true) => "No text was requested.",
+                    (false, false) => "Sent text input.",
+                };
+                Some((sent, *submit))
+            }
+            ToolCall::Fill { submit, .. } => Some(("Sent input to the requested fields.", *submit)),
+            _ => None,
+        };
+        if let Some((sent, submit)) = edit {
+            let receipt = if submit {
+                format!("{sent} Pressed Return.")
+            } else {
+                sent.to_owned()
+            };
+            let _ = self.report.sent.set(receipt);
+        }
         // Keep the same device turn through the observation. An action that
         // failed cannot be turned into a success by an unrelated screen change.
         // A gesture that settled with return_ui has already returned the quiet screen.
