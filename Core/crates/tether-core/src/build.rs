@@ -1424,6 +1424,7 @@ mod tests {
             state: DeviceState::Booted,
             backend_id: "fake".into(),
             unavailability_reason: None,
+            simulator: Default::default(),
         };
         assert_eq!(
             destination(&device).unwrap(),

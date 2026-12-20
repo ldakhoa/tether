@@ -14,6 +14,7 @@ pub mod camera;
 pub mod catalog;
 pub mod clipboard;
 pub mod device_control;
+pub mod device_list;
 pub mod emulator_events;
 pub mod exec;
 mod gesture;

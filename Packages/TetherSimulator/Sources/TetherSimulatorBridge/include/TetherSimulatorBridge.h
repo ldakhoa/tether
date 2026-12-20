@@ -46,6 +46,10 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly, copy, nullable) NSString *runtimeIdentifier;
 @property (nonatomic, readonly, copy, nullable) NSString *runtimeVersion;
 @property (nonatomic, readonly, copy, nullable) NSString *runtimePlatformIdentifier;
+/// The runtime's build, such as "23D8133", when known.
+@property (nonatomic, readonly, copy, nullable) NSString *runtimeBuild;
+/// The runtime's root folder on the Mac (the one holding its System folder), when known.
+@property (nonatomic, readonly, copy, nullable) NSString *runtimeRoot;
 @property (nonatomic, readonly, copy, nullable) NSString *deviceTypeIdentifier;
 @property (nonatomic, readonly, copy, nullable) NSString *deviceTypeName;
 @property (nonatomic, readonly, copy, nullable) NSString *productFamily;

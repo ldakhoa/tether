@@ -152,7 +152,9 @@ fn globals(command: &Cmd, parsed: &Parsed) -> Result<Globals, String> {
             .ok_or_else(|| {
                 format!("--timeout must be a number of seconds above 0, not \"{text}\"")
             })?,
-        None => DEFAULT_TIMEOUT_SECONDS,
+        None => {
+            commands::default_timeout_seconds(command, parsed).unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+        }
     };
     Ok(Globals {
         device: parsed

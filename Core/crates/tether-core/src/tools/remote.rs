@@ -243,7 +243,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 88] = [
+pub const REMOTE_TOOLS: [RemoteTool; 90] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &[
@@ -290,9 +290,21 @@ pub const REMOTE_TOOLS: [RemoteTool; 88] = [
         tool: Tool::BootDevice,
         arguments: &["cold_boot"],
     },
-    // Off and on again, as one call the host finishes even when the page goes away.
+    // Off and on again, as one call the host finishes even when the page goes away; `slim`
+    // is the Info tab's Restart as Slim / Full Simulator.
     RemoteTool {
         tool: Tool::RestartDevice,
+        arguments: &["slim"],
+    },
+    // The Info tab's Slim and Shared Cache rows, and its Build Cache button, which sits under
+    // the text saying what a build costs. A build erases nothing; it takes minutes and about
+    // 4 GB of disk.
+    RemoteTool {
+        tool: Tool::DescribeSimulator,
+        arguments: &["format"],
+    },
+    RemoteTool {
+        tool: Tool::BuildSharedCache,
         arguments: &[],
     },
     // Erase All Content and Settings, after the page's own confirmation (see "Deleting, wiping
@@ -707,8 +719,8 @@ pub const REMOTE_TOOLS: [RemoteTool; 88] = [
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
 // `network_start` is answered by the host's network-capture setting, `open_url` and
-// `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data` and
-// `erase_device` by the page's own confirmation (see `RemoteTools::call`). App removal and data resets still ask.
+// `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data`, `erase_device`
+// and `build_shared_cache` by the page's own confirmation (see `RemoteTools::call`). App removal and data resets still ask.
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
         || asks_the_person(tool.name())
@@ -726,6 +738,7 @@ fn may_offer(tool: Tool) -> bool {
                 | Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
                 | Tool::EraseDevice
+                | Tool::BuildSharedCache
                 | Tool::PasteText
                 | Tool::GetPasteboard
         )
@@ -1063,6 +1076,16 @@ impl RemoteTools {
         ) {
             session.confirmed_by_caller(spec.tool);
         }
+        // The page reads a simulator's Slim and Shared Cache rows by itself while its Info tab
+        // is open, every few seconds while a build runs: not something to list as activity.
+        if spec.tool == Tool::DescribeSimulator {
+            session.leave_out_of_activity();
+        }
+        // The page's Restart as Slim (or Full) Simulator is the person's choice, kept as the Mac
+        // keeps it.
+        if spec.tool == Tool::RestartDevice {
+            session.remember_slim_choice();
+        }
         // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
         session.return_app_files();
         if let Some(since) = self.network_since {
@@ -1104,7 +1127,7 @@ impl RemoteTools {
             session.allow_without_asking(Tool::SetTetherSetting);
         }
         // The page asked its person with the Mac's own words, so the person at the Mac is not
-        // asked again. Only this call's session is allowed, so an agent's call still asks; the
+        // asked again (a shared-cache build erases nothing, but is confirmed the same way). Only this call's session is allowed, so an agent's call still asks; the
         // tool still refuses a real device and a running emulator before anything is erased.
         let erasing = matches!(
             spec.tool,
@@ -1113,6 +1136,7 @@ impl RemoteTools {
                 | Tool::EraseDevice
                 | Tool::EraseSimulator
                 | Tool::ClearNotifications
+                | Tool::BuildSharedCache
         );
         if erasing {
             session.confirmed_by_caller(spec.tool);
@@ -1629,6 +1653,8 @@ mod tests {
                 "shutdown_device",
                 "boot_device",
                 "restart_device",
+                "describe_simulator",
+                "build_shared_cache",
                 "erase_device",
                 "edit_emulator",
                 "clone_simulator",

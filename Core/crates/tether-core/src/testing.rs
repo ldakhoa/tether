@@ -57,6 +57,7 @@ pub fn sample_devices(backend_id: &str) -> Vec<DeviceDescriptor> {
         state,
         backend_id: backend_id.into(),
         unavailability_reason: reason.map(Into::into),
+        simulator: Default::default(),
     };
     vec![
         device(
@@ -2220,6 +2221,10 @@ pub struct FakeBackend {
     configurations: Mutex<HashMap<String, EmulatorConfiguration>>,
     /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
     android: Mutex<FakeAndroid>,
+    /// The runtime images `simulator_runtimes` lists; `None` answers that it is unsupported.
+    runtimes: Mutex<Option<Vec<SimulatorRuntimeCache>>>,
+    /// The runtime ids `build_shared_cache` was asked to build, in order.
+    built_caches: Mutex<Vec<String>>,
 }
 
 /// The Android SDK a [`FakeBackend`]'s catalog pretends this Mac has.
@@ -2313,6 +2318,7 @@ impl FakeBackend {
             model_identifier: None,
             state: DeviceState::Shutdown,
             backend_id: self.id.clone(),
+            simulator: Default::default(),
             unavailability_reason: None,
         };
         devices.push(device.clone());
@@ -2339,6 +2345,25 @@ impl FakeBackend {
             held_boots: Mutex::new(None),
             configurations: Mutex::new(HashMap::new()),
             android: Mutex::new(FakeAndroid::NoSdk),
+            runtimes: Mutex::new(None),
+            built_caches: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Makes `simulator_runtimes` list these runtime images from now on.
+    pub fn set_runtimes(&self, runtimes: Vec<SimulatorRuntimeCache>) {
+        *self.runtimes.lock().unwrap() = Some(runtimes);
+    }
+
+    /// The runtime ids `build_shared_cache` built, in order.
+    pub fn built_caches(&self) -> Vec<String> {
+        self.built_caches.lock().unwrap().clone()
+    }
+
+    /// Sets what the host says of how the simulator `id` runs.
+    pub fn set_simulator_details(&self, id: &str, details: SimulatorDetails) {
+        if let Some(device) = self.devices.lock().unwrap().iter_mut().find(|d| d.id == id) {
+            device.simulator = details;
         }
     }
 
@@ -2509,6 +2534,64 @@ impl DeviceBackend for FakeBackend {
         self.start(id).await
     }
 
+    /// Recorded as "boot A" when it starts as it ran, "boot A slim" or "boot A full" otherwise;
+    /// a slim choice is kept on the device, and a cache built while it ran is now in use.
+    async fn boot_as(&self, id: &str, slim: Option<bool>, remember: bool) -> DeviceResult<()> {
+        let mut entry = match slim {
+            Some(true) => format!("boot {id} slim"),
+            Some(false) => format!("boot {id} full"),
+            None => format!("boot {id}"),
+        };
+        if remember {
+            entry.push_str(" remembered");
+        }
+        self.power.lock().unwrap().push(entry);
+        if let Some(device) = self.devices.lock().unwrap().iter_mut().find(|d| d.id == id) {
+            if let Some(slim) = slim {
+                device.simulator.is_slim = slim;
+            }
+            if device.simulator.shared_cache == Some(SharedCacheStatus::RestartNeeded) {
+                device.simulator.shared_cache = Some(SharedCacheStatus::Present);
+            }
+        }
+        self.start(id).await
+    }
+
+    async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
+        self.runtimes
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("simulator runtimes".into()))
+    }
+
+    /// Marks every image of the runtime present, and its running simulators restart-needed.
+    async fn build_shared_cache(&self, runtime_id: &str) -> DeviceResult<SimulatorRuntimeCache> {
+        self.refuse_if_failing("build_shared_cache")?;
+        self.built_caches.lock().unwrap().push(runtime_id.into());
+        let mut built = None;
+        if let Some(runtimes) = self.runtimes.lock().unwrap().as_mut() {
+            for runtime in runtimes.iter_mut().filter(|r| r.id == runtime_id) {
+                runtime.status = Some(SharedCacheStatus::Present);
+                built = Some(runtime.clone());
+            }
+        }
+        for device in self.devices.lock().unwrap().iter_mut() {
+            if device.simulator.runtime.as_deref() == Some(runtime_id) {
+                device.simulator.shared_cache = Some(if device.is_booted() {
+                    SharedCacheStatus::RestartNeeded
+                } else {
+                    SharedCacheStatus::Present
+                });
+            }
+        }
+        built.ok_or_else(|| {
+            DeviceError::OperationFailed(format!(
+                "No installed simulator runtime is called {runtime_id}."
+            ))
+        })
+    }
+
     async fn services_match(&self, id: &str, profile: &str, running: bool) -> DeviceResult<bool> {
         Ok(running
             && self
@@ -2581,6 +2664,7 @@ impl DeviceBackend for FakeBackend {
             model_name: model.into(),
             model_identifier: None,
             state: DeviceState::Shutdown,
+            simulator: Default::default(),
             backend_id: self.id.clone(),
             unavailability_reason: None,
         };

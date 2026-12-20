@@ -29,6 +29,7 @@ fn device(
         state,
         backend_id: "fake".into(),
         unavailability_reason: None,
+        simulator: Default::default(),
     }
 }
 

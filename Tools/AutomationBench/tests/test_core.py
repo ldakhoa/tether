@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 
 from automationbench import eventlog, report, resources, servers, stats, trace, verify
+from automationbench.engine import Context, DriverBackend, Outcome, verify_sample
 from automationbench.verify import Failure, Selectors, check_log, check_ui, elements_of
+from automationbench.webdriver import elements_from_source
 
 
 class StatsTests(unittest.TestCase):
@@ -275,6 +277,62 @@ class CheckUiTests(unittest.TestCase):
         self.assertEqual(elements_of({"ui": {"elements": [{"a": 1}]}}), [{"a": 1}])
         self.assertEqual(elements_of({"elements": [{"b": 2}]}), [{"b": 2}])
         self.assertIsNone(elements_of({"action": "x"}))
+
+
+class DriverAttributeTests(unittest.TestCase):
+    """The workloads name attributes as Tether's UI does; each driver is asked for its own name."""
+
+    class Client:
+        def __init__(self):
+            self.asked = []
+
+        def find(self, locator):
+            return "/element/" + locator
+
+        def wait_attribute(self, handle, name, expected):
+            self.asked.append((handle, name, expected))
+            return True
+
+    def asked(self, platform):
+        client = self.Client()
+        selectors = Selectors()
+        steps = [{"op": "wait_attr", "control": "status", "attr": "label", "equals": "Ready"},
+                 {"op": "wait_attr", "control": "sw_flag", "attr": "value", "equals": "1"}]
+        outcome = DriverBackend(client, selectors, platform=platform).run(
+            steps, Context({}, None, selectors, {}, {}))
+        self.assertEqual(outcome.errors, [])
+        return client.asked
+
+    def test_uiautomator2_reads_the_text_a_view_shows(self):
+        self.assertEqual(self.asked("android"), [("/element/status", "text", "Ready"),
+                                                 ("/element/sw_flag", "value", "1")])
+
+    def test_webdriveragent_reads_the_label(self):
+        self.assertEqual(self.asked("ios"), [("/element/status", "label", "Ready"),
+                                             ("/element/sw_flag", "value", "1")])
+
+
+class DriverSourceTests(unittest.TestCase):
+    """A WebDriver page source is checked with the same selectors as Tether's answer."""
+
+    SOURCE = ("<hierarchy><android.widget.Button class='android.widget.Button' text='Apply now' "
+              "resource-id='com.example.bench.views:id/btn_now' enabled='true'/></hierarchy>")
+
+    def setUp(self):
+        self.selectors = Selectors(id_prefix="com.example.bench.views:id/")
+        self.elements = elements_from_source(self.SOURCE)
+
+    def test_android_view_ids_match_the_apps_prefix(self):
+        self.assertEqual(self.elements[0]["identifier"], "com.example.bench.views:id/btn_now")
+        self.assertEqual(check_ui(self.elements, {"present": ["btn_now"]}, self.selectors), [])
+
+    def test_a_driver_answer_is_not_checked_for_refs(self):
+        outcome = Outcome()
+        outcome.elements.append(self.elements)
+        workload = {"expect": {"ui": {"present": ["btn_now"], "unique_refs": True}}}
+        ctx = Context({}, None, self.selectors, {}, {})
+        self.assertEqual(verify_sample(workload, outcome, ctx, None, refs=False), [])
+        self.assertEqual([f.kind for f in verify_sample(workload, outcome, ctx, None)], ["refs"])
 
 
 if __name__ == "__main__":

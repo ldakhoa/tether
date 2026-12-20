@@ -503,9 +503,14 @@ struct MemberPairingTests {
             #expect(throws: RemoteServerError.memberIsPairing) { try server.beginPairing(when: .noMemberIsPairing) }
         }
         defer { session?.close() }
-        try await eventually("Ana's pairing") { server.pairedClients.contains { $0.id == credentials.clientID } }
+        // The server adds her to its list, saves the list, and only then records the pairing as the
+        // code's end, so the code can still be in use for a moment after the list has her.
+        try await eventually("Ana's pairing to be recorded") {
+            server.pairedClients.contains { $0.id == credentials.clientID } && !server.memberIsPairing
+        }
         #expect(server.pairedClients.first { $0.id == credentials.clientID }?.member == Self.ana)
-        #expect(!server.memberIsPairing)
+        // Recorded, not merely no longer fresh: the code's opening is over.
+        #expect(server.pairingOpening.openedAt == nil)
     }
 
     // MARK: The next code is held for the Mac

@@ -1110,6 +1110,27 @@ pub trait DeviceBackend: Send + Sync {
         Err(DeviceError::Unsupported("wiping data".into()))
     }
 
+    /// Starts a stopped simulator again after a restart: slim or full as `slim` says, or, left
+    /// out, the way it ran before (the same slim choice or fleet service tier). A backend without
+    /// such choices starts it as `boot` does.
+    /// With `remember`, `slim` becomes the way Tether starts the simulator from then on: the
+    /// person chose it (in the browser page), not an agent.
+    async fn boot_as(&self, id: &str, _slim: Option<bool>, _remember: bool) -> DeviceResult<()> {
+        self.boot(id).await
+    }
+
+    /// The installed simulator runtime images and whether each has a shared cache on this Mac.
+    /// Reads only.
+    async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
+        Err(DeviceError::Unsupported("simulator runtimes".into()))
+    }
+
+    /// Builds the shared cache of the runtime `runtime_id` names and returns its status after.
+    /// Only one build runs per runtime: a second call while one runs waits for it. Takes minutes.
+    async fn build_shared_cache(&self, _runtime_id: &str) -> DeviceResult<SimulatorRuntimeCache> {
+        Err(DeviceError::Unsupported("building a shared cache".into()))
+    }
+
     /// The device types and runtimes `create_simulator` can use here. Reads only.
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
         Err(DeviceError::Unsupported(
@@ -1303,6 +1324,51 @@ impl DeviceRegistry {
             .await?
             .duplicate_emulator(id, name)
             .await
+    }
+
+    pub async fn boot_as(&self, id: &str, slim: Option<bool>, remember: bool) -> DeviceResult<()> {
+        self.backend_owning(id)
+            .await?
+            .boot_as(id, slim, remember)
+            .await
+    }
+
+    /// The runtime images of every backend that has simulators.
+    pub async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
+        let mut all = Vec::new();
+        let mut supported = false;
+        for backend in &self.backends {
+            match backend.simulator_runtimes().await {
+                Err(DeviceError::Unsupported(_)) => continue,
+                Err(other) => return Err(other),
+                Ok(runtimes) => {
+                    supported = true;
+                    all.extend(runtimes);
+                }
+            }
+        }
+        if !supported {
+            return Err(DeviceError::Unsupported("simulator runtimes".into()));
+        }
+        Ok(all)
+    }
+
+    /// Builds a runtime's shared cache with the backend that lists the runtime.
+    pub async fn build_shared_cache(
+        &self,
+        runtime_id: &str,
+    ) -> DeviceResult<SimulatorRuntimeCache> {
+        for backend in &self.backends {
+            match backend.simulator_runtimes().await {
+                Ok(runtimes) if runtimes.iter().any(|runtime| runtime.id == runtime_id) => {
+                    return backend.build_shared_cache(runtime_id).await;
+                }
+                _ => continue,
+            }
+        }
+        Err(DeviceError::OperationFailed(format!(
+            "No installed simulator runtime is called {runtime_id}."
+        )))
     }
 
     /// The catalog of the first backend that makes simulators, as `create_simulator` uses it.
@@ -1552,6 +1618,7 @@ mod tests {
             state,
             backend_id: "fake".into(),
             unavailability_reason: None,
+            simulator: Default::default(),
         }
     }
 

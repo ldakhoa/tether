@@ -135,6 +135,9 @@ pub enum Tool {
     EraseSimulator,
     DeleteSimulator,
     ListSimulatorModels,
+    ListSimulatorRuntimes,
+    DescribeSimulator,
+    BuildSharedCache,
     WipeEmulatorData,
     EditEmulator,
     DuplicateEmulator,
@@ -179,7 +182,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 158] = [
+    pub const ALL: [Self; 161] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -308,6 +311,9 @@ impl Tool {
         Self::EraseSimulator,
         Self::DeleteSimulator,
         Self::ListSimulatorModels,
+        Self::ListSimulatorRuntimes,
+        Self::DescribeSimulator,
+        Self::BuildSharedCache,
         Self::WipeEmulatorData,
         Self::EditEmulator,
         Self::DuplicateEmulator,
@@ -517,6 +523,9 @@ impl Tool {
             | Self::EraseSimulator
             | Self::DeleteSimulator
             | Self::ListSimulatorModels
+            | Self::ListSimulatorRuntimes
+            | Self::DescribeSimulator
+            | Self::BuildSharedCache
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::name(self),
@@ -672,6 +681,7 @@ impl Tool {
                 | Self::EvaluateWebviewJs
                 | Self::EraseSimulator
                 | Self::DeleteSimulator
+                | Self::BuildSharedCache
                 | Self::WipeEmulatorData
                 | Self::LoadEmulatorSnapshot
                 | Self::DeleteEmulatorSnapshot
@@ -890,6 +900,9 @@ impl Tool {
             | Self::EraseSimulator
             | Self::DeleteSimulator
             | Self::ListSimulatorModels
+            | Self::ListSimulatorRuntimes
+            | Self::DescribeSimulator
+            | Self::BuildSharedCache
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::title(self),
@@ -927,14 +940,14 @@ impl Tool {
     pub fn description(self) -> &'static str {
         match self {
             Self::ListDevices => {
-                "List the simulators and devices Tether can control, with each one's id, name, kind, platform, OS version and state."
+                "List the simulators and devices Tether can control, with each one's id, name, kind, platform, OS version and state. A note under the table names the simulators whose runtime has no shared cache (they use several times the memory; build_shared_cache builds it) and those that need a restart to use one. format json returns {\"devices\": [{\"id\", \"name\", \"kind\", \"platform\", \"os\", \"model\", \"state\", \"unavailable_reason\"?, \"slim\"?, \"slim_offered\"?, \"service_tier\"?, \"runtime\"?, \"shared_cache\"?}]}; shared_cache is present, missing or restart_needed, and left out when not known or not a simulator."
             }
             Self::BootDevice => {
                 "Boot a simulator or device and return once it is ready to use. An Android emulator resumes from the state it saved when it shut down; with cold_boot it starts without it, which helps when that state is stuck."
             }
             Self::ShutdownDevice => "Shut down a simulator or device.",
             Self::RestartDevice => {
-                "Restart a running simulator or Android emulator: shut it down, start it again and return once it is ready to use. Everything running on it closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted."
+                "Restart a running simulator or Android emulator: shut it down, start it again and return once it is ready to use. Everything running on it closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted. A simulator starts again the way it ran (slim or full); slim true or false starts it slim or full instead, where describe_simulator says a slim start is offered."
             }
             Self::EraseDevice => {
                 "Erase All Content and Settings on a simulator or Android emulator: every app and all the data on it are removed, which cannot be undone. A running one is shut down, erased and started again; a shut-down one stays shut down. Real devices are refused. The user is asked every time."
@@ -1157,6 +1170,9 @@ impl Tool {
             | Self::EraseSimulator
             | Self::DeleteSimulator
             | Self::ListSimulatorModels
+            | Self::ListSimulatorRuntimes
+            | Self::DescribeSimulator
+            | Self::BuildSharedCache
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::description(self),
@@ -1219,6 +1235,8 @@ impl Tool {
                 | Self::ReadLogs
                 | Self::ListSchemes
                 | Self::ListSimulatorModels
+                | Self::ListSimulatorRuntimes
+                | Self::DescribeSimulator
                 | Self::BuildHistory
                 | Self::LookinStatus
                 | Self::LookinHierarchy
@@ -1467,13 +1485,19 @@ impl Tool {
 
         let mut schema = match self {
             Self::ListDevices => object(
-                props(&[(
-                    "state",
-                    choice(
-                        "\"booted\" for running devices only, or \"all\" (default).",
-                        &["booted", "all"],
+                props(&[
+                    (
+                        "state",
+                        choice(
+                            "\"booted\" for running devices only, or \"all\" (default).",
+                            &["booted", "all"],
+                        ),
                     ),
-                )]),
+                    (
+                        "format",
+                        choice("text (default) or json.", &["text", "json"]),
+                    ),
+                ]),
                 &[],
             ),
             Self::BootDevice => object(
@@ -1488,7 +1512,19 @@ impl Tool {
                 ]),
                 &["device"],
             ),
-            Self::ShutdownDevice | Self::RestartDevice | Self::EraseDevice => {
+            Self::RestartDevice => object(
+                props(&[
+                    ("device", required_device),
+                    (
+                        "slim",
+                        boolean(
+                            "Apple simulators only: true starts it slim, without the background services testing rarely needs; false starts it full. Default: the way it ran.",
+                        ),
+                    ),
+                ]),
+                &["device"],
+            ),
+            Self::ShutdownDevice | Self::EraseDevice => {
                 object(props(&[("device", required_device)]), &["device"])
             }
             Self::Screenshot => object(
@@ -2239,6 +2275,9 @@ impl Tool {
             | Self::EraseSimulator
             | Self::DeleteSimulator
             | Self::ListSimulatorModels
+            | Self::ListSimulatorRuntimes
+            | Self::DescribeSimulator
+            | Self::BuildSharedCache
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::input_schema(self),

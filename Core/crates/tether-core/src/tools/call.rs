@@ -332,13 +332,18 @@ fn step_condition(
 pub enum ToolCall {
     ListDevices {
         booted_only: bool,
+        /// `format` json: one object per device, with what Tether knows of how a simulator runs.
+        json: bool,
     },
     BootDevice {
         /// Start an Android emulator without its saved state.
         cold: bool,
     },
     ShutdownDevice,
-    RestartDevice,
+    RestartDevice {
+        /// Apple simulators: start it slim (`true`) or full (`false`); `None` keeps how it ran.
+        slim: Option<bool>,
+    },
     EraseDevice,
     /// `release_device`: the agents are done with the device.
     ReleaseDevice,
@@ -791,7 +796,10 @@ impl ParsedCall {
             | ToolCall::Browser(_)
             | ToolCall::ManageBrowser(_)
             | ToolCall::Simulators(SimulatorsCall::Create { .. })
-            | ToolCall::Simulators(SimulatorsCall::ListModels { .. }) => false,
+            | ToolCall::Simulators(SimulatorsCall::ListModels { .. })
+            | ToolCall::Simulators(SimulatorsCall::ListRuntimes { .. }) => false,
+            // A build names a runtime or a device: only a device makes it a device call.
+            ToolCall::Simulators(SimulatorsCall::BuildSharedCache { runtime: Some(_) }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
             ToolCall::Review(
                 ReviewCall::List { .. }
@@ -1031,6 +1039,7 @@ impl ToolCall {
         Ok(match tool {
             Tool::ListDevices => Self::ListDevices {
                 booted_only: args.choice("state", &["booted", "all"])? == Some("booted"),
+                json: args.choice("format", &["text", "json"])? == Some("json"),
             },
             Tool::BootDevice => {
                 args.required_string("device")?;
@@ -1044,7 +1053,9 @@ impl ToolCall {
             }
             Tool::RestartDevice => {
                 args.required_string("device")?;
-                Self::RestartDevice
+                Self::RestartDevice {
+                    slim: args.bool("slim")?,
+                }
             }
             Tool::EraseDevice => {
                 args.required_string("device")?;
@@ -1615,6 +1626,9 @@ impl ToolCall {
             | Tool::EraseSimulator
             | Tool::DeleteSimulator
             | Tool::ListSimulatorModels
+            | Tool::ListSimulatorRuntimes
+            | Tool::DescribeSimulator
+            | Tool::BuildSharedCache
             | Tool::WipeEmulatorData
             | Tool::EditEmulator
             | Tool::DuplicateEmulator => Self::Simulators(SimulatorsCall::parse(tool, args)?),
@@ -1758,6 +1772,7 @@ impl ToolCall {
                             | Tool::EraseSimulator
                             | Tool::DeleteSimulator
                             | Tool::ListSimulatorModels
+                            | Tool::BuildSharedCache
                             | Tool::WipeEmulatorData
                             | Tool::EraseDevice
                             | Tool::ClearAppData
@@ -1963,7 +1978,7 @@ impl ToolCall {
     pub fn summary(&self) -> String {
         let abbreviated = |text: &str| format::quoted(text, 40);
         match self {
-            Self::ListDevices { booted_only } => {
+            Self::ListDevices { booted_only, .. } => {
                 if *booted_only {
                     "List booted devices".into()
                 } else {
@@ -1973,7 +1988,9 @@ impl ToolCall {
             Self::BootDevice { cold: false } => "Boot device".into(),
             Self::BootDevice { cold: true } => "Cold boot device".into(),
             Self::ShutdownDevice => "Shut down device".into(),
-            Self::RestartDevice => "Restart device".into(),
+            Self::RestartDevice { slim: None } => "Restart device".into(),
+            Self::RestartDevice { slim: Some(true) } => "Restart as a slim simulator".into(),
+            Self::RestartDevice { slim: Some(false) } => "Restart as a full simulator".into(),
             Self::EraseDevice => "Erase device".into(),
             Self::ReleaseDevice => "Release device".into(),
             Self::Screenshot { .. } => "Take screenshot".into(),

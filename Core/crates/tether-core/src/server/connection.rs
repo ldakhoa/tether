@@ -107,6 +107,8 @@ impl Connection {
                 .filter(|v| !v.is_empty())
                 .map(String::as_str),
         );
+        self.session
+            .attach_notice(crate::terminal::PeerNotice::new(peer.clone()));
         // The `tether` command declares this only when a person is at its terminal; the server
         // then asks there when the host has nobody to ask (see `crate::terminal`).
         if crate::terminal::declared(capabilities) {

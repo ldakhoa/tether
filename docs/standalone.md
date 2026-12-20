@@ -249,7 +249,7 @@ Paired browsers are not given capture unless the host is started with
 
 The standalone host has the two of Tether's settings that change what it does itself, kept in
 `Settings.json` in its state folder: Slim Simulators (on unless you turn it off: the simulators it
-boots start without optional background services) and Recording Format (`mp4` or `mov`). The
+boots start without optional background services, on iOS and iPadOS 18.5 or later) and Recording Format (`mp4` or `mov`). The
 settings that belong to the app's window are not there, and neither is diagnostics export.
 
 ```sh

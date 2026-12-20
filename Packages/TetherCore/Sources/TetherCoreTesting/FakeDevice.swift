@@ -25,6 +25,11 @@ public final class FakeBackend: DeviceBackend {
         var animationFramesPerSecond: Double?
         /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
         var animationJitterMilliseconds: Double = 0
+        /// What `simulatorRuntimes` lists; nil answers that this backend has none.
+        var runtimes: [SimulatorRuntimeCache]?
+        /// The runtimes `buildSharedCache` built, in order.
+        var builtRuntimes: [String] = []
+        var buildFailure: DeviceError?
 
         func stoppedSimulator(_ id: DeviceID) throws -> DeviceDescriptor {
             guard let device = devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
@@ -126,7 +131,9 @@ public final class FakeBackend: DeviceBackend {
             device.state = .booted
             device.unavailabilityReason = nil
             device.serviceTier = options.serviceTier
-            device.isSlim = options.serviceTier.map { $0.name != .stock } ?? options.slim
+            device.isSlim = options.serviceTier.map { $0.name != .stock } ?? options.slimChoice ?? options.slim
+            // A cache built while the simulator was stopped, or before this boot, is in use now.
+            if device.sharedCache == .restartNeeded { device.sharedCache = .present }
         }
     }
 
@@ -401,6 +408,46 @@ public final class FakeBackend: DeviceBackend {
     public func setDevices(_ devices: [DeviceDescriptor]) {
         state.withLock { $0.devices = devices }
         changes.send(devices)
+    }
+
+    // MARK: Shared caches
+
+    /// Makes `simulatorRuntimes` list these from now on.
+    public func setRuntimes(_ runtimes: [SimulatorRuntimeCache]) {
+        state.withLock { $0.runtimes = runtimes }
+    }
+
+    /// Makes every `buildSharedCache` from now on fail with `failure`; nil lets them succeed.
+    public func failBuilds(with failure: DeviceError?) {
+        state.withLock { $0.buildFailure = failure }
+    }
+
+    /// The runtimes `buildSharedCache` built, in order.
+    public var builtRuntimes: [String] { state.withLock { $0.builtRuntimes } }
+
+    public func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        guard let runtimes = state.withLock({ $0.runtimes }) else { throw DeviceError.unsupported("simulator runtimes") }
+        return runtimes
+    }
+
+    /// Marks the runtime's images present at once, and its running simulators restart-needed.
+    public func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
+        let (built, devices) = try state.withLock { state -> (SimulatorRuntimeCache?, [DeviceDescriptor]) in
+            if let failure = state.buildFailure { throw failure }
+            state.builtRuntimes.append(runtimeID)
+            var built: SimulatorRuntimeCache?
+            for index in (state.runtimes ?? []).indices where state.runtimes?[index].runtimeID == runtimeID {
+                state.runtimes?[index].status = .present
+                built = state.runtimes?[index]
+            }
+            for index in state.devices.indices where state.devices[index].runtimeID == runtimeID {
+                state.devices[index].sharedCache = state.devices[index].isBooted ? .restartNeeded : .present
+            }
+            return (built, state.devices)
+        }
+        changes.send(devices)
+        guard let built else { throw DeviceError.operationFailed("No installed simulator runtime is called \(runtimeID).") }
+        return built
     }
 
     private func update(_ id: DeviceID, _ change: (inout DeviceDescriptor) -> Void) throws {

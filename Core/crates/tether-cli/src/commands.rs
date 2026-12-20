@@ -87,6 +87,9 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("erase_simulator", "sim-erase"),
     ("delete_simulator", "sim-delete"),
     ("list_simulator_models", "sim-models"),
+    ("list_simulator_runtimes", "sim-cache"),
+    ("build_shared_cache", "sim-cache build"),
+    ("describe_simulator", "sim-info"),
     ("start_mirroring", "mirror start"),
     ("stop_mirroring", "mirror stop"),
     ("reconnect_mirroring", "mirror reconnect"),
@@ -1299,6 +1302,7 @@ fn devices(p: &Parsed) -> Built {
             if p.has("booted") {
                 args.insert("state".into(), json!("booted"));
             }
+            json_format(p, &mut args);
             plan("list_devices", args)
         }
         // Optional: left out, the one booted device.
@@ -1448,7 +1452,18 @@ fn shutdown(p: &Parsed) -> Built {
 }
 
 fn restart(p: &Parsed) -> Built {
-    plan("restart_device", device_argument(p)?)
+    let mut args = device_argument(p)?;
+    match (p.has("slim"), p.has("full")) {
+        (true, true) => return Err("--slim and --full cannot both be given".into()),
+        (true, false) => {
+            args.insert("slim".into(), json!(true));
+        }
+        (false, true) => {
+            args.insert("slim".into(), json!(false));
+        }
+        (false, false) => {}
+    }
+    plan("restart_device", args)
 }
 
 fn erase(p: &Parsed) -> Built {
@@ -1492,12 +1507,81 @@ fn delete_simulator(p: &Parsed) -> Built {
     plan("delete_simulator", device_argument(p)?)
 }
 
+fn simulator_info(p: &Parsed) -> Built {
+    let mut args = optional_device(p, 0);
+    json_format(p, &mut args);
+    plan("describe_simulator", args)
+}
+
 fn simulator_models(p: &Parsed) -> Built {
     let mut args = Map::new();
     if p.has("json") {
         args.insert("format".into(), json!("json"));
     }
     plan("list_simulator_models", args)
+}
+
+/// `tether sim-cache [list]` and `tether sim-cache build <runtime|device>`.
+fn simulator_cache(p: &Parsed) -> Built {
+    let verb = p.positionals.first().map(String::as_str).unwrap_or("list");
+    match verb {
+        "list" => {
+            if p.positionals.len() > 1 {
+                return Err(format!("unexpected argument \"{}\"", p.positionals[1]));
+            }
+            let mut args = Map::new();
+            json_format(p, &mut args);
+            plan("list_simulator_runtimes", args)
+        }
+        "build" => {
+            let mut args = Map::new();
+            match (p.positionals.get(1), p.value("device")) {
+                (Some(_), Some(_)) => {
+                    return Err("give a runtime or a device, not both".into());
+                }
+                (Some(word), None) if names_a_runtime(word) => {
+                    args.insert("runtime".into(), json!(word));
+                }
+                (Some(word), None) => {
+                    args.insert("device".into(), json!(word));
+                }
+                (None, Some(device)) => {
+                    args.insert("device".into(), json!(device));
+                }
+                (None, None) => {
+                    return Err("missing runtime or device: a runtime from `tether sim-cache`, such as \"iOS 26.3\", or a simulator from `tether devices`".into());
+                }
+            }
+            plan("build_shared_cache", args)
+        }
+        other => Err(format!("unknown action \"{other}\"; use list or build")),
+    }
+}
+
+/// Whether `word` names a simulator runtime rather than a device: a runtime id, a version such
+/// as "26.3", or a platform and version such as "iOS 26.3".
+fn names_a_runtime(word: &str) -> bool {
+    let is_version = |text: &str| {
+        !text.is_empty()
+            && text.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && text.chars().next().is_some_and(|c| c.is_ascii_digit())
+    };
+    if word.starts_with("com.apple.CoreSimulator.SimRuntime.") || is_version(word) {
+        return true;
+    }
+    let Some((platform, version)) = word.split_once(' ') else {
+        return false;
+    };
+    ["ios", "ipados", "watchos", "tvos", "visionos", "xros"]
+        .contains(&platform.to_ascii_lowercase().as_str())
+        && is_version(version.trim())
+}
+
+/// How long a command waits for its answer when `--timeout` is not given, where the usual five
+/// minutes is too short: building a shared cache takes several.
+pub fn default_timeout_seconds(command: &Cmd, p: &Parsed) -> Option<f64> {
+    (command.name == "sim-cache" && p.positionals.first().map(String::as_str) == Some("build"))
+        .then_some(30.0 * 60.0)
 }
 
 fn simulator(p: &Parsed) -> Built {
@@ -4436,10 +4520,13 @@ are left out unless --real-devices is given.",
         name: "restart",
         group: Group::Devices,
         summary: "Restart a running simulator or emulator and wait until it is ready.",
-        usage: "<device>",
-        options: &[],
+        usage: "<device> [--slim | --full]",
+        options: &[
+            Opt::flag("slim", "Apple simulators: start it slim, without the background services testing rarely needs."),
+            Opt::flag("full", "Apple simulators: start it with every service."),
+        ],
         max_positionals: 1,
-        notes: "Everything running on the device closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted.",
+        notes: "Everything running on the device closes; installed apps and their data stay. A simulator starts again the way it ran (slim or full) unless --slim or --full says otherwise; `tether sim-info` says whether a slim start is offered. An Android emulator starts without its saved state. Real devices cannot be restarted.",
         example: "tether restart \"iPhone 17\"",
         build: restart,
     },
@@ -4541,6 +4628,28 @@ are left out unless --real-devices is given.",
         notes: "Grouped by platform, newest OS first. A device type no installed runtime runs is left out. --json gives the ids, which sim-create takes as --model and --os too.",
         example: "tether sim-models\n  tether sim-models --json",
         build: simulator_models,
+    },
+    Cmd {
+        name: "sim-cache",
+        group: Group::Devices,
+        summary: "List the simulator runtimes and whether each has a shared cache, or build one.",
+        usage: "[list] [--json] | build <runtime | device>",
+        options: &[],
+        max_positionals: 2,
+        notes: "Without a shared cache, every process in a simulator loads its own copy of the system libraries, so the simulator uses several times the memory and starts more slowly. build builds it for a runtime (a runtime id, a version such as 26.3, or a name such as \"iOS 26.3\"), or for the runtime of a simulator you name: once per runtime for this macOS version, a few minutes and about 4 GB. Tether asks the person first. It waits up to 30 minutes unless --timeout says otherwise; a second build of the same runtime waits for the first. Running simulators use the cache after `tether restart`.",
+        example: "tether sim-cache\n  tether sim-cache build \"iOS 26.3\"\n  tether sim-cache build \"iPhone 17\"",
+        build: simulator_cache,
+    },
+    Cmd {
+        name: "sim-info",
+        group: Group::Devices,
+        summary: "Show how a simulator runs: slim or full, its runtime and that runtime's shared cache.",
+        usage: "[<device>] [--json]",
+        options: &[],
+        max_positionals: 1,
+        notes: "shared cache is present, missing (`tether sim-cache build` builds it) or restart needed (built after the simulator started; `tether restart` makes it use it).",
+        example: "tether sim-info \"iPhone 17\"\n  tether sim-info --json",
+        build: simulator_info,
     },
     Cmd {
         name: "simulator",
@@ -7751,6 +7860,70 @@ mod tests {
     }
 
     #[test]
+    fn shared_caches_are_listed_and_built_by_runtime_or_device() {
+        maps(&["sim-cache"], "list_simulator_runtimes", json!({}));
+        maps(
+            &["sim-cache", "list", "--json"],
+            "list_simulator_runtimes",
+            json!({"format": "json"}),
+        );
+        maps(
+            &["sim-cache", "build", "iOS 26.3"],
+            "build_shared_cache",
+            json!({"runtime": "iOS 26.3"}),
+        );
+        maps(
+            &["sim-cache", "build", "26.3"],
+            "build_shared_cache",
+            json!({"runtime": "26.3"}),
+        );
+        maps(
+            &[
+                "sim-cache",
+                "build",
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-3",
+            ],
+            "build_shared_cache",
+            json!({"runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-3"}),
+        );
+        maps(
+            &["sim-cache", "build", "Test iPhone"],
+            "build_shared_cache",
+            json!({"device": "Test iPhone"}),
+        );
+        assert!(plan_for("sim-cache", &["build"]).is_err());
+        assert!(plan_for("sim-cache", &["build", "26.3", "--device", "Test iPhone"]).is_err());
+        assert!(plan_for("sim-cache", &["rebuild"]).is_err());
+        maps(&["sim-info"], "describe_simulator", json!({}));
+        maps(
+            &["sim-info", "Test iPhone", "--json"],
+            "describe_simulator",
+            json!({"device": "Test iPhone", "format": "json"}),
+        );
+        maps(
+            &["devices", "--json"],
+            "list_devices",
+            json!({"format": "json"}),
+        );
+    }
+
+    #[test]
+    fn a_shared_cache_build_waits_longer_than_other_commands() {
+        let parse_for = |command: &str, args: &[&str]| {
+            let cmd = find(command).unwrap();
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
+            (cmd, parse(&args, &options).unwrap())
+        };
+        let (cmd, parsed) = parse_for("sim-cache", &["build", "26.3"]);
+        assert_eq!(default_timeout_seconds(cmd, &parsed), Some(1800.0));
+        let (cmd, parsed) = parse_for("sim-cache", &[]);
+        assert_eq!(default_timeout_seconds(cmd, &parsed), None);
+        let (cmd, parsed) = parse_for("restart", &["Test iPhone"]);
+        assert_eq!(default_timeout_seconds(cmd, &parsed), None);
+    }
+
+    #[test]
     fn restarting_and_erasing_name_the_device_and_nothing_else() {
         maps(
             &["restart", "Test iPhone"],
@@ -7763,6 +7936,17 @@ mod tests {
             json!({"device": "Test iPhone"}),
         );
         assert!(plan_for("erase", &["Test iPhone", "another"]).is_err());
+        maps(
+            &["restart", "Test iPhone", "--slim"],
+            "restart_device",
+            json!({"device": "Test iPhone", "slim": true}),
+        );
+        maps(
+            &["restart", "Test iPhone", "--full"],
+            "restart_device",
+            json!({"device": "Test iPhone", "slim": false}),
+        );
+        assert!(plan_for("restart", &["Test iPhone", "--slim", "--full"]).is_err());
     }
 
     #[test]

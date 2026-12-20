@@ -25,6 +25,8 @@ const DEVICE_TOOLS: ReadonlyArray<readonly [name: string, title: string]> = [
   ['shutdown_device', 'Shut down device'],
   ['boot_device', 'Boot device'],
   ['restart_device', 'Restart device'],
+  ['describe_simulator', 'Describe simulator'],
+  ['build_shared_cache', 'Build shared cache'],
   ['erase_device', 'Erase device'],
   ['press_button', 'Press button'],
   ['toggle_keyboard', 'Toggle software keyboard'],
@@ -458,6 +460,8 @@ const HANDLERS: Record<string, Handler> = {
   shutdown_device: simulators.shutdown,
   boot_device: simulators.boot,
   restart_device: simulators.shutdown,
+  describe_simulator: simulators.describe,
+  build_shared_cache: simulators.buildSharedCache,
   erase_device: simulators.wipe,
   press_button: () => refused('The demo has no hardware buttons.'),
   type_text: (device, args) => 'layout' in args ? refused('The demo app does not have a hardware keyboard layout.')

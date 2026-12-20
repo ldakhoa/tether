@@ -94,7 +94,7 @@ The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same c
 | [`Core/`](../Core) | Rust workspace (15 crates): `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-fleet`, `tether-fleet-client`, `tether-hub`, `tether-hub-link`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
 | [`Fleet/`](../Fleet) | Fleet hub React dashboard (`Fleet/Web`) and browser ownership tests. See [`Fleet/README.md`](../Fleet/README.md). |
 | [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
-| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
+| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), simulator capacity (`SimulatorCapacity`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
 | [`docs/`](./README.md) | User, operator, Fleet, flow and architecture guides, indexed in [`docs/README.md`](./README.md). |
 | [`Scripts/`](../Scripts) | Build scripts for Rust libraries, WASM, browser assets, injected helpers, the network filter app, standalone bundles, CI checks and releases. |
 
@@ -189,7 +189,8 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **Simulator helpers**:
   - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
   - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.
-  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it. A backup file recovers from interrupted boots.
+  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it, on iOS and iPadOS simulators from 18.5 on. A backup file recovers from interrupted boots.
+  - **[`SimulatorSharedCache.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSharedCache.swift)**: Tells from the file system whether a runtime has a dyld shared cache (inside the runtime, or built on this Mac for the running macOS build), and whether a running simulator started before it was built. [`SimulatorSharedCacheBuilds.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSharedCacheBuilds.swift) runs one `simctl runtime dyld_shared_cache update` per runtime at a time.
   - **[`NetworkRouteHelper.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteHelper.swift)**: Runs inside the simulator through `simctl spawn`, saves and sets its `SCDynamicStore` proxy, checks what CFNetwork sees and restores the previous settings on stop. If the runtime disallows this, [`NetworkRouteLibrary.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteLibrary.swift) routes `NSURLSession` in newly launched apps instead. Both binaries are built on demand and cached by SHA-256.
 
 ### Real iPhones and iPads
@@ -220,7 +221,12 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   gives the app at least 50 ms to respond. If the display is streaming, it also waits for a
   new frame, up to 120 ms total. This adds no delay between consecutive input events. For
   delayed updates use a condition on the expected state. Web views need two complete walks
-  with matching layouts. The reader releases UiAutomation after 1.8 seconds without a read
+  with matching layouts. The same stream answers the touch map behind hit testing (which
+  element holds a point, and which windows lie above the active one), so a tap by ref does not
+  release the reader for a one-shot `TouchMap` process. The reader asks for every interactive
+  window during that request only and reads the next hierarchy as if it had just attached. A
+  touch-map request that fails ends the stream; the host then answers with the one-shot process
+  and reattaches on the next read. The reader releases UiAutomation after 1.8 seconds without a read
   and has its own expiry timer if the host disappears. It also yields to Tether's lock
   screen check, which runs a separate dump. Android allows a single UiAutomation connection.
   If another tool owns it, finish that session and retry. For clients that need

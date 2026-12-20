@@ -24,6 +24,37 @@ export function rename(device: ToolDevice, args: Record<string, unknown>): ToolO
   return said(`Renamed the ${what(device)} "${old}" (${device.spec.id}) to "${name}". Its id stays the same.`);
 }
 
+/**
+ * The refusal a real host gives when the page passes an argument its list of browser tools
+ * (`REMOTE_TOOLS` in the Rust core's tools/remote.rs) does not allow, so demo-mode tests catch a
+ * page that sends one; null when every argument is allowed.
+ */
+export function refusedArguments(tool: string, args: Record<string, unknown>, allowed: readonly string[]): ToolOutput | null {
+  const key = Object.keys(args).find((name) => !allowed.includes(name));
+  return key === undefined ? null : refused(`${tool}: a browser cannot pass "${key.slice(0, 64)}".`);
+}
+
+/** The demo's simulators run full, and their runtimes have a shared cache, so the Info tab
+ * shows no warning. */
+export function describe(device: ToolDevice, args: Record<string, unknown> = {}): ToolOutput {
+  const refusal = refusedArguments('describe_simulator', args, ['format']);
+  if (refusal) return refusal;
+  if (device.spec.kind !== 'simulator') {
+    return refused(`describe_simulator works on Apple simulators only, and ${device.name} is an Android emulator. Nothing was changed.`);
+  }
+  return said(json({ id: device.spec.id, name: device.name, slim: false, slim_offered: false, shared_cache: 'present' }));
+}
+
+export function buildSharedCache(device: ToolDevice, args: Record<string, unknown> = {}): ToolOutput {
+  // The host builds the device's own runtime; a browser names nothing.
+  const refusal = refusedArguments('build_shared_cache', args, []);
+  if (refusal) return refusal;
+  if (device.spec.kind !== 'simulator') {
+    return refused(`build_shared_cache works on Apple simulators only, and ${device.name} is an Android emulator. Nothing was changed.`);
+  }
+  return said(`The runtime of ${device.name} already has its shared cache. Nothing was built.`);
+}
+
 export function remove(device: ToolDevice): ToolOutput {
   return refused(`The demo keeps its three devices, so ${device.name} cannot be deleted.`);
 }

@@ -357,6 +357,37 @@ public actor DeviceRegistry {
         return copy
     }
 
+    /// The simulator runtime images of every backend that has them, with their shared caches.
+    /// Throws `.unsupported` when no backend has simulators.
+    public func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        var all: [SimulatorRuntimeCache] = []
+        var supported = false
+        for backend in backends {
+            do {
+                all += try await backend.simulatorRuntimes()
+                supported = true
+            } catch DeviceError.unsupported {
+                continue
+            }
+        }
+        guard supported else { throw DeviceError.unsupported("simulator runtimes") }
+        return all
+    }
+
+    /// Builds a runtime's shared cache with the backend that lists it, then refreshes the device
+    /// list so running simulators on it show that they need a restart.
+    public func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
+        for backend in backends {
+            guard let runtimes = try? await backend.simulatorRuntimes(), runtimes.contains(where: { $0.runtimeID == runtimeID }) else {
+                continue
+            }
+            let built = try await backend.buildSharedCache(runtimeID: runtimeID)
+            await refreshAfterChange()
+            return built
+        }
+        throw DeviceError.operationFailed("No installed simulator runtime is called \(runtimeID).")
+    }
+
     /// The folder that holds the device's files, for Show in Finder; nil when there is none.
     public func deviceFolder(_ id: DeviceID) async -> URL? {
         guard let backend = try? await backend(owning: id) else { return nil }

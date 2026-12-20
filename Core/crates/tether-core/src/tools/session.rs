@@ -30,7 +30,7 @@ use crate::host::{
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform, UiElement};
 use crate::review::{ReviewHostOutcome, ReviewRequest, build_review_tool_output};
 use crate::settings::{DeviceSetting, SettingKey};
-use crate::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
+use crate::terminal::{CallerNotice, CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
 use crate::window::WindowAction;
 
 #[derive(Default)]
@@ -73,12 +73,18 @@ pub struct ToolSession {
     /// for an agent connection whose client declared one ([`crate::terminal`]); never for a
     /// paired browser.
     terminal: Mutex<Option<Arc<dyn CallerTerminal>>>,
+    /// Told when a question about one of this connection's calls goes to the host's person.
+    notice: Mutex<Option<Arc<dyn CallerNotice>>>,
     /// This connection's runs of `watch_frame` calls, each one activity entry.
     watching: WatchRuns,
     /// Set by [`ToolSession::installs_sent_file`].
     sent_file: OnceLock<String>,
     /// Set by [`ToolSession::keep_to_device_holds`].
     keeps_holds: AtomicBool,
+    /// Set by [`ToolSession::leave_out_of_activity`].
+    unlisted: AtomicBool,
+    /// Set by [`ToolSession::remember_slim_choice`].
+    remembers_slim_choice: AtomicBool,
     release_on_close: AtomicBool,
     virtual_device: Option<(String, Arc<dyn DeviceHolds>)>,
     service_start: Option<(String, bool)>,
@@ -219,9 +225,12 @@ impl ToolSession {
             network_since: OnceLock::new(),
             virtual_only: false,
             terminal: Mutex::new(None),
+            notice: Mutex::new(None),
             watching,
             sent_file: OnceLock::new(),
             keeps_holds: AtomicBool::new(false),
+            unlisted: AtomicBool::new(false),
+            remembers_slim_choice: AtomicBool::new(false),
             release_on_close: AtomicBool::new(false),
             virtual_device: None,
             service_start: None,
@@ -478,6 +487,12 @@ impl ToolSession {
         *locked(&self.terminal) = Some(terminal);
     }
 
+    /// Tells the MCP connection when a question about one of its calls goes out
+    /// ([`crate::terminal::ASKING`]).
+    pub fn attach_notice(&self, notice: Arc<dyn CallerNotice>) {
+        *locked(&self.notice) = Some(notice);
+    }
+
     /// Whether a caller's terminal is attached.
     pub fn has_terminal(&self) -> bool {
         locked(&self.terminal).is_some()
@@ -497,6 +512,19 @@ impl ToolSession {
                 describe_duration(timeout)
             ))),
         }
+    }
+
+    /// Makes `restart_device` with `slim` the way Tether starts the simulator from then on, as
+    /// the Mac's Restart as Slim (or Full) Simulator does: for the person's own button in the
+    /// browser page. An agent's `restart_device` chooses for that one boot only.
+    pub fn remember_slim_choice(&self) {
+        self.remembers_slim_choice.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps this session's calls out of the activity list: for the browser page reading a
+    /// simulator's status on its own while its Info tab is open.
+    pub fn leave_out_of_activity(&self) {
+        self.unlisted.store(true, Ordering::Relaxed);
     }
 
     /// Makes `read_app_file` hand a file's content back instead of saving it on this Mac, for a
@@ -593,6 +621,9 @@ impl ToolSession {
     ) -> Result<ToolOutput, ToolFailure> {
         let _span = crate::trace::call(name);
         let mut recorder = ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
+        if self.unlisted.load(Ordering::Relaxed) {
+            recorder = recorder.unlisted();
+        }
         let Some(tool) = Tool::from_name(name) else {
             recorder.begin(format!("Unknown tool {name}"), None);
             recorder.finish(ActivityOutcome::Failed("Unknown tool".into()), None);
@@ -973,7 +1004,7 @@ impl ToolSession {
         }
         // A restart and an erase keep the turn in a task of their own, which finishes what it
         // started even when this call is cancelled.
-        if matches!(call, ToolCall::RestartDevice | ToolCall::EraseDevice)
+        if matches!(call, ToolCall::RestartDevice { .. } | ToolCall::EraseDevice)
             && let Some(device) = device
         {
             let turn = if holds_turn {
@@ -989,8 +1020,9 @@ impl ToolSession {
                 Some(turn)
             };
             let (host, id) = (self.host.clone(), device.id.clone());
-            return if matches!(call, ToolCall::RestartDevice) {
-                super::lifecycle::restart(host, id, turn, start).await
+            return if let ToolCall::RestartDevice { slim } = call {
+                let remember = slim.is_some() && self.remembers_slim_choice.load(Ordering::Relaxed);
+                super::lifecycle::restart(host, id, *slim, remember, turn, start).await
             } else {
                 super::lifecycle::erase(host, id, turn, start).await
             };
@@ -1426,9 +1458,26 @@ impl ToolSession {
             note("deleted without asking: this connection made it as temporary".into());
             return Ok(());
         }
-        let approval = match device {
-            Some(device) => self.approval(call, device)?,
-            None => self.approval_without_device(call).await?,
+        let approval = match (call, device) {
+            // A runtime is looked up first: one that is not installed is refused, and one whose
+            // cache is already built needs no question, before anybody is asked.
+            (
+                ToolCall::Simulators(super::simulators::SimulatorsCall::BuildSharedCache {
+                    ..
+                }),
+                _,
+            ) => {
+                let client = locked(&self.client).name.clone();
+                super::simulators::build_question(&self.host, &client, call, device)
+                    .await?
+                    .map(|(title, detail, what)| Approval {
+                        title,
+                        detail,
+                        what,
+                    })
+            }
+            (_, Some(device)) => self.approval(call, device)?,
+            (_, None) => self.approval_without_device(call).await?,
         };
         let Some(approval) = approval else {
             return Ok(());
@@ -1474,6 +1523,10 @@ impl ToolSession {
             detail: Some(approval.detail),
             erases_data: request.erases_data,
         };
+        let notice = locked(&self.notice).clone();
+        if let Some(notice) = notice {
+            notice.asking().await;
+        }
         let timeout = self.host.approval_timeout;
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.
         let answer = unless_cancelled(tokio::time::timeout(
@@ -2497,7 +2550,9 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
             device.state,
             DeviceState::Shutdown | DeviceState::ShuttingDown
         ),
-        ToolCall::RestartDevice | ToolCall::EraseDevice => device.state == DeviceState::Booted,
+        ToolCall::RestartDevice { .. } | ToolCall::EraseDevice => {
+            device.state == DeviceState::Booted
+        }
         _ => false,
     }
 }

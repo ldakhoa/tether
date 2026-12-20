@@ -61,6 +61,64 @@ pub struct FfiDevice {
     pub state: FfiDeviceState,
     pub backend_id: String,
     pub unavailability_reason: Option<String>,
+    /// Apple simulators: running slim.
+    pub is_slim: bool,
+    /// Apple simulators: the host offers a slim start for this one's runtime.
+    pub can_start_slim: bool,
+    /// Apple simulators: the fleet service tier it was started with, while it runs.
+    pub service_tier: Option<String>,
+    /// Apple simulators: with a service tier, the features it kept on.
+    pub kept_features: Vec<String>,
+    /// Apple simulators: whether its runtime has a shared cache; `None` when not known.
+    pub shared_cache: Option<FfiSharedCacheStatus>,
+    /// Apple simulators: its runtime's identifier.
+    pub runtime_id: Option<String>,
+    /// Apple simulators: a build of its runtime's shared cache is running on this Mac.
+    pub shared_cache_building: bool,
+}
+
+/// `SharedCacheStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSharedCacheStatus {
+    Present,
+    Missing,
+    RestartNeeded,
+}
+
+impl From<FfiSharedCacheStatus> for model::SharedCacheStatus {
+    fn from(status: FfiSharedCacheStatus) -> Self {
+        match status {
+            FfiSharedCacheStatus::Present => Self::Present,
+            FfiSharedCacheStatus::Missing => Self::Missing,
+            FfiSharedCacheStatus::RestartNeeded => Self::RestartNeeded,
+        }
+    }
+}
+
+/// One installed simulator runtime image and its shared cache: `SimulatorRuntimeCache`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSimulatorRuntimeCache {
+    pub id: String,
+    pub name: String,
+    pub platform: FfiDevicePlatform,
+    pub version: String,
+    pub build: String,
+    pub status: Option<FfiSharedCacheStatus>,
+    pub building: bool,
+}
+
+impl From<FfiSimulatorRuntimeCache> for model::SimulatorRuntimeCache {
+    fn from(runtime: FfiSimulatorRuntimeCache) -> Self {
+        Self {
+            id: runtime.id,
+            name: runtime.name,
+            platform: runtime.platform.into(),
+            version: runtime.version,
+            build: runtime.build,
+            status: runtime.status.map(Into::into),
+            building: runtime.building,
+        }
+    }
 }
 
 impl From<FfiDevicePlatform> for model::DevicePlatform {
@@ -99,6 +157,15 @@ impl From<FfiDevice> for model::DeviceDescriptor {
             },
             backend_id: d.backend_id,
             unavailability_reason: d.unavailability_reason,
+            simulator: model::SimulatorDetails {
+                is_slim: d.is_slim,
+                can_start_slim: d.can_start_slim,
+                service_tier: d.service_tier,
+                kept_features: d.kept_features,
+                shared_cache: d.shared_cache.map(Into::into),
+                runtime: d.runtime_id,
+                building: d.shared_cache_building,
+            },
         }
     }
 }

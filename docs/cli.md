@@ -74,6 +74,14 @@ tether remote disconnect <id>                 # revoke one browser pairing
 tether remote disconnect --all                # revoke all browser pairings
 ```
 
+`tether devices` adds a note under the table for simulators whose runtime has no shared cache
+(they use several times the memory and start more slowly), and for those that need a restart to
+use one just built. `tether sim-cache` lists the installed simulator runtimes with their shared
+caches, `tether sim-cache build <runtime or simulator>` builds one (Tether asks you first; a few
+minutes and about 4 GB), and `tether sim-info [device]` says whether a simulator runs slim and
+whether its runtime has a cache. `tether restart <device> --slim` or `--full` restarts a
+simulator the other way. See [Shared cache](devices.md#shared-cache).
+
 For [direct fleet runs](flows.md#run-on-a-fleet), set `TETHER_HUB_API_TOKEN` to a device control
 token. An optional, separate `TETHER_HUB_RUN_TOKEN` records results on the same hub.
 For a dedicated iOS or iPadOS 18.5+ simulator, `--service-tier stock|lean|slim` overrides the

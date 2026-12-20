@@ -91,6 +91,80 @@ pub struct DeviceDescriptor {
     pub backend_id: String,
     /// Short, user-facing reason when `state` is `Unavailable`.
     pub unavailability_reason: Option<String>,
+    /// How an Apple simulator runs: slim or full, and whether its runtime has a shared cache.
+    /// Left at its default for every other device.
+    pub simulator: SimulatorDetails,
+}
+
+/// Whether a simulator runtime's system libraries come from a dyld shared cache on this Mac.
+/// Without one, every process in the simulator loads its own copy of each library, so the
+/// simulator uses several times the memory and starts more slowly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SharedCacheStatus {
+    /// The runtime has a cache, inside the runtime or built on this Mac.
+    Present,
+    /// The runtime has no cache, and this Mac could build one (`build_shared_cache`).
+    Missing,
+    /// The cache was built after the running simulator started, so it uses the cache only once
+    /// it restarts. Said of a running simulator only.
+    RestartNeeded,
+}
+
+impl SharedCacheStatus {
+    /// The word `list_devices` and `list_simulator_runtimes` use in JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Missing => "missing",
+            Self::RestartNeeded => "restart_needed",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::Present, Self::Missing, Self::RestartNeeded]
+            .into_iter()
+            .find(|status| status.as_str() == word)
+    }
+}
+
+/// What an Apple simulator's host knows about how it runs. Every field keeps its default for a
+/// real device or an Android emulator.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SimulatorDetails {
+    /// Running without the background services testing rarely needs (a slim boot).
+    pub is_slim: bool,
+    /// Whether Tether can start this simulator slim: the host decides by its runtime, so no
+    /// other part of Tether repeats the rule.
+    pub can_start_slim: bool,
+    /// The service tier a fleet run started it with ("stock", "lean" or "slim"), while it runs.
+    pub service_tier: Option<String>,
+    /// With a service tier: the features it kept on, such as "location".
+    pub kept_features: Vec<String>,
+    /// Whether its runtime has a shared cache; `None` when that is not known.
+    pub shared_cache: Option<SharedCacheStatus>,
+    /// Its runtime's identifier, such as `com.apple.CoreSimulator.SimRuntime.iOS-26-3`.
+    pub runtime: Option<String>,
+    /// A build of its runtime's shared cache is running on this Mac, whoever started it.
+    pub building: bool,
+}
+
+/// One installed simulator runtime image and whether it has a shared cache on this Mac
+/// (`list_simulator_runtimes`). One identifier may have several images, each with its own build.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SimulatorRuntimeCache {
+    /// Such as `com.apple.CoreSimulator.SimRuntime.iOS-26-3`.
+    pub id: String,
+    /// Such as "iOS 26.3".
+    pub name: String,
+    pub platform: DevicePlatform,
+    /// Such as "26.3".
+    pub version: String,
+    /// The runtime's build, such as "23D8133".
+    pub build: String,
+    /// `Present` or `Missing`; `None` when it cannot be told.
+    pub status: Option<SharedCacheStatus>,
+    /// A build of this runtime's cache is under way.
+    pub building: bool,
 }
 
 impl DeviceDescriptor {
@@ -1111,6 +1185,7 @@ mod tests {
             state: DeviceState::Unavailable,
             backend_id: "test".into(),
             unavailability_reason: reason.map(Into::into),
+            simulator: Default::default(),
         };
         let not_paired = Some(DeviceDescriptor::NOT_PAIRED_REASON);
         assert!(device(DeviceKind::Physical, not_paired).is_not_paired());

@@ -107,6 +107,8 @@ rechecks its own admission conditions independently.
 `tether-fleet doctor ios` checks the system Xcode selection, first launch, `simctl` and the
 availability of iOS runtimes. No available iOS runtime is a failure. If a runtime is available
 but it is too old for lean and slim boots or has no configured simulator, the check warns.
+It also warns about a runtime with no shared cache on this Mac (its simulators use several
+times the memory and start more slowly) and names the command that builds it.
 A missing or inactive network filter also warns. Use `doctor net-filter` instead to require
 the filter for offline tests. On Linux the iOS section only warns that a Mac is needed.
 

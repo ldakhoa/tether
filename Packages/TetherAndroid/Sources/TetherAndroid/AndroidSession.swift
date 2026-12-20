@@ -1549,9 +1549,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         if let cached, cached.geometry == space, ContinuousClock.now - cached.sampled < .milliseconds(500) {
             return cached.hit(at: point)
         }
-        let map = try await hierarchyReader.withUiAutomation {
-            try await AndroidAgentClient.touchMap(dexURL: dexURL, geometry: space, over: adb)
-        }
+        // The warm reader answers from its own UiAutomation connection when it serves this
+        // emulator; otherwise a one-shot TouchMap process does, with the reader released.
+        let map = try await hierarchyReader.touchMap(
+            over: adb, decode: { try AndroidTouchMap(data: $0, geometry: space) },
+            fallback: { try await AndroidAgentClient.touchMap(dexURL: dexURL, geometry: space, over: self.adb) })
         try Task.checkCancellation()
         try state.withLock { current in
             guard current.touchRevision == revision, try Self.mainGeometry(current) == space else { throw changed }

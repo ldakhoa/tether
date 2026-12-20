@@ -34,6 +34,12 @@ static NSString *_Nullable TSBStringOrNil(id value) {
             if ([runtime respondsToSelector:@selector(identifier)]) _runtimeIdentifier = [TSBStringOrNil(runtime.identifier) copy];
             if ([runtime respondsToSelector:@selector(versionString)]) _runtimeVersion = [TSBStringOrNil(runtime.versionString) copy];
             if ([runtime respondsToSelector:@selector(platformIdentifier)]) _runtimePlatformIdentifier = [TSBStringOrNil(runtime.platformIdentifier) copy];
+            if ([runtime respondsToSelector:@selector(buildVersionString)]) _runtimeBuild = [TSBStringOrNil(runtime.buildVersionString) copy];
+            if ([runtime respondsToSelector:@selector(root)]) {
+                id root = runtime.root;
+                if ([root isKindOfClass:NSURL.class]) _runtimeRoot = [[(NSURL *)root path] copy];
+                else if ([root isKindOfClass:NSString.class]) _runtimeRoot = [root copy];
+            }
         }
         if ([device respondsToSelector:@selector(dataPath)]) {
             id dataPath = device.dataPath;

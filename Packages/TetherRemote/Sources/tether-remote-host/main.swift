@@ -220,6 +220,14 @@ final class OnlyBackend: DeviceBackend {
         try await base.shutdown(id)
     }
 
+    func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        try await base.simulatorRuntimes()
+    }
+
+    func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
+        try await base.buildSharedCache(runtimeID: runtimeID)
+    }
+
     func openSession(for id: DeviceID) async throws -> any DeviceSession {
         try await check(id)
         return try await base.openSession(for: id)

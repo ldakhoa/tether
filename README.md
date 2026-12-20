@@ -33,7 +33,12 @@
   <a href="#building-from-source">Build from source</a>
 </p>
 
-https://github.com/user-attachments/assets/583e48a0-7f84-4399-a98e-eb5404d8bdbd
+<p align="center">
+  <a href="https://tethercli.space/media/tether_landing.mp4">
+    <img src="https://tethercli.space/assets/tether-three-nights-finale.webp" width="100%" alt="Watch the Tether demo (1:11)"><br>
+    <b>▶ Watch the Tether demo (1:11)</b>
+  </a>
+</p>
 
 <p align="center">
   <a href="https://tethercli.space/#film">Watch with captions</a> ·
@@ -153,9 +158,9 @@ a 40 ms hold, and it has no tap at a point. Timings exclude session setup and mo
 
 A tap in Tether holds the finger for 60 ms, which a switch needs, and asks the device what lies
 under the point before it touches an element. Reading the screen first for a fresh ref adds about
-80 ms to a tap. Tether is slower in one place: on an Android 15 emulator, reading the Settings app
-took 22.7 ms against 19.8 ms in Appium. On Android, a ref tap with the updated screen took
-798.0 ms, and no other client was timed on it.
+80 ms to a tap. On an Android 15 emulator Tether is slower than Appium with zero waits: a ref tap
+with the updated screen took 402.4 ms against 57.5 ms (546.8 ms with Appium's default waits), and
+reading the Settings app took 22.9 ms against 19.5 ms.
 
 Six taps in a row, each one confirmed and the whole screen read after the last, took **1.24 s** in
 one Tether batch, **1.23 s** with streaming CLI replay, **2.26 s** in WebDriverAgent, **2.30 s** in
@@ -274,7 +279,8 @@ approvals are asked in a terminal.
   sidebar, with sorting, a filter and sections you can collapse.
 - Create, rename, boot, shut down and delete simulators and Android emulators without opening
   Xcode or Android Studio. An emulator can also be edited, duplicated, wiped and cold booted, and a
-  running one saves and loads snapshots. Agents must ask you before deleting or wiping.
+  running one saves and loads snapshots. A simulator runtime without its shared cache is flagged,
+  and Tether can build it. Agents must ask you before deleting, wiping or building a cache.
 - A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
   debugging unauthorized, locked since it restarted, out of reach).
 

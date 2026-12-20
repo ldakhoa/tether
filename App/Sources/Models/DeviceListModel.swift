@@ -103,15 +103,24 @@ final class DeviceListModel {
         static let collapsed = "SidebarCollapsedSections"
         /// Device ID to when it was last seen running, as seconds since the reference date.
         static let lastUsed = "SidebarLastUsed"
-        /// Simulator ID to whether it starts slim, from Restart as Slim or Full Simulator.
-        static let slimChoices = "SimulatorSlimChoices"
     }
 
-    /// How each simulator was last restarted from its Info tab: slim (true) or full. A
-    /// simulator not in it starts as `Preferences.startSimulatorsSlim` says.
-    private(set) var slimChoices: [DeviceID: Bool] = [:] {
-        didSet {
-            store?.set(Dictionary(uniqueKeysWithValues: slimChoices.map { ($0.key.rawValue, $0.value) }), forKey: Keys.slimChoices)
+    /// How each simulator was last restarted as Slim or Full Simulator, here or in the browser
+    /// page: slim (true) or full. A simulator not in it starts as
+    /// `Preferences.startSimulatorsSlim` says. Kept in `SimulatorSlimChoices`, which the
+    /// simulator backend reads at every start, and read from there each time.
+    var slimChoices: [DeviceID: Bool] {
+        store == nil ? keptSlimChoices : SimulatorSlimChoices(store: store).all
+    }
+
+    /// The choices of a model without preferences (the demo, some tests), kept for its lifetime.
+    @ObservationIgnored private var keptSlimChoices: [DeviceID: Bool] = [:]
+
+    private func setSlimChoice(_ slim: Bool?, for id: DeviceID) {
+        if store == nil {
+            keptSlimChoices[id] = slim
+        } else {
+            SimulatorSlimChoices(store: store).set(slim, for: id)
         }
     }
 
@@ -141,8 +150,6 @@ final class DeviceListModel {
         groupFilter = store.string(forKey: Keys.groups).flatMap(DeviceGroupFilter.init(rawValue:)) ?? .all
         collapsedSections = Set(store.stringArray(forKey: Keys.collapsed) ?? [])
         hiddenIDs = Set((store.stringArray(forKey: Preferences.hiddenDevices) ?? []).map(DeviceID.init(rawValue:)))
-        let choices = store.dictionary(forKey: Keys.slimChoices) as? [String: Bool] ?? [:]
-        slimChoices = Dictionary(uniqueKeysWithValues: choices.map { (DeviceID(rawValue: $0.key), $0.value) })
     }
 
     /// The sections as the sidebar shows them: filtered, sorted, unavailable devices apart.
@@ -398,7 +405,7 @@ final class DeviceListModel {
 
     /// Shuts the device down and starts it again, slim when `startsSlim` says so.
     func restart(_ id: DeviceID, slim: Bool? = nil) {
-        let options = BootOptions(slim: slim ?? startsSlim(id))
+        let options = BootOptions(slim: slim ?? startsSlim(id), slimChoice: slim)
         perform(on: id, failure: "Could not restart the device") { registry in
             try await registry.shutdown(id)
             try await registry.boot(id, options: options)
@@ -409,8 +416,38 @@ final class DeviceListModel {
     /// choice, so it starts that way from now on.
     func restart(_ id: DeviceID, choosingSlim slim: Bool) {
         guard !transitioning.contains(id) else { return }
-        slimChoices[id] = slim
+        setSlimChoice(slim, for: id)
         restart(id, slim: slim)
+    }
+
+    // MARK: Shared caches
+
+    /// A shared-cache build this window started, by runtime ID, while it runs or after it failed.
+    /// A build started anywhere else (the browser page, the `tether` command, an agent) shows
+    /// through `DeviceDescriptor.sharedCacheBuilding` instead.
+    enum SharedCacheBuild: Equatable {
+        case building
+        case failed(String)
+    }
+
+    private(set) var sharedCacheBuilds: [String: SharedCacheBuild] = [:]
+
+    /// Builds the shared cache of the device's runtime, then reads the devices again so their
+    /// Info tabs show the new status. A second request for the same runtime does nothing while
+    /// the first runs.
+    func buildSharedCache(for device: DeviceDescriptor) {
+        guard let runtimeID = device.runtimeID, sharedCacheBuilds[runtimeID] != .building else { return }
+        sharedCacheBuilds[runtimeID] = .building
+        let registry = registry
+        Task {
+            do {
+                _ = try await registry.buildSharedCache(runtimeID: runtimeID)
+                sharedCacheBuilds[runtimeID] = nil
+            } catch {
+                sharedCacheBuilds[runtimeID] = .failed(error.localizedDescription)
+            }
+            apply(await registry.refresh())
+        }
     }
 
     // MARK: Creating and removing devices
@@ -441,7 +478,7 @@ final class DeviceListModel {
     }
 
     func delete(_ id: DeviceID) {
-        slimChoices[id] = nil
+        setSlimChoice(nil, for: id)
         perform(on: id, failure: "Could not delete the device") { try await $0.deleteDevice(id) }
     }
 

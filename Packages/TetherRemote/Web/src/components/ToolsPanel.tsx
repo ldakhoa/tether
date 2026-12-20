@@ -603,6 +603,8 @@ export function ToolsPanel({
             onReconnect={onReconnect}
             onBoot={onBoot}
             onShutdown={onShutdown}
+            connection={connection}
+            toolNames={toolNames}
           />
         </section>
       )}
