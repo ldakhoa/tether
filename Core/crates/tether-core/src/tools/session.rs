@@ -1866,6 +1866,8 @@ impl ToolSession {
             // asks nothing.
             let late = step.parsed.tool != Tool::ReleaseDevice
                 && began.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN;
+            // A repetition's report belongs to the last attempt. Its receipt says what
+            // was sent without revealing the count, the match or the reason the loop ended.
             let action = report.action();
             let action = action.as_deref().map(without_receipt);
             if let Some(sentence) = report.withheld.get() {
@@ -1956,7 +1958,7 @@ impl ToolSession {
                         return Ok(Self::withheld(
                             content,
                             (number, total, name),
-                            None,
+                            action,
                             withholds(step, return_ui, last),
                             &sentence,
                         ));
@@ -1994,8 +1996,6 @@ impl ToolSession {
                 }
                 other => other,
             };
-            // A repetition's text is how it ended, not an action.
-            let repeated = matches!(outcome, StepOutcome::Repeated { .. });
             let output = match outcome {
                 StepOutcome::Stopped { .. } | StepOutcome::NoLongerHeld { .. } => {
                     unreachable!("handled above")
@@ -2057,7 +2057,7 @@ impl ToolSession {
                             return Ok(Self::withheld(
                                 content,
                                 (number, total, name),
-                                None,
+                                action,
                                 withholds(step, return_ui, last),
                                 &sentence,
                             ));
@@ -2083,7 +2083,6 @@ impl ToolSession {
                 }
             };
             if late && let Err(sentence) = self.may_show_screen(device).await? {
-                let action = if repeated { None } else { action };
                 return Ok(Self::withheld(
                     content,
                     (number, total, name),
@@ -2495,7 +2494,19 @@ fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, 
 fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
     let observation = parsed.observation.as_deref();
     let (screen, json) = match &parsed.call {
-        ToolCall::Settle(options) => (true, options.json),
+        ToolCall::Settle(options)
+        | ToolCall::Tap {
+            settle: Some(options),
+            ..
+        }
+        | ToolCall::DoubleTap {
+            settle: Some(options),
+            ..
+        }
+        | ToolCall::LongPress {
+            settle: Some(options),
+            ..
+        } => (true, options.json),
         ToolCall::WaitFor {
             screen: Some(screen),
             ..

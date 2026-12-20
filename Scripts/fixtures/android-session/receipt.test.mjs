@@ -31,3 +31,26 @@ test('reject missing, stale or contradictory results without logging the raw rec
     ]) assert.throws(() => verifyLogin(result, 'empty', false), error =>
         error instanceof assert.AssertionError && !error.message.includes('private-response'))
 })
+
+test('require the expected clipboard receipt on that invocation only', () => {
+    const clean = fresh + '\nINSTRUMENTATION_RESULT: clipboard=checked-empty'
+    const retained = fresh.replace('session=empty', 'session=inherited')
+        .replace('cookie=empty', 'cookie=authenticated').replaceAll('false', 'true')
+    const seeded = retained + '\nINSTRUMENTATION_RESULT: clipboard=round-trip'
+    verifyLogin(clean, 'empty', false, 'checked-empty')
+    verifyLogin(seeded, 'inherited', true, 'round-trip')
+    for (const result of [
+        fresh,
+        clean.replace('clipboard=checked-empty', 'clipboard=unavailable'),
+        clean.replace('clipboard=checked-empty', 'clipboard=unexpected'),
+        clean.replace('clipboard=checked-empty', 'clipboard=round-trip'),
+        clean + '\nINSTRUMENTATION_RESULT: clipboard=checked-empty',
+        clean + '\nINSTRUMENTATION_RESULT: clipboard = unexpected',
+        clean + '\nINSTRUMENTATION_RESULT: clipboard=synthetic-unexpected-content',
+    ]) assert.throws(() => verifyLogin(result, 'empty', false, 'checked-empty'), {
+        message: 'Unexpected login probe clipboard',
+    })
+    assert.throws(() => verifyLogin(seeded, 'inherited', true), /Unexpected login probe clipboard/)
+    assert.throws(() => verifyLogin(seeded.replace('round-trip', 'mismatch'), 'inherited', true, 'round-trip'),
+        /Unexpected login probe clipboard/)
+})

@@ -339,9 +339,13 @@ impl Executor<'_> {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
             ToolCall::Navigation(call) => {
-                super::navigation::run(session, device, call, async || {
-                    self.before_input(&device.id).await
-                })
+                super::navigation::run(
+                    session,
+                    device,
+                    call,
+                    async || self.before_input(&device.id).await,
+                    |receipt| self.report.sent_once(receipt.into()),
+                )
                 .await
             }
             ToolCall::SimulatorControls(call) => call.run(session).await,
@@ -1216,6 +1220,11 @@ impl Executor<'_> {
                 | ToolCall::PressKey { .. }
                 | ToolCall::PressButton { .. }
                 | ToolCall::KeySequence { .. }
+                | ToolCall::ImeAction
+                | ToolCall::InstallApp { .. }
+                | ToolCall::UninstallApp { .. }
+                | ToolCall::TerminateApp { .. }
+                | ToolCall::ClearAppData { .. }
                 | ToolCall::RotateCrown { .. }
                 | ToolCall::SystemAction { .. }
                 | ToolCall::Gesture(_)

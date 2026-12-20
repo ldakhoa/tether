@@ -371,11 +371,13 @@ fn screen_signature(tree: &UiElement) -> Vec<String> {
 const BACK_SETTLE: Duration = Duration::from_millis(700);
 
 /// `before_input` asks the device's holder again between the read that decides what to touch and
-/// the touch (see `Executor::before_input`).
+/// the touch (see `Executor::before_input`). `sent` records only a completed input, before
+/// any follow-up read. Keep screen labels and the outcome out of its receipt.
 pub async fn go_back(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    sent: impl FnOnce(&'static str),
 ) -> Result<ToolOutput, ToolFailure> {
     let name = &device.name;
     match device.platform {
@@ -387,8 +389,10 @@ pub async fn go_back(
                 other => ToolFailure::from(other),
             })?;
             let key = if device.platform == DevicePlatform::Android {
+                sent("Pressed the Back key.");
                 "the Back key"
             } else {
+                sent("Pressed the Menu button.");
                 "the Menu button"
             };
             Ok(ToolOutput::text(format!(
@@ -412,6 +416,7 @@ pub async fn go_back(
                     .unwrap_or_default();
                 before_input().await?;
                 session.tap(button.frame.center()).await?;
+                sent("Tapped the navigation bar's back button.");
                 return Ok(ToolOutput::text(format!(
                     "Tapped the navigation bar's back button{label} on {name}. Check the screen to see where you are."
                 ))
@@ -431,6 +436,7 @@ pub async fn go_back(
             let to = Point::new(tree.frame.x + size.width * 0.6, y);
             before_input().await?;
             session.swipe(from, to, Duration::from_millis(250)).await?;
+            sent("Swiped in from the left edge.");
             pause(BACK_SETTLE).await?;
             let outcome = match session.ui_tree().await {
                 Ok(after) if screen_signature(&after) == screen_signature(&tree) => {
@@ -756,10 +762,12 @@ pub async fn hide_keyboard(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    sent: impl FnOnce(&'static str),
 ) -> Result<ToolOutput, ToolFailure> {
     let name = &device.name;
     match session.hide_keyboard().await {
         Ok(KeyboardDismissal::Hidden) => {
+            sent("Sent the keyboard dismissal.");
             return Ok(ToolOutput::text(format!("Hid the keyboard of {name}."))
                 .with_summary("Hide keyboard"));
         }
@@ -804,6 +812,7 @@ pub async fn hide_keyboard(
     };
     before_input().await?;
     session.tap(key.frame.center()).await?;
+    sent("Tapped a keyboard dismissal key.");
     pause(KEYBOARD_SETTLE).await?;
     let gone = match session.ui_tree().await {
         Ok(tree) => !inspect_keyboard(&tree).showing,
@@ -832,15 +841,18 @@ pub async fn run(
     device: &DeviceDescriptor,
     call: &NavigationCall,
     before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    sent: impl FnOnce(&'static str),
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
         // `rotate` needs the device's own session, not the upright one this runs on.
         NavigationCall::Rotate(..) => Err(ToolFailure::Failed(
             "rotate runs on the device's own session.".into(),
         )),
-        NavigationCall::GoBack => go_back(session, device, before_input).await,
-        NavigationCall::HideKeyboard => hide_keyboard(session, device, before_input).await,
-        NavigationCall::ToggleKeyboard => toggle_keyboard(session, device, before_input).await,
+        NavigationCall::GoBack => go_back(session, device, before_input, sent).await,
+        NavigationCall::HideKeyboard => hide_keyboard(session, device, before_input, sent).await,
+        NavigationCall::ToggleKeyboard => {
+            toggle_keyboard(session, device, before_input, sent).await
+        }
     }
 }
 
@@ -852,6 +864,7 @@ pub async fn toggle_keyboard(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    sent: impl FnOnce(&'static str),
 ) -> Result<ToolOutput, ToolFailure> {
     let name = &device.name;
     let unsupported = || {
@@ -879,6 +892,7 @@ pub async fn toggle_keyboard(
             DeviceError::Unsupported(_) => unsupported(),
             other => ToolFailure::from(other),
         })?;
+    sent("Toggled the on-screen keyboard.");
     pause(KEYBOARD_SETTLE).await?;
     let (text, summary) = match (before, showing().await) {
         (Some(false), Some(true)) => (

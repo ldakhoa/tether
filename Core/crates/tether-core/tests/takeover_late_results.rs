@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::goal::{Conversation, ModelError, ModelSetup, ModelStarter, Piece};
+use tether_core::host::ApprovalDecision;
 use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot,
     HardwareButton, Point, Rect, ScreenshotRequest, TouchPhase, UiElement,
@@ -64,7 +65,8 @@ fn touches(phone: &FakeSession) -> usize {
         .count()
 }
 
-/// Delay exactly one read, either the first one or the one after the model saw its first screen.
+/// Delay the next selected read or app operation. A model can also request the delay
+/// after it sees its first screen.
 #[derive(Clone)]
 struct SlowPhone {
     phone: Arc<FakeSession>,
@@ -124,6 +126,30 @@ impl DeviceSession for SlowPhone {
     async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
         self.phone.hold_button(button, duration).await?;
         sleep(duration).await;
+        Ok(())
+    }
+
+    async fn terminate_app(&self, bundle_id: &str) -> DeviceResult<()> {
+        self.phone.terminate_app(bundle_id).await?;
+        self.wait().await;
+        Ok(())
+    }
+
+    async fn clear_app_data(&self, bundle_id: &str) -> DeviceResult<()> {
+        self.phone.clear_app_data(bundle_id).await?;
+        self.wait().await;
+        Ok(())
+    }
+
+    async fn install_app(&self, path: &std::path::Path) -> DeviceResult<()> {
+        self.phone.install_app(path).await?;
+        self.wait().await;
+        Ok(())
+    }
+
+    async fn uninstall_app(&self, bundle_id: &str) -> DeviceResult<()> {
+        self.phone.uninstall_app(bundle_id).await?;
+        self.wait().await;
         Ok(())
     }
 
@@ -666,6 +692,85 @@ async fn a_late_read_keeps_the_requested_format_without_a_screen_request() {
                 };
                 assert_eq!(text, expected, "{path} {tool} {format}");
             }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_batch_result_keeps_the_app_operation_once() {
+    for (tool, receipt) in [
+        ("install_app", "Installed Notes.app on Fake iPhone."),
+        (
+            "uninstall_app",
+            "Uninstalled com.example.Notes from Fake iPhone.",
+        ),
+        ("terminate_app", "Terminated com.example.Notes."),
+        (
+            "clear_app_data",
+            "Cleared data for com.example.Notes on Fake iPhone. The app is still installed.",
+        ),
+    ] {
+        for batch in [false, true] {
+            let holder = Arc::new(Holder::default());
+            let phone = FakeBackend::new().fake_session(DEVICE).unwrap();
+            let slow = SlowPhone {
+                phone: phone.clone(),
+                delay: Arc::new(AtomicBool::new(true)),
+            };
+            let h = Harness::with(vec![Some(ApprovalDecision::AllowOnce)], |host| {
+                host.holds = Some(holder.clone());
+                host.registry = DeviceRegistry::new(vec![Arc::new(slow)]);
+            });
+            h.session.keep_to_device_holds();
+            let args = if tool == "install_app" {
+                let app = h.home.join("Notes.app");
+                std::fs::create_dir(&app).unwrap();
+                json!({"path":app})
+            } else {
+                json!({"bundle_id":"com.example.Notes"})
+            };
+            let (name, mut request) = if batch {
+                ("batch", json!({"steps":[{"tool":tool,"arguments":args}]}))
+            } else {
+                (tool, args)
+            };
+            request["device"] = json!(DEVICE);
+            let sent = || {
+                phone
+                    .events()
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            FakeEvent::Install(_)
+                                | FakeEvent::Uninstall(_)
+                                | FakeEvent::Terminate(_)
+                                | FakeEvent::ClearAppData(_)
+                        )
+                    })
+                    .count()
+            };
+            // Clearing app data requires an exact device and its own approval.
+            if batch && tool == "clear_app_data" {
+                let failure = h.call(name, request).await.unwrap_err();
+                assert!(
+                    failure
+                        .to_string()
+                        .contains("clear_app_data cannot run inside a batch."),
+                    "{failure}"
+                );
+                assert_eq!(sent(), 0);
+                continue;
+            }
+            let person = async {
+                sleep(Duration::from_millis(850)).await;
+                assert_eq!(sent(), 1, "{tool} {batch}");
+                holder.0.store(true, Ordering::SeqCst);
+            };
+            let (reply, ()) = tokio::join!(h.call(name, request), person);
+            let all = refused(reply);
+            assert_eq!(sent(), 1);
+            assert_eq!(all.matches(receipt).count(), 1, "{tool} {batch}: {all}");
         }
     }
 }

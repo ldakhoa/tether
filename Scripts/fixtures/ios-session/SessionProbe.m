@@ -2,6 +2,7 @@
 #import <Security/Security.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreLocation/CoreLocation.h>
+#import "PrivateNetworkProbe.h"
 
 // Synthetic markers only. Never read pasteboard contents, credentials or camera images.
 // The driver requests this check only on a dedicated simulator with Mac sync off.
@@ -76,6 +77,7 @@ static BOOL checkLoginCookie(BOOL seed) {
     NSURL *report = [root URLByAppendingPathComponent:result];
     if ([status isEqualToString:(seed ? @"seeded-v2" : @"resumed-v2")]) {
         BOOL privateBoard = [args containsObject:@"private-pasteboard"];
+        BOOL privateNetwork = [args containsObject:@"private-network"];
         // UIPasteboard requires a foreground app. Publish a single receipt even
         // if the app becomes active again during the asynchronous cookie flush.
         self.pendingCheck = ^{
@@ -85,12 +87,22 @@ static BOOL checkLoginCookie(BOOL seed) {
                 receipt = checkPrivatePasteboard(seed, marker)
                     ? [receipt stringByAppendingString:@"-private"] : @"pasteboard";
             }
-            void (^publish)(void) = ^{
-                [receipt writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            void (^finish)(NSString *) = ^(NSString *result) {
+                void (^publish)(void) = ^{
+                    [result writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                };
+                // The harness terminates the app as soon as it sees the receipt.
+                if (seed) [NSURLSession.sharedSession flushWithCompletionHandler:publish];
+                else publish();
             };
-            // The harness terminates the app as soon as it sees the receipt.
-            if (seed) [NSURLSession.sharedSession flushWithCompletionHandler:publish];
-            else publish();
+            if (privateNetwork && [receipt hasSuffix:@"-private"]) {
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    NSString *failure = checkPrivateNetwork(seed);
+                    finish(failure ?: [receipt stringByAppendingString:seed ? @"-network-seeded" : @"-network-retained"]);
+                });
+            } else {
+                finish(receipt);
+            }
         };
     } else {
         [status writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];

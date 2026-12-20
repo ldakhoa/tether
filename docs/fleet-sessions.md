@@ -81,7 +81,11 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     the final read of a goal, even when the model gave no command. The model gets no further screen.
   - A call that was waiting for the device's turn or for a person's approval is refused, and
     `build_and_run` skips installation if control changes during the build. A launch that already
-    happened stays in the result, including in a batch. A call that reads the screen to decide
+    happened stays in the result, including in a batch. The same applies to a keyboard
+    action or app installation. If control changes while a repeated step waits, the result
+    can show the last input sent. It leaves out the condition, count and final screen.
+    A tap, double tap or long press with `settle` still defaults to JSON with
+    `screen_withheld`, even without `return_ui`. A call that reads the screen to decide
     what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
     again between that read and its first input, and sends no input once the device is taken;
     an `accessibility_audit` with `largest_text` then leaves the text size alone and fails with

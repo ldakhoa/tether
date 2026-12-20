@@ -81,7 +81,7 @@ test('only the first launch can borrow time and the total deadline still applies
         assert.equal(binary, 'xcrun', 'shared probes must not inspect Mac preferences')
         if (command === 'get_app_container') return data
         if (command === 'launch') {
-            assert.deepEqual(extra, [], 'shared probes must never request clipboard access')
+            assert.deepEqual(extra, [], 'shared probes must never request private pasteboard or network checks')
             launches.push([mode, options.timeout])
             elapsed += mode === 'seed' ? 180_000 : 90_000
             writeFileSync(join(data, 'Documents', mode), mode === 'seed' ? 'seeded-v2-cookie' : 'resumed-v2-cookie')

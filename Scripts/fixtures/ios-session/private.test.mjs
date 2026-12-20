@@ -53,7 +53,10 @@ test('private inventory rejects duplicate, wrong state, unowned or redirected st
     assert.equal(emptySet(set), false)
 })
 
-function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'resumed-v2-cookie-private' } = {}) {
+const privateReceipt = mode => mode === 'seed'
+    ? 'seeded-v2-cookie-private-network-seeded' : 'resumed-v2-cookie-private-network-retained'
+
+function privateProbe(t, { sync = () => '0', report = privateReceipt } = {}) {
     const { root, set, row } = fixture(t)
     const cwd = process.cwd()
     process.chdir(root)
@@ -69,12 +72,15 @@ function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 
             commands.push('sync')
             return sync(launches.length)
         }
-        const [tool, flag, path, command, target, , mode, marker] = args
+        const [tool, flag, path, command, target, , mode, ...markers] = args
         assert.deepEqual([binary, tool, flag, path, target], ['xcrun', 'simctl', '--set', set, id])
         commands.push(command)
+        if (command === 'spawn') {
+            assert.deepEqual(args.slice(5), ['launchctl', 'setenv', 'TETHER_PROXY_HOST', '127.0.0.1', 'TETHER_PROXY_PORT', '1'])
+        }
         if (command === 'get_app_container') return sandbox
         if (command === 'launch') {
-            assert.equal(marker, 'private-pasteboard')
+            assert.deepEqual(markers, ['private-pasteboard', 'private-network'])
             launches.push(mode)
             writeFileSync(join(sandbox, 'Documents', mode), report(mode))
         }
@@ -99,7 +105,7 @@ test('private probe pins the set and checks sync before every launch through rei
     await run()
     assert.deepEqual(launches, ['seed', 'resume', 'reinstall'])
     assert.deepEqual(commands, ['bootstatus', 'install', 'get_app_container', 'sync', 'launch', 'terminate',
-        'privacy', 'privacy', 'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
+        'spawn', 'privacy', 'privacy', 'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
 })
 
 for (const [name, sync, expected] of [
@@ -117,12 +123,10 @@ for (const [name, sync, expected] of [
 
 for (const [name, report, failure] of [
     ['stale pasteboard', () => 'pasteboard', 'pasteboard seed'],
-    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'pasteboard', 'pasteboard resume'],
+    ['missing marker on resume', mode => mode === 'resume' ? 'pasteboard' : privateReceipt(mode), 'pasteboard resume'],
     ['inherited cookie', () => 'cookie', 'cookie seed'],
-    ['missing cookie after termination', mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'cookie', 'cookie resume'],
-    ['missing cookie after reinstall', mode => ({
-        seed: 'seeded-v2-cookie-private', resume: 'resumed-v2-cookie-private', reinstall: 'cookie',
-    })[mode], 'cookie reinstall'],
+    ['missing cookie after termination', mode => mode === 'resume' ? 'cookie' : privateReceipt(mode), 'cookie resume'],
+    ['missing cookie after reinstall', mode => mode === 'reinstall' ? 'cookie' : privateReceipt(mode), 'cookie reinstall'],
     ['probe without cookie assertion', () => 'seeded-v2-private', 'unexpected status seed'],
     ['camera-only probe', () => 'seeded-private', 'unexpected status seed'],
     ['legacy probe', () => 'seeded-v2', 'unexpected status seed'],
@@ -131,6 +135,29 @@ for (const [name, report, failure] of [
     test('private probe rejects ' + name + ' without logging contents', async t => {
         const { run } = privateProbe(t, { report })
         await assert.rejects(run(), { message: 'worker check: ios ' + failure })
+    })
+}
+
+for (const [mode, result, failure] of [
+    ['seed', 'network-route', 'network-route'],
+    ['resume', 'network-route', 'network-route'],
+    ['reinstall', 'network-route', 'network-route'],
+    ['seed', 'network-inherited', 'network-inherited'],
+    ['seed', 'network-http', 'network-http'],
+    ['seed', 'network-cache', 'network-cache'],
+    ['seed', 'seeded-v2-cookie-private', 'unexpected status'],
+    ['resume', 'network-cache', 'network-cache'],
+    ['reinstall', 'network-cache', 'network-cache'],
+    ['reinstall', 'resumed-v2-cookie-private-network-seeded', 'unexpected status'],
+]) {
+    test('private probe rejects ' + result + ' at ' + mode + ' without retrying', async t => {
+        const { commands, launches, run } = privateProbe(t, {
+            report: phase => phase === mode ? result : privateReceipt(phase),
+        })
+        await assert.rejects(run(), { message: 'worker check: ios ' + failure + ' ' + mode })
+        const phases = ['seed', 'resume', 'reinstall']
+        assert.deepEqual(launches, phases.slice(0, phases.indexOf(mode) + 1))
+        assert.equal(commands.at(-1), 'launch')
     })
 }
 

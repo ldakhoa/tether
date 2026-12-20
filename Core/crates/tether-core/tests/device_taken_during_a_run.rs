@@ -2253,10 +2253,13 @@ async fn a_repetition_that_ends_after_the_take_says_nothing_of_how_it_ended() {
     let output = output.unwrap();
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
+    assert_eq!(began(&phone), 1);
     assert_eq!(
         all,
-        format!("Stopped at step 1 of 1 (tap).\n{OUTCOME_WITHHELD}")
+        format!("Stopped at step 1 of 1 (tap): Tapped \"One\" at (100, 220).\n{OUTCOME_WITHHELD}")
     );
+    assert!(!all.contains(SECRET) && !all.contains("Done"), "{all}");
+    holder.assert_nothing_after_refusal();
 }
 
 #[tokio::test(start_paused = true)]
@@ -2913,4 +2916,134 @@ async fn a_browser_saving_without_elements_shares_no_notes_refs_or_baseline() {
     h.phone().set_ui_tree(three_buttons());
     taps(&h.session, &old).await.unwrap();
     assert_unchanged(&diff_of(&h.session).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_batch_result_keeps_the_settled_gestures_screen_format() {
+    for (tool, touches, action) in [
+        ("tap", 1, r#"Tapped "One" at (100, 220)."#),
+        ("double_tap", 2, r#"Double-tapped "One" at (100, 220)."#),
+        (
+            "long_press",
+            1,
+            r#"Long-pressed "One" at (100, 220) for 300 ms."#,
+        ),
+    ] {
+        for format in [None, Some("json"), Some("text")] {
+            for batch in [false, true] {
+                let holder = Holder::untaken();
+                let h = agent(&holder);
+                let phone = h.phone();
+                let mut args = json!({"label":"One","settle":true,"timeout_ms":3000});
+                if tool == "long_press" {
+                    args["duration_ms"] = json!(300);
+                }
+                if let Some(format) = format {
+                    args["format"] = json!(format);
+                }
+                let (name, mut request) = if batch {
+                    ("batch", json!({"steps":[{"tool":tool,"arguments":args}]}))
+                } else {
+                    (tool, args)
+                };
+                request["device"] = json!(DEVICE);
+                let (output, ()) = tokio::join!(
+                    h.call(name, request),
+                    restless_person(&holder, &phone, touches, Duration::ZERO),
+                );
+                let output = output.unwrap();
+                let all = output.joined_text();
+                assert!(output.is_error, "{all}");
+                assert_eq!(began(&phone), touches);
+                if format == Some("text") {
+                    let prefix = if batch {
+                        format!("Stopped at step 1 of 1 ({tool}): ")
+                    } else {
+                        String::new()
+                    };
+                    assert_eq!(all, format!("{prefix}{action}\n{WITHHELD}"));
+                } else {
+                    let mut expected = json!({"action":action,"screen_withheld":WITHHELD});
+                    if batch {
+                        expected["stopped"] = json!(format!("Stopped at step 1 of 1 ({tool})."));
+                    }
+                    assert_eq!(first_json(&all), expected, "{name} {tool}: {all}");
+                }
+                assert!(!all.contains(SECRET), "{all}");
+                holder.assert_nothing_after_refusal();
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repetition_that_needs_no_input_has_no_receipt() {
+    // Take the device just after the condition is read, before the final screen check.
+    let holder = Holder::taken_after_asks(3);
+    let h = agent(&holder);
+    let output = h
+        .call(
+            "batch",
+            json!({"device":DEVICE,"return_ui":true,"steps":[
+                {"tool":"tap","label":"Two","repeat_until":{"label":"One","max_times":1}}
+            ]}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert_eq!(
+        first_json(&all),
+        json!({"stopped":"Stopped at step 1 of 1 (tap).","screen_withheld":WITHHELD})
+    );
+    assert_eq!(began(&h.phone()), 0);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_batch_result_keeps_the_swipe_but_not_how_the_repetition_ended() {
+    for return_ui in [false, true] {
+        for met in [false, true] {
+            let holder = Holder::untaken();
+            let h = agent(&holder);
+            let phone = h.phone();
+            let person = async {
+                sleep(Duration::from_millis(700)).await;
+                assert_eq!(began(&phone), 1);
+                holder.take();
+                phone.set_ui_tree(screen(vec![
+                    button(if met { "Done" } else { "Next" }, 300.),
+                    button(SECRET, 460.),
+                ]));
+            };
+            let (output, ()) = tokio::join!(
+                h.call("batch", json!({"device":DEVICE,"return_ui":return_ui, "steps":[
+                    {"tool":"swipe","from_x":80,"from_y":350,"to_x":80,"to_y":170,"duration_ms":1500,
+                    "repeat_until":{"label":"Done","max_times":1}}
+                ]})),
+                person,
+            );
+            let output = output.unwrap();
+            let all = output.joined_text();
+            let action = "Swiped from (80, 350) to (80, 170) in 1500 ms.";
+            assert!(output.is_error, "{all}");
+            assert_eq!(began(&phone), 1);
+            if return_ui {
+                assert_eq!(
+                    first_json(&all),
+                    json!({
+                        "stopped":"Stopped at step 1 of 1 (swipe).",
+                        "action":action, "screen_withheld":WITHHELD
+                    })
+                );
+            } else {
+                assert_eq!(
+                    all,
+                    format!("Stopped at step 1 of 1 (swipe): {action}\n{OUTCOME_WITHHELD}")
+                );
+            }
+            assert!(!all.contains(SECRET), "{all}");
+            holder.assert_nothing_after_refusal();
+        }
+    }
 }

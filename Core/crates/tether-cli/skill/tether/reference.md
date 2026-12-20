@@ -311,7 +311,10 @@ Tether may offer more tools than this file lists.
   later fields of a `fill`, the later drags of a scroll search). Do not send it again.
   `build_and_run` skips installation if the device was taken during the build. If the app
   already launched, the result keeps that receipt, including in a batch. Check for a completed
-  swipe or button hold even when you did not request the screen. Any call that
+  swipe, button hold or keyboard action even when you did not request the screen. If a
+  `repeat_until` step loses control during its final check, the receipt can show its last input.
+  The count and condition are withheld. A tap, double tap or long press with `settle=true`
+  defaults to JSON with a screen_withheld field, both alone and in a batch. Any call that
   took a second or more, whether it succeeded or failed, fails once the device is taken with
   what it sent (`Sent input to field 1 of 2.`), under screen_withheld or outcome_withheld in
   JSON, but not the screen, its changes, anything else it read (an audit, an alert, a web page,

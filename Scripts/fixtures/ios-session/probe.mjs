@@ -64,7 +64,7 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
             } catch { /* Unknown sync state must stop the probe. */ }
             assert.ok(sync === '0', 'worker check: ios pasteboard sync unsafe')
         }
-        sim('launch', app, mode, ...(privateSet ? ['private-pasteboard'] : []))
+        sim('launch', app, mode, ...(privateSet ? ['private-pasteboard', 'private-network'] : []))
         console.error('worker check: ios ' + mode + ' status')
         for (let i = 0; i < 600 && now() < deadline && !existsSync(file); i++) await delay(100)
         assert.ok(existsSync(file), 'missing status')
@@ -72,7 +72,13 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         if (/^(?:write -?\d+|state(?: -?\d+){5})$/.test(status)) console.error('worker check: ' + status)
         if (status === 'cookie') throw new Error('worker check: ios cookie ' + mode)
         if (privateSet && status === 'pasteboard') throw new Error('worker check: ios pasteboard ' + mode)
-        const receipt = expected + (privateSet ? '-cookie-private' : '-cookie')
+        let receipt = expected + '-cookie'
+        if (privateSet) {
+            if (['network-inherited', 'network-http', 'network-cache', 'network-route'].includes(status)) {
+                throw new Error('worker check: ios ' + status + ' ' + mode)
+            }
+            receipt += mode === 'seed' ? '-private-network-seeded' : '-private-network-retained'
+        }
         assert.ok(status === receipt, 'worker check: ios unexpected status ' + mode)
         sim('terminate', app)
     }
@@ -81,6 +87,9 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
     sim('install', 'SessionProbe.app')
     await launch('seed', 'seeded-v2')
     phase = 'resume'
+    // These proxy address fields belong to the private simulator's launchd. No
+    // library, certificate, Mac routing setting or system proxy is installed.
+    if (privateSet) sim('spawn', 'launchctl', 'setenv', 'TETHER_PROXY_HOST', '127.0.0.1', 'TETHER_PROXY_PORT', '1')
     console.error('worker check: ios camera grant')
     sim('privacy', 'grant', 'camera', app)
     console.error('worker check: ios microphone denial')

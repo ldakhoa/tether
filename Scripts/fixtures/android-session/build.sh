@@ -13,7 +13,13 @@ jar="$ANDROID_HOME/platforms/android-35/android.jar"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-javac --release 11 -classpath "$jar" -d "$tmp" "$src/$name.java"
+sources=("$src/$name.java")
+if [[ $name == SessionProbe ]]; then
+    javac --release 11 -d "$tmp/check" "$src/ClipboardCheck.java" "$src/ClipboardCheckTest.java"
+    java -cp "$tmp/check" dev.tether.sessionprobe.ClipboardCheckTest
+    sources+=("$src/ClipboardCheck.java")
+fi
+javac --release 11 -classpath "$jar" -d "$tmp" "${sources[@]}"
 # Include nested views in the fixture. Only this package was compiled in the new directory.
 "$tools/d8" --min-api 28 --lib "$jar" --output "$tmp" "$tmp/dev/tether/$package/"*.class
 "$tools/aapt2" link -I "$jar" --manifest "$src/AndroidManifest.xml" -o "$tmp/base.apk"

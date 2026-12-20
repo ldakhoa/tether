@@ -659,7 +659,12 @@ async fn a_slow_read_before_a_navigation_tap_sends_no_touch_after_takeover() {
                 .await;
             if take {
                 assert_eq!(touches(&a.phone()), 0, "{tool}: {reply:?}");
-                refused(&reply);
+                let message = refused(&reply);
+                assert!(
+                    !message.contains("Pressed") && !message.contains("Tapped"),
+                    "{message}"
+                );
+                assert!(!message.contains("\"action\""), "{message}");
             } else {
                 assert_eq!(touches(&a.phone()), 1, "{tool}: {reply:?}");
                 assert!(
@@ -804,4 +809,89 @@ async fn a_fills_later_fields_are_named_from_the_request() {
         text_of(&reply),
         "Filled \"Name\" with \"a\".\nFilled \"Email\" with \"b\"."
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_batch_result_keeps_only_the_navigation_input() {
+    let back = screen(vec![
+        UiElement::new("Button", Rect::new(16., 62., 44., 44.))
+            .label("Settings")
+            .identifier("BackButton"),
+    ]);
+    let mut done = keyboard("return");
+    done.push(
+        UiElement::new("Button", Rect::new(330., 545., 60., 40.))
+            .label("Done")
+            .identifier("Done"),
+    );
+    for (tool, args, tree, action) in [
+        (
+            "press_key",
+            json!({"key":"ime_action"}),
+            screen(keyboard("Search")),
+            "Pressed the keyboard action.",
+        ),
+        (
+            "go_back",
+            json!({}),
+            back,
+            "Tapped the navigation bar's back button.",
+        ),
+        (
+            "hide_keyboard",
+            json!({}),
+            screen(done),
+            "Tapped a keyboard dismissal key.",
+        ),
+    ] {
+        for batch in [false, true] {
+            let a = Agent::slow();
+            a.phone().set_ui_tree(tree.clone());
+            let mut step = args.clone();
+            step["wait_for"] = json!({"label":"Wanted","timeout_ms":3000});
+            step["format"] = json!("json");
+            let (name, request) = if batch {
+                ("batch", json!({"steps":[{"tool":tool,"arguments":step}]}))
+            } else {
+                (tool, step)
+            };
+            let reply = a
+                .during(
+                    name,
+                    request,
+                    true,
+                    Duration::from_millis(900),
+                    async || {
+                        assert_eq!(touches(&a.phone()), 1, "{tool}");
+                        a.phone().set_ui_tree(screen(vec![button(SECRET, 400.)]));
+                    },
+                )
+                .await;
+            let all = refused(&reply);
+            let value: Value = serde_json::from_str(&all).unwrap_or_else(|_| panic!("{all}"));
+            assert_eq!(value["action"], action, "{tool}: {all}");
+            assert!(value["outcome_withheld"].is_string(), "{all}");
+            assert_eq!(value.get("stopped").is_some(), batch);
+            assert_eq!(touches(&a.phone()), 1);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_batch_result_with_no_keyboard_input_has_no_receipt() {
+    let a = Agent::slow();
+    let reply = a
+        .during(
+            "hide_keyboard",
+            json!({"wait_for":{"label":"Wanted","timeout_ms":3000}}),
+            true,
+            Duration::from_millis(900),
+            async || {},
+        )
+        .await;
+    let all = refused(&reply);
+    let value: Value = serde_json::from_str(&all).unwrap();
+    assert!(value["outcome_withheld"].is_string(), "{all}");
+    assert!(value.get("action").is_none(), "{all}");
+    assert_eq!(touches(&a.phone()), 0);
 }

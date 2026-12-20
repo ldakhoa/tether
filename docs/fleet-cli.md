@@ -790,9 +790,9 @@ the test host. Camera, microphone and location permissions must all be
 undecided. The app writes synthetic markers, including a persistent Secure
 cookie for `login.fleet.invalid`. It checks the cookie header locally and
 waits for URLSession to flush the cookie store before reporting success.
-No request leaves the app. Using simctl, the driver grants camera and
-while-in-use location access and denies microphone access. All three markers
-and all three decisions must survive termination and an in-place reinstall.
+The cookie check makes no network request. Using simctl, the driver grants
+camera and while-in-use location access and denies microphone access. All three
+markers and all three decisions must survive termination and an in-place reinstall.
 The app reads permission states without starting sensors. Each invocation
 creates a different device.
 The fixture shares a 480-second budget across its simctl commands and status
@@ -814,7 +814,7 @@ This command leaves local Simulator preferences unchanged. The hosted
 workflow disables sync on its disposable GitHub VM before starting Simulator.
 The test uses one temporary hub and restarts the dedicated daemon in the
 same state directory after the first worker retires. Admin and QA device
-tokens each request a single-use lease. A separate admin token writes each
+tokens each request a single-use lease. Each account uses a separate token to write its
 report. Both native jobs must receive distinct UDIDs, use the private set,
 pass the sandbox, Keychain and permission checks above, receive a Watch frame
 and reject a competing command. Each retirement must clear the provisioning
@@ -836,8 +836,19 @@ Before each launch the driver checks that Simulator pasteboard sync is still
 off. On each private simulator the probe requires an empty general pasteboard
 at first launch, writes one local-only synthetic item and checks its type
 after relaunch and reinstall. It never reads the contents. An existing item
-fails the check before the probe writes anything. Network isolation requires
-a separate test.
+fails the check before the probe writes anything.
+
+Each private lease also checks the fixture app's disk-backed HTTP response
+cache independently of the login cookie. The first launch must find no entry
+for the same synthetic URL on either lease. It makes one HTTP exchange with
+its own temporary IPv4 loopback listener and caches the verified response.
+After relaunch and in-place reinstall the probe must find that response in
+the cache with the listener closed. The fixture also checks the simulator's
+launch environment outside the app container. Tether's proxy address fields
+must start unset. The driver sets them to a loopback marker on the private
+simulator and the next two app launches must see it. No routing library
+or certificate is installed. The fixture leaves the system proxy and VPN
+untouched and sends no external traffic.
 
 To test idle expiry followed by two disposable Android jobs on the same Mac, run
 
@@ -884,7 +895,17 @@ and approximate location permissions on that private emulator only. The app
 checks both permissions are initially denied, granted after the change and
 still granted after process restart and reinstall. It never records audio
 or reads location. The QA job must start with both permissions denied
-and find no key, token or cookie. No external account is used. Cloud backup,
+and find no key, token or cookie.
+
+Both jobs check for an empty guest clipboard in the focused app on an unlocked
+emulator. Each then writes a random marker, verifies that it is present, reads it
+back and clears it. This catches denied reads that appear empty. After reinstalling
+the app, the first job leaves another marker for the isolation check. Before each
+operation the driver verifies the private AVD, headless emulator and ADB transport.
+The guest also checks its name and boot ID in the same shell that runs the command.
+No clipboard text is reported.
+
+No external account is used. Cloud backup,
 system accounts, identity providers and hardware-backed keys need separate
 verification.
 
