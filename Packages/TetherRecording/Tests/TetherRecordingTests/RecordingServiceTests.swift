@@ -449,11 +449,10 @@ struct RecordingEdgeCaseTests {
             let recording = try await recorder.startRecording(of: session, to: nil)
             try await Task.sleep(for: .milliseconds(150))
             let id = session.device.id
-            async let one = Result { try await recorder.stopRecording(deviceID: id) }
-            async let two = Result { try await recorder.stopRecording(deviceID: id) }
-            let results = await [one, two]
+            async let one = try? recorder.stopRecording(deviceID: id)
+            async let two = try? recorder.stopRecording(deviceID: id)
             // One of them stopped it; the other either got the same file or was told nothing runs.
-            let urls = results.compactMap { try? $0.get() }
+            let urls = await [one, two].compactMap { $0 }
             #expect(urls.contains(recording.url))
             #expect(urls.allSatisfy { $0 == recording.url })
             #expect(try await inspectMovie(at: recording.url).frameCount >= 1)

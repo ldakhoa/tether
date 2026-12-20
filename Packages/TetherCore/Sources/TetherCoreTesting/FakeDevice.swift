@@ -549,6 +549,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         /// What `readDiagnosticReport` returns for a report; `sampleCrashReport` for the others.
         var reportContents: [DiagnosticReport.ID: Data] = [:]
         var logs: [LogEntry] = FakeSession.sampleLogs
+        var openedLogStream = false
         var orientation: DeviceOrientation = .portrait
         /// Whether the keyboard is up, for `hideKeyboard`.
         var keyboardShown = false
@@ -774,6 +775,9 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         state.withLock { $0.settings.appearance = appearance }
         refreshPictureScenes()
     }
+    /// A live log subscription has been registered and can receive its first entry.
+    public var hasOpenedLogStream: Bool { state.withLock { $0.openedLogStream } }
+
     /// Adds a line to the log; open `logStream`s deliver it.
     public func appendLog(_ entry: LogEntry) {
         state.withLock { $0.logs.append(entry) }
@@ -1256,6 +1260,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
 
     public func logStream(matching filter: LogFilter) -> AsyncThrowingStream<LogEntry, any Error> {
         let entries = liveLogs.stream()
+        state.withLock { $0.openedLogStream = true }
         return AsyncThrowingStream { continuation in
             let task = Task {
                 for await entry in entries where filter.matches(entry) {

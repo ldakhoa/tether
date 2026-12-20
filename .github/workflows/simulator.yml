@@ -1,0 +1,40 @@
+name: iOS Simulator
+
+on:
+  schedule:
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Live simulator tests
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build simulator tests before booting
+        run: Scripts/heavy.sh swift build --package-path Packages/TetherSimulator --build-tests -j 8 -Xswiftc -warnings-as-errors
+
+      # On fresh VMs, building these caches during first boot can stall Settings and accessibility.
+      - name: Prepare Simulator runtime caches
+        timeout-minutes: 12
+        env:
+          RUNNER_TYPE: ${{ runner.environment }}
+        run: |
+          test "$RUNNER_TYPE" = github-hosted
+          xcrun simctl runtime dyld_shared_cache update --all
+
+      - name: Test the backend and session on a disposable iPhone
+        run: |
+          udid=$(xcrun simctl create TetherTest-CI com.apple.CoreSimulator.SimDeviceType.iPhone-16)
+          trap 'xcrun simctl delete "$udid"' EXIT
+          export TETHER_SIM_TESTS=1 TETHER_SIM_UDID="$udid"
+          Scripts/with-simulator.sh "$udid" Scripts/heavy.sh swift test \
+            --package-path Packages/TetherSimulator --skip-build --no-parallel -j 8 \
+            --filter 'Simulator(Backend|Session)LiveTests'

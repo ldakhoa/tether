@@ -96,6 +96,12 @@ extension FakeDisplay {
 final class FakeDisplayAnimator: @unchecked Sendable {
     private static let ringSize = 6
 
+    private static let timebase: mach_timebase_info_data_t = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return info
+    }()
+
     private let width: Int
     private let height: Int
     private let scale: Double
@@ -232,7 +238,12 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         var delay = 0
         if jitterMicroseconds > 0, number > 0 {
             delay = Int(random.next() % UInt64(jitterMicroseconds + 1))
-            if delay > 0 { usleep(useconds_t(delay)) }
+            // usleep can coalesce a short delay with the next frame on a virtual Mac.
+            // Use the same monotonic time base as the display timer for the deadline.
+            if delay > 0 {
+                let ticks = UInt64(delay) * 1000 * UInt64(Self.timebase.denom) / UInt64(Self.timebase.numer)
+                mach_wait_until(mach_absolute_time() + ticks)
+            }
         }
         publish(surface)
         counts.withLock { counts in

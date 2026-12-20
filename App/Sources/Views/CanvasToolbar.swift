@@ -50,6 +50,8 @@ struct CanvasToolbar: ToolbarContent {
     }
 }
 
+// Xcode 27 first exposes this API, including for deployment back to macOS 26.1.
+#if compiler(>=6.4)
 extension CanvasToolbarGroup {
     @available(macOS 26.1, *)
     var visibilityPriority: ToolbarItemVisibilityPriority {
@@ -60,16 +62,21 @@ extension CanvasToolbarGroup {
         }
     }
 }
+#endif
 
 extension ToolbarContent {
     /// How readily this content moves to the overflow menu; see `CanvasToolbarGroup`.
     @ToolbarContentBuilder
     func overflowPriority(_ group: CanvasToolbarGroup) -> some ToolbarContent {
+        #if compiler(>=6.4)
         if #available(macOS 26.1, *) {
             visibilityPriority(group.visibilityPriority)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 }
 

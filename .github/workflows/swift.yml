@@ -1,0 +1,70 @@
+name: Swift
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  JOBS: "4"
+  CARGO_BUILD_JOBS: "4"
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  swift:
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Swift packages
+            target: test-packages
+          - name: macOS app
+            target: test-app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+
+      # Only the app needs Tuist. mise.toml pins the version used by Xcode Cloud.
+      - uses: jdx/mise-action@v3
+        if: matrix.target == 'test-app'
+
+      - name: Install Rust and the targets for the Swift bindings and browser client
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+            --target aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+
+      - name: Match wasm-bindgen to the browser client
+        run: |
+          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)
+          test -n "$version"
+          if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
+            Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
+          fi
+
+      # On a fresh checkout both targets build the bindings. test-app also generates the workspace.
+      - run: make ${{ matrix.target }}

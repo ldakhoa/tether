@@ -175,8 +175,10 @@ struct DriverConfigurationTests {
 
 @Suite("Touch fallback")
 struct DriverInputTests {
+    // Both fingers in a gesture use the same time origin, even if building a track takes time.
+    private let start = ContinuousClock.now
+
     private func track(_ points: [(Double, Double, Double)]) -> DriverInput.Track {
-        let start = ContinuousClock.now
         var track = DriverInput.Track()
         for (x, y, seconds) in points {
             track.points.append(CGPoint(x: x, y: y))

@@ -201,13 +201,16 @@ test-android-display: ## Exercise gRPC recovery and H.264 on a disposable emulat
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh display
 
 .PHONY: test-packages
+# Keep frame timers, video encoders and remote sockets from competing within each test run.
 test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
 	@failed=(); \
 	for tests in Packages/$(if $(PACKAGE),$(PACKAGE),*)/Tests; do \
 		[[ -d $$tests ]] || { echo "error: no package with tests at $$(dirname "$$tests")" >&2; exit 1; }; \
 		package="$$(dirname "$$tests")"; \
 		echo "==> $$package"; \
-		(cd "$$package" && ../../$(HEAVY) swift test -j $(JOBS) -Xswiftc -warnings-as-errors \
+		options=(); \
+		case "$$package" in Packages/TetherCore|Packages/TetherRecording|Packages/TetherRemote) options+=(--no-parallel) ;; esac; \
+		(cd "$$package" && $(if $(GITHUB_ACTIONS),../../Scripts/report-stuck.py --after 600) ../../$(HEAVY) swift test -j $(JOBS) "$${options[@]}" -Xswiftc -warnings-as-errors \
 			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
@@ -231,7 +234,7 @@ bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS=
 
 .PHONY: test-app
 test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
-	$(XCODEBUILD) SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
+	$(XCODEBUILD) SWIFT_SUPPRESS_WARNINGS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
 .PHONY: lint
 lint: ## Clippy with warnings as errors, the Rust formatting check, and the links in the guides

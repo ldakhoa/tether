@@ -153,8 +153,8 @@ Each check cleans up only the simulator or emulator it creates.
 - `Makefile`: the commands for building, running and checking (`make` lists them), over the
   scripts below.
 - `Scripts/`: build, release and resource-limiting helpers (how they are used is in
-  [CLAUDE.md](CLAUDE.md#building-and-checking)), and `check.sh`, the checks CI runs on every pull
-  request. `Scripts/lib/` holds what the build scripts share.
+  [CLAUDE.md](CLAUDE.md#building-and-checking)), and `check.sh`, the checks that run without Xcode.
+  `Scripts/lib/` holds what the build scripts share.
 - `.claude/`: Claude Code's settings for this repository (what it refuses, and its hooks) and the
   `verify` skill, which runs a change the way someone would use it. `REVIEW.md` tells a reviewer,
   human or Claude, what matters most here.
@@ -163,6 +163,12 @@ The landing page is not here: it has its own repository, `tether-site` (static H
 JavaScript with no build step and no third-party requests).
 
 ## Sending a change
+
+GitHub Actions runs `make test-packages` and `make test-app` on separate macOS runners for
+each pull request and push to `main`. The Core workflow runs `Scripts/check.sh` on every pull
+request and on pushes that touch its listed paths. The app job builds the Debug app and runs
+its unit and snapshot tests. The iOS Simulator workflow runs live backend and session tests
+nightly and on manual dispatch using a disposable iPhone simulator.
 
 Open a pull request against `main`. Before you do:
 
