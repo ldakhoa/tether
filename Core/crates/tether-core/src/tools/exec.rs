@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
@@ -84,16 +84,29 @@ pub(super) trait HolderCheck: Send + Sync {
 /// device's holder again: a person could have taken the device during a longer wait.
 pub(super) const ASK_BEFORE_A_LATE_SCREEN: Duration = Duration::from_secs(1);
 
+/// Per-call facts for the enclosing batch or command run. Retain the input separately from
+/// anything learned afterwards, even when the observation fails. Never parse a rendered result
+/// to decide what can be shown after takeover.
+#[derive(Default)]
+pub(super) struct CallReport {
+    sent: OnceLock<String>,
+    pub(super) before_input: OnceLock<String>,
+    pub(super) withheld: OnceLock<String>,
+}
+
+impl CallReport {
+    pub(super) fn action(&self) -> Option<&str> {
+        self.sent.get().map(String::as_str)
+    }
+}
+
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
     pub virtual_lease: Option<&'a dyn crate::device_holds::DeviceHolds>,
-    /// Asked again before `build_and_run` installs what it built, and before a screen read after
-    /// a wait of [`ASK_BEFORE_A_LATE_SCREEN`] or more is handed back (`asks_before_screens`). It
-    /// lets every call through for a session that keeps to no device holds.
+    /// Asked again after targeting and before publishing late reads.
     pub(super) holder: &'a dyn HolderCheck,
-    /// Whether the call came straight from an agent. A run (`batch`, `run_steps`, `run_goal`)
-    /// asks the holder itself before it hands back a screen.
-    pub(super) asks_before_screens: bool,
+    pub(super) report: &'a CallReport,
+    pub(super) began: tokio::time::Instant,
     /// The connection making the call (see [`crate::temporary`]).
     pub owner: crate::temporary::Owner,
     /// Whose refs the call reads and uses (see [`ax_refs::RefOwner`]).
@@ -118,7 +131,7 @@ impl Executor<'_> {
         let call = &parsed.call;
         let observation = parsed.observation.as_deref();
         // The holder was last asked just before this call, so a wait is timed from here.
-        let began = tokio::time::Instant::now();
+        let began = self.began;
         match call {
             ToolCall::ListDevices { booted_only, json } => {
                 return Ok(self.list_devices(*booted_only, *json).await);
@@ -270,7 +283,9 @@ impl Executor<'_> {
                 ..
             }
         ) {
-            return unless_cancelled(super::navigation::keyboard_geometry(native, device)).await?;
+            let read =
+                unless_cancelled(super::navigation::keyboard_geometry(native, device)).await?;
+            return self.screen_result(&device.id, true, read).await;
         }
         let session = UprightSession::wrap(native).await;
         let session = session.as_ref();
@@ -293,12 +308,16 @@ impl Executor<'_> {
                 } else {
                     ImageFormat::Png
                 };
-                screenshot(session, format, *resolution).await
+                let read = screenshot(session, format, *resolution).await;
+                self.screen_result(&device.id, false, read).await
             }
             ToolCall::SaveScreenshot { path } => {
                 self.save_screenshot(session, device, path.as_deref()).await
             }
-            ToolCall::WatchFrame(call) => super::watch::run(session, call).await,
+            ToolCall::WatchFrame(call) => {
+                let read = super::watch::run(session, call).await;
+                self.screen_result(&device.id, true, read).await
+            }
             ToolCall::DescribeUi {
                 reach,
                 keyboard_only: _,
@@ -308,12 +327,19 @@ impl Executor<'_> {
                 reading_order,
                 json,
             } => {
-                let tree = unless_cancelled(session.ui_tree()).await??;
+                let read = unless_cancelled(session.ui_tree()).await?;
+                if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
+                    return Ok(withheld(*json, None, Withheld::Screen, &sentence));
+                }
+                let tree = read?;
                 if let Some(targets) = reach {
                     let limit = Duration::from_millis(15_000 + 300 * targets.len() as u64);
-                    return tokio::time::timeout(limit, reach::inspect(session, &tree, targets))
+                    let read = tokio::time::timeout(limit, reach::inspect(session, &tree, targets))
                         .await
-                        .map_err(|_| ToolFailure::Failed("Touch inspection timed out.".into()))?;
+                        .unwrap_or_else(|_| {
+                            Err(ToolFailure::Failed("Touch inspection timed out.".into()))
+                        });
+                    return self.screen_result(&device.id, *json, read).await;
                 }
                 let text = if *reading_order {
                     let reader = if device.platform == DevicePlatform::Android {
@@ -378,7 +404,8 @@ impl Executor<'_> {
                         let (point, at, note, verified) =
                             super::routing::resolve(session, intent, self.virtual_lease.is_none())
                                 .await?;
-                        let check = self.check_touch(&device.id, point, verified).await?;
+                        self.before_input(&device.id).await?;
+                        let check = Self::receipt(point, verified);
                         (point, at, note, check)
                     }
                 };
@@ -473,7 +500,8 @@ impl Executor<'_> {
                     .await
             }
             ToolCall::AssertUi { query, predicate } => {
-                super::targeting::assert_ui(session, query, predicate).await
+                let read = super::targeting::assert_ui(session, query, predicate).await;
+                self.screen_result(&device.id, false, read).await
             }
             ToolCall::SetPickerValue {
                 target,
@@ -551,6 +579,7 @@ impl Executor<'_> {
                     }
                     None => {
                         let size = screen_size(session).await?;
+                        self.before_input(&device.id).await?;
                         (
                             Point::new(size.width / 2.0, size.height / 2.0),
                             String::new(),
@@ -595,15 +624,23 @@ impl Executor<'_> {
                         .await;
                     // Whether the element turned up is how a search of seconds ended. An
                     // observation after a search that found it asks for itself.
-                    if (observation.is_none() || searched.is_err())
-                        && !matches!(searched, Err(ToolFailure::Cancelled))
+                    if self.report.before_input.get().is_none()
+                        && (observation.is_none() || searched.is_err())
+                        && !matches!(
+                            searched,
+                            Err(ToolFailure::Cancelled | ToolFailure::Denied(_))
+                        )
                         && let Err(sentence) = self.may_show_screen(&device.id, began).await?
                     {
                         return Ok(withheld(false, None, Withheld::Outcome, &sentence));
                     }
                     searched
                 }
-                None => scroll(session, *direction, *distance, *stop_before_lift).await,
+                None => {
+                    let size = screen_size(session).await?;
+                    self.before_input(&device.id).await?;
+                    scroll(session, size, *direction, *distance, *stop_before_lift).await
+                }
             },
             ToolCall::TypeText {
                 text,
@@ -629,8 +666,11 @@ impl Executor<'_> {
                 submit,
                 clear,
             } => {
+                let before = session.ui_tree().await.ok();
+                self.before_input(&device.id).await?;
                 type_text(
                     session,
+                    before,
                     text,
                     hardware.as_ref(),
                     *submit,
@@ -828,10 +868,13 @@ impl Executor<'_> {
                 if options.terminate_running {
                     last_touch_answered(session).await?;
                 }
+                if name.is_some() || options.terminate_running {
+                    self.before_input(&device.id).await?;
+                }
                 let pid =
                     crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
                         .await?;
-                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await?;
+                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
@@ -839,8 +882,10 @@ impl Executor<'_> {
                     n => format!(" with {n} environment variables"),
                 };
                 let launched = format!("Launched {shown}{pid}{variables}.");
+                let _ = self.report.sent.set(launched.clone());
                 // Whether the app drew is how a wait ended. An observation asks for itself.
-                if observation.is_none()
+                if (observation.is_none() || drawn.is_err())
+                    && !matches!(drawn, Err(ToolFailure::Cancelled))
                     && let Err(sentence) = self.may_show_screen(&device.id, began).await?
                 {
                     return Ok(withheld(
@@ -850,7 +895,7 @@ impl Executor<'_> {
                         &sentence,
                     ));
                 }
-                Ok(ToolOutput::text(format!("{launched}{}", drawn.note())))
+                Ok(ToolOutput::text(format!("{launched}{}", drawn?.note())))
             }
             ToolCall::TerminateApp { bundle_id } => {
                 last_touch_answered(session).await?;
@@ -1104,6 +1149,20 @@ impl Executor<'_> {
             return Ok(output);
         };
         let action = output.joined_text();
+        // These results describe only what was sent. Other tools also report observations,
+        // such as whether a scroll found its target, or what a field contains afterwards.
+        if matches!(
+            call,
+            ToolCall::Swipe { .. }
+                | ToolCall::Drag { .. }
+                | ToolCall::DragElements { .. }
+                | ToolCall::Pinch { .. }
+                | ToolCall::PressKey { .. }
+                | ToolCall::PressButton { .. }
+                | ToolCall::Scroll { search: None, .. }
+        ) {
+            let _ = self.report.sent.set(action.clone());
+        }
         let (mut observed, withheld) = self
             .observe_action(session, &device.id, began, request, &action, probe, after)
             .await
@@ -1157,7 +1216,10 @@ impl Executor<'_> {
             } else {
                 Withheld::Outcome
             };
-            return Ok((withheld(request.json, Some(action), kind, &sentence), true));
+            return Ok((
+                withheld(request.json, self.report.action(), kind, &sentence),
+                true,
+            ));
         }
         let (message, tree, shown, timed_out) = match read? {
             Observation::Said(output) => return Ok((output, false)),
@@ -1264,21 +1326,35 @@ impl Executor<'_> {
         })
     }
 
-    /// Asks the device's holder again before a screen read after a wait goes back to the agent
-    /// that made the call, when the call `began` long enough ago for a person to have taken the
-    /// device meanwhile. Reading is not input, so the read itself needed no asking; what the
-    /// person did on their device is not the agents' to see. The inner `Err` is the holder's
-    /// sentence. A run asks before its own screens, so a call of a run asks nothing here.
+    /// Check before changing the diff baseline or writing a file, even inside a run. The run
+    /// still checks at its own boundaries, including for commands that return quickly.
     async fn may_show_screen(
         &self,
         device_id: &str,
         began: tokio::time::Instant,
     ) -> Result<Result<(), String>, ToolFailure> {
-        if self.asks_before_screens && began.elapsed() >= ASK_BEFORE_A_LATE_SCREEN {
-            self.holder.ask_again(device_id).await
-        } else {
-            Ok(Ok(()))
+        if began.elapsed() >= ASK_BEFORE_A_LATE_SCREEN {
+            let answer = self.holder.ask_again(device_id).await?;
+            if let Err(sentence) = &answer {
+                let _ = self.report.withheld.set(sentence.clone());
+            }
+            return Ok(answer);
         }
+        Ok(Ok(()))
+    }
+
+    async fn screen_result(
+        &self,
+        device_id: &str,
+        json: bool,
+        read: Result<ToolOutput, ToolFailure>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        if !matches!(read, Err(ToolFailure::Cancelled))
+            && let Err(sentence) = self.may_show_screen(device_id, self.began).await?
+        {
+            return Ok(withheld(json, None, Withheld::Screen, &sentence));
+        }
+        read
     }
 
     /// The result of an observation: the action and the wait's outcome when there are any, and
@@ -1344,6 +1420,7 @@ impl Executor<'_> {
         text: String,
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
+        let _ = self.report.sent.set(text.clone());
         let text = if let Some(options) = options {
             let mut result = settle::run(
                 self.host,
@@ -1452,8 +1529,9 @@ impl Executor<'_> {
                 (point, at, note, verified)
             }
         };
-        let check = self.check_touch(device_id, point, verified).await?;
-        Ok((point, at, note, check))
+        // Even a first-pass match can have suspended while checking the target.
+        self.before_input(device_id).await?;
+        Ok((point, at, note, Self::receipt(point, verified)))
     }
 
     /// Where to touch the element a ref names, after the same live checks a tap by ref makes.
@@ -1561,7 +1639,6 @@ impl Executor<'_> {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
                         let found = self.resolve_ref(session, device_id, reference).await?;
-                        self.check_touch(device_id, found.point, false).await?;
                         let name =
                             format!("{reference} {}", ui::display_name_with_role(&found.element));
                         (found.point, name, needs_clearing(&found.element))
@@ -1585,6 +1662,11 @@ impl Executor<'_> {
                         ));
                     }
                 };
+                if index == 0
+                    || (self.virtual_lease.is_some() && matches!(field.target, TapTarget::Ref(_)))
+                {
+                    self.before_input(device_id).await?;
+                }
                 session.tap(point).await?;
                 // Give the field a moment to take keyboard focus. A Compose text field on Android
                 // moves the cursor to the touch only once Android's double-tap time (300 ms) is
@@ -1628,30 +1710,32 @@ impl Executor<'_> {
         Ok(ToolOutput::text(lines.join("\n")))
     }
 
-    // A target lookup can outlive the holder. Renew the exact virtual
-    // device after the last asynchronous verification and before input.
-    async fn check_touch(
-        &self,
-        device_id: &str,
-        point: Point,
-        verified: bool,
-    ) -> Result<String, ToolFailure> {
+    /// Ask after targeting, immediately before the first input. A refusal at this point
+    /// stops a run before the command, even if the device is given back immediately.
+    pub(super) async fn before_input(&self, device_id: &str) -> Result<(), ToolFailure> {
         if let Some(lease) = self.virtual_lease {
             unless_cancelled(lease.agent_call(device_id))
                 .await?
                 .map_err(ToolFailure::Denied)?;
+        } else if let Err(sentence) = self.holder.ask_again(device_id).await? {
+            let _ = self.report.before_input.set(sentence.clone());
+            return Err(ToolFailure::Failed(sentence));
         }
         if current_cancellation().is_some_and(|token| token.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
-        Ok(if verified {
+        Ok(())
+    }
+
+    fn receipt(point: Point, verified: bool) -> String {
+        if verified {
             format!(
                 "{}\n",
                 serde_json::json!({"reach":"verified", "point":[point.x, point.y]})
             )
         } else {
             String::new()
-        })
+        }
     }
 
     async fn list_devices(&self, booted_only: bool, json: bool) -> ToolOutput {
@@ -1719,7 +1803,11 @@ impl Executor<'_> {
         };
         let shot = session
             .screenshot(ScreenshotRequest::new(format, ImageResolution::Native))
-            .await?;
+            .await;
+        if let Err(sentence) = self.may_show_screen(&device.id, self.began).await? {
+            return Ok(withheld(false, None, Withheld::Screen, &sentence));
+        }
+        let shot = shot?;
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 ToolFailure::Failed(format!("Could not create {}: {e}.", parent.display()))
@@ -1922,7 +2010,12 @@ impl Withheld {
 
 /// What a call returns in place of what it read once the device's holder refused it: the
 /// action it performed, if any (under `action` in JSON), and why nothing more follows.
-fn withheld(json: bool, action: Option<&str>, kind: Withheld, holder: &str) -> ToolOutput {
+pub(super) fn withheld(
+    json: bool,
+    action: Option<&str>,
+    kind: Withheld,
+    holder: &str,
+) -> ToolOutput {
     let why = kind.sentence(holder);
     let text = if json {
         let mut result = serde_json::Map::new();
@@ -1946,20 +2039,10 @@ fn withheld(json: bool, action: Option<&str>, kind: Withheld, holder: &str) -> T
 }
 
 /// The message of an action whose observation failed: the action's own words, then why.
-pub(super) fn observation_failed(action: &str, tool: &str, error: &ToolFailure) -> String {
+fn observation_failed(action: &str, tool: &str, error: &ToolFailure) -> String {
     format!(
-        "{action}{OBSERVATION_FAILED}{tool} observation failed: {error} Inspect the current UI before retrying."
+        "{action} Post-{tool} observation failed: {error} Inspect the current UI before retrying."
     )
-}
-
-/// What [`observation_failed`] puts between the action and the tool's name.
-const OBSERVATION_FAILED: &str = " Post-";
-
-/// The action of a message from [`observation_failed`], so a run that withholds how the
-/// observation ended can still say what was done; `None` for any other message.
-pub(super) fn action_of_failed_observation<'m>(message: &'m str, tool: &str) -> Option<&'m str> {
-    let marker = format!("{OBSERVATION_FAILED}{tool} observation failed: ");
-    message.find(&marker).map(|at| &message[..at])
 }
 
 /// How long an app that is about to be ended may take to act on the touch before.
@@ -2242,11 +2325,11 @@ pub(super) fn scroll_points(
 
 async fn scroll(
     session: &dyn DeviceSession,
+    screen: Size,
     direction: ScrollDirection,
     distance: f64,
     stop_before_lift: bool,
 ) -> Result<ToolOutput, ToolFailure> {
-    let screen = screen_size(session).await?;
     let (from, to) = direction.stroke(screen.width, screen.height, distance);
     let duration = Duration::from_millis(400);
     if stop_before_lift {
@@ -2320,13 +2403,13 @@ async fn clear_with_layout(
 /// Types into the focused field and says what the device could tell about where it went.
 async fn type_text(
     session: &dyn DeviceSession,
+    before: Option<UiElement>,
     text: &str,
     hardware: Option<&HardwareText>,
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
 ) -> Result<ToolOutput, ToolFailure> {
-    let before = session.ui_tree().await.ok();
     if let Some(hardware) = hardware {
         if clear {
             clear_with_layout(session, hardware.layout).await?;

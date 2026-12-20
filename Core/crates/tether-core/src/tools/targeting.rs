@@ -542,6 +542,7 @@ impl Executor<'_> {
         let path = [start.tap_point(), end.tap_point()];
         check_point(session, &tree, start, path[0]).await?;
         check_point(session, &tree, end, path[1]).await?;
+        self.before_input(device).await?;
         session
             .drag(
                 &path,
@@ -668,6 +669,9 @@ impl Executor<'_> {
                 check_point(session, &tree, scope, from).await?;
             }
             let travel = (to.x - from.x).abs().max((to.y - from.y).abs());
+            if drags == 0 {
+                self.before_input(device).await?;
+            }
             scroll::glide(session, from, to).await?;
             drags += 1;
             let mut after = unless_cancelled(session.ui_tree()).await??;
@@ -849,6 +853,7 @@ impl Executor<'_> {
                 "The scroll container is covered.".into(),
             ));
         }
+        self.before_input(device).await?;
         let duration = Duration::from_millis(400);
         if stop_before_lift {
             crate::device::controlled_swipe(session, from, to, duration).await?;
@@ -923,6 +928,9 @@ impl Executor<'_> {
             let end = point(wanted + correction);
             check_point(session, &tree, slider, start).await?;
             check_point(session, &tree, slider, end).await?;
+            if attempt == 0 {
+                self.before_input(device).await?;
+            }
             session
                 .drag(
                     &[start, end],

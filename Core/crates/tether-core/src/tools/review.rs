@@ -796,12 +796,13 @@ fn parse_rect(v: &Value) -> Option<Rect> {
 }
 
 /// Runs `list_reviews`, `get_review`, `resolve_note`, and `save_review`.
-pub(crate) async fn run(
+pub(super) async fn run(
     host: &ToolHost,
     client: &AgentClient,
     refs: &RefOwner,
     device: Option<&DeviceDescriptor>,
     call: &ReviewCall,
+    holder: &dyn super::exec::HolderCheck,
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
         ReviewCall::Request { .. } => Err(ToolFailure::Failed(
@@ -996,8 +997,21 @@ pub(crate) async fn run(
                 ToolFailure::Failed("No device is booted to capture a review from.".into())
             })?;
             let include_elements = context.include_elements && *outcome != ReviewOutcome::Declined;
+            let began = tokio::time::Instant::now();
             let (mut screen, snapshot) =
                 capture_screen_context(host, device, recipient(refs), include_elements).await;
+            // A frozen review is still private. Check before saving it, publishing its refs
+            // or answering the pending request.
+            if began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN
+                && let Err(sentence) = holder.ask_again(&device.id).await?
+            {
+                return Ok(super::exec::withheld(
+                    *json,
+                    None,
+                    super::exec::Withheld::Screen,
+                    &sentence,
+                ));
+            }
             if title.is_some() {
                 screen.title.clone_from(title);
             }

@@ -14,6 +14,46 @@ private func eventually(_ condition: () -> Bool) async throws {
     }
 }
 
+@MainActor
+@Test func retryingAHostConflictLeavesTheOtherServerAloneAndKeepsTheSwitchOn() async throws {
+    let directory = URL(filePath: "/tmp/tether-servers-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let socket = directory.appending(path: "mcp.sock")
+    func server() -> TetherAgentServer {
+        TetherAgentServer(
+            registry: DeviceRegistry(backends: []), approvals: FixedApprovalProvider(.deny),
+            socketURL: socket, serverVersion: "test"
+        )
+    }
+    let first = server()
+    try await first.start()
+    let state = socket.appendingPathExtension("state")
+    let owner = try Data(contentsOf: state)
+    let second = server()
+    let suite = "TetherTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = ServerModel(server: second, address: socket, defaults: defaults)
+    model.start()
+    model.setEnabled(true)
+    try await eventually { model.socketInUse }
+    try #require(model.socketInUse)
+    model.setEnabled(false)
+    try await eventually { model.isHealthy && model.statusText == "Off" }
+    #expect(model.isHealthy && model.statusText == "Off" && !model.socketInUse)
+    model.setEnabled(true)
+    try await eventually { model.socketInUse }
+    try #require(model.socketInUse)
+    #expect(try Data(contentsOf: state) == owner)
+    #expect(first.status == .running(clientCount: 0))
+    await first.stop()
+    model.retryAfterConflict()
+    try await eventually { model.isRunning && model.isHealthy }
+    #expect(model.isRunning && model.isHealthy && !model.socketInUse)
+    #expect(defaults.bool(forKey: ServerModel.enabledKey))
+    await second.stop()
+}
+
 // MARK: Window tools
 
 /// `select_device`, the mirroring tools and `remove_device_from_list`, through the app's relay

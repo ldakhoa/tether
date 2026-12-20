@@ -76,14 +76,18 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   after the take goes back to the agents:
   - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
     next command or step, or as a step that read the device ends. It says what that step did, but
-    not how its wait ended, and returns no screen and no reason about the screen.
+    not how its wait ended, and returns no screen and no reason about the screen. This includes
+    the final read of a goal, even when the model gave no command. The model gets no further screen.
   - A call that was waiting for the device's turn or for a person's approval is refused, and
-    `build_and_run` installs nothing it built meanwhile.
+    `build_and_run` installs nothing it built meanwhile. A call still waiting for its first
+    target sends no input. A batch checks again after the initial read for `repeat_until`.
   - A call that read the device a second or more after it began fails with what it did and that
     the device is no longer the agents' (in JSON, under `screen_withheld` or `outcome_withheld`):
     no screen, no diff and not how its wait ended (whether an element appeared, whether the
     screen settled, how long it waited, whether a launched app drew or a scroll found its target).
-    A `settle` did nothing but wait, so it returns only that sentence. An `accessibility_audit`
+    This includes time spent reading the screen itself. A withheld screenshot or new agent
+    review is never saved. A `settle` did nothing but wait, so it returns only that sentence.
+    An `accessibility_audit`
     with `largest_text` leaves out the check at the largest size; the text size is still put back.
   - When the holder refuses a call or withholds its result, the caller loses its refs and
     diff baseline for that device. A call already in progress cannot put them back. Old refs

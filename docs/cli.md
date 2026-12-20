@@ -838,12 +838,15 @@ person holds fails (status 1) with a sentence naming who has it, so try later or
 device. A person may also take a device from the agents while `tether steps`, `tether batch` or
 `tether goal` runs on it: the run stops before its next command or step, or as a step that read
 the device ends (a goal with status `taken`), says so with that sentence, what that step did and
-what did not run, and shows no screen and not how the step's wait ended. A command that was
-waiting for its turn on the device fails the same way, and `tether build-run` installs nothing
+what did not run, and shows no screen and not how the step's wait ended. The model gets no
+further screen, even if it just reported success. A command still waiting for its turn or for
+its first target sends no input, and `tether build-run` installs nothing
 when the device was taken during the build. A command that read the device a second or more
 after it began (`tether wait-for`, `tether settle`, an action with `--settle`, `--return-ui` or a
 wait, a launch, a scroll that searches, an accessibility check at the largest text size) fails,
-printing what it did but not the screen, its changes or how its wait ended. When the holder
+printing what it did but not the screen, its changes or how its wait ended. This includes time
+spent reading elements or capturing a screenshot. A withheld screenshot or new review is
+never saved. Input already underway can finish. Do not send it again. When the holder
 refuses a command or withholds its result, the agents lose their refs for that device. Run
 `tether elements --refs` again when the device is back. If no call was refused or withheld,
 earlier refs can still work.

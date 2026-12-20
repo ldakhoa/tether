@@ -1,5 +1,7 @@
 import Foundation
 import TetherCore
+import TetherHost
+import TetherRecording
 import TetherRemoteHost
 
 /// Settings the app keeps in `UserDefaults`. The recording service reads the recording keys
@@ -123,7 +125,7 @@ enum Preferences {
         defaults.register(defaults: [
             showDeviceFrame: true,
             showTouches: true,
-            startSimulatorsSlim: true,
+            startSimulatorsSlim: HostSettings().slimSimulators,
             copyScreenshotsToClipboard: true,
             lookinToolsEnabled: true,
             jevBundleID: jevDefault ?? "",
@@ -131,7 +133,7 @@ enum Preferences {
             stopSimulatorsOnQuit: false,
             askBeforeRiskyActions: true,
             playSoundForRequests: true,
-            recordingFormat: MovieFormat.mp4.rawValue,
+            recordingFormat: HostSettings().recordingFormat.rawValue,
         ])
     }
 
@@ -191,7 +193,7 @@ enum Preferences {
     }
 
     static func recordingFormat(in defaults: UserDefaults = .standard) -> MovieFormat {
-        defaults.string(forKey: recordingFormat).flatMap(MovieFormat.init(rawValue:)) ?? .mp4
+        defaults.string(forKey: recordingFormat).flatMap(MovieFormat.init(rawValue:)) ?? HostSettings().recordingFormat
     }
 
     private static func folder(forKey key: String, in defaults: UserDefaults) -> URL? {
@@ -200,13 +202,9 @@ enum Preferences {
     }
 }
 
-enum MovieFormat: String, CaseIterable, Identifiable, Sendable {
-    case mp4
-    case mov
+typealias MovieFormat = RecordingOptions.Container
 
-    var id: String { rawValue }
-    var fileExtension: String { rawValue }
-
+extension MovieFormat {
     var title: String {
         switch self {
         case .mp4: "MPEG-4 (.mp4)"

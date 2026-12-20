@@ -157,5 +157,5 @@ same-origin `POST` to `/.tether/metro/reload`, for example with
 Run from the root of the Tether checkout.
 
 ```sh
-Scripts/heavy.sh node --test Tools/tether-middleware/test/
+Scripts/heavy.sh node --test 'Tools/tether-middleware/test/*.test.mjs'
 ```

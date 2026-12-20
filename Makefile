@@ -221,9 +221,9 @@ test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
 	$(FLEET_HEAVY) npm --prefix Fleet/Web test
 
 test-web: remote-core ## Build and test the browser client
-	$(HEAVY) node --test Packages/TetherRemote/Tests/Web/
+	$(HEAVY) node --test 'Packages/TetherRemote/Tests/Web/*.test.ts'
 	$(HEAVY) npm --prefix Fleet/Web test
-	$(HEAVY) node --test Tools/tether-middleware/test/
+	$(HEAVY) node --test 'Tools/tether-middleware/test/*.test.mjs'
 
 .PHONY: bench-web
 bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS="--help" lists options)

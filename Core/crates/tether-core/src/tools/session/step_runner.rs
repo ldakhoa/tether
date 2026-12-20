@@ -256,15 +256,22 @@ impl<'a> StepRun<'a> {
             self.stop_refused(None, sentence);
             return Ok(());
         }
-        let (tree, text) = self.read_screen(true).await?;
-        self.screen = Some(tree);
-        self.screen_text = Some(text);
+        if let Some((tree, text)) = self.read_screen(true).await? {
+            self.screen = Some(tree);
+            self.screen_text = Some(text);
+        }
         Ok(())
     }
 
     /// Runs one group from [`groups`], unless the run has stopped or the group no longer fits
     /// the screen.
-    pub(crate) async fn run(&mut self, group: &[Line]) -> Result<Flow, ToolFailure> {
+    /// When the script is already known, name the next unsent line even if the read
+    /// at the end of this group is the first place a change of holder is reported.
+    pub(crate) async fn run(
+        &mut self,
+        group: &[Line],
+        next: Option<&Line>,
+    ) -> Result<Flow, ToolFailure> {
         let Some(first) = group.first() else {
             return Ok(Flow::Continue);
         };
@@ -323,12 +330,13 @@ impl<'a> StepRun<'a> {
         );
         recorder.begin(parsed.call.summary(), Some(self.device.id.clone()));
         let began = tokio::time::Instant::now();
+        let report = super::exec::CallReport::default();
         let result = {
             let recorder = Mutex::new(&mut recorder);
             let progress = |line: String| locked(&recorder).progress(line);
             let note = |line: String| locked(&recorder).note(line);
             self.tools
-                .run_unless_taken(&parsed, Some(self.device), true, &progress, &note)
+                .run_unless_taken(&parsed, Some(self.device), true, &progress, &note, &report)
                 .await
         };
         // What the command said is kept back if the holder refuses next, as a batch step's is:
@@ -338,7 +346,7 @@ impl<'a> StepRun<'a> {
         let late = began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN;
         let result = match result {
             Ok(Err(sentence)) => {
-                // Refused after its approval: the command never reached the device.
+                // Refused after approval or targeting, before any input.
                 self.lines_run -= group.len();
                 recorder.finish(
                     crate::host::ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
@@ -350,6 +358,15 @@ impl<'a> StepRun<'a> {
             Err(failure) => Err(failure),
         };
         self.ran += 1;
+        let action = report.action().map(without_receipt);
+        if let Some(sentence) = report.withheld.get() {
+            recorder.finish(
+                crate::host::ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                None,
+            );
+            self.report.push(unread_line(&numbers, &written, action));
+            return Ok(self.stop_refused(next, sentence.clone()));
+        }
         let output = match result {
             Ok(output) => output,
             Err(ToolFailure::Cancelled) => {
@@ -368,9 +385,6 @@ impl<'a> StepRun<'a> {
                 // A declined command never reached the device, and one its holder refused
                 // partway read nothing after. Any other may have read it, if it waited, failed
                 // in the read after its action, or took long enough.
-                let action =
-                    super::exec::action_of_failed_observation(&message, parsed.tool.name())
-                        .map(str::to_owned);
                 let read = waits || action.is_some() || late;
                 let unread = (read && !declined && !super::refused_within(&message))
                     .then(|| unread_line(&numbers, &written, action));
@@ -379,13 +393,7 @@ impl<'a> StepRun<'a> {
         };
         let said = what_it_said(&output);
         let read = waits || parsed.observation.is_some() || late;
-        let unread = read.then(|| {
-            unread_line(
-                &numbers,
-                &written,
-                super::action_of(&output, parsed.observation.as_deref()),
-            )
-        });
+        let unread = read.then(|| unread_line(&numbers, &written, action));
         if output.is_error {
             recorder.finish(
                 crate::host::ActivityOutcome::Failed(
@@ -408,7 +416,10 @@ impl<'a> StepRun<'a> {
         let fresh = parsed.observation.is_some() || matches!(first.command, Command::Wait { .. });
         let (tree, text) = match published {
             Some(screen) if fresh => screen,
-            _ => self.read_screen(true).await?,
+            _ => match self.read_screen(true).await? {
+                Some(screen) => screen,
+                None => return Ok(Flow::Stopped),
+            },
         };
         let last = group.last().expect("a group has a line").number;
         let change = self.screen.as_ref().and_then(|before| {
@@ -477,12 +488,19 @@ impl<'a> StepRun<'a> {
 
     /// The run's result in parts: see [`StepRun::finish`].
     pub(crate) async fn conclude(mut self, not_run: &[Line]) -> Result<Finished, ToolFailure> {
-        // Asked after the last read of the screen (or before the read below): the screen goes
-        // back only when it was read while the device was still the agents'.
+        // A reply with no command may need one final read. Check before starting it, then
+        // again before publishing it, while a refusal can still change the run's status.
         if self.refused.is_none()
             && let Err(sentence) = self.ask().await?
         {
             self.stop_refused(None, sentence);
+        }
+        if self.refused.is_none()
+            && self.screen_text.is_none()
+            && let Some((tree, text)) = self.read_screen(false).await?
+        {
+            self.screen = Some(tree);
+            self.screen_text = Some(text);
         }
         let mut text = self.report.join("\n");
         let mut stop_line = None;
@@ -511,17 +529,11 @@ impl<'a> StepRun<'a> {
                 (format!("Ran {count} {noun}"), false)
             }
         };
-        let screen_text = match self.screen_text.take() {
-            _ if self.refused.is_some() => {
-                self.screen = None;
-                SCREEN_NOT_SHOWN.to_owned()
-            }
-            Some(screen) => screen,
-            None => {
-                let (tree, text) = self.read_screen(false).await?;
-                self.screen = Some(tree);
-                text
-            }
+        let screen_text = if self.refused.is_some() {
+            self.screen = None;
+            SCREEN_NOT_SHOWN.to_owned()
+        } else {
+            self.screen_text.expect("the final screen was read")
         };
         text.push_str("\n\n");
         text.push_str(&screen_text);
@@ -618,7 +630,8 @@ impl<'a> StepRun<'a> {
             self.stop = failed;
         }
         match self.read_screen(true).await {
-            Ok((tree, text)) => {
+            Ok(None) => {}
+            Ok(Some((tree, text))) => {
                 self.screen = Some(tree);
                 self.screen_text = Some(text);
             }
@@ -629,18 +642,36 @@ impl<'a> StepRun<'a> {
     }
 
     /// Reads the screen and gives it fresh refs, once it is at rest when `rest` is set.
-    async fn read_screen(&self, rest: bool) -> Result<(UiElement, String), ToolFailure> {
-        let session = steps::live_session(&self.tools.host, self.device).await?;
-        let mut tree = steps::read(session.as_ref()).await?;
-        if rest {
-            tree = look::at_rest(session.as_ref(), tree).await?;
+    /// A refusal ends the run before the tree enters its owner's diff baseline.
+    async fn read_screen(
+        &mut self,
+        rest: bool,
+    ) -> Result<Option<(UiElement, String)>, ToolFailure> {
+        let began = tokio::time::Instant::now();
+        let read = async {
+            let session = steps::live_session(&self.tools.host, self.device).await?;
+            let tree = steps::read(session.as_ref()).await?;
+            if rest {
+                look::at_rest(session.as_ref(), tree).await
+            } else {
+                Ok(tree)
+            }
         }
+        .await;
+        if !matches!(read, Err(ToolFailure::Cancelled))
+            && (!rest || began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN)
+            && let Err(sentence) = self.ask().await?
+        {
+            self.stop_refused(None, sentence);
+            return Ok(None);
+        }
+        let tree = read?;
         let snapshot = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner()).snapshot(
             &self.device.id,
             tree.clone(),
             SnapshotFilter::default(),
         );
-        Ok((tree, snapshot.text()))
+        Ok(Some((tree, snapshot.text())))
     }
 
     /// Whether `target` is on the current screen and enabled. Before any screen is known there
@@ -951,7 +982,7 @@ fn what_it_said(output: &ToolOutput) -> String {
 /// A command's line in the report once the device's holder refused the run before what the
 /// command read could go back: the action it sent, when it says one, and nothing of how it
 /// ended. The same for a command that failed as for one that did not.
-fn unread_line(numbers: &str, written: &str, action: Option<String>) -> String {
+fn unread_line(numbers: &str, written: &str, action: Option<&str>) -> String {
     match action {
         Some(action) => format!(
             "{numbers}. {written}: {} How it ended is not shown.",

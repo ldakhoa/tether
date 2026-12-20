@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
-use super::call::{ActionObservation, BatchStep, ParsedCall, ToolCall, last_component};
+use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
 use super::catalog::Asking;
 use super::exec::{self, Executor};
 use super::review::ReviewCall;
@@ -768,7 +768,7 @@ impl ToolSession {
                 self.request_review(message, *json, device).await
             }
             ToolCall::Review(call) => {
-                super::review::run(&self.host, &self.client(), &self.refs, device, call).await
+                super::review::run(&self.host, &self.client(), &self.refs, device, call, self).await
             }
             ToolCall::Batch { steps, return_ui } => self.batch(steps, device, *return_ui).await,
             ToolCall::RunSteps { lines } => self.run_steps(lines, device).await,
@@ -894,13 +894,20 @@ impl ToolSession {
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
-        self.run_unless_taken(parsed, device, holds_turn, progress, note)
-            .await?
-            .map_err(ToolFailure::Failed)
+        self.run_unless_taken(
+            parsed,
+            device,
+            holds_turn,
+            progress,
+            note,
+            &exec::CallReport::default(),
+        )
+        .await?
+        .map_err(ToolFailure::Failed)
     }
 
     /// [`ToolSession::run_one`] for a run of commands, which tells a call the device's holder
-    /// refused after its approval from one that failed: the inner `Err` is the holder's sentence,
+    /// refused before its first input from one that failed: the inner `Err` is the holder's sentence,
     /// and nothing of the call reached the device.
     async fn run_unless_taken(
         &self,
@@ -909,6 +916,7 @@ impl ToolSession {
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
     ) -> Result<Result<ToolOutput, String>, ToolFailure> {
         let tool = parsed.tool;
         let call = &parsed.call;
@@ -953,9 +961,13 @@ impl ToolSession {
         {
             return Ok(Err(sentence));
         }
-        self.dispatch(parsed, device, holds_turn, progress)
-            .await
-            .map(Ok)
+        let result = self
+            .dispatch(parsed, device, holds_turn, progress, report)
+            .await;
+        if let Some(sentence) = report.before_input.get() {
+            return Ok(Err(sentence.clone()));
+        }
+        result.map(Ok)
     }
 
     /// The device's start turn when the call starts the device, then the tool: what
@@ -966,6 +978,7 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
     ) -> Result<ToolOutput, ToolFailure> {
         let call = &parsed.call;
         // An agent's start of a device waits for the Mac's turn (one device starts at a time),
@@ -1032,7 +1045,7 @@ impl ToolSession {
         }
         let waited = start.as_ref().and_then(|start| start.note.clone());
         let output = self
-            .execute_on(start, parsed, device, holds_turn, progress)
+            .execute_on(start, parsed, device, holds_turn, progress, report)
             .await;
         match (output, waited) {
             (Ok(mut output), Some(waited)) => {
@@ -1053,10 +1066,12 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
     ) -> Result<ToolOutput, ToolFailure> {
         let tool = parsed.tool;
         let call = &parsed.call;
-        let executor = Executor {
+        let executor = || Executor {
+            began: tokio::time::Instant::now(),
             host: &self.host,
             virtual_lease: self
                 .virtual_device
@@ -1067,8 +1082,7 @@ impl ToolSession {
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             network_since: self.network_since.get().copied(),
             holder: self,
-            // A run calls with its turn held, and asks before it hands back a screen itself.
-            asks_before_screens: !holds_turn,
+            report,
         };
         match device {
             Some(device)
@@ -1127,9 +1141,15 @@ impl ToolSession {
                     })
                     .await;
                 }
-                executor.execute(parsed, Some(device), true, progress).await
+                executor()
+                    .execute(parsed, Some(device), true, progress)
+                    .await
             }
-            _ => executor.execute(parsed, device, holds_turn, progress).await,
+            _ => {
+                executor()
+                    .execute(parsed, device, holds_turn, progress)
+                    .await
+            }
         }
     }
 
@@ -1741,7 +1761,8 @@ impl ToolSession {
         let groups = step_runner::groups(lines);
         let mut run = step_runner::StepRun::begin(self, device, &groups).await?;
         for group in groups {
-            if run.run(group).await? == step_runner::Flow::Stopped {
+            let next = lines.get(run.lines_run() + group.len());
+            if run.run(group, next).await? == step_runner::Flow::Stopped {
                 break;
             }
         }
@@ -1788,11 +1809,13 @@ impl ToolSession {
             let mut recorder =
                 ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
             recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
+            let report = exec::CallReport::default();
             let result = {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.batch_step(step, device, &progress, &note).await
+                self.batch_step(step, device, &progress, &note, &report)
+                    .await
             };
             // A step that took a while may have read the screen after a person took the device:
             // the holder is asked again before what it said goes into the result, as a call
@@ -1800,7 +1823,20 @@ impl ToolSession {
             // asks nothing.
             let late = step.parsed.tool != Tool::ReleaseDevice
                 && began.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN;
-            let observation = step.parsed.observation.as_deref();
+            let action = report.action().map(without_receipt);
+            if let Some(sentence) = report.withheld.get() {
+                recorder.finish(
+                    ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                    None,
+                );
+                return Ok(Self::withheld(
+                    content,
+                    (number, total, name),
+                    action,
+                    withholds(step, return_ui, last),
+                    sentence,
+                ));
+            }
             let outcome = match result {
                 Ok(outcome) => outcome,
                 Err(ToolFailure::Cancelled) => {
@@ -1823,7 +1859,7 @@ impl ToolSession {
                         return Ok(Self::withheld(
                             content,
                             (number, total, name),
-                            exec::action_of_failed_observation(&message, name),
+                            action,
                             withholds(step, return_ui, last),
                             &sentence,
                         ));
@@ -1855,7 +1891,7 @@ impl ToolSession {
                         return Ok(Self::withheld(
                             content,
                             (number, total, name),
-                            action_of(&output, observation).as_deref(),
+                            action,
                             withholds(step, return_ui, last),
                             &sentence,
                         ));
@@ -1929,7 +1965,7 @@ impl ToolSession {
                             return Ok(Self::withheld(
                                 content,
                                 (number, total, name),
-                                action_of(&output, observation).as_deref(),
+                                action,
                                 withholds(step, return_ui, last),
                                 &sentence,
                             ));
@@ -2003,13 +2039,11 @@ impl ToolSession {
                 }
             };
             if late && let Err(sentence) = self.may_show_screen(device).await? {
-                let action = (!repeated)
-                    .then(|| action_of(&output, observation))
-                    .flatten();
+                let action = if repeated { None } else { action };
                 return Ok(Self::withheld(
                     content,
                     (number, total, name),
-                    action.as_deref(),
+                    action,
                     withholds(step, return_ui, last),
                     &sentence,
                 ));
@@ -2191,10 +2225,11 @@ impl ToolSession {
         runs: usize,
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
     ) -> Result<StepOutcome, ToolFailure> {
         Ok(
             match self
-                .run_unless_taken(&step.parsed, device, true, progress, note)
+                .run_unless_taken(&step.parsed, device, true, progress, note, report)
                 .await?
             {
                 Ok(output) => StepOutcome::Ran(output),
@@ -2211,9 +2246,12 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
     ) -> Result<StepOutcome, ToolFailure> {
         if step.when.is_none() && step.repeat_until.is_none() {
-            return self.run_step_once(step, device, 0, progress, note).await;
+            return self
+                .run_step_once(step, device, 0, progress, note, report)
+                .await;
         }
         let device = device.ok_or_else(|| {
             ToolFailure::Invalid("when and repeat_until need a device to read.".into())
@@ -2241,14 +2279,20 @@ impl ToolSession {
         }
         let Some(repeat) = &step.repeat_until else {
             return self
-                .run_step_once(step, Some(device), 0, progress, note)
+                .run_step_once(step, Some(device), 0, progress, note, report)
                 .await;
         };
         let condition = &repeat.condition;
         let wanted = steps::describe(condition);
         let mut before = match judged {
             Some(tree) => tree,
-            None => steps::read(session).await?,
+            None => {
+                let tree = steps::read(session).await?;
+                if let Err(sentence) = self.ask_holder_again(device).await? {
+                    return Ok(StepOutcome::NoLongerHeld { sentence, runs: 0 });
+                }
+                tree
+            }
         };
         if steps::holds(condition, &before) {
             return Ok(StepOutcome::Repeated {
@@ -2259,7 +2303,7 @@ impl ToolSession {
         let max = usize::from(repeat.max_times);
         let mut last = String::new();
         for run in 1..=max {
-            // Every run is a command of its own: the batch asked the holder before the first.
+            // The initial read above was checked. Check again between successive runs.
             if run > 1
                 && let Err(sentence) = self.ask_holder_again(device).await?
             {
@@ -2273,7 +2317,7 @@ impl ToolSession {
                 step.parsed.call.summary()
             ));
             let output = match self
-                .run_step_once(step, Some(device), run - 1, progress, note)
+                .run_step_once(step, Some(device), run - 1, progress, note, report)
                 .await
             {
                 Ok(StepOutcome::Ran(output)) => output,
@@ -2375,26 +2419,6 @@ impl exec::HolderCheck for ToolSession {
             None => Ok(Ok(())),
         }
     }
-}
-
-/// What a batch step sent to the device, as its result says it, when that is all of the result
-/// that may go back (see [`ToolSession::withheld`]): the `action` of a JSON result, or the first
-/// line of an observed action's text. `None` for a step that is no action, or whose result
-/// says nothing apart from what it read.
-fn action_of(output: &ToolOutput, observation: Option<&ActionObservation>) -> Option<String> {
-    let text = output.joined_text();
-    if let Ok(Value::Object(result)) = serde_json::from_str::<Value>(&text) {
-        return result
-            .get("action")
-            .and_then(Value::as_str)
-            .map(|action| without_receipt(action).to_owned());
-    }
-    observation?;
-    without_receipt(&text)
-        .lines()
-        .next()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
 }
 
 /// Whether a call's failure is the device's holder refusing it partway (as `build_and_run`

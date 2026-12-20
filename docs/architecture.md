@@ -29,7 +29,9 @@ Tether runs as one of two macOS host processes. Both hosts use the same Swift pa
 - **[`Tether.app`](../App/Sources/Composition/LiveEnvironment.swift)** is a macOS 26 desktop app (SwiftUI, AppKit, Swift 6). It runs without a sandbox so it can load Xcode simulator frameworks, run `xcrun` and `xcodebuild`, and open local sockets.
 - **[`tether-daemon`](../Packages/TetherDaemon/Sources/TetherDaemonCore/Daemon.swift)** is a headless host. `tether serve` or the standalone `tether-mcp` starts it. It runs the same device backends, MCP server, proxy, recorder, and browser server without `Tether.app`.
 
-All clients share the host's live [`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift) and open device sessions.
+Both processes build a [`TetherHost`](../Packages/TetherHost/Sources/TetherHost/TetherHost.swift) in memory. The window, agent server and browser tools use the same [`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift), device sessions, recorder, capture proxy and inspector clients within that process. The Mac window still draws the session’s `IOSurface` directly. `tether headless` starts the app with its window tools disabled.
+
+The app supplies its preferences, automation and window controls. The daemon supplies terminal approvals and its own state directory, and provisions disposable Fleet workers. [`HostSettings`](../Packages/TetherHost/Sources/TetherHost/HostSettings.swift) defines the settings that agents can change on both hosts. Each host persists them in its own store. [`HostSessions`](../Packages/TetherHost/Sources/TetherHost/HostSessions.swift) connects the remote server and hub to the same device holds and Mac load readings.
 
 ```text
      AI Agents (Claude Code, Codex, …)            Shell / CI / tether watch
@@ -90,7 +92,7 @@ The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same c
 | Folder | Contents |
 | --- | --- |
 | [`App/`](../App) | Mac app UI, [`LiveEnvironment.swift`](../App/Sources/Composition/LiveEnvironment.swift), `MirrorNSView`, `DeviceCanvasNSView`, 3D foldable renderer, input pipeline. |
-| [`Packages/`](../Packages) | 19 Swift packages: core types (`TetherCore`), device backends (`TetherSimulator`, `TetherPhysical`, `TetherAndroid`), agent bridge (`TetherAgent`), daemon (`TetherDaemon`), remote host/client and web SPA (`TetherRemote`), shared browser review/flow UI (`TetherWebShared`), optional offline simulator filter (`TetherNetworkFilter`), app metrics (`TetherNetworkMetrics`), recording (`TetherRecording`), inspectors (`TetherInspector`, `TetherViewInspector`, `TetherViewProbe`, `TetherLookin`, `TetherWebInspector`), prompts (`TetherPrompts`), diagnostics (`TetherDiagnostics`), and themes (`TetherTheme`). |
+| [`Packages/`](../Packages) | Swift packages for the shared host (`TetherHost`), core types (`TetherCore`), device backends (`TetherSimulator`, `TetherPhysical`, `TetherAndroid`), agent bridge (`TetherAgent`), daemon (`TetherDaemon`), remote host/client and web SPA (`TetherRemote`), shared browser review/flow UI (`TetherWebShared`), optional offline simulator filter (`TetherNetworkFilter`), app metrics (`TetherNetworkMetrics`), recording (`TetherRecording`), inspectors (`TetherInspector`, `TetherViewInspector`, `TetherViewProbe`, `TetherLookin`, `TetherWebInspector`), prompts (`TetherPrompts`), diagnostics (`TetherDiagnostics`), and themes (`TetherTheme`). |
 | [`Core/`](../Core) | Rust workspace (15 crates): `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-fleet`, `tether-fleet-client`, `tether-hub`, `tether-hub-link`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
 | [`Fleet/`](../Fleet) | Fleet hub React dashboard (`Fleet/Web`) and browser ownership tests. See [`Fleet/README.md`](../Fleet/README.md). |
 | [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
@@ -362,7 +364,7 @@ Platform-independent logic lives in [`Core/`](../Core/README.md) so `Tether.app`
 
 ### MCP server, `tether-mcp`, CLI and `tether watch`
 
-- **[`AgentServer`](../Core/crates/tether-core/src/server/mod.rs)** serves MCP (`rmcp`) on a Unix domain socket with one Tokio task per client and per-call cancellation. An adjacent `<socket>.state` file (mode `0600`) stores PID, start time, and on/off state.
+- **[`AgentServer`](../Core/crates/tether-core/src/server/mod.rs)** serves MCP (`rmcp`) on a Unix domain socket with one Tokio task per client and per-call cancellation. An adjacent `<socket>.state` file (mode `0600`) stores PID, start time, and on/off state. The server holds an advisory lock on `<socket>.lock` until shutdown finishes, so a second host leaves the listener and its state intact.
 - **[`tether-mcp`](../Core/crates/tether-mcp/src/lib.rs)** relays agent stdio to the Unix socket. If no host runs (unless `TETHER_MCP_NO_LAUNCH=1`), it starts `Tether.app --launched-by-agent` (hidden) or `tether-daemon`.
 - **`tether` CLI and `tether tunnel`** call the same tools over the Unix socket or over HTTP from another machine. Each failure kind returns its own exit code. See [`docs/cli.md`](./cli.md).
 - **[`tether watch`](../Core/crates/tether-cli/src/watch.rs)** is a CLI client that draws a live device mirror in Kitty-protocol terminals. It sends normal MCP tool calls over separate client connections to the same host socket (or `--url`) so slow calls never block video or taps:

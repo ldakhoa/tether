@@ -394,9 +394,8 @@ async fn run_steps_asks_the_holder_before_every_command_while_the_device_stays_t
     assert!(!output.is_error, "{}", output.joined_text());
     assert!(output.joined_text().contains("\"Three\""));
     assert_eq!(began(&h.phone()), 3);
-    // The call itself, the first read of the screen, each of the three commands, then the
-    // screen the run returns.
-    assert_eq!(holder.asked(), 6);
+    // Admission, the initial read, each command and its resolved target, then the final read.
+    assert_eq!(holder.asked(), 9);
 }
 
 #[tokio::test(start_paused = true)]
@@ -618,9 +617,30 @@ async fn a_batch_returns_no_screen_read_by_a_wait_that_ran_out_after_a_person_to
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_batch_returns_no_screen_once_a_person_takes_the_device_after_its_last_step() {
-    // The call, then the step; the person takes the device as the step goes out.
+async fn a_batch_rechecks_even_a_first_pass_match_before_the_tap() {
     let holder = Holder::taken_after_asks(2);
+    let h = agent(&holder);
+    let output = h
+        .call(
+            "batch",
+            json!({"device": DEVICE, "return_ui": true, "steps": [
+                {"tool": "tap", "label": "One"},
+            ]}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(all.contains("Stopped before step 1 of 1 (tap)"), "{all}");
+    assert!(!all.contains("Tapped") && !all.contains("One"), "{all}");
+    assert_eq!(began(&h.phone()), 0);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_returns_no_screen_once_a_person_takes_the_device_after_its_last_step() {
+    // Admission, step, then the resolved target. The takeover follows that last check.
+    let holder = Holder::taken_after_asks(3);
     let h = agent(&holder);
     let output = h
         .call(
@@ -1225,8 +1245,8 @@ async fn a_quick_call_asks_nothing_more_before_its_screen() {
         .unwrap();
     assert!(!output.is_error, "{}", output.joined_text());
     assert!(output.joined_text().contains("\"Three\""));
-    // The call, and its turn: none after a wait that ended at once.
-    assert_eq!(holder.asked(), 2);
+    // Admission, the turn and the resolved target. No extra check after an immediate wait.
+    assert_eq!(holder.asked(), 3);
 }
 
 // MARK: build_and_run
@@ -2071,11 +2091,19 @@ async fn run_steps_says_nothing_of_a_failed_wait_once_a_person_takes_the_device(
     assert!(!all.contains(SECRET), "{all}");
     assert!(!all.contains("is included"), "{all}");
     assert!(!all.contains("failed"), "{all}");
-    assert!(
-        all.contains("\n2. wait \"Never\": how it ended is not shown.\nStopped: the device is no longer the agents' to use."),
-        "{all}"
+    // The stop line must be identical whether or not the target appeared during the wait.
+    assert_eq!(
+        all,
+        format!(
+            "1. tap \"One\": Tapped \"One\" at (100, 220).\n\
+             2. wait \"Never\": how it ended is not shown.\n\
+             Stopped before line 3 (tap \"Two\"): the device is no longer the agents' to use. \
+             Fake iPhone is in use by Someone. The remaining 1 command, from line 3, did not \
+             run.\n\n{NOT_SHOWN}"
+        )
     );
-    assert!(all.ends_with(&format!("\n\n{NOT_SHOWN}")), "{all}");
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
 }
 
 #[tokio::test(start_paused = true)]

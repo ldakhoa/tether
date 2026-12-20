@@ -356,7 +356,7 @@ impl<'a> ReplyRun<'a> {
             return Ok(());
         }
         let before = self.run.lines_run();
-        if self.run.run(&group).await? == Flow::Stopped {
+        if self.run.run(&group, None).await? == Flow::Stopped {
             self.stopped = true;
             if self.run.lines_run() == before {
                 self.not_run.extend(group);
@@ -443,7 +443,7 @@ impl ToolSession {
                         number: 1,
                         command: Command::Launch(app.to_owned()),
                     }];
-                    run.run(&launch).await?;
+                    run.run(&launch, None).await?;
                 }
                 None => run.look().await?,
             }
