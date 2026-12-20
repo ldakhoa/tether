@@ -369,13 +369,25 @@ static BOOL TSBAXIsContainerRole(NSString *_Nullable role) {
     return role && [roles containsObject:role];
 }
 
+/// How far down the screen the status bar and an inline navigation bar reach. Content that
+/// scrolls under them keeps its frame in the tree, while what the bars show there (the status
+/// items, and toolbar buttons and titles the app's tree may not list) answers the hit tests.
+static const CGFloat TSBAXTopBarsReach = 120;
+
+NSRect TSBAXLeafCover(NSRect frame) {
+    if (NSMinY(frame) >= TSBAXTopBarsReach) return frame;
+    if (NSMaxY(frame) <= TSBAXTopBarsReach) return NSZeroRect;
+    return NSMakeRect(NSMinX(frame), TSBAXTopBarsReach, NSWidth(frame), NSMaxY(frame) - TSBAXTopBarsReach);
+}
+
 static void TSBAXCollect(TSBAXNode *node, CGFloat screenArea, NSMutableSet<NSString *> *keys, NSMutableArray<NSValue *> *covered) {
     [keys addObject:TSBAXKey(node.role, node.label, node.frame)];
     CGFloat area = node.frame.size.width * node.frame.size.height;
     // Leaves cover their area. Containers do not: web content and remote views hide inside
     // containers whose children the translator does not list.
     if (node.children.count == 0 && !TSBAXIsContainerRole(node.role) && area > 0 && area < screenArea / 4) {
-        [covered addObject:[NSValue valueWithRect:node.frame]];
+        NSRect cover = TSBAXLeafCover(node.frame);
+        if (!NSIsEmptyRect(cover)) [covered addObject:[NSValue valueWithRect:cover]];
     }
     for (TSBAXNode *child in node.children) TSBAXCollect(child, screenArea, keys, covered);
 }

@@ -375,3 +375,14 @@ struct SimulatorReadinessTests {
         #expect(attempts == 2)
     }
 }
+
+struct HitTestSamplingTests {
+    @Test func aRowScrolledUnderTheBarsLeavesTheirStripToHitTests() {
+        // A form row scrolled under a navigation bar, level with its toolbar buttons.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 71, width: 370, height: 74)) == NSRect(x: 16, y: 120, width: 370, height: 25))
+        // A heading wholly under the bars covers nothing.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 28, width: 370, height: 42)) == .zero)
+        // Content below the bars covers all of its frame.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 328, width: 370, height: 74)) == NSRect(x: 16, y: 328, width: 370, height: 74))
+    }
+}

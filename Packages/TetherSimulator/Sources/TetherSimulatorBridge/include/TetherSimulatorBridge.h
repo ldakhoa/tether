@@ -336,6 +336,11 @@ NS_SWIFT_SENDABLE
 /// The version changes with input or a new picture outside a freshly checked
 /// native button. The high bit marks a version computed outside that button.
 /// Zero means the frame is unknown.
+/// The part of a leaf of the app's tree that hit-test sampling takes as answering for itself, so
+/// no hit test there looks for elements the tree lacks. Never the top of the screen, where the
+/// status bar and a navigation bar draw over content scrolled under them. NSZeroRect for none.
+FOUNDATION_EXPORT NSRect TSBAXLeafCover(NSRect frame);
+
 NS_SWIFT_SENDABLE
 @interface TSBAXSamplingPlan : NSObject
 - (instancetype)init NS_UNAVAILABLE;
