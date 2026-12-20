@@ -65,6 +65,31 @@ struct AccessibilityMergeTests {
         #expect(merged.children.map(\.label) == ["web area", "9:41"])
         #expect(merged.children[0].children.map(\.label) == ["native", "Title"])
     }
+
+    @Test func barItemsStayOutOfContentScrolledUnderTheBar() {
+        // A form scrolled so that a segmented control sits under the navigation bar.
+        let tabs = UIElement(role: "TabGroup", frame: CGRect(x: 32, y: 100, width: 338, height: 31))
+        let row = UIElement(role: "Button", label: "Row", frame: CGRect(x: 16, y: 140, width: 370, height: 54))
+        let content = UIElement(role: "Group", label: "content", frame: CGRect(x: 0, y: 62, width: 402, height: 812), children: [tabs, row])
+        let root = UIElement(role: "Application", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [content])
+        let close = UIElement(role: "Button", label: "Close", frame: CGRect(x: 20, y: 82, width: 77, height: 36))
+        let title = UIElement(role: "Heading", label: "Edit Item", frame: CGRect(x: 157, y: 90, width: 88, height: 21))
+        let segment = UIElement(role: "RadioButton", label: "Second", frame: CGRect(x: 145, y: 120, width: 112, height: 10))
+        let merged = AccessibilityConversion.merge([close, title, segment], into: root)
+        #expect(merged.children.map(\.label) == ["content", "Close", "Edit Item"])
+        // Something reaching below the bars still goes where its centre is.
+        #expect(merged.children[0].children[0].children.map(\.label) == ["Second"])
+    }
+
+    @Test func barItemsStayInAWindowThatStartsAtTheTop() {
+        let window = UIElement(role: "Group", label: "window", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [
+            UIElement(role: "Button", label: "Row", frame: CGRect(x: 16, y: 300, width: 370, height: 54)),
+        ])
+        let root = UIElement(role: "Application", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [window])
+        let back = UIElement(role: "Button", label: "Back", frame: CGRect(x: 16, y: 62, width: 44, height: 44))
+        let merged = AccessibilityConversion.merge([back], into: root)
+        #expect(merged.children[0].children.map(\.label) == ["Row", "Back"])
+    }
 }
 
 struct SimulatorSettingsParsingTests {

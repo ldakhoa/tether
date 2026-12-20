@@ -2214,7 +2214,9 @@ enum AccessibilityConversion {
     /// Puts elements found by hit-testing into the tree: each goes under the smallest element
     /// with children, or container listed without them (a segmented control's tab group), whose
     /// frame contains its centre, after that element's own children, in reading order (top to
-    /// bottom, then left to right).
+    /// bottom, then left to right). An element wholly within the bars at the top of the screen
+    /// stays out of a container that starts under those bars and runs on below them: that is
+    /// content scrolled under the bars, which draw over it, not the window that holds them.
     static func merge(_ extras: [UIElement], into root: UIElement) -> UIElement {
         guard !extras.isEmpty else { return root }
         var root = root
@@ -2227,8 +2229,10 @@ enum AccessibilityConversion {
     }
 
     private static func insert(_ extra: UIElement, at centre: CGPoint, into node: inout UIElement) {
+        let inTopBars = extra.frame.maxY <= topBarsReach
         if let index = node.children.indices
             .filter({ holdsOthers(node.children[$0]) && node.children[$0].frame.contains(centre) && node.children[$0] != extra })
+            .filter({ !inTopBars || !startsUnderTheTopBars(node.children[$0].frame) })
             .min(by: { area(node.children[$0].frame) < area(node.children[$1].frame) }) {
             insert(extra, at: centre, into: &node.children[index])
         } else {
@@ -2237,6 +2241,14 @@ enum AccessibilityConversion {
     }
 
     private static func area(_ rect: CGRect) -> CGFloat { rect.width * rect.height }
+
+    /// How far down the screen the status bar and an inline navigation bar reach, as hit-test
+    /// sampling takes it (the bridge's TSBAXTopBarsReach).
+    static let topBarsReach: CGFloat = 120
+
+    private static func startsUnderTheTopBars(_ frame: CGRect) -> Bool {
+        frame.minY > 0 && frame.minY < topBarsReach && frame.maxY > topBarsReach
+    }
 
     /// Roles that hold other elements even when the tree lists none under them; hit tests find
     /// what is inside (the bridge's TSBAXIsContainerRole). Plain groups are left out: a leaf
