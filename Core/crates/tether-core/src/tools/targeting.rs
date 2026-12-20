@@ -418,6 +418,41 @@ pub(super) fn check_bar(
     }
 }
 
+/// The least height of a target a touch beside a navigation bar may use. The bar's items say
+/// where it ends only roughly.
+const CLEAR_OF_BAR: f64 = 20.0;
+
+/// Where a touch on `target` may go when the elements show a navigation bar over the top of the
+/// content: `clip` without the part under the bar, and the target's tap point, or the middle of
+/// what shows of it below the bar when the tap point is under it. Refuses a target that shows too
+/// little below the bar to be touched clear of it.
+pub(super) fn clear_of_bar(
+    tree: &UiElement,
+    target: &UiElement,
+    clip: Rect,
+) -> Result<(Rect, Point), ToolFailure> {
+    let wanted = target.tap_point();
+    let Some(bar) = top_bar(tree, target, wanted).filter(|bar| bar.certain) else {
+        return Ok((clip, wanted));
+    };
+    let top = clip.y.max(bar.bottom);
+    let clip = Rect::new(clip.x, top, clip.width, (bottom_of(clip) - top).max(0.0));
+    let visible = intersection(clip, target.frame);
+    if visible.width <= 0.0 || visible.height < CLEAR_OF_BAR {
+        return Err(ToolFailure::Failed(format!(
+            "{} is under the bar at the top of the screen, beside {}. Scroll it into view first. No touch was sent.",
+            ui::display_name(target),
+            ui::display_name(bar.beside)
+        )));
+    }
+    let point = if visible.contains(wanted) {
+        wanted
+    } else {
+        visible.center()
+    };
+    Ok((clip, point))
+}
+
 pub(super) async fn check_point(
     session: &dyn DeviceSession,
     tree: &UiElement,

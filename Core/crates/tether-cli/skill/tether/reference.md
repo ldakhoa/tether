@@ -202,7 +202,10 @@ Tether may offer more tools than this file lists.
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
   read (the keyboard came up, say) is touched at its new place once it holds still there; when that
-  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs. `settle=true` adds the settle status and diff
+  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs.
+  An element partly under a navigation bar is touched on the part below the bar; one that shows
+  too little below it is refused with "under the bar at the top of the screen", and nothing is
+  sent: scroll it into view first. `settle=true` adds the settle status and diff
   after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
   and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
   `ref`, is refused and nothing is sent.

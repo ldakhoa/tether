@@ -378,6 +378,70 @@ async fn a_row_scrolled_under_a_centred_title_is_not_touched() {
     assert_eq!(phone.touches()[0].1, Point::new(201., 138.));
 }
 
+/// A form scrolled under a navigation bar with a leading and a trailing button and a title, as a
+/// sheet's editor has. The rows' frames reach under the bar, and a hit test there finds the bar's
+/// buttons or nothing.
+fn form_under_bar() -> (
+    UiElement,
+    impl Fn(Point) -> Option<UiElement> + Send + Sync + 'static,
+) {
+    let rows = vec![
+        UiElement::new("Group", Rect::new(41., -120., 320., 160.)).label("Start Time"),
+        UiElement::new("Button", Rect::new(16., 0., 370., 54.)).label("Topic"),
+        UiElement::new("Button", Rect::new(16., 71., 370., 74.)).label("Reminder"),
+        UiElement::new("Button", Rect::new(16., 145., 370., 54.)).label("Sound"),
+    ];
+    let bar = vec![
+        UiElement::new("Button", Rect::new(20., 82., 77., 36.)).label("Close"),
+        UiElement::new("Button", Rect::new(320., 82., 62., 36.)).label("Done"),
+        UiElement::new("Heading", Rect::new(157., 90., 88., 21.)).label("Edit Item"),
+    ];
+    let (above, below): (Vec<UiElement>, Vec<UiElement>) = (bar.clone(), rows[1..].to_vec());
+    let mut nodes = vec![UiElement::new("Group", Rect::new(0., 62., 402., 812.)).children(rows)];
+    nodes.extend(bar);
+    let hit = move |at: Point| {
+        let answering = if at.y < 118. { &above } else { &below };
+        answering.iter().find(|e| e.frame.contains(at)).cloned()
+    };
+    (screen(nodes), hit)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_partly_under_a_navigation_bar_is_touched_below_it_and_one_wholly_under_is_refused() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let (tree, hit) = form_under_bar();
+    phone.set_ui_tree(tree);
+    phone.set_hit_test(move |at| Ok(hit(at)));
+    let described = h.text("describe_ui", json!({"refs":true})).await;
+    let reference = |label: &str| {
+        described
+            .lines()
+            .find(|line| line.contains(label))
+            .and_then(|line| line.split_whitespace().find(|word| word.starts_with("@e")))
+            .unwrap_or_else(|| panic!("a ref for {label}: {described}"))
+            .to_owned()
+    };
+    for args in [json!({"ref": reference("Topic")}), json!({"label":"Topic"})] {
+        let error = h.call("tap", args.clone()).await.unwrap_err();
+        assert!(
+            matches!(&error, ToolFailure::Failed(message)
+                if message.contains("under the bar") && message.contains("Close") && message.contains("Scroll it into view")),
+            "{args}: {error:?}"
+        );
+    }
+    assert!(phone.touches().is_empty());
+    // The row's middle is under the bar; the part below the bar takes the touch.
+    for args in [
+        json!({"ref": reference("Reminder")}),
+        json!({"label":"Reminder"}),
+    ] {
+        phone.clear_events();
+        h.text("tap", args).await;
+        assert_eq!(phone.touches()[0].1, Point::new(201., 131.5));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn targets_beside_elements_that_are_not_a_navigation_bar_stay_tappable() {
     let map = |nodes| UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(nodes);

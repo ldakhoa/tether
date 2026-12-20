@@ -269,6 +269,7 @@ async fn probe(
 async fn confirm_point(
     session: &dyn DeviceSession,
     element: &UiElement,
+    within: Rect,
     point: [f64; 2],
 ) -> Result<Point, ToolFailure> {
     crate::device::pause(Duration::from_millis(80)).await?;
@@ -285,7 +286,9 @@ async fn confirm_point(
     if !current.is_enabled {
         return Err(ToolFailure::Failed(DISABLED.into()));
     }
-    match probe(session, current, clip, false).await? {
+    // The same part of the element as the first look: it is where it was, and the caller may
+    // have kept the touch clear of something over the rest of it.
+    match probe(session, current, intersection(clip, within), false).await? {
         Some(Outcome::Reachable { point: next, .. })
             if (next[0] - point[0]).abs() < 0.5 && (next[1] - point[1]).abs() < 0.5 =>
         {
@@ -340,7 +343,7 @@ pub(super) async fn touch(
         Some(Outcome::Reachable { point, .. }) if rest == Rest::Unmoved => {
             let checked = unless_cancelled(tokio::time::timeout(
                 Duration::from_secs(6),
-                confirm_point(session, element, point),
+                confirm_point(session, element, clip, point),
             ))
             .await?
             .map_err(timed_out)??;
