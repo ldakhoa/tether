@@ -202,7 +202,9 @@ test-android-display: ## Exercise gRPC recovery and H.264 on a disposable emulat
 
 .PHONY: test-packages
 # Keep frame timers, video encoders and remote sockets from competing within each test run.
-test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
+# Neither TetherCore nor TetherRecording links a generated Rust library or bundles the web client.
+# Keep the full prerequisite for the suite, unknown packages and any new packages.
+test-packages: $(if $(filter TetherCore TetherRecording,$(PACKAGE)),,bindings) ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
 	@failed=(); \
 	for tests in Packages/$(if $(PACKAGE),$(PACKAGE),*)/Tests; do \
 		[[ -d $$tests ]] || { echo "error: no package with tests at $$(dirname "$$tests")" >&2; exit 1; }; \

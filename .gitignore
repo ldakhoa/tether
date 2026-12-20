@@ -56,3 +56,6 @@ Tools/AutomationBench/**/__pycache__/
 
 Fleet/Web/node_modules/
 Fleet/Web/dist/
+
+# Local Bazel output links
+/bazel-*

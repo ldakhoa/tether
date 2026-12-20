@@ -1,0 +1,6 @@
+build --jobs=6
+build --local_resources=cpu=6
+build --macos_minimum_os=26.0
+build --compilation_mode=dbg
+build --test_output=errors
+test --local_test_jobs=1

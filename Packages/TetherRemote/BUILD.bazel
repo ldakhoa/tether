@@ -1,0 +1,27 @@
+load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+
+_SWIFT = ["-j6", "-swift-version", "6", "-package-name", "tetherremote", "-warnings-as-errors", "-enable-testing", "-DDEBUG", "-DSWIFT_PACKAGE"]
+
+apple_static_xcframework_import(
+    name = "TetherRemoteRust",
+    xcframework_imports = glob(["Frameworks/TetherRemoteRust.xcframework/**"]),
+)
+
+swift_library(
+    name = "TetherRemoteFFI",
+    srcs = ["Sources/TetherRemoteFFI/TetherRemoteFFI.swift"],
+    copts = ["-j6", "-swift-version", "6", "-package-name", "tetherremote"],
+    module_name = "TetherRemoteFFI",
+    visibility = ["//visibility:public"],
+    deps = [":TetherRemoteRust"],
+)
+
+swift_library(
+    name = "TetherRemoteKit",
+    srcs = glob(["Sources/TetherRemoteKit/**/*.swift"]),
+    copts = _SWIFT,
+    module_name = "TetherRemoteKit",
+    visibility = ["//visibility:public"],
+    deps = [":TetherRemoteFFI"],
+)

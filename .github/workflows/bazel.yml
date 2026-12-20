@@ -1,0 +1,75 @@
+name: Bazel experiment
+
+# Only run on demand while the normal Swift workflow remains authoritative.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bazel-study-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.body, '<!-- run-bazel -->'))
+    name: Swift and Rust-backed targets on macOS
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: '6'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUST_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Bazelisk for Apple silicon and identify Xcode
+        id: tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-arm64 -o bazelisk
+          echo 'c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8  bazelisk' | shasum -a 256 -c -
+          chmod +x bazelisk
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          sdk=$(xcodebuild -version | awk '/Build version/ {print $3}')
+          test -n "$sdk"
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Bazel actions and Rust dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/bazel-actions
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            Core/target
+          key: study-${{ runner.arch }}-${{ steps.tools.outputs.sdk }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel*', 'Core/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            study-${{ runner.arch }}-${{ steps.tools.outputs.sdk }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel*', 'Core/Cargo.lock') }}-
+
+      - name: Generate native Rust bindings for both builds
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+            --target aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default "$RUST_TOOLCHAIN"
+          Scripts/heavy.sh Scripts/build-remote-core.sh --native-only --debug
+
+      - name: Measure the three Swift targets and verify tests
+        run: |
+          fresh=$(mktemp -d "$RUNNER_TEMP/build-study.XXXXXX")
+          bazelisk info output_base
+          bazelisk --output_base="$fresh/bazel" info output_base
+          BAZEL_STUDY_CACHE="$RUNNER_TEMP/bazel-actions" Scripts/heavy.sh python3 -B Tools/BuildStudy/check.py \
+            --fresh-outputs "$fresh" --edits

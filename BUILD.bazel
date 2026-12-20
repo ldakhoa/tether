@@ -1,0 +1,73 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+_SWIFT = ["-j6", "-swift-version", "6", "-warnings-as-errors", "-enable-testing", "-DDEBUG", "-DSWIFT_PACKAGE"]
+
+# The system's xcode-select links can differ from the Xcode used by the build.
+# Let the Apple toolchain resolve the test frameworks at link time.
+_TEST_RPATHS = [
+    "-Wl,-rpath,__BAZEL_XCODE_DEVELOPER_DIR__/Platforms/MacOSX.platform/Developer/" + directory
+    for directory in ["Library/Frameworks", "Library/PrivateFrameworks", "usr/lib"]
+]
+
+swift_library(
+    name = "TetherCore",
+    srcs = glob(["Packages/TetherCore/Sources/TetherCore/**/*.swift"]),
+    copts = _SWIFT + ["-package-name", "tethercore"],
+    module_name = "TetherCore",
+)
+
+swift_library(
+    name = "TetherCoreTesting",
+    srcs = glob(["Packages/TetherCore/Sources/TetherCoreTesting/**/*.swift"]),
+    copts = _SWIFT + ["-package-name", "tethercore"],
+    module_name = "TetherCoreTesting",
+    deps = [":TetherCore"],
+)
+
+swift_library(
+    name = "TetherRecording",
+    srcs = glob(["Packages/TetherRecording/Sources/TetherRecording/**/*.swift"]),
+    copts = _SWIFT + ["-package-name", "tetherrecording"],
+    module_name = "TetherRecording",
+    deps = [":TetherCore"],
+)
+
+swift_test(
+    name = "TetherCoreTests",
+    srcs = glob(["Packages/TetherCore/Tests/TetherCoreTests/**/*.swift"]),
+    copts = _SWIFT + ["-package-name", "tethercore"],
+    linkopts = _TEST_RPATHS,
+    module_name = "TetherCoreTests",
+    deps = [":TetherCore", ":TetherCoreTesting"],
+)
+
+# Only the command implementation belongs in the unit tests. Its @main
+# entry point would conflict with the Swift test runner.
+swift_library(
+    name = "TetherRecordingInspect",
+    srcs = ["Packages/TetherRecording/Sources/TetherRecordingInspect/RecordingInspectCommand.swift"],
+    copts = _SWIFT + ["-package-name", "tetherrecording"],
+    module_name = "TetherRecordingInspect",
+    deps = [":TetherRecording"],
+)
+
+swift_test(
+    name = "TetherRecordingTests",
+    srcs = glob(["Packages/TetherRecording/Tests/TetherRecordingTests/**/*.swift"]),
+    copts = _SWIFT + ["-package-name", "tetherrecording"],
+    linkopts = _TEST_RPATHS,
+    module_name = "TetherRecordingTests",
+    deps = [":TetherCore", ":TetherCoreTesting", ":TetherRecording", ":TetherRecordingInspect"],
+)
+
+swift_test(
+    name = "RemoteKitTests",
+    srcs = ["Tools/BuildStudy/RemoteKitTests.swift"],
+    copts = _SWIFT,
+    linkopts = _TEST_RPATHS,
+    module_name = "RemoteKitTests",
+    deps = [
+        "//Packages/TetherRemote:TetherRemoteFFI",
+        "//Packages/TetherRemote:TetherRemoteKit",
+    ],
+)
