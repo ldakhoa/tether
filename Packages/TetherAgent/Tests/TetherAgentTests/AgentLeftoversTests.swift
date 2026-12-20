@@ -4,6 +4,7 @@ import Testing
 @testable import TetherAgent
 import TetherAgentTesting
 import TetherCore
+import TetherCoreFFI
 import TetherCoreTesting
 
 /// Device sessions that let every call through and keep what the agents leave running, so a test
@@ -237,6 +238,21 @@ struct AgentLeftoversTests {
             try await stop()
         } else {
             await #expect(throws: DeviceError.self) { try await stop() }
+        }
+    }
+
+    /// An adapter without the service that started the work cannot stop it: it keeps no cleanup
+    /// for it, and says the work runs on rather than that it was stopped at once.
+    @Test func anAdapterWithoutTheServiceKeepsNoCleanupAndSaysTheWorkRunsOn() async {
+        let holds = RecordedDeviceHolds(stopsAtOnce: true)
+        let adapter = DeviceHoldsAdapter(holds)
+        let movie = URL(filePath: "/Users/someone/Movies/Test iPhone.mov")
+        let work: [FfiLeftRunning] = [.recording(path: movie.path), .networkCapture, .rollingBuffer]
+        for each in work {
+            #expect(await adapter.leftRunning(deviceId: "FAKE-IPHONE", work: each), "\(each)")
+        }
+        for kind in [RecordedDeviceHolds.recording(movie), "network", "buffer"] {
+            #expect(holds.cleanup(kind, on: "FAKE-IPHONE") == nil, "\(kind)")
         }
     }
 

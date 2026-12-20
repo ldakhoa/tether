@@ -90,16 +90,20 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   it started stops if it still runs, with the device's network settings put back and its network
   conditions lifted, and a rolling frame buffer the agents started stops and its frames are dropped.
   A recording or capture that already stopped another way needs nothing, and a recording someone
-  else started since goes on. A capture someone else started since a person's session began goes
-  on too, while a network capture that still runs when the agents' session ends is stopped,
-  whoever started it. A recording, capture or buffer the agents started in a call they cancelled is
-  stopped as soon as it is up, and one that comes up after their session on the device ended is
-  stopped at once, with an answer saying so. A simulated location the session set is left as is. A
-  person's call that already reached the device is waited for, up to its own time limit and ten
-  seconds more. Until then the device is refused as being cleaned up. A call that outlives that
-  wait keeps the device refused until it returns. If stopping a recording, capture or buffer fails,
-  the Mac keeps refusing the device for the lifetime of its session manager, as after a failed
-  shutdown. When the daemon stops, calls still under way are waited for at most ten seconds.
+  else started since goes on. A capture someone else started since a person's session began goes on
+  too. The agents' session is different: once an agent's `network_start` leaves capture on, whether
+  it turned capture on or found it on, a capture that still runs when the agents' session ends is
+  stopped, whoever started it, unless an agent's `network_stop` came after. What an agent's call
+  starts stays with the agents' session even when the agent cancels the call or its connection goes
+  away, and the agents' starts and stops of a recording, a capture or a buffer on a device each wait
+  for the one asked for before them, so a stop never misses a start still under way. What comes up
+  after the agents' session on the device ended is stopped at once, and the answer, if the call
+  still waits for one, says so. A simulated location the session set is left as is. A person's call
+  that already reached the device is waited for, up to its own time limit and ten seconds more.
+  Until then the device is refused as being cleaned up. A call that outlives that wait keeps the
+  device refused until it returns. If stopping a recording, capture or buffer fails, the Mac keeps
+  refusing the device for the lifetime of its session manager, as after a failed shutdown. When the
+  daemon stops, calls still under way are waited for at most ten seconds.
 - **Captured requests** are read per session: a member's Network tab shows only the requests
   that started after their session began and the cleanup after the last one was done, also from
   a capture started at the Mac. The person at the Mac and agents see every request.

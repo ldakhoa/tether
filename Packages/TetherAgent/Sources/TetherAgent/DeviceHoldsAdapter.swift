@@ -25,9 +25,9 @@ public protocol AgentDeviceHolds: Sendable {
     /// The start of the device is over, done or failed.
     func endStart(deviceID: String) async
 
-    /// An agent's call started something on the device with `deviceID` that runs on after the
-    /// call (a recording, a network capture, a rolling frame buffer), and `cleanup` stops it if
-    /// it still runs. Keep `cleanup`, under `kind`, for the end of the agents' session on the
+    /// An agent's call left something running on the device with `deviceID` after it (a
+    /// recording or a rolling frame buffer it started, or a network capture it started or found
+    /// on), and `cleanup` stops it if it still runs. Keep `cleanup`, under `kind`, for the end of the agents' session on the
     /// device: run it then, before anyone else gets the device, or at once when that session
     /// already ended while the call ran. It replaces the agents' earlier cleanup of the same
     /// kind. A recording's kind names its movie, so that the agents' stop of one recording never

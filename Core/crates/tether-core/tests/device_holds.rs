@@ -704,17 +704,24 @@ async fn what_an_agent_starts_is_left_to_its_session_until_it_stops_it_itself() 
 }
 
 #[tokio::test]
-async fn only_what_an_agents_call_turned_on_is_left_to_its_session() {
+async fn a_capture_an_agents_start_leaves_on_is_left_to_its_session_whoever_started_it() {
     let holds = Arc::new(FakeDeviceHolds::default());
     let (h, network) = with_leftovers(&holds);
     h.session.keep_to_device_holds();
     let phone = json!({"device": "FAKE-IPHONE"});
-    // A capture started at the Mac is not the agents' to have stopped.
+    // A capture that was on before the agents' start cannot be told apart from one whose stop at
+    // the Mac is under way, and which the start turns on again: either way it is theirs now.
     let mut on = tether_core::network::NetworkCaptureStatus::new("FAKE-IPHONE");
     on.is_capturing = true;
     network.set_status(on);
     h.text("network_start", phone.clone()).await;
-    assert!(running(&holds).is_empty(), "{:?}", running(&holds));
+    let capture = (
+        "left",
+        "FAKE-IPHONE".to_owned(),
+        LeftRunning::NetworkCapture,
+    );
+    assert_eq!(running(&holds), vec![capture]);
+    holds.running.lock().unwrap().clear();
     // A start that fails leaves nothing.
     h.text("start_recording", phone.clone()).await;
     assert_eq!(running(&holds).len(), 1);
@@ -726,12 +733,14 @@ async fn only_what_an_agents_call_turned_on_is_left_to_its_session() {
 
 /// A network host whose start finishes `delay` later in a task of its own, as the device's side
 /// of a start goes on when the call waiting for it is dropped, and then fails when `fails`, as a
-/// start given up on halfway can after turning capture on.
+/// start given up on halfway can after turning capture on. With `stays_off`, a start answers
+/// without having turned capture on.
 #[derive(Default)]
 struct OddStarts {
     inner: Arc<tether_core::network::fake::FakeNetworkHost>,
     delay: Duration,
     fails: bool,
+    stays_off: bool,
 }
 
 #[async_trait::async_trait]
@@ -751,7 +760,11 @@ impl tether_core::network::NetworkHost for OddStarts {
             tokio::time::sleep(delay).await;
             inner.start_capture(&id).await
         });
-        let status = started.await.unwrap()?;
+        let mut status = started.await.unwrap()?;
+        if self.stays_off {
+            self.inner.stop_capture(device_id).await?;
+            status.is_capturing = false;
+        }
         if self.fails {
             return Err(tether_core::network::NetworkError::Failed(
                 "The device stopped answering.".into(),
@@ -908,7 +921,7 @@ async fn reported(
 }
 
 #[tokio::test]
-async fn a_network_start_cancelled_before_capture_is_on_is_stopped_once_it_is() {
+async fn a_network_start_cancelled_before_capture_is_on_leaves_the_capture_to_the_session() {
     let holds = Arc::new(FakeDeviceHolds::default());
     let network = Arc::new(tether_core::network::fake::FakeNetworkHost::default());
     let (shared, inner) = (holds.clone(), network.clone());
@@ -918,29 +931,60 @@ async fn a_network_start_cancelled_before_capture_is_on_is_stopped_once_it_is() 
         t.network = Some(Arc::new(OddStarts {
             inner,
             delay: Duration::from_millis(300),
-            fails: false,
+            ..Default::default()
         }));
     });
     h.session.keep_to_device_holds();
     let phone = json!({"device": "FAKE-IPHONE"});
-    let answer = cancelled_after(&h, "network_start", phone, Duration::from_millis(50)).await;
+    let answer = cancelled_after(
+        &h,
+        "network_start",
+        phone.clone(),
+        Duration::from_millis(50),
+    );
+    let answer = answer.await;
     assert!(matches!(answer, Err(ToolFailure::Cancelled)), "{answer:?}");
 
-    // The capture came up after the agent was told the call was cancelled: it is stopped again,
-    // and was the agents' session's until then.
+    // The capture came up after the agent was told the call was cancelled: it runs on with the
+    // agents' session, which stops it when it ends, unless the agents stop it first.
     let device = || "FAKE-IPHONE".to_owned();
-    assert_eq!(
-        reported(&holds, 2).await,
-        vec![
-            ("left", device(), LeftRunning::NetworkCapture),
-            ("stopped", device(), LeftRunning::NetworkCapture),
-        ]
-    );
-    let status = network.status("FAKE-IPHONE").await.unwrap();
-    assert!(!status.is_capturing);
+    let left = ("left", device(), LeftRunning::NetworkCapture);
+    assert_eq!(reported(&holds, 1).await, vec![left.clone()]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(running(&holds).len(), 1);
+    assert!(network.status("FAKE-IPHONE").await.unwrap().is_capturing);
+    h.text("network_stop", phone).await;
+    let stopped = ("stopped", device(), LeftRunning::NetworkCapture);
+    assert_eq!(running(&holds), vec![left, stopped]);
+    assert!(!network.status("FAKE-IPHONE").await.unwrap().is_capturing);
 }
 
-/// A recording whose start takes `delay`, by an agent whose call is cancelled 50 ms in.
+#[tokio::test]
+async fn a_network_start_that_leaves_capture_off_is_not_said_to_be_stopped() {
+    // Even when the agents' session has ended: nothing runs, so nothing was stopped.
+    let holds = Arc::new(FakeDeviceHolds::default());
+    holds
+        .stops_at_once
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let shared = holds.clone();
+    let allow = vec![Some(tether_core::host::ApprovalDecision::AllowForSession)];
+    let h = Harness::with(allow, move |t| {
+        t.holds = Some(shared);
+        t.network = Some(Arc::new(OddStarts {
+            stays_off: true,
+            ..Default::default()
+        }));
+    });
+    h.session.keep_to_device_holds();
+    let answer = h
+        .text("network_start", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    assert!(answer.starts_with("Started network capture"), "{answer}");
+    assert!(running(&holds).is_empty(), "{:?}", running(&holds));
+}
+
+/// A recording whose start takes `delay`, by an agent whose call is cancelled 50 ms in: the
+/// recording runs on with the agents' session, and their stop finishes it.
 async fn cancel_a_slow_recording(delay: Duration) {
     let holds = Arc::new(FakeDeviceHolds::default());
     let recorder = Arc::new(FakeRecorder::default());
@@ -964,28 +1008,23 @@ async fn cancel_a_slow_recording(delay: Duration) {
         path: "/tmp/Fake Recording.mov".into(),
     };
     assert_eq!(
-        reported(&holds, 2).await,
-        vec![
-            ("left", device(), movie.clone()),
-            ("stopped", device(), movie)
-        ]
+        reported(&holds, 1).await,
+        vec![("left", device(), movie.clone())]
     );
+    assert!(recorder.recording.lock().unwrap().is_some());
+    let stopped = h.text("stop_recording", phone).await;
+    assert!(stopped.contains("/tmp/Fake Recording.mov"), "{stopped}");
     assert!(recorder.recording.lock().unwrap().is_none());
-    // The agents' own stop later finds nothing of it.
-    let later = h.call("stop_recording", phone).await.unwrap_err();
-    assert!(
-        later.to_string().contains("Nothing is recording"),
-        "{later}"
-    );
+    assert_eq!(running(&holds)[1..], [("stopped", device(), movie)]);
 }
 
 #[tokio::test]
-async fn a_recording_start_that_outlives_the_cancel_grace_is_stopped_once_it_is_up() {
+async fn a_recording_start_that_outlives_the_cancel_grace_is_left_to_the_session() {
     cancel_a_slow_recording(Duration::from_millis(1500)).await;
 }
 
 #[tokio::test]
-async fn a_recording_start_that_ends_within_the_cancel_grace_is_stopped_too() {
+async fn a_recording_start_that_ends_within_the_cancel_grace_is_left_to_the_session_too() {
     cancel_a_slow_recording(Duration::from_millis(400)).await;
 }
 
@@ -1008,6 +1047,8 @@ async fn a_start_the_mac_stops_at_once_is_not_said_to_run() {
         let stopped = format!("{what} on Fake iPhone was stopped as soon as it started");
         assert!(answer.starts_with(&stopped), "{tool}: {answer}");
         assert!(!answer.contains("Call stop_recording"), "{answer}");
+        // The movie is offered to no one: it may hold the next holder's first frames.
+        assert!(!answer.contains("/tmp/"), "{answer}");
     }
     // Nothing was stopped twice.
     assert_eq!(running(&holds).len(), 3);

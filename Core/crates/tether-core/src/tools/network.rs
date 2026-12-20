@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use super::args::{Args, expand_tilde};
 use super::catalog::Tool;
 use super::exec::unused_name;
+use super::left_running::NETWORK_CAPTURE;
 use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::device::current_cancellation;
 use crate::device_holds::{DeviceHolds, LeftRunning};
@@ -1222,41 +1223,54 @@ async fn best_effort<T>(
     }
 }
 
-/// Starts capture for an agent's call that keeps to `holds`, and leaves a capture the call turned
-/// on to the agents' session (see [`super::left_running::start`]); a capture that was already on
-/// is not theirs. Returns the start's outcome and whether the capture runs on.
+/// Starts capture for an agent's call that keeps to `holds`, and leaves to the agents' session
+/// a capture the start leaves on, whoever had started it (see [`super::left_running::start`]):
+/// whether capture was already on cannot be told apart from a stop at the Mac under way. Returns
+/// the start's outcome and whether the capture runs on.
 async fn start_for_agents(
+    host: &ToolHost,
     network: &Arc<dyn NetworkHost>,
     holds: &Arc<dyn DeviceHolds>,
     id: &str,
 ) -> Result<(Result<NetworkCaptureStatus, ToolFailure>, bool), ToolFailure> {
-    let was_capturing = best_effort(network.status(id))
-        .await?
-        .map(|status| status.is_capturing);
     let (starter, starting) = (network.clone(), id.to_owned());
-    let (stopper, stopping) = (network.clone(), id.to_owned());
     let capture = async move {
         // Outside the call's cancellation, so the start is seen through.
         let started = guarded(starter.start_capture(&starting)).await;
         // A start that failed may still have turned capture on.
-        let on = was_capturing != Some(true)
-            && match &started {
-                Ok(status) => status.is_capturing,
-                Err(_) => starter
-                    .status(&starting)
-                    .await
-                    .is_ok_and(|status| status.is_capturing),
-            };
+        let on = match &started {
+            Ok(status) => status.is_capturing,
+            Err(_) => starter
+                .status(&starting)
+                .await
+                .is_ok_and(|status| status.is_capturing),
+        };
         (started, on.then_some(LeftRunning::NetworkCapture))
     };
-    let stop = move || async move { stopper.stop_capture(&stopping).await.is_ok() };
-    super::left_running::start(holds, id, capture, stop).await
+    super::left_running::start(host, holds, id, NETWORK_CAPTURE, capture).await
+}
+
+/// Stops capture for an agent's call that keeps to `holds`, and takes the agents' capture off
+/// their session once it is stopped (see [`super::left_running::stop`]).
+async fn stop_for_agents(
+    host: &ToolHost,
+    network: &Arc<dyn NetworkHost>,
+    holds: &Arc<dyn DeviceHolds>,
+    id: &str,
+) -> Result<(), ToolFailure> {
+    let (stopper, stopping) = (network.clone(), id.to_owned());
+    let capture = async move {
+        let stopped = guarded(stopper.stop_capture(&stopping)).await;
+        let work = stopped.is_ok().then_some(LeftRunning::NetworkCapture);
+        (stopped, work)
+    };
+    super::left_running::stop(host, holds, id, NETWORK_CAPTURE, capture).await?
 }
 
 /// Runs one network call on `device`. With `since`, the call sees, lists and counts only the
 /// requests that started after it (see `ToolSession::show_network_since`). `holds`, for an
-/// agent's call, is told about a capture the call turns on or stops, so the end of the agents'
-/// session stops a capture they left running; a capture that was already on is not theirs.
+/// agent's call, is told about a capture the call leaves on or stops, so the end of the agents'
+/// session stops a capture they left running.
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
@@ -1295,7 +1309,7 @@ pub async fn run(
             let status = match holds {
                 None => guarded(network.start_capture(id)).await?,
                 Some(holds) => {
-                    let (started, runs_on) = start_for_agents(shared, holds, id).await?;
+                    let (started, runs_on) = start_for_agents(host, shared, holds, id).await?;
                     let status = started?;
                     if !runs_on {
                         return Ok(ToolOutput::text(super::left_running::stopped_at_once(
@@ -1315,9 +1329,9 @@ pub async fn run(
         }
         NetworkCall::Stop => {
             let routing = best_effort(network.status(id)).await?.map(|s| s.routing);
-            guarded(network.stop_capture(id)).await?;
-            if let Some(holds) = holds {
-                holds.stopped_running(id, LeftRunning::NetworkCapture).await;
+            match holds {
+                None => guarded(network.stop_capture(id)).await?,
+                Some(holds) => stop_for_agents(host, shared, holds, id).await?,
             }
             let mut text = format!("Stopped network capture on {}.", device.name);
             match recorded().await? {

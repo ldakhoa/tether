@@ -26,10 +26,10 @@ pub trait FfiDeviceHolds: Send + Sync {
     /// The agent's start of the device is over, done or failed.
     async fn end_start(&self, device_id: String);
 
-    /// The agents' call started `work` on the device, and it runs on after the call: stop it
-    /// when the agents' session on the device ends, before anyone else gets the device, or at
-    /// once when that session already ended. Returns whether the work runs on: `false` when it
-    /// is stopped at once.
+    /// The agents' call left `work` running on the device after it (it started it, or for a
+    /// network capture, found it on): stop it when the agents' session on the device ends, before
+    /// anyone else gets the device, or at once when that session already ended. Returns whether
+    /// the work runs on: `false` when it is stopped at once.
     async fn left_running(&self, device_id: String, work: FfiLeftRunning) -> bool;
 
     /// The agents stopped what they had left running of `work`'s kind on the device themselves:
@@ -37,12 +37,12 @@ pub trait FfiDeviceHolds: Send + Sync {
     async fn stopped_running(&self, device_id: String, work: FfiLeftRunning);
 }
 
-/// Something an agent's call started on a device that runs on after the call returns.
+/// Something an agent's call left running on a device after it returned.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiLeftRunning {
     /// A screen recording, writing the movie at `path`.
     Recording { path: String },
-    /// A network capture the call turned on.
+    /// A network capture the call's `network_start` left on, whoever had started it.
     NetworkCapture,
     /// A rolling frame buffer.
     RollingBuffer,

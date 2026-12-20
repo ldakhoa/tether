@@ -1185,7 +1185,7 @@ impl Tool {
             }
             Self::StartBrowserPairing => super::browser::description(),
             Self::ReleaseDevice => {
-                "Say you are done with a device, so that a person can use it at once. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running. A recording, network capture or rolling frame buffer you left running on the device stops then (the movie stays on the Mac), as it does when a person takes the device over or your calls stop for a few minutes."
+                "Say you are done with a device, so that a person can use it at once. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running. A recording, network capture or rolling frame buffer you left running on the device stops then (the movie stays on the Mac), as it does when a person takes the device over or your calls stop for a few minutes. That includes one whose start you cancelled, and a network capture your network_start found already on."
             }
             Self::RequestReview
             | Self::ListReviews

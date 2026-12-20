@@ -29,7 +29,7 @@ let package = Package(
         // libtether_ffi.a (Core/crates/tether-ffi) and its C header.
         .binaryTarget(name: "TetherCoreRust", path: "Frameworks/TetherCoreRust.xcframework"),
         // The generated UniFFI bindings. Only TetherAgent and TetherHubLink import them, and only
-        // internally.
+        // internally; TetherAgent's tests do too, to call its adapters as the core does.
         .target(
             name: "TetherCoreFFI",
             dependencies: ["TetherCoreRust"],
@@ -82,6 +82,7 @@ let package = Package(
             name: "TetherAgentTests",
             dependencies: [
                 "TetherAgent",
+                "TetherCoreFFI",
                 "TetherAgentTesting",
                 "TetherHubLink",
                 .product(name: "TetherCore", package: "TetherCore"),

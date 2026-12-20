@@ -20,7 +20,6 @@ use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
 use crate::device::{DeviceSession, current_cancellation, pause};
-use crate::device_holds::LeftRunning;
 use crate::keyboard::{HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
@@ -860,16 +859,15 @@ impl Executor<'_> {
                 let service = self.recording()?;
                 let (path, index) = (path.clone(), *write_index);
                 let (started, runs_on) = super::left_running::start_recording(
-                    service, self.holds, &device.id, path, index,
+                    self.host, service, self.holds, &device.id, path, index,
                 )
                 .await?;
                 let recording = started.map_err(ToolFailure::Failed)?;
                 if !runs_on {
-                    let stopped =
-                        super::left_running::stopped_at_once("The recording", &device.name);
-                    return Ok(ToolOutput::text(format!(
-                        "{stopped} What it recorded is at {}.",
-                        recording.path
+                    // Its movie is offered to no one: it may hold the next holder's first frames.
+                    return Ok(ToolOutput::text(super::left_running::stopped_at_once(
+                        "The recording",
+                        &device.name,
                     )));
                 }
                 Ok(ToolOutput::text(format!(
@@ -879,16 +877,9 @@ impl Executor<'_> {
             }
             ToolCall::StopRecording => {
                 let service = self.recording()?;
-                let (path, index_path) = service
-                    .stop_recording_with_index(&device.id)
-                    .await
-                    .map_err(ToolFailure::Failed)?;
-                if let Some(holds) = self.holds {
-                    let path = path.to_string_lossy().into_owned();
-                    holds
-                        .stopped_running(&device.id, LeftRunning::Recording { path })
-                        .await;
-                }
+                let stopped =
+                    super::left_running::stop_recording(self.host, service, self.holds, &device.id);
+                let (path, index_path) = stopped.await?.map_err(ToolFailure::Failed)?;
                 if let Some(index_path) = index_path {
                     return Ok(ToolOutput::text(
                         serde_json::json!({"path": path, "index_path": index_path}).to_string(),

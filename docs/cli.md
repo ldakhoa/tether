@@ -825,11 +825,13 @@ holder, "an agent": a command on a free device keeps it for the agents, and a co
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
 device. `tether release <device>` gives a device back at once; one the agents leave alone for the
 grace period is released by itself. A recording, network capture or rolling frame buffer the agents
-left running on a device stops when it is released, taken over or left alone that long. Such a Mac
-also refuses a free device while it is too busy, starts one device at a time (`tether boot` then
-waits its turn, at most 30 seconds, and says how long it waited), and lets agents keep only so many
-devices started; `tether serve --load-limit <percent|off>` and `--agent-devices <count|auto>` set
-both ([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)).
+left running on a device stops when it is released, taken over or left alone that long. That
+includes one whose start was cancelled, and a network capture that `tether network start` found
+already on. Such a Mac also refuses a free device while it is too busy, starts one device at a time
+(`tether boot` then waits its turn, at most 30 seconds, and says how long it waited), and lets
+agents keep only so many devices started; `tether serve --load-limit <percent|off>` and
+`--agent-devices <count|auto>` set both
+([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)).
 [One person per device](fleet-sessions.md#one-person-per-device) says how sessions work.
 
 ## Device sound

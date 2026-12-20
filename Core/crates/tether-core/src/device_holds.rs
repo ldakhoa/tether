@@ -26,12 +26,12 @@ use async_trait::async_trait;
 
 pub const RELEASE_ON_CLOSE: &str = "dev.tether/release-device-on-close";
 
-/// Something an agent's call started on a device that runs on after the call returns.
+/// Something an agent's call left running on a device after it returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftRunning {
     /// A screen recording (`start_recording`), writing the movie at `path`.
     Recording { path: String },
-    /// A network capture (`network_start`) that the call turned on.
+    /// A network capture that the call's `network_start` left on, whoever had started it.
     NetworkCapture,
     /// A rolling frame buffer (`buffer_start`).
     RollingBuffer,
@@ -59,11 +59,11 @@ pub trait DeviceHolds: Send + Sync {
     /// The start of the device is over, done or failed: the next one may go.
     async fn end_start(&self, _device_id: &str) {}
 
-    /// The agents' call started `work` on the device, and it runs on after the call. The Mac
-    /// stops it when the agents' session on the device ends (they let the device go, stop
-    /// calling, or a person takes it over), before anyone else gets the device, and at once when
-    /// that session already ended while the call ran. Reported once the start is over, even when
-    /// the call that asked for it was cancelled meanwhile.
+    /// The agents' call left `work` running on the device after it: it started it, or for a
+    /// network capture, found it on. The Mac stops it when the agents' session on the device ends
+    /// (they let the device go, stop calling, or a person takes it over), before anyone else gets
+    /// the device, and at once when that session already ended while the call ran. Reported once
+    /// the start is over, even when the call that asked for it was cancelled meanwhile.
     ///
     /// Returns whether the work runs on: `false` when the Mac stopped it at once.
     async fn left_running(&self, _device_id: &str, _work: LeftRunning) -> bool {
@@ -72,7 +72,8 @@ pub trait DeviceHolds: Send + Sync {
 
     /// The agents stopped what they had left running of `work`'s kind on the device themselves,
     /// so the end of their session stops nothing of that kind: not even something of the kind
-    /// that someone else started since.
+    /// that someone else started since. Reported once the stop is over, even when the call that
+    /// asked for it was cancelled meanwhile.
     async fn stopped_running(&self, _device_id: &str, _work: LeftRunning) {}
 }
 
