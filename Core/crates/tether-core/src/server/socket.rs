@@ -2,9 +2,8 @@
 //! live one.
 
 use std::io::ErrorKind;
-#[cfg(target_vendor = "apple")]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -69,8 +68,7 @@ fn clear_stale(path: &Path) -> Result<(), SocketError> {
     }
 }
 
-/// Binds and listens. Must run inside a Tokio runtime.
-pub fn listen(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
+fn prepare(path: &Path) -> Result<(), SocketError> {
     check_length(path)?;
     if let Some(parent) = path.parent() {
         std::fs::DirBuilder::new()
@@ -79,6 +77,51 @@ pub fn listen(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
             .create(parent)
             .map_err(|e| system("create the folder", parent, e))?;
     }
+    Ok(())
+}
+
+/// Serialize ownership of a socket and its state across processes. Keep the same lock file
+/// across restarts: the socket is unlinked on stop and the state is replaced on each write.
+/// In particular, a second launch cannot mistake a bound but not yet listening socket for a
+/// stale one or publish "off" while the first server is still draining calls.
+pub(super) fn claim(path: &Path) -> Result<std::fs::File, SocketError> {
+    prepare(path)?;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(name)
+        .map_err(|e| system("open the lock for", path, e))?;
+    // SAFETY: file owns this descriptor. Closing it releases the advisory lock.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(if error.kind() == ErrorKind::WouldBlock {
+            SocketError::AlreadyRunning(path.display().to_string())
+        } else {
+            system("lock", path, error)
+        });
+    }
+    Ok(file)
+}
+
+pub(super) fn claim_and_listen(
+    path: &Path,
+) -> Result<(std::fs::File, tokio::net::UnixListener), SocketError> {
+    let ownership = claim(path)?;
+    Ok((ownership, bind(path)?))
+}
+
+/// Binds and listens. Must run inside a Tokio runtime.
+pub fn listen(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
+    prepare(path)?;
+    bind(path)
+}
+
+fn bind(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
     clear_stale(path)?;
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)
         .map_err(|e| system("create a socket for", path, e))?;

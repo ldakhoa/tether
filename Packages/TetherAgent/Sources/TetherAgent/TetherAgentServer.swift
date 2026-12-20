@@ -14,9 +14,9 @@ public import TetherWebInspector
 /// for await activity in server.activity() { … }
 /// ```
 ///
-/// Creating the server records "server off" next to the socket (`<socket>.state`), so the
-/// `tether-mcp` helper can tell agents the server is off instead of waiting for it. Releasing
-/// the server stops it.
+/// Unless another host owns the socket, creation records "server off" in `<socket>.state`
+/// so `tether-mcp` can tell agents the server is off instead of waiting for it. Releasing the
+/// server stops it.
 public final class TetherAgentServer: AgentServer {
     /// Settings with defaults. New settings are added here, so existing code keeps compiling.
     public struct Options: Sendable {

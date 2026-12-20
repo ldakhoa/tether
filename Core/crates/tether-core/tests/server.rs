@@ -535,11 +535,9 @@ async fn stop_start_restart_and_the_state_file() {
         other.feed.clone(),
         Arc::new(FakeBackend::new()),
     );
+    let owner = read_state(&s.path).unwrap();
     let rival = AgentServer::new(host2, s.path.clone(), "0");
-    let _ = tether_core::statefile::write_state(
-        &s.path,
-        &tether_core::statefile::ServerState::current(ServerSwitch::On),
-    );
+    assert_eq!(read_state(&s.path).unwrap(), owner);
     assert!(matches!(
         rival.start().await,
         Err(SocketError::AlreadyRunning(_))
