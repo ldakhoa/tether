@@ -2775,6 +2775,7 @@ pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: nobody sees
 /// What the instructions add on a Mac whose remote control keeps one person per device.
 pub const SESSIONS_INSTRUCTIONS: &str = "This Mac keeps each device for one holder at a time, a person or the agents (every agent counts as one). \
      A call on a free device keeps it for the agents; a call on a device a person holds is refused with a sentence saying so: try again later or use another device, and do not retry in a loop. \
+     If control changes, the result can withhold the screen. Check what the call sent and never repeat delivered input. \
      When your work on a device is finished, call release_device so a person can use it at once; a device nobody calls for a few minutes is released on its own.";
 
 /// What the instructions add for an agent that should hand multi-step goals to `run_goal`: one

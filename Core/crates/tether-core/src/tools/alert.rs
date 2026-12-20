@@ -365,6 +365,7 @@ pub async fn run(
     device: &DeviceDescriptor,
     call: &AlertCall,
     before_answer: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    tapped: impl FnOnce(),
 ) -> Result<ToolOutput, ToolFailure> {
     let Some(prompts) = host.prompts.as_deref() else {
         return Err(ToolFailure::Failed(
@@ -398,7 +399,18 @@ pub async fn run(
                 return Err(refusal(&prompt, shown));
             }
             before_answer().await?;
-            let answer = guarded(prompts.answer(&device.id, action), shown).await?;
+            let answer = guarded(
+                async {
+                    let result = prompts.answer(&device.id, action).await;
+                    // StillShowing is a failed confirmation after a delivered tap.
+                    if matches!(result, Ok(_) | Err(PromptError::StillShowing(_))) {
+                        tapped();
+                    }
+                    result
+                },
+                shown,
+            )
+            .await?;
             Ok(answered(&answer, shown))
         }
     }

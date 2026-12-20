@@ -534,6 +534,7 @@ impl Executor<'_> {
         targets: [&TapTarget; 2],
         hold_ms: u64,
         duration_ms: u64,
+        parsed: &super::call::ParsedCall,
     ) -> Result<ToolOutput, ToolFailure> {
         let tree = unless_cancelled(session.ui_tree()).await??;
         let [from, to] = targets;
@@ -543,18 +544,17 @@ impl Executor<'_> {
         check_point(session, &tree, start, path[0]).await?;
         check_point(session, &tree, end, path[1]).await?;
         self.before_input(device).await?;
-        session
-            .drag(
-                &path,
-                Duration::from_millis(hold_ms),
-                Duration::from_millis(duration_ms),
-            )
-            .await?;
-        Ok(ToolOutput::text(format!(
-            "Dragged {} to {}.",
-            from.describe(),
-            to.describe()
-        )))
+        let hold = Duration::from_millis(hold_ms);
+        let duration = Duration::from_millis(duration_ms);
+        self.run_gesture(
+            parsed,
+            device,
+            hold + duration,
+            session.drag(&path, hold, duration),
+            format!("Dragged {} to {}.", from.describe(), to.describe()),
+            || format!("Started dragging {}", from.describe()),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

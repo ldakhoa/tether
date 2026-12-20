@@ -289,45 +289,57 @@ impl DeviceHolds for TakenDuringTheBuild {
 /// person took the device during a build of over a second.
 #[tokio::test]
 async fn a_failed_build_still_reports_its_errors_after_a_takeover() {
-    let stub = stub();
-    std::fs::write(&stub.fail, b"").unwrap();
-    std::fs::write(&stub.pause, b"").unwrap();
-    let holds = Arc::new(TakenDuringTheBuild(stub.calls.clone()));
-    let xcodebuild = stub.xcodebuild.clone();
-    let derived = stub.folder.join("Derived");
-    let h = Harness::with(vec![Some(ApprovalDecision::AllowForSession)], move |host| {
-        host.builder = XcodeBuilder {
-            xcodebuild,
-            derived_data_root: derived,
-        };
-        host.holds = Some(holds);
-    });
-    h.session.keep_to_device_holds();
-    let failure = h
-        .call(
-            "build_and_run",
-            json!({"project": stub.project, "scheme": "Notes"}),
-        )
-        .await
-        .unwrap_err();
-    let ToolFailure::Failed(text) = failure else {
-        panic!("{failure:?}")
-    };
-    assert!(
-        text.starts_with(
-            "Build and run failed while building. The build of Notes failed with 1 error:"
-        ),
-        "{text}"
-    );
-    let calls = std::fs::read_to_string(&stub.calls).unwrap();
-    assert_eq!(
-        calls
-            .split_whitespace()
-            .filter(|arg| *arg == "build")
-            .count(),
-        1
-    );
-    assert!(h.phone().events().is_empty());
+    for batch in [false, true] {
+        let stub = stub();
+        std::fs::write(&stub.fail, b"").unwrap();
+        std::fs::write(&stub.pause, b"").unwrap();
+        let holds = Arc::new(TakenDuringTheBuild(stub.calls.clone()));
+        let xcodebuild = stub.xcodebuild.clone();
+        let derived = stub.folder.join("Derived");
+        let h = Harness::with(vec![Some(ApprovalDecision::AllowForSession)], move |host| {
+            host.builder = XcodeBuilder {
+                xcodebuild,
+                derived_data_root: derived,
+            };
+            host.holds = Some(holds);
+        });
+        h.session.keep_to_device_holds();
+        let args = json!({"project":stub.project,"scheme":"Notes"});
+        let expected =
+            "Build and run failed while building. The build of Notes failed with 1 error:";
+        if batch {
+            let output = h
+                .call(
+                    "batch",
+                    json!({"steps":[{"tool":"build_and_run","arguments":args}]}),
+                )
+                .await
+                .unwrap();
+            let text = output.joined_text();
+            assert!(output.is_error, "{text}");
+            assert!(
+                text.starts_with(&format!(
+                    "Stopped at step 1 of 1 (build_and_run): {expected}"
+                )),
+                "{text}"
+            );
+        } else {
+            let failure = h.call("build_and_run", args).await.unwrap_err();
+            let ToolFailure::Failed(text) = failure else {
+                panic!("{failure:?}")
+            };
+            assert!(text.starts_with(expected), "{text}");
+        }
+        let calls = std::fs::read_to_string(&stub.calls).unwrap();
+        assert_eq!(
+            calls
+                .split_whitespace()
+                .filter(|arg| *arg == "build")
+                .count(),
+            1
+        );
+        assert!(h.phone().events().is_empty());
+    }
 }
 
 #[tokio::test]

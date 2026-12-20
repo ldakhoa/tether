@@ -309,8 +309,11 @@ Tether may offer more tools than this file lists.
   screen. Use another device. A single call is refused
   when the device was taken while it waited for its turn, an approval, or the read that decides
   what it touches (its target, the back button, a keyboard key, an alert's buttons, or the text
-  size for an accessibility check at the largest size). A gesture, typed string or key sequence
-  already underway can finish. A gesture can last up to 60 seconds. Later fields of a `fill`
+  size for an accessibility check at the largest size). During a gesture lasting at least a
+  second, Tether checks control every quarter second. A `swipe` along a `path`, a `drag`,
+  a `pinch` or a scripted `gesture` can stop partway. A straight swipe or long press sent
+  to the Mac as one request can last up to 60 seconds. A typed string or key sequence
+  already underway can finish. Later fields of a `fill`
   or later drags of a scroll search can still reach the device. Never repeat input already sent.
   Tether checks control after measuring the display for `gesture`, reading the orientation for
   `rotate` or waiting for the last touch in `terminate_app`. It also checks before a corrective
@@ -318,6 +321,11 @@ Tether may offer more tools than this file lists.
   A receipt can confirm a picker tap, scroll, alert answer, slider drag, setting change or
   rotation request without saying what appeared. A search reports only that it scrolled.
   A late `rotate` with `timeout_ms` uses JSON with outcome_withheld.
+  Tether checks again after reading a setting, language or preference before changing it
+  and after preparing a file replacement. A declined approval still reports the refusal.
+  An interrupted key sequence reports how many keys it sent. An alert tap counts even
+  if the alert stayed open. A file write or a snapshot request can report the tool name
+  without returning a path or contents. A refusal before any input gives no receipt.
   `build_and_run` skips installation if the device was taken during the build. Compiler
   errors still reach you. If the app already launched, the result keeps that receipt,
   including in a batch. Check for a completed swipe, button hold or keyboard action even

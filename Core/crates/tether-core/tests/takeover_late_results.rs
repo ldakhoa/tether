@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use common::Harness;
 use serde_json::{Value, json};
+use tether_core::app_files::{AppContainer, AppFileEntry};
 use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::goal::{Conversation, ModelError, ModelSetup, ModelStarter, Piece};
@@ -17,6 +18,7 @@ use tether_core::model::{
     HardwareButton, Point, Rect, ScreenshotRequest, TouchPhase, UiElement,
 };
 use tether_core::settings::{DeviceSetting, DeviceSettingsState};
+use tether_core::snapshot::{EmulatorSnapshot, SnapshotStatus};
 use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 use tether_core::tools::{Content, ToolFailure, ToolOutput};
 use tokio::time::sleep;
@@ -129,14 +131,92 @@ impl DeviceSession for SlowPhone {
         self.phone.apply_setting(setting).await
     }
 
+    // Only the readback is slow. The separate preparation cases hold up
+    // settings_support instead and require that nothing is sent.
+    async fn settings_support(&self) -> tether_core::settings::DeviceSettingsSupport {
+        self.phone.settings_support().await
+    }
+
     async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
         self.wait().await;
         self.phone.settings().await
     }
 
+    // A Mac can play the whole gesture in a single request. Once sent, it
+    // finishes even when the caller asks to cancel during the hold.
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        self.phone.send_touch(TouchPhase::Began, from).await?;
+        sleep(duration).await;
+        self.phone.send_touch(TouchPhase::Ended, to).await
+    }
+
+    async fn long_press(&self, point: Point, duration: Duration) -> DeviceResult<()> {
+        self.swipe(point, point, duration).await
+    }
+
     async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
         self.phone.hold_button(button, duration).await?;
         sleep(duration).await;
+        Ok(())
+    }
+
+    async fn open_url(&self, url: &str) -> DeviceResult<()> {
+        self.phone.open_url(url).await?;
+        self.wait().await;
+        Ok(())
+    }
+
+    async fn app_file_info(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Option<AppFileEntry>> {
+        let info = self.phone.app_file_info(app, container, path).await?;
+        if info.is_some() {
+            self.wait().await;
+        }
+        Ok(info)
+    }
+
+    async fn pull_app_file(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+        dest: &std::path::Path,
+        limit: Option<u64>,
+    ) -> DeviceResult<u64> {
+        self.phone
+            .pull_app_file(app, container, path, dest, limit)
+            .await
+    }
+
+    async fn push_app_file(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+        file: &std::path::Path,
+    ) -> DeviceResult<()> {
+        self.phone.push_app_file(app, container, path, file).await
+    }
+
+    async fn save_emulator_snapshot(&self, name: &str) -> DeviceResult<EmulatorSnapshot> {
+        let saved = self.phone.save_emulator_snapshot(name).await?;
+        self.wait().await;
+        Ok(saved)
+    }
+
+    async fn load_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        self.phone.load_emulator_snapshot(name).await?;
+        self.wait().await;
+        Ok(())
+    }
+
+    async fn delete_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        self.phone.delete_emulator_snapshot(name).await?;
+        self.wait().await;
         Ok(())
     }
 
@@ -791,6 +871,8 @@ async fn a_late_shutdown_keeps_the_request_once() {
 async fn a_late_batch_result_keeps_the_app_operation_once() {
     for (tool, receipt) in [
         ("install_app", "Installed Notes.app on Fake iPhone."),
+        ("open_url", "Sent the request to open a URL."),
+        ("write_app_file", "Sent the write_app_file request."),
         (
             "uninstall_app",
             "Uninstalled com.example.Notes from Fake iPhone.",
@@ -817,6 +899,11 @@ async fn a_late_batch_result_keeps_the_app_operation_once() {
                 let app = h.home.join("Notes.app");
                 std::fs::create_dir(&app).unwrap();
                 json!({"path":app})
+            } else if tool == "open_url" {
+                json!({"url":"https://example.com"})
+            } else if tool == "write_app_file" {
+                phone.set_app_files_supported(true);
+                json!({"bundle_id":"com.example.Notes","path":"Documents/new.txt","content":PRIVATE})
             } else {
                 json!({"bundle_id":"com.example.Notes"})
             };
@@ -834,6 +921,8 @@ async fn a_late_batch_result_keeps_the_app_operation_once() {
                         matches!(
                             event,
                             FakeEvent::Install(_)
+                                | FakeEvent::OpenUrl(_)
+                                | FakeEvent::AppFileWritten(..)
                                 | FakeEvent::Uninstall(_)
                                 | FakeEvent::Terminate(_)
                                 | FakeEvent::ClearAppData(_)
@@ -979,4 +1068,333 @@ async fn a_failed_model_send_preserves_a_takeover_while_it_was_pending() {
             );
         }
     }
+}
+
+fn path_swipe() -> Value {
+    json!({"path":[{"x":50,"y":100},{"x":300,"y":100},{"x":300,"y":500}],
+           "duration_ms":3000, "format":"json"})
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_stroke_keeps_one_json_receipt_and_reads_no_screen() {
+    for path in ["direct", "batch"] {
+        for screen in [false, true] {
+            let a = Agent::new("", None);
+            let mut args = path_swipe();
+            args["return_ui"] = json!(screen);
+            let person = async {
+                sleep(Duration::from_millis(400)).await;
+                assert_eq!(touches(&a.phone), 1);
+                a.holder.0.store(true, Ordering::SeqCst);
+            };
+            let (reply, ()) = tokio::join!(a.call(path, "swipe", args), person);
+            let text = refused(reply);
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                value["action"],
+                "Started a swipe along a 3-point path from (50, 100) over 3000 ms, stopped partway when the device was taken."
+            );
+            let key = if screen {
+                "screen_withheld"
+            } else {
+                "outcome_withheld"
+            };
+            assert!(
+                value[key].as_str().is_some_and(|s| s.contains(TAKEN)),
+                "{value}"
+            );
+            assert_eq!(
+                value.as_object().unwrap().len(),
+                if path == "batch" { 3 } else { 2 }
+            );
+            assert_eq!(touches(&a.phone), 1);
+            assert_eq!(a.phone.touches().last().unwrap().0, TouchPhase::Cancelled);
+            assert_eq!(a.phone.tree_reads(), 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_native_gesture_finishes_once_after_refusal_without_a_late_observation() {
+    for path in ["direct", "batch"] {
+        for (tool, args, receipt) in [
+            (
+                "swipe",
+                json!({"from_x":80,"from_y":350,"to_x":80,"to_y":170,
+                "duration_ms":1500,"return_ui":true,"format":"json"}),
+                "Swiped from",
+            ),
+            (
+                "long_press",
+                json!({"x":80,"y":350,"duration_ms":1500,"settle":true}),
+                "Long-pressed",
+            ),
+        ] {
+            let a = Agent::slow("ready");
+            let person = async {
+                sleep(Duration::from_millis(400)).await;
+                assert_eq!(touches(&a.phone), 1);
+                a.holder.0.store(true, Ordering::SeqCst);
+                let reads = a.phone.tree_reads();
+                sleep(Duration::from_millis(600)).await;
+                a.holder.0.store(false, Ordering::SeqCst);
+                reads
+            };
+            let (reply, reads) = tokio::join!(a.call(path, tool, args), person);
+            let text = refused(reply);
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert!(
+                value["action"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(receipt)),
+                "{text}"
+            );
+            assert!(value["screen_withheld"].is_string(), "{text}");
+            assert_eq!(text.matches(receipt).count(), 1);
+            assert_eq!(touches(&a.phone), 1);
+            assert_eq!(a.phone.touches().last().unwrap().0, TouchPhase::Ended);
+            assert_eq!(a.phone.tree_reads(), reads);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_stroke_lifts_the_finger_and_preserves_caller_cancellation() {
+    use tether_core::device::with_cancellation;
+    use tokio_util::sync::CancellationToken;
+
+    let a = Agent::new("", None);
+    let token = CancellationToken::new();
+    let (reply, ()) = tokio::join!(
+        with_cancellation(token.clone(), a.call("direct", "swipe", path_swipe())),
+        async {
+            sleep(Duration::from_millis(400)).await;
+            token.cancel();
+        }
+    );
+    assert_eq!(reply, Err(ToolFailure::Cancelled));
+    assert_eq!(touches(&a.phone), 1);
+    assert_eq!(a.phone.touches().last().unwrap().0, TouchPhase::Cancelled);
+    assert_eq!(a.phone.tree_reads(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_file_is_not_replaced_if_control_changes_during_the_file_check() {
+    for take in [true, false] {
+        let holder = Arc::new(Holder::default());
+        let phone = FakeBackend::new().fake_session(DEVICE).unwrap();
+        phone.add_app_file(
+            "com.example.Notes",
+            &AppContainer::Data,
+            "Documents/note.txt",
+            b"before",
+        );
+        let slow = SlowPhone {
+            phone: phone.clone(),
+            delay: Arc::new(AtomicBool::new(true)),
+        };
+        let h = Harness::with(vec![Some(ApprovalDecision::AllowOnce)], |host| {
+            host.holds = Some(holder.clone());
+            host.registry = DeviceRegistry::new(vec![Arc::new(slow.clone())]);
+        });
+        h.session.keep_to_device_holds();
+        let (reply,())=tokio::join!(
+            h.call("write_app_file",json!({"device":DEVICE,"bundle_id":"com.example.Notes","path":"Documents/note.txt","content":PRIVATE})),
+            async {
+                sleep(Duration::from_millis(700)).await;
+                assert!(!slow.delay.load(Ordering::SeqCst));
+                holder.0.store(take,Ordering::SeqCst);
+            }
+        );
+        assert_eq!(
+            phone
+                .events()
+                .iter()
+                .filter(|e| matches!(e, FakeEvent::AppFileWritten(..)))
+                .count(),
+            usize::from(!take),
+            "{reply:?}"
+        );
+        if take {
+            assert_eq!(refused(reply), TAKEN);
+        } else {
+            assert!(!reply.unwrap().is_error);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_snapshot_change_is_acknowledged_once_without_the_snapshot_name() {
+    for action in ["save", "load", "delete"] {
+        let holder = Arc::new(Holder::default());
+        let mut device = FakeBackend::new().fake_session(DEVICE).unwrap().device();
+        device.kind = tether_core::model::DeviceKind::Emulator;
+        device.platform = tether_core::model::DevicePlatform::Android;
+        let phone = Arc::new(FakeSession::new(device));
+        phone.set_snapshots(Some(if action == "save" {
+            vec![]
+        } else {
+            vec![EmulatorSnapshot {
+                id: "sample".into(),
+                name: "Sample".into(),
+                created_at: None,
+                size_bytes: None,
+                status: SnapshotStatus::Compatible,
+            }]
+        }));
+        let slow = SlowPhone {
+            phone: phone.clone(),
+            delay: Arc::new(AtomicBool::new(true)),
+        };
+        let h = Harness::with(vec![Some(ApprovalDecision::AllowOnce)], |host| {
+            host.holds = Some(holder.clone());
+            host.registry = DeviceRegistry::new(vec![Arc::new(slow.clone())]);
+        });
+        h.session.keep_to_device_holds();
+        let tool = format!("{action}_emulator_snapshot");
+        let (reply, ()) = tokio::join!(
+            h.call(&tool, json!({"device":DEVICE,"name":"Sample"})),
+            async {
+                sleep(Duration::from_millis(700)).await;
+                assert!(!slow.delay.load(Ordering::SeqCst), "{tool} never ran");
+                holder.0.store(true, Ordering::SeqCst);
+            }
+        );
+        let text = refused(reply);
+        assert_eq!(
+            text.matches(&format!("Sent the {tool} request.")).count(),
+            1,
+            "{text}"
+        );
+        assert!(!text.contains("Sample"), "{text}");
+        assert_eq!(phone.events().len(), 1);
+    }
+}
+
+struct SlowManagement {
+    device: DeviceDescriptor,
+    requests: Mutex<Vec<&'static str>>,
+}
+
+#[async_trait]
+impl DeviceBackend for SlowManagement {
+    async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+        Ok(vec![self.device.clone()])
+    }
+
+    async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        assert_eq!(id, DEVICE);
+        Ok(Arc::new(FakeSession::new(self.device.clone())))
+    }
+
+    async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        assert_eq!(id, DEVICE);
+        self.requests.lock().unwrap().push("shutdown");
+        sleep(Duration::from_secs(2)).await;
+        Ok(())
+    }
+
+    async fn delete_device(&self, id: &str) -> DeviceResult<()> {
+        assert_eq!(id, DEVICE);
+        self.requests.lock().unwrap().push("delete");
+        Ok(())
+    }
+
+    async fn rename_device(&self, id: &str, _: &str) -> DeviceResult<()> {
+        assert_eq!(id, DEVICE);
+        self.requests.lock().unwrap().push("rename");
+        sleep(Duration::from_secs(2)).await;
+        Ok(())
+    }
+
+    async fn emulator_configuration(
+        &self,
+        id: &str,
+    ) -> DeviceResult<tether_core::model::EmulatorConfiguration> {
+        assert_eq!(id, DEVICE);
+        sleep(Duration::from_secs(2)).await;
+        Ok(tether_core::model::EmulatorConfiguration {
+            name: self.device.name.clone(),
+            memory_mb: 2048,
+            cores: 2,
+            storage_mb: 4096,
+            boot: tether_core::model::EmulatorBootOption::Quick,
+        })
+    }
+
+    async fn configure_emulator(
+        &self,
+        id: &str,
+        _: &tether_core::model::EmulatorConfiguration,
+    ) -> DeviceResult<()> {
+        assert_eq!(id, DEVICE);
+        self.requests.lock().unwrap().push("configure");
+        Ok(())
+    }
+}
+
+async fn manage_during_takeover(
+    tool: &str,
+    mut args: Value,
+    take: bool,
+) -> (String, Vec<&'static str>) {
+    let holder = Arc::new(Holder::default());
+    let mut device = FakeBackend::new().fake_session(DEVICE).unwrap().device();
+    if tool == "edit_emulator" {
+        device.kind = tether_core::model::DeviceKind::Emulator;
+        device.platform = tether_core::model::DevicePlatform::Android;
+        device.state = tether_core::model::DeviceState::Shutdown;
+    }
+    let backend = Arc::new(SlowManagement {
+        device,
+        requests: Mutex::default(),
+    });
+    let h = Harness::with(vec![Some(ApprovalDecision::AllowOnce)], |host| {
+        host.holds = Some(holder.clone());
+        host.registry = DeviceRegistry::new(vec![backend.clone()]);
+    });
+    h.session.keep_to_device_holds();
+    args["device"] = json!(DEVICE);
+    let (reply, ()) = tokio::join!(h.call(tool, args), async {
+        sleep(Duration::from_millis(500)).await;
+        holder.0.store(take, Ordering::SeqCst);
+    });
+    let text = if take {
+        refused(reply)
+    } else {
+        let output = reply.unwrap();
+        assert!(!output.is_error, "{output:?}");
+        output.joined_text()
+    };
+    let requests = backend.requests.lock().unwrap().clone();
+    (text, requests)
+}
+
+#[tokio::test(start_paused = true)]
+async fn simulator_deletion_stops_after_shutdown_if_the_holder_changes() {
+    let (message, sent) = manage_during_takeover("delete_simulator", json!({}), true).await;
+    assert_eq!(sent, ["shutdown"]);
+    assert_eq!(message.matches("Sent the shutdown request.").count(), 1);
+    assert!(!message.contains("delete_simulator"));
+    let (_, sent) = manage_during_takeover("delete_simulator", json!({}), false).await;
+    assert_eq!(sent, ["shutdown", "delete"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn emulator_settings_are_checked_before_writing_even_after_a_slow_read() {
+    let (message, sent) = manage_during_takeover("edit_emulator", json!({"cores":3}), true).await;
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(message, TAKEN);
+    let (_, sent) = manage_during_takeover("edit_emulator", json!({"cores":3}), false).await;
+    assert_eq!(sent, ["configure"]);
+    let (message, sent) = manage_during_takeover("edit_emulator", json!({"cores":2}), true).await;
+    assert!(sent.is_empty() && !message.contains("Sent"), "{message}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completed_simulator_rename_keeps_just_the_receipt() {
+    let (message, sent) =
+        manage_during_takeover("rename_simulator", json!({"name":PRIVATE}), true).await;
+    assert_eq!(sent, ["rename"]);
+    assert_eq!(message.matches("Sent the rename request.").count(), 1);
 }

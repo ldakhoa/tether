@@ -359,7 +359,7 @@ async fn a_text_field_is_found_by_its_placeholder_when_it_has_no_label() {
         .await;
     assert_eq!(
         text,
-        "Filled TextField \"Full name\" with \"Ada\".\nFilled \"password\" with \"x\"."
+        "Filled TextField \"Full name\" with \"Ada\".\nFilled SecureTextField \"password\" with \"x\"."
     );
     let waited = h
         .text("wait_for", json!({"label": "Full name", "timeout_ms": 500}))

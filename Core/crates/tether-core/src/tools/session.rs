@@ -1011,20 +1011,8 @@ impl ToolSession {
         let result = self
             .dispatch(parsed, device, holds_turn, progress, report)
             .await;
-        // These replies can also say what the device reported after the request.
-        // Keep a separate receipt for the single call and for each batch attempt.
-        if matches!(&result, Ok(output) if !output.is_error) {
-            let receipt = match tool {
-                Tool::SetDeviceSetting => Some("Sent the device setting."),
-                Tool::BootDevice => Some("Sent the boot request."),
-                Tool::ShutdownDevice => Some("Sent the shutdown request."),
-                Tool::RestartDevice => Some("Sent the restart request."),
-                Tool::EraseDevice | Tool::EraseSimulator => Some("Sent the erase request."),
-                _ => None,
-            };
-            if let Some(receipt) = receipt {
-                report.sent_once(receipt.into());
-            }
+        if self.service_start.is_none() && matches!(&result, Ok(output) if !output.is_error) {
+            report.sent_on_success(tool);
         }
         if let Some(sentence) = report.before_input.get() {
             return Ok(Err(sentence.clone()));
@@ -1070,7 +1058,7 @@ impl ToolSession {
                     "The simulator already uses these services.",
                 ));
             }
-            return super::lifecycle::start_with_services(
+            let result = super::lifecycle::start_with_services(
                 self.host.clone(),
                 device.id.clone(),
                 profile.clone(),
@@ -1079,6 +1067,10 @@ impl ToolSession {
                 start,
             )
             .await;
+            if matches!(&result, Ok(output) if !output.is_error) {
+                report.sent_on_success(parsed.tool);
+            }
+            return result;
         }
         // A restart and an erase keep the turn in a task of their own, which finishes what it
         // started even when this call is cancelled.
@@ -1883,8 +1875,16 @@ impl ToolSession {
             // the holder is asked again before what it said goes into the result, as a call
             // made on its own asks (`exec::Executor::may_show_screen`). Giving the device back
             // asks nothing.
+            // Conditions can read before dispatch. Plain steps start at device contact,
+            // after approval and compilation, just like calls made on their own.
+            let first_read = if step.when.is_some() || step.repeat_until.is_some() {
+                Some(&began)
+            } else {
+                report.dispatched.get()
+            };
             let late = step.parsed.tool != Tool::ReleaseDevice
-                && began.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN;
+                && first_read
+                    .is_some_and(|start| start.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN);
             // A repetition's report belongs to the last attempt. Its receipt says what
             // was sent without revealing the count, the match or the reason the loop ended.
             let action = report.action();
@@ -1909,6 +1909,7 @@ impl ToolSession {
                     return Err(ToolFailure::Cancelled);
                 }
                 Err(failure) => {
+                    let declined = matches!(failure, ToolFailure::Denied(_));
                     let message = failure.to_string();
                     Self::finish_failure(
                         &mut recorder,
@@ -1918,6 +1919,7 @@ impl ToolSession {
                     // A failure can repeat what the step read, as a wait that ran out does. One
                     // that is the holder's own refusal read nothing after it.
                     if late
+                        && !declined
                         && !report.refused()
                         && let Err(sentence) = self.may_show_screen(device).await?
                     {

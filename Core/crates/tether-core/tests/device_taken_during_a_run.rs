@@ -836,6 +836,38 @@ async fn a_step_that_ran_out_of_runs_returns_no_screen_once_a_person_takes_the_d
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_declined_action_in_a_batch_never_turns_into_a_withheld_result() {
+    struct DenyAfterTakeover(Arc<Holder>);
+    #[async_trait]
+    impl ApprovalProvider for DenyAfterTakeover {
+        async fn decide(&self, _: ApprovalRequest) -> ApprovalDecision {
+            self.0.take();
+            sleep(Duration::from_secs(2)).await;
+            ApprovalDecision::Deny
+        }
+    }
+    let holder = Holder::untaken();
+    let h = agent_asking(&holder, Some(Arc::new(DenyAfterTakeover(holder.clone()))));
+    let output = h
+        .call(
+            "batch",
+            json!({"device":DEVICE,"steps":[
+                {"tool":"open_url","url":"https://example.com"},
+                {"tool":"tap","label":"One"}
+            ]}),
+        )
+        .await
+        .unwrap();
+    assert!(output.is_error);
+    assert_eq!(
+        output.joined_text(),
+        "Stopped at step 1 of 2 (open_url): The user declined to open https://example.com."
+    );
+    assert_eq!(h.feed.finished()[1].outcome, ActivityOutcome::Denied);
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_allowed_step_does_not_reach_a_device_taken_while_the_person_was_asked() {
     let holder = Holder::untaken();
     let h = agent_taken_while_asked(&holder);
@@ -3047,7 +3079,8 @@ async fn a_late_batch_result_keeps_the_swipe_but_not_how_the_repetition_ended() 
             );
             let output = output.unwrap();
             let all = output.joined_text();
-            let action = "Swiped from (80, 350) to (80, 170) in 1500 ms.";
+            let action = "Started a swipe from (80, 350) to (80, 170) over 1500 ms, stopped partway when the device was taken.";
+            assert_eq!(phone.touches().last().unwrap().0, TouchPhase::Cancelled);
             assert!(output.is_error, "{all}");
             assert_eq!(began(&phone), 1);
             if return_ui {
@@ -3065,7 +3098,22 @@ async fn a_late_batch_result_keeps_the_swipe_but_not_how_the_repetition_ended() 
                 );
             }
             assert!(!all.contains(SECRET), "{all}");
-            holder.assert_nothing_after_refusal();
+            // The only event after refusal must lift the active touch. In particular
+            // there can be no final movement, repeated attempt or condition read.
+            let at = holder
+                .at_refusal
+                .lock()
+                .unwrap()
+                .expect("the holder refused");
+            let after = phone.events().split_off(at.events);
+            assert!(
+                matches!(
+                    after.as_slice(),
+                    [FakeEvent::Touch(TouchPhase::Cancelled, _)]
+                ),
+                "{after:?}"
+            );
+            assert_eq!(phone.tree_reads(), at.reads);
         }
     }
 }

@@ -459,14 +459,13 @@ fn kept_parent(host: &ToolHost, kind: &str, device: &DeviceDescriptor, bundle_id
         .join(safe_component(bundle_id))
 }
 
-/// `to_caller`: a read hands the file itself back instead of saving it on this Mac, for a caller
-/// that cannot see this Mac (see [`send`]).
+/// A caller that cannot see this Mac gets the file itself (see [`send`]).
 pub async fn run(
-    host: &ToolHost,
+    executor: &super::exec::Executor<'_>,
     device: &DeviceDescriptor,
     call: &AppFilesCall,
-    to_caller: bool,
 ) -> Result<ToolOutput, ToolFailure> {
+    let host = executor.host;
     let session = host.registry.session(&device.id).await?;
     let session = session.as_ref();
     match call {
@@ -488,7 +487,9 @@ pub async fn run(
             container,
             path,
             ..
-        } if to_caller => send(host, session, device, bundle_id, container, path).await,
+        } if executor.returns_app_files => {
+            send(host, session, device, bundle_id, container, path).await
+        }
         AppFilesCall::Read {
             bundle_id,
             container,
@@ -513,7 +514,12 @@ pub async fn run(
             container,
             path,
             source,
-        } => write(host, session, device, bundle_id, container, path, source).await,
+        } => {
+            write(
+                executor, session, device, bundle_id, container, path, source,
+            )
+            .await
+        }
     }
 }
 
@@ -871,7 +877,7 @@ async fn send(
 }
 
 async fn write(
-    host: &ToolHost,
+    executor: &super::exec::Executor<'_>,
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     bundle_id: &str,
@@ -880,7 +886,7 @@ async fn write(
     source: &WriteSource,
 ) -> Result<ToolOutput, ToolFailure> {
     // The file to copy in: the one the agent named, or the text put in a file of ours.
-    let staging = host.paths.caches.join("Staging");
+    let staging = executor.host.paths.caches.join("Staging");
     let mut staged: Option<PathBuf> = None;
     let (file, size) = match source {
         WriteSource::File(file) => {
@@ -909,7 +915,7 @@ async fn write(
         }
     };
     let result = write_staged(
-        host, session, device, bundle_id, container, path, &file, size,
+        executor, session, device, bundle_id, container, path, &file, size,
     )
     .await;
     if let Some(staged) = staged {
@@ -920,7 +926,7 @@ async fn write(
 
 #[allow(clippy::too_many_arguments)]
 async fn write_staged(
-    host: &ToolHost,
+    executor: &super::exec::Executor<'_>,
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     bundle_id: &str,
@@ -941,7 +947,9 @@ async fn write_staged(
     // Keep what is there before anything is changed; when that fails, nothing has been.
     let mut kept: Option<(PathBuf, u64)> = None;
     if let Some(old) = &old {
-        let folder = new_timestamped_folder(&kept_parent(host, "Replaced", device, bundle_id))?;
+        executor.before_input(&device.id).await?;
+        let folder =
+            new_timestamped_folder(&kept_parent(executor.host, "Replaced", device, bundle_id))?;
         let target = mirrored_path(&folder, container, path);
         let cannot_keep = |why: String| {
             ToolFailure::Failed(format!(
@@ -967,6 +975,8 @@ async fn write_staged(
         }
         kept = Some((target, copied));
     }
+    // Both the metadata lookup and the backup copy can outlast the agent's turn.
+    executor.before_input(&device.id).await?;
     session
         .push_app_file(bundle_id, container, path, file)
         .await

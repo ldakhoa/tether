@@ -93,8 +93,10 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     again between that read and its first input. The same check follows measuring the display,
     reading the orientation or hinge position, and waiting for the last touch before closing
     an app. It also precedes a second slider drag, each picker tap and each later angle in
-    `fold_timeline`.
-    A batch checks again after the initial read for `repeat_until`.
+    `fold_timeline`. Tether checks again after reading a setting, language or preference
+    it is about to change, and after preparing a file replacement or a device deletion.
+    A batch checks again after the initial read for `repeat_until`. A declined approval
+    still reports the refusal.
   - Any single call that ran for a second or more since the holder last let it through is asked
     about again when it ends, whether it succeeded or failed. If the device was taken, it fails
     with what it sent and that the device is no longer the agents' (in JSON, under
@@ -110,6 +112,9 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     A scroll search confirms the first drag without revealing how many it needed or what
     it found. A hinge sequence reports how many angles it sent. A setting, boot, shutdown, restart
     or erase request keeps its receipt without reporting the resulting device state.
+    A file write or snapshot request can report the name of the tool without exposing a
+    path or contents. An interrupted key sequence reports how many keys it sent. An alert
+    tap counts even if the alert stayed open. A refusal before input has no receipt.
   - With `largest_text`, an `accessibility_audit` checks control after reading the screen and
     before changing the text size. If refused there, it leaves the size alone and returns no
     audit. If control changes during the check at the largest size, it restores the size and
@@ -125,15 +130,25 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     get refs for its latest screen, which becomes their next diff baseline. Discarding a draft
     or saving without elements leaves their baseline alone.
 
+  - For gestures lasting a second or more, Tether checks control every quarter second.
+    If control changes, Tether lifts any fingers it moves touch by touch and reports that
+    the gesture stopped partway. This covers a swipe along a path, a drag (including the
+    hold), a pinch and the scripted touches in `gesture`. A straight swipe or long press
+    sent to the Mac as one request can finish, up to 60 seconds. Once the holder refuses
+    the gesture, Tether skips any requested screen or wait.
+
   A call that ends within about a second of the take can still return a screen
-  read in that second. A gesture already underway can run for its full duration, up to 60
-  seconds. A button hold, a typed string or a key sequence can finish too. A scroll search or
-  a fill checks before the first input and can still send later drags or fields. Check what
+  read in that second. A button hold, a typed string or a key sequence can finish too.
+  A scroll search or a fill checks before the first input and can still send later drags
+  or fields. Check what
   reached the device before continuing. Never repeat input already sent.
 
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
-  cannot claim a free device or displace a replacement. Older Macs and pages
+  cannot claim a free device or displace a replacement. While the Mac changes holders,
+  the page disables the confirmation and keeps Settings closed. Canceling the prompt sends
+  nothing. A late confirmation cannot reopen a picture from a different session.
+  Older Macs and pages
   that both predate this check can still accept device-only confirmations.
   Upgrade the Mac and reload the page.
 - **At the end of a session**, a simulator or emulator the session started is shut down; one that

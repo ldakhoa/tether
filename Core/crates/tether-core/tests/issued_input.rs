@@ -11,10 +11,13 @@ use serde_json::{Value, json};
 use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::fake::FakeDeviceHolds;
 use tether_core::model::{
-    Capabilities, DeviceDescriptor, DeviceResult, Rect, TouchPhase, TouchPoint, UiElement,
+    Capabilities, DeviceDescriptor, DeviceResult, Point, Rect, TouchPhase, TouchPoint, UiElement,
 };
+use tether_core::orientation::DeviceOrientation;
 use tether_core::prompts::fake::FakePromptHost;
-use tether_core::prompts::{Prompt, PromptAnswer, PromptButton, PromptHost, PromptResult};
+use tether_core::prompts::{
+    Prompt, PromptAnswer, PromptButton, PromptError, PromptHost, PromptResult,
+};
 use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 use tether_core::tools::{ToolFailure, ToolHost, ToolOutput};
 use tokio::time::sleep;
@@ -111,12 +114,18 @@ fn withheld(output: ToolOutput) -> String {
 
 // Without a display stream the gesture must read the screen to learn its size.
 #[derive(Clone)]
-struct SlowDisplay(Arc<FakeSession>);
+struct SlowDisplay {
+    phone: Arc<FakeSession>,
+    slow_open: bool,
+}
 
-fn slow_display() -> (Fixture, Arc<FakeSession>) {
+fn slow_display(slow_open: bool) -> (Fixture, Arc<FakeSession>) {
     let phone = FakeBackend::new().fake_session(DEVICE).unwrap();
     let f = Fixture::new(|host| {
-        host.registry = DeviceRegistry::new(vec![Arc::new(SlowDisplay(phone.clone()))]);
+        host.registry = DeviceRegistry::new(vec![Arc::new(SlowDisplay {
+            phone: phone.clone(),
+            slow_open,
+        })]);
     });
     (f, phone)
 }
@@ -129,6 +138,9 @@ impl DeviceBackend for SlowDisplay {
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
         assert_eq!(id, DEVICE);
+        if self.slow_open {
+            sleep(Duration::from_secs(2)).await;
+        }
         Ok(Arc::new(self.clone()))
     }
 }
@@ -136,28 +148,61 @@ impl DeviceBackend for SlowDisplay {
 #[async_trait]
 impl DeviceSession for SlowDisplay {
     fn device(&self) -> DeviceDescriptor {
-        self.0.device()
+        self.phone.device()
     }
 
     fn capabilities(&self) -> Capabilities {
-        self.0.capabilities()
+        self.phone.capabilities()
+    }
+
+    fn orientation(&self) -> DeviceOrientation {
+        self.phone.orientation()
+    }
+
+    async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {
+        self.phone.send_touch(phase, at).await
     }
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         sleep(Duration::from_secs(2)).await;
-        self.0.ui_tree().await
+        self.phone.ui_tree().await
     }
 
     async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
-        self.0.send_touches(touches).await
+        self.phone.send_touches(touches).await
     }
+}
+
+async fn point_tap_after_setup(slow_open: bool) {
+    for batch in [false, true] {
+        for take in [false, true] {
+            let (f, phone) = slow_display(slow_open);
+            if !slow_open {
+                // Mapping the tap to native coordinates needs the tree when display info is missing.
+                phone.set_orientation(DeviceOrientation::LandscapeLeft);
+            }
+            let result = f.run(batch, "tap", json!({"x": 14, "y": 38}), take).await;
+            assert_eq!(phone.tree_reads(), usize::from(!slow_open));
+            check_before_input(result, take, &phone);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn point_tap_checks_control_after_opening_a_slow_session() {
+    point_tap_after_setup(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn point_tap_checks_control_after_measuring_a_turned_screen() {
+    point_tap_after_setup(false).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_gesture_checks_the_holder_after_reading_the_display() {
     for batch in [false, true] {
         for take in [false, true] {
-            let (f, phone) = slow_display();
+            let (f, phone) = slow_display(false);
             let result = f.run(batch, "gesture", json!({"kind":"tap"}), take).await;
             assert_eq!(phone.tree_reads(), 1);
             check_before_input(result, take, &phone);
@@ -287,7 +332,7 @@ async fn a_late_picker_wait_reports_only_an_actual_tap() {
 }
 
 #[derive(Default)]
-struct SlowAnswer(FakePromptHost);
+struct SlowAnswer(FakePromptHost, bool);
 
 #[async_trait]
 impl PromptHost for SlowAnswer {
@@ -298,15 +343,18 @@ impl PromptHost for SlowAnswer {
     async fn answer(&self, device: &str, choice: &str) -> PromptResult<PromptAnswer> {
         let result = self.0.answer(device, choice).await;
         sleep(Duration::from_secs(2)).await;
+        if self.1 {
+            return Err(PromptError::StillShowing(result?.prompt));
+        }
         result
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_a_successful_alert_answer_gets_a_receipt_without_prompt_details() {
+async fn only_a_delivered_alert_tap_gets_a_receipt_even_if_the_prompt_stays() {
     for batch in [false, true] {
-        for success in [false, true] {
-            let prompts = Arc::new(SlowAnswer::default());
+        for (success, still_showing) in [(false, false), (true, false), (true, true)] {
+            let prompts = Arc::new(SlowAnswer(FakePromptHost::default(), still_showing));
             let prompt = Prompt {
                 kind: "appAlert".into(),
                 permission: None,
@@ -360,7 +408,7 @@ async fn a_late_slider_verification_reports_only_an_actual_drag() {
                 phone.set_touch_delay(Duration::from_millis(60));
                 (f, phone)
             } else {
-                slow_display()
+                slow_display(false)
             };
             phone.set_ui_tree(slider("75%"));
             let args = json!({"identifier":"volume","value":75});

@@ -629,6 +629,7 @@ pub async fn run(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     call: &SettingsCall,
+    executor: &super::exec::Executor<'_>,
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
         SettingsCall::Get { json } => get(session, device, *json).await,
@@ -638,6 +639,7 @@ pub async fn run(
             if !support.is_supported(key) {
                 return Err(unsupported(device, key, &support));
             }
+            executor.before_input(&device.id).await?;
             session
                 .apply_setting(*setting)
                 .await
@@ -715,9 +717,10 @@ pub async fn run(
             Ok(ToolOutput::text(text)
                 .with_summary(format!("Set {name} to {value} on {}", device.name)))
         }
-        SettingsCall::Fold(request) => fold(session, device, *request).await,
+        SettingsCall::Fold(request) => fold(session, device, *request, executor).await,
         SettingsCall::SetLocation(location) => {
             require_location(session, device).await?;
+            executor.before_input(&device.id).await?;
             session
                 .set_simulated_location(Some(*location))
                 .await
@@ -730,6 +733,7 @@ pub async fn run(
         }
         SettingsCall::ClearLocation => {
             require_location(session, device).await?;
+            executor.before_input(&device.id).await?;
             session
                 .set_simulated_location(None)
                 .await
@@ -741,6 +745,7 @@ pub async fn run(
         }
         SettingsCall::PlayRoute { route, speed } => {
             require_location(session, device).await?;
+            executor.before_input(&device.id).await?;
             session
                 .play_route(route, *speed)
                 .await
@@ -769,6 +774,7 @@ async fn fold(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     request: FoldRequest,
+    executor: &super::exec::Executor<'_>,
 ) -> Result<ToolOutput, ToolFailure> {
     let what = fold_text(request);
     if !session.capabilities().contains(Capabilities::FOLDABLE) {
@@ -793,6 +799,7 @@ async fn fold(
             device.name
         )));
     }
+    executor.before_input(&device.id).await?;
     session.fold(request).await.map_err(device_failure)?;
     let mut text = format!("Set {what} on {}.", device.name);
     match session.posture_state().await {

@@ -148,6 +148,7 @@ pub async fn run(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     call: &LanguageCall,
+    executor: &super::exec::Executor<'_>,
 ) -> Result<ToolOutput, ToolFailure> {
     let LanguageCall::Set(request) = call;
     let name = &device.name;
@@ -166,11 +167,15 @@ pub async fn run(
         ))
         .with_summary(format!("{name} already uses {}", wanted.language_tag())));
     }
+    executor.before_input(&device.id).await?;
     let change = session
         .set_locale(&wanted)
         .await
         .map_err(|error| failure(error, device))?;
 
+    executor
+        .report
+        .sent_once("Sent the language or region change.".into());
     let mut text = String::new();
     let language_changed = before
         .as_ref()

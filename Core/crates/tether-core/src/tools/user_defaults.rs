@@ -339,6 +339,7 @@ pub async fn run(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     call: &UserDefaultsCall,
+    executor: &super::exec::Executor<'_>,
 ) -> Result<ToolOutput, ToolFailure> {
     let fail = |error| device_failure(error, device);
     let name = &device.name;
@@ -380,10 +381,14 @@ pub async fn run(
         } => {
             // What it was, for the answer; the write does not depend on it.
             let before = previous(session, bundle_id, domain.as_deref(), key).await;
+            executor.before_input(&device.id).await?;
             session
                 .set_user_default(bundle_id, domain.as_deref(), key, value)
                 .await
                 .map_err(fail)?;
+            executor
+                .report
+                .sent_once("Saved the app preference.".into());
             let where_ = before
                 .as_ref()
                 .map(|(contents, _)| domain_phrase(contents))
@@ -405,6 +410,7 @@ pub async fn run(
             key,
         } => {
             let before = previous(session, bundle_id, domain.as_deref(), key).await;
+            executor.before_input(&device.id).await?;
             let existed = session
                 .remove_user_default(bundle_id, domain.as_deref(), key)
                 .await
@@ -419,6 +425,9 @@ pub async fn run(
                     "{key} was not set in {where_} of {bundle_id} on {name}, so there was nothing to delete."
                 )));
             }
+            executor
+                .report
+                .sent_once("Deleted the app preference.".into());
             let was = match before.and_then(|(_, value)| value) {
                 Some(old) => format!(
                     "It was {} ({}); set_user_default puts it back.",

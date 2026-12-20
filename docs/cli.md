@@ -846,19 +846,26 @@ the reply still leaves out the screen.
 A command waiting for a turn or approval sends no input. A command that reads the screen to
 choose a target checks again before its first touch. The same check follows reading the
 orientation, hinge position or display size, and waiting for the last touch before closing
-an app. If control changes during a build, `tether build-run` skips the install. If the app
-has already launched, the result says so. A gesture can run to its end, up to 60 seconds.
-A button hold, typed string or key sequence can finish too. Do not repeat input already sent.
+an app. Tether also checks after reading a preference, language or setting to change and
+after preparing a file replacement. A declined approval still reports the refusal.
+If control changes during a build, `tether build-run` skips the install. If the app
+has already launched, the result says so. During a gesture lasting a second or more,
+Tether checks control every quarter second. A path swipe, drag, pinch or scripted gesture
+can stop partway. A straight swipe or long press sent as one request can run to its end,
+up to 60 seconds. A button hold, typed string or key sequence can finish too. Do not
+repeat input already sent.
 
 After takeover, a command that ran for a second or more since the last check fails and
 reports what it sent. The Mac withholds the screen, its changes and the outcome of any wait.
 This applies to `tether wait-for`, `tether settle`, actions with `--settle`, `--return-ui` or a
 wait, launches, scroll searches and accessibility checks at the largest text size. A
 receipt can confirm a picker tap, slider drag, alert answer, scroll or rotation request
-without saying what appeared afterwards. Tether checks control before correcting a slider,
-tapping the next picker row or setting the next hinge angle. Reading elements and capturing a screenshot count toward
-that time. A withheld screenshot or new
-review is never saved. When the holder refuses a command or withholds its result, the agents
+without saying what appeared afterwards. An alert tap counts even if the alert stayed
+open. An interrupted key sequence reports how many keys it sent. A file write can name
+the tool without returning a path or contents. Tether checks control before correcting
+a slider, tapping the next picker row or setting the next hinge angle. Reading elements
+and capturing a screenshot count toward that time. A withheld screenshot or new review
+is never saved. When the holder refuses a command or withholds its result, the agents
 lose their refs for that device. Run `tether elements --refs` again once you have it back.
 If no call was refused or withheld, earlier refs can still work.
 

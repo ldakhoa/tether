@@ -13,6 +13,7 @@ use common::Harness;
 use serde_json::{Value, json};
 use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::DeviceHolds;
+use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::{
     Capabilities, DeviceDescriptor, DevicePosture, DeviceResult, EncodedScreenshot, FoldRequest,
     Keystroke, Point, PostureState, Rect, ScreenshotRequest, TouchPhase, UiElement,
@@ -20,9 +21,12 @@ use tether_core::model::{
 use tether_core::orientation::DeviceOrientation;
 use tether_core::prompts::fake::FakePromptHost;
 use tether_core::prompts::{Prompt, PromptAnswer, PromptButton, PromptHost, PromptResult};
-use tether_core::settings::{DeviceSetting, DeviceSettingsState, DeviceSettingsSupport};
+use tether_core::settings::{
+    DeviceSetting, DeviceSettingsState, DeviceSettingsSupport, GeoLocation,
+};
 use tether_core::testing::{FakeBackend, FakeEvent, FakeSession, sample_settings};
 use tether_core::tools::{ToolFailure, ToolOutput};
+use tether_core::user_defaults::{DomainContents, DomainKind};
 use tokio::time::sleep;
 
 const DEVICE: &str = "FAKE-IPHONE";
@@ -131,6 +135,12 @@ impl Slow {
         }
     }
 
+    async fn delay_after_change(&self) {
+        if self.delay_confirmation.load(Ordering::SeqCst) {
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
     fn switches(&self) -> Vec<(DeviceSetting, bool)> {
         self.switches.lock().unwrap().clone()
     }
@@ -168,6 +178,18 @@ impl DeviceSession for Slow {
     }
 
     async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        if self.delay_confirmation.load(Ordering::SeqCst)
+            && self
+                .phone
+                .events()
+                .iter()
+                .any(|event| matches!(event, FakeEvent::Key(..)))
+        {
+            sleep(Duration::from_secs(2)).await;
+            return Err(tether_core::model::DeviceError::OperationFailed(
+                SECRET.into(),
+            ));
+        }
         if self.fail_press.load(Ordering::SeqCst) {
             return Err(tether_core::model::DeviceError::OperationFailed(
                 "the key could not be pressed".into(),
@@ -207,13 +229,65 @@ impl DeviceSession for Slow {
     }
 
     async fn settings_support(&self) -> DeviceSettingsSupport {
+        self.wait_if_first().await;
         self.phone.settings_support().await
+    }
+
+    async fn set_simulated_location(&self, location: Option<GeoLocation>) -> DeviceResult<()> {
+        self.phone.set_simulated_location(location).await?;
+        self.delay_after_change().await;
+        Ok(())
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        self.wait_if_first().await;
+        self.phone.locale().await
+    }
+
+    async fn set_locale(&self, locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        let changed = self.phone.set_locale(locale).await?;
+        self.delay_after_change().await;
+        Ok(changed)
+    }
+
+    async fn user_defaults(
+        &self,
+        app: &str,
+        domain: Option<&str>,
+    ) -> DeviceResult<Vec<DomainContents>> {
+        self.wait_if_first().await;
+        self.phone.user_defaults(app, domain).await
+    }
+
+    async fn set_user_default(
+        &self,
+        app: &str,
+        domain: Option<&str>,
+        key: &str,
+        value: &Value,
+    ) -> DeviceResult<()> {
+        self.phone.set_user_default(app, domain, key, value).await?;
+        self.delay_after_change().await;
+        Ok(())
+    }
+
+    async fn remove_user_default(
+        &self,
+        app: &str,
+        domain: Option<&str>,
+        key: &str,
+    ) -> DeviceResult<bool> {
+        let existed = self.phone.remove_user_default(app, domain, key).await?;
+        self.delay_after_change().await;
+        Ok(existed)
     }
 
     async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
         let taken = self.holder.taken.load(Ordering::SeqCst);
         self.switches.lock().unwrap().push((setting, taken));
-        self.phone.apply_setting(setting).await
+        self.phone.apply_setting(setting).await?;
+        self.delay_after_change().await;
+        Ok(())
     }
 }
 
@@ -890,10 +964,10 @@ async fn an_edit_whose_return_press_fails_keeps_what_it_typed() {
     }
 }
 
-/// A fill's fields after the first are named from the request, not from the element found on
-/// the screen ("Email address" here): they are found without asking the holder again.
+/// A fill names every field as it found it on the screen, with its role when the label does not
+/// say it ("Email address" for a request that said "Email").
 #[tokio::test(start_paused = true)]
-async fn a_fills_later_fields_are_named_from_the_request() {
+async fn a_fill_names_the_fields_it_found() {
     let a = Agent::new();
     a.phone().set_ui_tree(screen(vec![
         text_field("Name", 300.),
@@ -907,7 +981,7 @@ async fn a_fills_later_fields_are_named_from_the_request() {
         .await;
     assert_eq!(
         text_of(&reply),
-        "Filled \"Name\" with \"a\".\nFilled \"Email\" with \"b\"."
+        "Filled \"Name\" with \"a\".\nFilled \"Email address\" with \"b\"."
     );
 }
 
@@ -1031,6 +1105,10 @@ fn movement_request(tool: &str, args: Value, batch: bool) -> (&str, Value) {
 async fn a_delayed_orientation_or_posture_read_precedes_the_first_input() {
     for (tool, args) in [
         ("rotate", json!({"orientation":"left"})),
+        (
+            "set_device_setting",
+            json!({"setting":"hinge_angle","value":80}),
+        ),
         ("rotate", json!({"orientation":"right","timeout_ms":3500})),
         (
             "fold_timeline",
@@ -1065,7 +1143,10 @@ async fn a_delayed_orientation_or_posture_read_precedes_the_first_input() {
                         reply.as_ref().is_ok_and(|v| !v.is_error),
                         "{tool} {batch}: {reply:?}"
                     );
-                    assert_eq!(movement_count(&a), if tool == "rotate" { 1 } else { 2 });
+                    assert_eq!(
+                        movement_count(&a),
+                        if tool == "fold_timeline" { 2 } else { 1 }
+                    );
                 }
             }
         }
@@ -1180,5 +1261,258 @@ async fn a_fold_keeps_only_the_angles_sent_before_takeover() {
                 format!("{prefix}Sent {moves} of 2 hinge angles.\n{reason}")
             );
         }
+    }
+}
+
+/// Gestures of three seconds that Tether draws touch by touch, with a takeover at one second:
+/// each stops on the next holder check, lifts its finger with a cancelled touch and says it was
+/// stopped partway. An unchanged holder's gesture runs to its end.
+#[tokio::test(start_paused = true)]
+async fn a_long_gesture_stops_soon_after_takeover() {
+    for (tool, args) in [
+        (
+            "swipe",
+            json!({"from_x":200,"from_y":700,"to_x":200,"to_y":200,"duration_ms":3000}),
+        ),
+        (
+            "drag",
+            json!({"from_x":200,"from_y":700,"to_x":200,"to_y":200,"hold_ms":0,"duration_ms":3000}),
+        ),
+        ("long_press", json!({"label":"Two","duration_ms":3000})),
+        (
+            "drag",
+            json!({"from":"One","to":"Two","hold_ms":2500,"duration_ms":500}),
+        ),
+        (
+            "pinch",
+            json!({"x":100,"y":200,"scale":1.5,"duration_ms":3000}),
+        ),
+    ] {
+        for take in [true, false] {
+            let a = Agent::new();
+            let began = tokio::time::Instant::now();
+            let reply = a
+                .during(
+                    tool,
+                    args.clone(),
+                    take,
+                    Duration::from_millis(1000),
+                    async || {},
+                )
+                .await;
+            let took = began.elapsed();
+            let last = a.phone().touches().last().map(|(phase, _)| *phase);
+            let text = text_of(&reply);
+            if take {
+                refused(&reply);
+                assert!(text.starts_with("Started "), "{tool}: {text}");
+                assert!(text.contains("stopped partway"), "{tool}: {text}");
+                assert_eq!(last, Some(TouchPhase::Cancelled), "{tool}");
+                assert!(took < Duration::from_millis(1400), "{tool}: {took:?}");
+            } else {
+                assert!(reply.is_ok_and(|output| !output.is_error), "{tool}: {text}");
+                assert_eq!(last, Some(TouchPhase::Ended), "{tool}");
+                // Its steps round the 3 s down a little.
+                assert!(took >= Duration::from_millis(2900), "{tool}: {took:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn takeover_lifts_every_finger_of_a_scripted_gesture() {
+    for args in [
+        json!({"kind":"pan","dx":15,"duration_ms":3000}),
+        json!({"kind":"path","samples":[
+            {"at_ms":0,"points":[{"x":60,"y":40},{"x":160,"y":40}]},
+            {"at_ms":3000,"points":[{"x":60,"y":80},{"x":160,"y":80}]}
+        ]}),
+    ] {
+        let a = Agent::new();
+        let reply = a
+            .during(
+                "gesture",
+                args,
+                true,
+                Duration::from_millis(400),
+                async || {},
+            )
+            .await;
+        let text = refused(&reply);
+        assert!(text.contains("stopped partway"), "{text}");
+        assert_eq!(a.phone().touches().last().unwrap().0, TouchPhase::Cancelled);
+        assert!(
+            matches!(a.phone().events().last(), Some(FakeEvent::ExtraTouch(t)) if t.phase == TouchPhase::Cancelled)
+        );
+    }
+}
+
+fn settings_agent() -> Agent {
+    let a = Agent::slow();
+    a.phone().set_locale_support(
+        DeviceLocale::new("en", Some("US".into())),
+        LocaleChange::default(),
+    );
+    a.phone().add_user_defaults(
+        "com.example.Notes",
+        "com.example.Notes",
+        DomainKind::App,
+        json!({"theme":SECRET}),
+    );
+    a
+}
+
+fn device_changes(a: &Agent) -> usize {
+    a.phone()
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                FakeEvent::Setting(_)
+                    | FakeEvent::Location(_)
+                    | FakeEvent::LocaleSet(_)
+                    | FakeEvent::UserDefaultSet(..)
+                    | FakeEvent::UserDefaultRemoved(..)
+            )
+        })
+        .count()
+}
+
+fn settings_cases() -> [(&'static str, Value, &'static str); 6] {
+    [
+        (
+            "set_device_setting",
+            json!({"setting":"reduce_motion","value":true}),
+            "Sent the device setting.",
+        ),
+        (
+            "set_location",
+            json!({"latitude":1,"longitude":2}),
+            "Sent the location request.",
+        ),
+        ("clear_location", json!({}), "Sent the location request."),
+        (
+            "set_device_language",
+            json!({"language":"de"}),
+            "Sent the language or region change.",
+        ),
+        (
+            "set_user_default",
+            json!({"bundle_id":"com.example.Notes","key":"theme","value":1}),
+            "Saved the app preference.",
+        ),
+        (
+            "delete_user_default",
+            json!({"bundle_id":"com.example.Notes","key":"theme"}),
+            "Deleted the app preference.",
+        ),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_after_a_slow_settings_read_needs_the_device_to_still_be_held() {
+    for (tool, args, receipt) in settings_cases() {
+        for batch in [false, true] {
+            for take in [false, true] {
+                let a = settings_agent();
+                a.slowed().first.store(true, Ordering::SeqCst);
+                let (name, request) = movement_request(tool, args.clone(), batch);
+                let reply = a
+                    .during(
+                        name,
+                        request,
+                        take,
+                        Duration::from_millis(500),
+                        async || {
+                            assert_eq!(device_changes(&a), 0, "{tool}");
+                        },
+                    )
+                    .await;
+                assert_eq!(device_changes(&a), usize::from(!take), "{tool}: {reply:?}");
+                if take {
+                    let text = refused(&reply);
+                    assert!(
+                        !text.contains(receipt) && !text.contains("withheld"),
+                        "{tool}: {text}"
+                    );
+                } else {
+                    assert!(
+                        matches!(reply, Ok(ref output) if !output.is_error),
+                        "{tool}: {reply:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_before_a_slow_confirmation_keeps_only_the_receipt() {
+    for (tool, args, receipt) in settings_cases() {
+        for batch in [false, true] {
+            let a = settings_agent();
+            a.slowed().delay_confirmation.store(true, Ordering::SeqCst);
+            let (name, request) = movement_request(tool, args.clone(), batch);
+            let reply = a
+                .during(
+                    name,
+                    request,
+                    true,
+                    Duration::from_millis(500),
+                    async || {
+                        assert_eq!(device_changes(&a), 1, "{tool}");
+                    },
+                )
+                .await;
+            let text = refused(&reply);
+            assert_eq!(text.matches(receipt).count(), 1, "{tool}: {text}");
+            assert_eq!(device_changes(&a), 1);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unchanged_language_or_missing_preference_has_no_receipt() {
+    for (tool, args) in [
+        ("set_device_language", json!({"language":"en"})),
+        (
+            "delete_user_default",
+            json!({"bundle_id":"com.example.Notes","key":"missing"}),
+        ),
+    ] {
+        let a = settings_agent();
+        a.slowed()
+            .first
+            .store(tool == "set_device_language", Ordering::SeqCst);
+        a.slowed().delay_confirmation.store(true, Ordering::SeqCst);
+        let reply = a
+            .during(tool, args, true, Duration::from_millis(500), async || {})
+            .await;
+        let text = refused(&reply);
+        assert!(text.starts_with("How it ended is not shown"), "{text}");
+        assert_eq!(device_changes(&a), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_successful_keys_count_when_a_later_stroke_fails() {
+    for batch in [false, true] {
+        let a = Agent::slow();
+        a.slowed().delay_confirmation.store(true, Ordering::SeqCst);
+        let (tool, args) = movement_request("press_key", json!({"sequence":["x","y","z"]}), batch);
+        let reply = a
+            .during(tool, args, true, Duration::from_millis(500), async || {})
+            .await;
+        let text = refused(&reply);
+        assert_eq!(text.matches("Pressed 1 key.").count(), 1, "{text}");
+        assert_eq!(
+            a.phone()
+                .events()
+                .iter()
+                .filter(|e| matches!(e, FakeEvent::Key(..)))
+                .count(),
+            2
+        );
     }
 }
