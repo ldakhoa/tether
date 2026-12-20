@@ -99,7 +99,7 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
 }
 
 /** The question before a takeover, and the notices of sessions that ended while away. */
-export function SessionLayer() {
+export function SessionLayer({ onTakeControl }: { onTakeControl: (deviceId: string) => void }) {
   const question = useSyncExternalStore(pageSessions.question.subscribe, pageSessions.question.getSnapshot);
   const notices = useSyncExternalStore(pageSessions.notices.subscribe, pageSessions.notices.getSnapshot);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -127,7 +127,7 @@ export function SessionLayer() {
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (question) void pageSessions.takeOver(question);
+    if (question) void pageSessions.takeOver(question, onTakeControl);
   }
 
   return (

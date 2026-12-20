@@ -721,7 +721,9 @@ impl ToolSession {
                 "Start the device before clearing app data.".into(),
             ));
         }
-        let call = self.call_on(&parsed, device.as_ref(), recorder);
+        // A Fleet call nests the whole tool pipeline under the ref, cancellation,
+        // gesture and start scopes. Keep its large future off the worker stack.
+        let call = Box::pin(self.call_on(&parsed, device.as_ref(), recorder));
         let Some(device) = &device else {
             return call.await;
         };
@@ -885,7 +887,8 @@ impl ToolSession {
 
     /// Approval, the device's turn when the tool needs it, then the tool. A call the device's
     /// holder refuses after its approval fails with the holder's sentence, as [`ToolSession::call`]
-    /// does when it asks first.
+    /// does when it asks first. A call that took a while is withheld when the holder refuses it
+    /// at the end (see [`ToolSession::unless_read_late`]).
     async fn run_one(
         &self,
         parsed: &ParsedCall,
@@ -894,16 +897,55 @@ impl ToolSession {
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
-        self.run_unless_taken(
-            parsed,
-            device,
-            holds_turn,
-            progress,
-            note,
-            &exec::CallReport::default(),
-        )
-        .await?
-        .map_err(ToolFailure::Failed)
+        let report = exec::CallReport::default();
+        let result = match self
+            .run_unless_taken(parsed, device, holds_turn, progress, note, &report)
+            .await
+        {
+            Ok(Err(sentence)) => return Err(ToolFailure::Failed(sentence)),
+            Ok(Ok(output)) => Ok(output),
+            Err(failure) => Err(failure),
+        };
+        self.unless_read_late(parsed, device, &report, result).await
+    }
+
+    /// A single call's result, unless the device's holder refuses the agents once the call is
+    /// over and it ran for [`exec::ASK_BEFORE_A_LATE_SCREEN`] or longer since the holder last
+    /// said yes: a person may have taken the device meanwhile, and whatever the call read since,
+    /// in a result or in a failure (the elements a target matched, how a wait ended, what a field
+    /// holds after typing, an audit, an alert, a web page), is not the agents' to see. In its
+    /// place goes what the call sent, if anything, and why nothing more follows, as a run's step
+    /// gets (see `ToolSession::batch`). The tools that read the screen ask for themselves as well
+    /// ([`exec::Executor`]'s `may_show_screen`); a call they withheld, one the holder refused
+    /// partway, and one that was cancelled or declined go back as they are.
+    async fn unless_read_late(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        report: &exec::CallReport,
+        result: Result<ToolOutput, ToolFailure>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let (Some(device), Some(dispatched)) = (device, report.dispatched.get()) else {
+            return result;
+        };
+        if parsed.tool == Tool::ReleaseDevice
+            || dispatched.elapsed() < exec::ASK_BEFORE_A_LATE_SCREEN
+            || matches!(result, Err(ToolFailure::Cancelled | ToolFailure::Denied(_)))
+            || report.withheld.get().is_some()
+            || report.refused()
+        {
+            return result;
+        }
+        if let Err(sentence) = self.ask_holder_again(device).await? {
+            let (kind, json) = withholds_call(parsed);
+            return Ok(exec::withheld(
+                json,
+                report.action().as_deref(),
+                kind,
+                &sentence,
+            ));
+        }
+        result
     }
 
     /// [`ToolSession::run_one`] for a run of commands, which tells a call the device's holder
@@ -961,6 +1003,7 @@ impl ToolSession {
         {
             return Ok(Err(sentence));
         }
+        let _ = report.dispatched.set(tokio::time::Instant::now());
         let result = self
             .dispatch(parsed, device, holds_turn, progress, report)
             .await;
@@ -1031,7 +1074,7 @@ impl ToolSession {
                 if self.virtual_device.is_none()
                     && let Err(sentence) = self.ask_holder_again(device).await?
                 {
-                    return Err(ToolFailure::Failed(sentence));
+                    return Err(ToolFailure::Failed(report.refuse(sentence)));
                 }
                 Some(turn)
             };
@@ -1104,7 +1147,7 @@ impl ToolSession {
                 if self.virtual_device.is_none()
                     && let Err(sentence) = self.ask_holder_again(device).await?
                 {
-                    return Err(ToolFailure::Failed(sentence));
+                    return Err(ToolFailure::Failed(report.refuse(sentence)));
                 }
                 if self.virtual_device.is_some() || tool == Tool::ClearAppData {
                     if self
@@ -1823,7 +1866,8 @@ impl ToolSession {
             // asks nothing.
             let late = step.parsed.tool != Tool::ReleaseDevice
                 && began.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN;
-            let action = report.action().map(without_receipt);
+            let action = report.action();
+            let action = action.as_deref().map(without_receipt);
             if let Some(sentence) = report.withheld.get() {
                 recorder.finish(
                     ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
@@ -1853,7 +1897,7 @@ impl ToolSession {
                     // A failure can repeat what the step read, as a wait that ran out does. One
                     // that is the holder's own refusal read nothing after it.
                     if late
-                        && !refused_within(&message)
+                        && !report.refused()
                         && let Err(sentence) = self.may_show_screen(device).await?
                     {
                         return Ok(Self::withheld(
@@ -2426,13 +2470,6 @@ impl exec::HolderCheck for ToolSession {
     }
 }
 
-/// Whether a call's failure is the device's holder refusing it partway (as `build_and_run`
-/// refuses to install what it built once a person has the device): nothing was read after that,
-/// so the failure may go back as it is.
-fn refused_within(message: &str) -> bool {
-    message.contains(NO_LONGER_HELD)
-}
-
 /// A touch's text without the first line a verified touch puts there for programs to read
 /// (where it landed): the sentence after it says the same.
 fn without_receipt(text: &str) -> &str {
@@ -2446,8 +2483,18 @@ fn without_receipt(text: &str) -> &str {
 /// [`ToolSession::withheld`]), and whether its result would have been JSON. Both follow from
 /// what the step asked for, never from how it ended.
 fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, bool) {
-    let observation = step.parsed.observation.as_deref();
-    let (screen, json) = match &step.parsed.call {
+    // With `return_ui`, the batch hands back the screen its last step left, as JSON.
+    if return_ui && last {
+        return (exec::Withheld::Screen, true);
+    }
+    withholds_call(&step.parsed)
+}
+
+/// What a call withholds once the device's holder refused it after it read the device, and
+/// whether its result would have been JSON, from what it asked for (see [`withholds`]).
+fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
+    let observation = parsed.observation.as_deref();
+    let (screen, json) = match &parsed.call {
         ToolCall::Settle(options) => (true, options.json),
         ToolCall::WaitFor {
             screen: Some(screen),
@@ -2455,18 +2502,18 @@ fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, 
         } => (true, screen.json),
         ToolCall::DescribeUi { json, .. } => (true, *json),
         ToolCall::Screenshot { .. } => (true, false),
+        ToolCall::Accessibility(audit) => (true, audit.json),
         _ => (
             observation.is_some_and(|o| o.snapshot || o.diff || o.settle),
             observation.is_some_and(|o| o.json),
         ),
     };
-    // With `return_ui`, the batch hands back the screen its last step left, as JSON.
-    let kind = if screen || (return_ui && last) {
+    let kind = if screen {
         exec::Withheld::Screen
     } else {
         exec::Withheld::Outcome
     };
-    (kind, json || (return_ui && last))
+    (kind, json)
 }
 
 /// What one batch step did.

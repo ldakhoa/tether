@@ -183,6 +183,7 @@ interface ToolsPanelProps {
   offeredTools: RemoteTool[];
   open: boolean;
   reviewBuildId: number | null;
+  settingsUnavailable: string | null;
   logHold: number | 'direct' | null;
   reviewProcess: string | null;
   reviewBundleID: string | null;
@@ -223,6 +224,7 @@ export function ToolsPanel({
   offeredTools,
   open,
   reviewBuildId,
+  settingsUnavailable,
   logHold,
   reviewProcess,
   reviewBundleID,
@@ -956,7 +958,11 @@ export function ToolsPanel({
             role="tabpanel"
             aria-labelledby="tab-settings"
           >
-            <DeviceSettings key={deviceId} device={device} mirror={mirrorView} callTool={callTool} toolNames={toolNames} />
+            {settingsUnavailable ? (
+              <p className="px-1 py-3 text-[12px] text-secondary" role="status">{settingsUnavailable}</p>
+            ) : (
+              <DeviceSettings key={deviceId} device={device} mirror={mirrorView} callTool={callTool} toolNames={toolNames} />
+            )}
           </section>
         )}
 

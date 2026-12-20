@@ -89,14 +89,50 @@ pub(super) const ASK_BEFORE_A_LATE_SCREEN: Duration = Duration::from_secs(1);
 /// to decide what can be shown after takeover.
 #[derive(Default)]
 pub(super) struct CallReport {
-    sent: OnceLock<String>,
+    /// What the call sent so far, as a receipt that names nothing read from the screen.
+    sent: std::sync::Mutex<Option<String>>,
     pub(super) before_input: OnceLock<String>,
     pub(super) withheld: OnceLock<String>,
+    /// The holder's sentence when the device's holder refused the call partway, after which
+    /// nothing more was read: a fact of the call, never read off its message, which can repeat
+    /// text the agent chose (what a fill typed, say).
+    refused: OnceLock<String>,
+    /// When the call went to the device, right after the holder's last ask before it.
+    pub(super) dispatched: OnceLock<tokio::time::Instant>,
 }
 
 impl CallReport {
-    pub(super) fn action(&self) -> Option<&str> {
-        self.sent.get().map(String::as_str)
+    pub(super) fn action(&self) -> Option<String> {
+        self.sent_now().clone()
+    }
+
+    fn sent_now(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.sent.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The call's receipt, unless it has one already: a one-step action's own words.
+    fn sent_once(&self, receipt: String) {
+        self.sent_now().get_or_insert(receipt);
+    }
+
+    /// The call's receipt so far, replacing the last: an edit of several parts (fields, the text
+    /// and then Return) keeps what it sent even when a later part fails or is withheld.
+    fn sent_so_far(&self, receipt: String) {
+        *self.sent_now() = Some(receipt);
+    }
+
+    /// Records that the device's holder refused the call with `sentence`, and returns the
+    /// failure that ends it.
+    pub(super) fn refuse(&self, sentence: String) -> String {
+        let _ = self.refused.set(sentence.clone());
+        sentence
+    }
+
+    /// Whether the call ended on the holder's own refusal (see [`CallReport::refuse`]), before
+    /// its first input or partway: nothing was read after it, so its failure may go back as it
+    /// is.
+    pub(super) fn refused(&self) -> bool {
+        self.refused.get().is_some() || self.before_input.get().is_some()
     }
 }
 
@@ -252,7 +288,11 @@ impl Executor<'_> {
                 return super::build_history::run(self.host, call).await;
             }
             ToolCall::Alert(call) => {
-                return super::alert::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                return super::alert::run(self.host, device, call, async || {
+                    self.before_input(&device.id).await
+                })
+                .await;
             }
             ToolCall::Web(call) => {
                 return super::webview::run(self.host, require(device)?, call).await;
@@ -266,9 +306,13 @@ impl Executor<'_> {
             }
             ToolCall::Accessibility(call) => {
                 let device = require(device)?;
-                return super::accessibility::run(self.host, device, call, async || {
-                    self.may_show_screen(&device.id, began).await
-                })
+                return super::accessibility::run(
+                    self.host,
+                    device,
+                    call,
+                    async || self.before_input(&device.id).await,
+                    async || self.may_show_screen(&device.id, began).await,
+                )
                 .await;
             }
             _ => {}
@@ -294,7 +338,12 @@ impl Executor<'_> {
         let output = match call {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
-            ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
+            ToolCall::Navigation(call) => {
+                super::navigation::run(session, device, call, async || {
+                    self.before_input(&device.id).await
+                })
+                .await
+            }
             ToolCall::SimulatorControls(call) => call.run(session).await,
             ToolCall::Clipboard(call) => call.run(session).await,
             ToolCall::Utility(call) => call.run(session, device).await,
@@ -651,8 +700,11 @@ impl Executor<'_> {
                 && device.platform == DevicePlatform::Android =>
             {
                 session.replace_text(text).await?;
+                let sent = typed_receipt(true, text);
+                self.report.sent_so_far(sent.to_owned());
                 if *submit {
-                    session.press(Keystroke::plain(HidKey::RETURN)).await?;
+                    press_return(session, "Replaced the focused field.").await?;
+                    self.report.sent_so_far(format!("{sent} Pressed Return."));
                 }
                 Ok(ToolOutput::text(if *submit {
                     "Replaced the focused field and pressed Return."
@@ -676,13 +728,19 @@ impl Executor<'_> {
                     *submit,
                     *clear,
                     &mut after,
+                    self.report,
                 )
                 .await
             }
             ToolCall::Fill { fields, submit } => {
                 self.fill(session, &device.id, fields, *submit).await
             }
-            ToolCall::ImeAction => super::navigation::ime_action(session, device).await,
+            ToolCall::ImeAction => {
+                super::navigation::ime_action(session, device, async || {
+                    self.before_input(&device.id).await
+                })
+                .await
+            }
             ToolCall::PressKey {
                 stroke,
                 name,
@@ -882,7 +940,7 @@ impl Executor<'_> {
                     n => format!(" with {n} environment variables"),
                 };
                 let launched = format!("Launched {shown}{pid}{variables}.");
-                let _ = self.report.sent.set(launched.clone());
+                self.report.sent_once(launched.clone());
                 // Whether the app drew is how a wait ended. An observation asks for itself.
                 if (observation.is_none() || drawn.is_err())
                     && !matches!(drawn, Err(ToolFailure::Cancelled))
@@ -1082,6 +1140,7 @@ impl Executor<'_> {
                 // The build may have taken minutes, and a person may have taken the device
                 // meanwhile: ask its holder again, under the turn, before anything reaches it.
                 if let Err(sentence) = self.holder.ask_again(&device.id).await? {
+                    let sentence = self.report.refuse(sentence);
                     return Err(ToolFailure::Failed(format!(
                         "Built {}, but did not install or launch it: {}",
                         product.scheme,
@@ -1142,34 +1201,6 @@ impl Executor<'_> {
             | ToolCall::ManageBrowser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }?;
-        // A text result can name the field and its value after the edit. A receipt for
-        // an interrupted observation describes only the input already sent.
-        let edit = match call {
-            ToolCall::TypeText {
-                text,
-                clear,
-                submit,
-                ..
-            } => {
-                let sent = match (*clear, text.is_empty()) {
-                    (true, true) => "Sent a request to clear the field.",
-                    (true, false) => "Sent replacement text.",
-                    (false, true) => "No text was requested.",
-                    (false, false) => "Sent text input.",
-                };
-                Some((sent, *submit))
-            }
-            ToolCall::Fill { submit, .. } => Some(("Sent input to the requested fields.", *submit)),
-            _ => None,
-        };
-        if let Some((sent, submit)) = edit {
-            let receipt = if submit {
-                format!("{sent} Pressed Return.")
-            } else {
-                sent.to_owned()
-            };
-            let _ = self.report.sent.set(receipt);
-        }
         // Keep the same device turn through the observation. An action that
         // failed cannot be turned into a success by an unrelated screen change.
         // A gesture that settled with return_ui has already returned the quiet screen.
@@ -1189,7 +1220,7 @@ impl Executor<'_> {
                 | ToolCall::PressButton { .. }
                 | ToolCall::Scroll { search: None, .. }
         ) {
-            let _ = self.report.sent.set(action.clone());
+            self.report.sent_once(action.clone());
         }
         let (mut observed, withheld) = self
             .observe_action(session, &device.id, began, request, &action, probe, after)
@@ -1245,7 +1276,12 @@ impl Executor<'_> {
                 Withheld::Outcome
             };
             return Ok((
-                withheld(request.json, self.report.action(), kind, &sentence),
+                withheld(
+                    request.json,
+                    self.report.action().as_deref(),
+                    kind,
+                    &sentence,
+                ),
                 true,
             ));
         }
@@ -1448,7 +1484,7 @@ impl Executor<'_> {
         text: String,
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
-        let _ = self.report.sent.set(text.clone());
+        self.report.sent_once(text.clone());
         let text = if let Some(options) = options {
             let mut result = settle::run(
                 self.host,
@@ -1667,8 +1703,13 @@ impl Executor<'_> {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
                         let found = self.resolve_ref(session, device_id, reference).await?;
-                        let name =
-                            format!("{reference} {}", ui::display_name_with_role(&found.element));
+                        // Fields after the first are found without asking the holder again, so
+                        // what they are called comes from the request, not from the screen.
+                        let name = if index == 0 {
+                            format!("{reference} {}", ui::display_name_with_role(&found.element))
+                        } else {
+                            reference.clone()
+                        };
                         (found.point, name, needs_clearing(&found.element))
                     }
                     TapTarget::Element(query) => {
@@ -1678,11 +1719,12 @@ impl Executor<'_> {
                         let element = field_around(element, &tree);
                         super::targeting::check_point(session, &tree, element, element.center())
                             .await?;
-                        (
-                            element.center(),
-                            element_name(element, query),
-                            needs_clearing(element),
-                        )
+                        let name = if index == 0 {
+                            element_name(element, query)
+                        } else {
+                            query.short()
+                        };
+                        (element.center(), name, needs_clearing(element))
                     }
                     TapTarget::Point(_) => {
                         return Err(ToolFailure::Invalid(
@@ -1696,6 +1738,8 @@ impl Executor<'_> {
                     self.before_input(device_id).await?;
                 }
                 session.tap(point).await?;
+                self.report
+                    .sent_so_far(fill_receipt(index + 1, fields.len()));
                 // Give the field a moment to take keyboard focus. A Compose text field on Android
                 // moves the cursor to the touch only once Android's double-tap time (300 ms) is
                 // over, which would undo a selection made before then by the clear.
@@ -1732,7 +1776,9 @@ impl Executor<'_> {
             }
         }
         if submit {
-            session.press(Keystroke::plain(HidKey::RETURN)).await?;
+            press_return(session, &lines.join("\n")).await?;
+            let sent = fill_receipt(fields.len(), fields.len());
+            self.report.sent_so_far(format!("{sent} Pressed Return."));
             lines.push("Pressed Return.".into());
         }
         Ok(ToolOutput::text(lines.join("\n")))
@@ -1747,7 +1793,7 @@ impl Executor<'_> {
                 .map_err(ToolFailure::Denied)?;
         } else if let Err(sentence) = self.holder.ask_again(device_id).await? {
             let _ = self.report.before_input.set(sentence.clone());
-            return Err(ToolFailure::Failed(sentence));
+            return Err(ToolFailure::Failed(self.report.refuse(sentence)));
         }
         if current_cancellation().is_some_and(|token| token.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
@@ -2428,7 +2474,39 @@ async fn clear_with_layout(
         .await
 }
 
+/// The receipt of typing `text` (see [`CallReport`]): what was sent, never the text itself.
+fn typed_receipt(clear: bool, text: &str) -> &'static str {
+    match (clear, text.is_empty()) {
+        (true, true) => "Sent a request to clear the field.",
+        (true, false) => "Sent replacement text.",
+        (false, true) => "No text was requested.",
+        (false, false) => "Sent text input.",
+    }
+}
+
+/// The receipt of a fill that has tapped `done` of its `total` fields.
+fn fill_receipt(done: usize, total: usize) -> String {
+    match done {
+        _ if done == total => "Sent input to the requested fields.".to_owned(),
+        1 => format!("Sent input to field 1 of {total}."),
+        _ => format!("Sent input to fields 1–{done} of {total}."),
+    }
+}
+
+/// Presses Return after an edit. A failure keeps `done`, what the edit said before it, so what
+/// was typed is not lost with it.
+async fn press_return(session: &dyn DeviceSession, done: &str) -> Result<(), ToolFailure> {
+    session
+        .press(Keystroke::plain(HidKey::RETURN))
+        .await
+        .map_err(|error| match error {
+            DeviceError::Cancelled => ToolFailure::Cancelled,
+            error => ToolFailure::Failed(format!("{done}\nReturn could not be pressed: {error}")),
+        })
+}
+
 /// Types into the focused field and says what the device could tell about where it went.
+#[allow(clippy::too_many_arguments)]
 async fn type_text(
     session: &dyn DeviceSession,
     before: Option<UiElement>,
@@ -2437,7 +2515,9 @@ async fn type_text(
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
+    report: &CallReport,
 ) -> Result<ToolOutput, ToolFailure> {
+    let sent = typed_receipt(clear, text);
     if let Some(hardware) = hardware {
         if clear {
             clear_with_layout(session, hardware.layout).await?;
@@ -2449,6 +2529,7 @@ async fn type_text(
         }
         session.type_text(text).await?;
     }
+    report.sent_so_far(sent.to_owned());
     let shown = format::quoted(text, 60);
     let after = match (&before, text.is_empty()) {
         (Some(_), false) => session.ui_tree().await.ok(),
@@ -2489,7 +2570,8 @@ async fn type_text(
         sentence
     };
     if submit {
-        session.press(Keystroke::plain(HidKey::RETURN)).await?;
+        press_return(session, &sentence).await?;
+        report.sent_so_far(format!("{sent} Pressed Return."));
         return Ok(ToolOutput::text(format!("{sentence} Pressed Return.")));
     }
     // The field check is already a fresh read. A subsequent Return can

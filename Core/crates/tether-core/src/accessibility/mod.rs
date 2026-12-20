@@ -60,7 +60,7 @@ pub async fn run(
     session: Arc<dyn DeviceSession>,
     options: &AuditOptions,
 ) -> DeviceResult<AuditReport> {
-    run_then(session, options, async || Ok(None)).await
+    run_then(session, options, async || Ok(true), async || Ok(None)).await
 }
 
 /// [`run`], asking `may_show` once the large-text check has read the screen at the largest text
@@ -68,9 +68,14 @@ pub async fn run(
 /// out and adds the note in its place: the device may have changed hands during the seconds the
 /// check takes (see `accessibility_audit`). A text size that could not be set back is reported
 /// either way, because the change was the audit's own.
+///
+/// `may_switch` is asked first, after the reads and immediately before the text size changes,
+/// which is input to the device: `false` leaves the text size alone and skips the large-text
+/// check, and the caller does not return the report then (see `accessibility_audit`).
 pub async fn run_then(
     session: Arc<dyn DeviceSession>,
     options: &AuditOptions,
+    may_switch: impl AsyncFnOnce() -> DeviceResult<bool>,
     may_show: impl AsyncFnOnce() -> DeviceResult<Option<String>>,
 ) -> DeviceResult<AuditReport> {
     let root = session.ui_tree().await?;
@@ -104,10 +109,12 @@ pub async fn run_then(
         );
     }
     if options.largest_text {
-        let run = largest_text(&session, &root).await;
-        if let Err(DeviceError::Cancelled) = run {
-            return Err(DeviceError::Cancelled);
-        }
+        let run = match largest_text(&session, &root, may_switch).await {
+            Err(DeviceError::Cancelled) => return Err(DeviceError::Cancelled),
+            Ok(None) => return Ok(report),
+            Ok(Some(run)) => Ok(run),
+            Err(error) => Err(error),
+        };
         let not_restored = run.as_ref().ok().and_then(|run| run.not_restored.clone());
         notes.extend(not_restored);
         match may_show().await? {
@@ -171,24 +178,29 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 const SETTLE_POLL: Duration = Duration::from_millis(300);
 
 /// Switches to the largest text size, reads the screen, and switches back to the size it was,
-/// also when reading fails or the call is cancelled.
+/// also when reading fails or the call is cancelled. `None` when `may_switch` said no just before
+/// the switch.
 async fn largest_text(
     session: &Arc<dyn DeviceSession>,
     before: &UiElement,
-) -> DeviceResult<LargeTextRun> {
+    may_switch: impl AsyncFnOnce() -> DeviceResult<bool>,
+) -> DeviceResult<Option<LargeTextRun>> {
     let settings = session.settings().await?;
     let Some(previous) = settings.content_size else {
         return Err(DeviceError::Unsupported("changing the text size".into()));
     };
     if previous == LARGEST_TEXT {
-        return Ok(LargeTextRun {
+        return Ok(Some(LargeTextRun {
             issues: Vec::new(),
             notes: vec![
                 "The device is already at the largest text size, so the audit above ran at that size; there was no smaller size to compare with."
                     .to_owned(),
             ],
             not_restored: None,
-        });
+        }));
+    }
+    if !may_switch().await? {
+        return Ok(None);
     }
     let mut restore = Restore {
         session: Some(session.clone()),
@@ -219,11 +231,11 @@ async fn largest_text(
                 .to_owned(),
         );
     }
-    Ok(LargeTextRun {
+    Ok(Some(LargeTextRun {
         issues: large_text::compare(before, &after),
         notes,
         not_restored,
-    })
+    }))
 }
 
 /// Reads the tree until it differs from `reference` (when `want_change`) and two reads agree, or

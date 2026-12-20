@@ -236,9 +236,7 @@ async fn fill_by_refs_types_into_both_fields_after_the_keyboard_moved_the_second
         .await;
     assert_eq!(
         text,
-        format!(
-            "Filled {email} TextField \"Email\" with \"ab\".\nFilled {password} SecureTextField \"Password\" with \"cd\"."
-        )
+        format!("Filled {email} TextField \"Email\" with \"ab\".\nFilled {password} with \"cd\".")
     );
     assert_eq!(
         screen.began(),

@@ -370,9 +370,12 @@ fn screen_signature(tree: &UiElement) -> Vec<String> {
 /// How long a screen takes to slide away after the swipe that goes back.
 const BACK_SETTLE: Duration = Duration::from_millis(700);
 
+/// `before_input` asks the device's holder again between the read that decides what to touch and
+/// the touch (see `Executor::before_input`).
 pub async fn go_back(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
+    before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     let name = &device.name;
     match device.platform {
@@ -407,6 +410,7 @@ pub async fn go_back(
                     .filter(|label| !label.is_empty())
                     .map(|label| format!(" \"{label}\""))
                     .unwrap_or_default();
+                before_input().await?;
                 session.tap(button.frame.center()).await?;
                 return Ok(ToolOutput::text(format!(
                     "Tapped the navigation bar's back button{label} on {name}. Check the screen to see where you are."
@@ -425,6 +429,7 @@ pub async fn go_back(
             let y = tree.frame.y + size.height / 2.0;
             let from = Point::new(tree.frame.x + 2.0, y);
             let to = Point::new(tree.frame.x + size.width * 0.6, y);
+            before_input().await?;
             session.swipe(from, to, Duration::from_millis(250)).await?;
             pause(BACK_SETTLE).await?;
             let outcome = match session.ui_tree().await {
@@ -718,9 +723,11 @@ pub(super) async fn keyboard_geometry(
     Ok(report)
 }
 
+/// See [`go_back`] for `before_input`.
 pub async fn ime_action(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
+    before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     match (device.kind, device.platform) {
         (DeviceKind::Emulator, DevicePlatform::Android) => session.ime_action().await?,
@@ -729,6 +736,7 @@ pub async fn ime_action(
             let key = action_key(&tree).ok_or_else(|| {
                 ToolFailure::Failed("Show the on-screen keyboard with one enabled action key, such as Done, Search or Next.".into())
             })?;
+            before_input().await?;
             session.tap(key.center()).await?;
         }
         _ => {
@@ -743,9 +751,11 @@ pub async fn ime_action(
 /// How long the screen needs to take the keyboard away before the tree is read again.
 const KEYBOARD_SETTLE: Duration = Duration::from_millis(600);
 
+/// See [`go_back`] for `before_input`.
 pub async fn hide_keyboard(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
+    before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     let name = &device.name;
     match session.hide_keyboard().await {
@@ -792,6 +802,7 @@ pub async fn hide_keyboard(
         };
         return Ok(ToolOutput::text(advice).with_summary("The keyboard stays up"));
     };
+    before_input().await?;
     session.tap(key.frame.center()).await?;
     pause(KEYBOARD_SETTLE).await?;
     let gone = match session.ui_tree().await {
@@ -820,24 +831,27 @@ pub async fn run(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
     call: &NavigationCall,
+    before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
         // `rotate` needs the device's own session, not the upright one this runs on.
         NavigationCall::Rotate(..) => Err(ToolFailure::Failed(
             "rotate runs on the device's own session.".into(),
         )),
-        NavigationCall::GoBack => go_back(session, device).await,
-        NavigationCall::HideKeyboard => hide_keyboard(session, device).await,
-        NavigationCall::ToggleKeyboard => toggle_keyboard(session, device).await,
+        NavigationCall::GoBack => go_back(session, device, before_input).await,
+        NavigationCall::HideKeyboard => hide_keyboard(session, device, before_input).await,
+        NavigationCall::ToggleKeyboard => toggle_keyboard(session, device, before_input).await,
     }
 }
 
 // MARK: Toggle keyboard
 
 /// Shows the on-screen keyboard of a simulator if it is hidden, and hides it if it shows.
+/// See [`go_back`] for `before_input`: the read before the toggle can take a while too.
 pub async fn toggle_keyboard(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
+    before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     let name = &device.name;
     let unsupported = || {
@@ -857,6 +871,7 @@ pub async fn toggle_keyboard(
         Some(inspect_keyboard(&tree).showing)
     };
     let before = showing().await;
+    before_input().await?;
     session
         .toggle_keyboard()
         .await

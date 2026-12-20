@@ -71,24 +71,36 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   says who has it and since when. A device that waits for its person can be taken over after
   confirming, and the person who lost it is told who took it and when as soon as they come back.
   A person who is still connected cannot lose their device. A device an agent drives can be
-  watched by anyone paired, without sending input, and taken over with Take Control; the agents'
-  calls on it are then refused until that person's session ends. Nothing read from the device
+  watched by anyone paired, without sending input. When you confirm Take Control, the browser
+  opens a fresh stream for your session. The Settings tab waits for control before reading the
+  device. The Mac refuses agent calls until your session ends. Nothing read from the device
   after the take goes back to the agents:
   - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
     next command or step, or as a step that read the device ends. It says what that step did, but
     not how its wait ended, and returns no screen and no reason about the screen. This includes
     the final read of a goal, even when the model gave no command. The model gets no further screen.
   - A call that was waiting for the device's turn or for a person's approval is refused, and
-    `build_and_run` installs nothing it built meanwhile. A call still waiting for its first
-    target sends no input. A batch checks again after the initial read for `repeat_until`.
-  - A call that read the device a second or more after it began fails with what it did and that
-    the device is no longer the agents' (in JSON, under `screen_withheld` or `outcome_withheld`):
-    no screen, no diff and not how its wait ended (whether an element appeared, whether the
-    screen settled, how long it waited, whether a launched app drew or a scroll found its target).
-    This includes time spent reading the screen itself. A withheld screenshot or new agent
-    review is never saved. A `settle` did nothing but wait, so it returns only that sentence.
-    An `accessibility_audit`
-    with `largest_text` leaves out the check at the largest size; the text size is still put back.
+    `build_and_run` installs nothing it built meanwhile. A call that reads the screen to decide
+    what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
+    again between that read and its first input, and sends no input once the device is taken;
+    an `accessibility_audit` with `largest_text` then leaves the text size alone and fails with
+    nothing it read. A batch checks again after the initial read for `repeat_until`.
+  - Any single call that ran for a second or more since the holder last let it through is asked
+    about again when it ends, whether it succeeded or failed. If the device was taken, it fails
+    with what it sent and that the device is no longer the agents' (in JSON, under
+    `screen_withheld` or `outcome_withheld`): no screen, no diff, nothing else it read and not
+    how its wait ended (whether an element appeared, whether the screen settled, how long it
+    waited, whether a launched app drew or a scroll found its target). That covers failures that
+    describe the screen (the elements a target matched, a target that never appeared, what a
+    field holds after typing) as well as audits, alerts, web pages, logs and network traffic. A
+    withheld screenshot or new agent review is never saved. A `settle` did nothing but wait, so
+    it returns only that sentence. An edit cut short says how far it got (`Sent input to field 1
+    of 2.`), never what the screen showed. An `accessibility_audit` with `largest_text` taken
+    during the check at the largest size returns the audit read before the switch, without the
+    large-text part; the text size is still put back.
+  - Two limits remain. A call that ends within about a second of the take may return what it
+    read in that second. Input already underway checks only once: the later drags of a scroll
+    search and the later fields of a fill can still reach the device.
   - When the holder refuses a call or withholds its result, the caller loses its refs and
     diff baseline for that device. A call already in progress cannot put them back. Old refs
     fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as

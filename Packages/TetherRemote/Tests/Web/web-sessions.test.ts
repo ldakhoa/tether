@@ -216,7 +216,7 @@ test('the reason controls that act are off names who has the device, and is none
   );
 });
 
-function control(protocolVersion = 14) {
+function control(protocolVersion = 14, refusal = '') {
   const listeners = new Map<string, (event: unknown) => void>();
   const requests: object[] = [];
   const page = new PageSessions();
@@ -229,10 +229,11 @@ function control(protocolVersion = 14) {
     send() { return true; },
     async request(build: (requestId: number) => object) {
       requests.push(build(requests.length + 1));
+      if (refusal) return { type: 'failed' as const, code: 'busy', message: refusal };
       return { type: 'done' as const };
     },
   };
-  const detach = page.attach(link, assert.fail);
+  const detach = page.attach(link, refusal ? message => assert.equal(message, refusal) : assert.fail);
   const emit = (type: string, event: unknown = {}) => listeners.get(type)?.(event);
   const report = (...sessions: DeviceSessionMessage[]) => emit('deviceSessions', { sessions });
   const ask = (id: string) => {
@@ -242,6 +243,46 @@ function control(protocolVersion = 14) {
   emit('established');
   return { page, link, requests, detach, emit, report, ask };
 }
+
+test('Take Control requests a fresh picture only after the host confirms the new holder', async () => {
+  const { page, report, ask } = control();
+  const starts: string[] = [];
+  report(fromHost[3]);
+  const question = ask(D);
+  assert.ok(question);
+  const taken = page.takeOver(question, id => starts.push(id));
+  page.streamEnded(D, 'The spectator stream ended.');
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  assert.deepEqual(starts, [], 'the holder update alone does not start a stream');
+  await taken;
+  assert.deepEqual(starts, [D]);
+  await page.takeOver(question, id => starts.push(id));
+  assert.deepEqual(starts, [D], 'a second submit cannot restart the picture');
+});
+
+test('a refused or outdated Take Control never restarts the picture', async () => {
+  for (const change of ['refused', 'agent', 'free', 'other', 'waiting', 'removed', 'reconnected', 'detached']) {
+    const { page, report, ask, emit, detach } = control(14, change === 'refused' ? 'Session changed.' : '');
+    report(fromHost[3]);
+    const question = ask(D);
+    assert.ok(question);
+    const starts: string[] = [];
+    const taken = page.takeOver(question, id => starts.push(id));
+    const mine = { ...fromHost[0], deviceId: D, sinceMs: NOW };
+    if (change === 'reconnected') {
+      emit('disconnected');
+      emit('established');
+    }
+    if (change === 'free') report();
+    else if (change === 'other') report({ ...fromHost[1], deviceId: D });
+    else if (change === 'waiting') report({ ...mine, waitingMsLeft: 30_000 });
+    else if (change !== 'agent') report(mine);
+    if (change === 'removed') emit('devices', { devices: [] });
+    if (change === 'detached') detach();
+    await taken;
+    assert.deepEqual(starts, [], change);
+  }
+});
 
 test('only an eligible v14 hold with an exact marker offers a takeover', () => {
   for (const version of [10, 13, 14]) {

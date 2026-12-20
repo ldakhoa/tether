@@ -36,6 +36,7 @@ export class PageSessions {
    */
   readonly endedStreams = new LiveStore<ReadonlyMap<string, string>>(new Map());
   #connection: SessionLink | null = null;
+  #connectionGeneration = 0;
   #kept = false;
   #carried = new Map<string, string>();
   #listed: Set<string> | null = null;
@@ -136,6 +137,7 @@ export class PageSessions {
 
   /** What the page knows of who holds the devices, which a lost or new connection makes stale. */
   #clear(): void {
+    this.#connectionGeneration++;
     this.#listed = null;
     this.question.set(null);
     this.book.clear();
@@ -167,12 +169,19 @@ export class PageSessions {
   }
 
   /** A dismissed or replaced dialog cannot submit, even after the same device is offered again. */
-  async takeOver(question: Question): Promise<void> {
+  async takeOver(question: Question, onTakeControl?: (deviceId: string) => void): Promise<void> {
     if (this.question.getSnapshot() !== question) return;
     this.question.set(null);
     const { deviceId, hold } = question;
     if (!this.#current(deviceId, hold)) return;
-    await this.#ask((requestId) => ({ type: 'takeOverExact', requestId, deviceId, takeoverId: hold.takeoverId }));
+    const generation = this.#connectionGeneration;
+    const done = await this.#ask((requestId) => ({ type: 'takeOverExact', requestId, deviceId, takeoverId: hold.takeoverId }));
+    // The host ends every spectator stream, including the new holder's. Only this
+    // confirmed Take Control may start a fresh picture on the same connection.
+    if (!done || hold.holder.kind !== 'agent' || generation !== this.#connectionGeneration
+        || !this.#connection?.isConnected || (this.#listed && !this.#listed.has(deviceId))) return;
+    const current = this.book.session(deviceId);
+    if (current?.holder.kind === 'you' && current.waitingUntilMs === undefined) onTakeControl?.(deviceId);
   }
 
   dismissNotice(ended: SessionEndedMessage): void {

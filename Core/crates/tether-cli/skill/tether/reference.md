@@ -305,14 +305,16 @@ Tether may offer more tools than this file lists.
   it gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
   command or before it shows the model another screen, with status taken, even during the
   final read after a reply with no command. Use another device. A single call is refused
-  when the device was taken while it waited for its turn, an approval or its first target.
-  Input already underway can finish. Do not send it again. `build_and_run` installs nothing
-  when the device was taken during the build. A call that read the device a second or more
-  after it began (`describe_ui`, `screenshot`, `save_screenshot`, `watch_frame`, a new
-  `save_review` capture, `wait_for`, `settle`,
-  `launch_app`, an action that waits, settles, searches or returns the screen, or
-  an accessibility check at the largest text size) fails with what it did, under screen_withheld or
-  outcome_withheld in JSON, but not the screen, its changes or how its wait ended. A withheld
+  when the device was taken while it waited for its turn, an approval, or the read that decides
+  what it touches (its target, the back button, a keyboard key, an alert's buttons, or the text
+  size for an accessibility check at the largest size). Input already underway can finish (the
+  later fields of a `fill`, the later drags of a scroll search). Do not send it again.
+  `build_and_run` installs nothing when the device was taken during the build. Any call that
+  took a second or more, whether it succeeded or failed, fails once the device is taken with
+  what it sent (`Sent input to field 1 of 2.`), under screen_withheld or outcome_withheld in
+  JSON, but not the screen, its changes, anything else it read (an audit, an alert, a web page,
+  the elements a target matched) or how its wait ended; an accessibility check at the largest
+  text size returns the audit from before the switch without that check. A withheld
   screenshot or new review is never saved. When the
   holder refuses a call or withholds its result, your earlier refs for that device fail with
   stale_ref. Call `describe_ui` again when the device is back. If no call was refused or

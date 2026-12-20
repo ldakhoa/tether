@@ -135,15 +135,21 @@ pub fn summary(call: &AccessibilityCall) -> String {
 }
 
 /// Runs the audit. With `largest_text` it changes the text size, which is input to the device:
-/// the caller holds the device's turn then (see `ToolSession::execute_on`). The check at the
-/// largest size takes seconds, so `may_show` asks the device's holder again before what it found
-/// is returned (see `Executor::may_show_screen`); if a person has taken the device since, the
-/// audit of the screen read at the start is returned without it, as an error. The text size is
-/// set back either way: the change was the agents' own.
+/// the caller holds the device's turn then (see `ToolSession::execute_on`). The first read of the
+/// screen can take a while, so `before_switch` asks the device's holder again between it and the
+/// switch (see `Executor::before_input`); if a person has taken the device meanwhile, the text
+/// size is left alone and the call fails with the holder's sentence, with nothing it read. The
+/// check at the largest size takes seconds, so `may_show` asks again before what it found is
+/// returned (see `Executor::may_show_screen`); if a person has taken the device since, the audit
+/// of the screen read before the switch (while the agents still held the device) is returned
+/// without it, as an error. The text size is set back either way: the change was the agents'
+/// own. A plain audit asks nothing here: a call that took a second or more is asked about as a
+/// whole (`ToolSession::unless_read_late`).
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &AccessibilityCall,
+    before_switch: impl AsyncFnOnce() -> Result<(), ToolFailure>,
     may_show: impl AsyncFnOnce() -> Result<Result<(), String>, ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     let session = UprightSession::wrap(host.registry.session(&device.id).await?).await;
@@ -155,19 +161,36 @@ pub async fn run(
         })
     });
     let mut withheld = false;
-    let report = accessibility::run_then(session, &call.options, async || match may_show().await {
-        Ok(Ok(())) => Ok(None),
-        Ok(Err(sentence)) => {
-            withheld = true;
-            Ok(Some(format!(
-                "The check at the largest text size is not shown: {}",
-                super::session::no_longer_held(&sentence)
-            )))
-        }
-        Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
-        Err(other) => Err(DeviceError::OperationFailed(other.to_string())),
-    })
-    .await?;
+    let mut refused = None;
+    let report = accessibility::run_then(
+        session,
+        &call.options,
+        async || match before_switch().await {
+            Ok(()) => Ok(true),
+            Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
+            Err(refusal) => {
+                refused = Some(refusal);
+                Ok(false)
+            }
+        },
+        async || match may_show().await {
+            Ok(Ok(())) => Ok(None),
+            Ok(Err(sentence)) => {
+                withheld = true;
+                Ok(Some(format!(
+                    "The check at the largest text size is not shown: {}",
+                    super::session::no_longer_held(&sentence)
+                )))
+            }
+            Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
+            Err(other) => Err(DeviceError::OperationFailed(other.to_string())),
+        },
+    )
+    .await;
+    if let Some(refusal) = refused {
+        return Err(refusal);
+    }
+    let report = report?;
     let summary = if withheld {
         format!(
             "Largest text size not shown: {}",

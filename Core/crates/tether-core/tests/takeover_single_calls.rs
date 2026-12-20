@@ -1,0 +1,807 @@
+//! A takeover during a single call, or during a run whose failure text the agent partly wrote:
+//! nothing read after the takeover goes back, and nothing the person did not ask for reaches
+//! their device. Each case has a twin with an unchanged holder that still gets its result or its
+//! one input.
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use common::Harness;
+use serde_json::{Value, json};
+use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
+use tether_core::device_holds::DeviceHolds;
+use tether_core::model::{
+    Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot, Keystroke, Point, Rect,
+    ScreenshotRequest, TouchPhase, UiElement,
+};
+use tether_core::prompts::fake::FakePromptHost;
+use tether_core::prompts::{Prompt, PromptAnswer, PromptButton, PromptHost, PromptResult};
+use tether_core::settings::{DeviceSetting, DeviceSettingsState, DeviceSettingsSupport};
+use tether_core::testing::{FakeBackend, FakeSession, sample_settings};
+use tether_core::tools::{ToolFailure, ToolOutput};
+use tokio::time::sleep;
+
+const DEVICE: &str = "FAKE-IPHONE";
+const TAKEN: &str = "Fake iPhone is in use by Someone.";
+const SECRET: &str = "PersonSecret";
+
+/// A holder a test takes the device from by setting `taken`, counting how often it is asked.
+#[derive(Default)]
+struct Holder {
+    taken: AtomicBool,
+    asked: AtomicUsize,
+}
+
+impl Holder {
+    fn take(&self) {
+        self.taken.store(true, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl DeviceHolds for Holder {
+    async fn agent_call(&self, id: &str) -> Result<(), String> {
+        assert_eq!(id, DEVICE);
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.taken.load(Ordering::SeqCst) {
+            Err(TAKEN.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn release(&self, _: &str) -> bool {
+        false
+    }
+}
+
+fn screen(nodes: Vec<UiElement>) -> UiElement {
+    UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(nodes)
+}
+
+fn button(label: &str, y: f64) -> UiElement {
+    UiElement::new("Button", Rect::new(25., y, 150., 40.)).label(label)
+}
+
+fn text_field(label: &str, y: f64) -> UiElement {
+    UiElement::new("TextField", Rect::new(25., y, 300., 40.)).label(label)
+}
+
+/// Two controls that both match `label:"Wanted"`; one carries the person's private value.
+fn ambiguous() -> Vec<UiElement> {
+    vec![
+        button("Wanted", 400.),
+        UiElement::new("Button", Rect::new(25., 520., 150., 40.))
+            .label("Wanted")
+            .value(SECRET),
+    ]
+}
+
+fn touches(phone: &FakeSession) -> usize {
+    phone
+        .touches()
+        .iter()
+        .filter(|(phase, _)| *phase == TouchPhase::Began)
+        .count()
+}
+
+/// The reply's whole text, whether it came back as a result or as a failure.
+fn text_of(reply: &Result<ToolOutput, ToolFailure>) -> String {
+    match reply {
+        Ok(output) => output.joined_text(),
+        Err(failure) => failure.to_string(),
+    }
+}
+
+/// A reply that is the holder's refusal or a withheld result: an error, with the holder's
+/// sentence, and nothing of the person's screen.
+fn refused(reply: &Result<ToolOutput, ToolFailure>) -> String {
+    let text = text_of(reply);
+    match reply {
+        Ok(output) => assert!(output.is_error, "{text}"),
+        Err(ToolFailure::Failed(_)) => {}
+        Err(other) => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(text.contains(TAKEN), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+    text
+}
+
+/// The fake phone with a slow first read: the next tree read or screenshot after `first` is set
+/// takes two seconds, and typing takes two seconds while `typing` is set. Every text-size
+/// change is recorded with whether the device was taken at the time.
+struct Slow {
+    phone: Arc<FakeSession>,
+    holder: Arc<Holder>,
+    first: AtomicBool,
+    typing: AtomicBool,
+    fail_press: AtomicBool,
+    switches: std::sync::Mutex<Vec<(DeviceSetting, bool)>>,
+}
+
+impl Slow {
+    async fn wait_if_first(&self) {
+        if self.first.swap(false, Ordering::SeqCst) {
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    fn switches(&self) -> Vec<(DeviceSetting, bool)> {
+        self.switches.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl DeviceSession for Slow {
+    fn device(&self) -> DeviceDescriptor {
+        self.phone.device()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.phone.capabilities()
+    }
+
+    async fn ui_tree(&self) -> DeviceResult<UiElement> {
+        self.wait_if_first().await;
+        self.phone.ui_tree().await
+    }
+
+    async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
+        self.wait_if_first().await;
+        self.phone.screenshot(request).await
+    }
+
+    async fn send_touch(&self, phase: TouchPhase, point: Point) -> DeviceResult<()> {
+        self.phone.send_touch(phase, point).await
+    }
+
+    async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        if self.typing.load(Ordering::SeqCst) {
+            sleep(Duration::from_secs(2)).await;
+        }
+        self.phone.type_text(text).await
+    }
+
+    async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        if self.fail_press.load(Ordering::SeqCst) {
+            return Err(tether_core::model::DeviceError::OperationFailed(
+                "the key could not be pressed".into(),
+            ));
+        }
+        self.phone.press(keystroke).await
+    }
+
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        self.phone.settings().await
+    }
+
+    async fn settings_support(&self) -> DeviceSettingsSupport {
+        self.phone.settings_support().await
+    }
+
+    async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
+        let taken = self.holder.taken.load(Ordering::SeqCst);
+        self.switches.lock().unwrap().push((setting, taken));
+        self.phone.apply_setting(setting).await
+    }
+}
+
+struct SlowBackend(Arc<Slow>);
+
+#[async_trait]
+impl DeviceBackend for SlowBackend {
+    async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+        Ok(vec![self.0.device()])
+    }
+
+    async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        assert_eq!(id, DEVICE);
+        Ok(self.0.clone())
+    }
+}
+
+/// A prompt host whose next read takes two seconds once `first` is set.
+#[derive(Default)]
+struct SlowPrompts {
+    inner: FakePromptHost,
+    first: AtomicBool,
+}
+
+#[async_trait]
+impl PromptHost for SlowPrompts {
+    async fn current(&self, device_id: &str) -> PromptResult<Option<Prompt>> {
+        if self.first.swap(false, Ordering::SeqCst) {
+            sleep(Duration::from_secs(2)).await;
+        }
+        self.inner.current(device_id).await
+    }
+
+    async fn answer(&self, device_id: &str, choice: &str) -> PromptResult<PromptAnswer> {
+        self.inner.answer(device_id, choice).await
+    }
+}
+
+fn persons_prompt() -> Prompt {
+    Prompt {
+        kind: "alert".into(),
+        permission: None,
+        app: Some("Notes".into()),
+        title: Some(format!("Delete {SECRET}?")),
+        message: None,
+        buttons: vec![
+            PromptButton {
+                label: "Delete".into(),
+                role: "default".into(),
+                enabled: true,
+            },
+            PromptButton {
+                label: "Cancel".into(),
+                role: "cancel".into(),
+                enabled: true,
+            },
+        ],
+        needs_person: false,
+    }
+}
+
+struct Agent {
+    h: Harness,
+    holder: Arc<Holder>,
+    phone: Arc<FakeSession>,
+    slow: Option<Arc<Slow>>,
+    prompts: Arc<SlowPrompts>,
+}
+
+impl Agent {
+    fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// An agent on [`Slow`], with nothing slowed yet.
+    fn slow() -> Self {
+        Self::build(true)
+    }
+
+    fn build(slow: bool) -> Self {
+        let holder = Arc::new(Holder::default());
+        let prompts = Arc::new(SlowPrompts::default());
+        let slow = slow.then(|| {
+            let phone = FakeBackend::new().fake_session(DEVICE).unwrap();
+            phone.set_settings(sample_settings());
+            Arc::new(Slow {
+                phone,
+                holder: holder.clone(),
+                first: AtomicBool::new(false),
+                typing: AtomicBool::new(false),
+                fail_press: AtomicBool::new(false),
+                switches: Default::default(),
+            })
+        });
+        let holds: Arc<dyn DeviceHolds> = holder.clone();
+        let prompt_host: Arc<dyn PromptHost> = prompts.clone();
+        let backend = slow.clone();
+        let h = Harness::with(vec![], move |host| {
+            host.holds = Some(holds);
+            host.prompts = Some(prompt_host);
+            if let Some(slow) = backend {
+                host.registry = DeviceRegistry::new(vec![Arc::new(SlowBackend(slow))]);
+            }
+        });
+        h.session.keep_to_device_holds();
+        let phone = slow.as_ref().map_or_else(|| h.phone(), |s| s.phone.clone());
+        phone.set_ui_tree(screen(vec![
+            button("One", 200.),
+            button("Two", 260.),
+            button("Three", 320.),
+        ]));
+        Self {
+            h,
+            holder,
+            phone,
+            slow,
+            prompts,
+        }
+    }
+
+    fn phone(&self) -> Arc<FakeSession> {
+        self.phone.clone()
+    }
+
+    fn slowed(&self) -> &Slow {
+        self.slow.as_deref().expect("an agent on the slow phone")
+    }
+
+    async fn call(&self, tool: &str, mut args: Value) -> Result<ToolOutput, ToolFailure> {
+        args["device"] = json!(DEVICE);
+        self.h.call(tool, args).await
+    }
+
+    /// Runs `tool` while the person takes the device after `at` (or not, with `take` false) and
+    /// `then` changes their screen.
+    async fn during(
+        &self,
+        tool: &str,
+        args: Value,
+        take: bool,
+        at: Duration,
+        then: impl AsyncFnOnce(),
+    ) -> Result<ToolOutput, ToolFailure> {
+        let person = async {
+            sleep(at).await;
+            if take {
+                self.holder.take();
+            }
+            then().await;
+        };
+        let (reply, ()) = tokio::join!(self.call(tool, args), person);
+        reply
+    }
+}
+
+// MARK: F1-86-3: the holder's refusal is a fact of the call, not a phrase in its message
+
+/// A fill whose first field gets the words of a refusal, and whose second field turns ambiguous
+/// on the person's screen after the takeover, in a batch or a run of commands.
+async fn fill_that_types_the_refusal_phrase(path: &str, take: bool) -> (Agent, String) {
+    let a = Agent::new();
+    let typed = "the device is no longer the agents'";
+    a.phone()
+        .set_ui_tree(screen(vec![text_field("Name", 300.)]));
+    let fill = json!({"fields":[{"label":"Name","text":typed},{"label":"Wanted","text":"x"}]});
+    let args = match path {
+        "batch" => json!({"steps":[{"tool":"fill","arguments":fill}]}),
+        _ => json!({"commands":format!("fill \"Name\" \"{typed}\"\nfill \"Wanted\" \"x\"")}),
+    };
+    let person = async {
+        sleep(Duration::from_millis(1000)).await;
+        if take {
+            a.holder.take();
+        }
+        sleep(Duration::from_millis(600)).await;
+        let mut nodes = vec![text_field("Name", 300.)];
+        nodes.extend(ambiguous());
+        a.phone().set_ui_tree(screen(nodes));
+    };
+    let (reply, ()) = tokio::join!(a.call(path, args), person);
+    let text = text_of(&reply);
+    if take {
+        refused(&reply);
+    }
+    (a, text)
+}
+
+#[tokio::test(start_paused = true)]
+async fn typed_text_that_reads_like_a_refusal_does_not_let_a_late_failure_through() {
+    for path in ["batch", "run_steps"] {
+        let (a, text) = fill_that_types_the_refusal_phrase(path, true).await;
+        assert!(!text.contains("matches 2"), "{path}: {text}");
+        assert_eq!(touches(&a.phone()), 1, "{path}: only the first field");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unchanged_holder_still_gets_the_failure_of_a_fill_that_typed_the_phrase() {
+    for path in ["batch", "run_steps"] {
+        let (a, text) = fill_that_types_the_refusal_phrase(path, false).await;
+        assert!(text.contains("matches 2"), "{path}: {text}");
+        assert_eq!(touches(&a.phone()), 1, "{path}");
+    }
+}
+
+// MARK: F1-86-1: a single call that took a second or more asks the holder before it answers
+
+/// A target that turns up ambiguous on the person's screen 1.6 s into the call, after the
+/// takeover at 250 ms: the failure would list the person's controls with their values.
+#[tokio::test(start_paused = true)]
+async fn an_ambiguous_target_after_takeover_does_not_list_the_persons_controls() {
+    for take in [true, false] {
+        for (tool, args) in [
+            ("tap", json!({"label":"Wanted"})),
+            ("double_tap", json!({"label":"Wanted"})),
+            ("long_press", json!({"label":"Wanted"})),
+            (
+                "fill",
+                json!({"fields":[{"label":"Wanted","text":"agent text"}]}),
+            ),
+        ] {
+            let a = Agent::new();
+            let reply = a
+                .during(tool, args, take, Duration::from_millis(250), async || {
+                    sleep(Duration::from_millis(1350)).await;
+                    a.phone().set_ui_tree(screen(ambiguous()));
+                })
+                .await;
+            assert_eq!(touches(&a.phone()), 0, "{tool}: {reply:?}");
+            let text = text_of(&reply);
+            if take {
+                refused(&reply);
+                assert!(!text.contains("matches 2"), "{tool}: {text}");
+            } else {
+                assert!(text.contains("matches 2"), "{tool}: {text}");
+            }
+        }
+    }
+}
+
+/// A target that never turns up: whether it did is how the call's wait ended.
+#[tokio::test(start_paused = true)]
+async fn a_target_that_never_appears_after_takeover_does_not_say_so() {
+    for take in [true, false] {
+        let a = Agent::new();
+        let reply = a
+            .during(
+                "tap",
+                json!({"label":"Wanted"}),
+                take,
+                Duration::from_millis(250),
+                async || a.phone().set_ui_tree(screen(vec![button(SECRET, 400.)])),
+            )
+            .await;
+        assert_eq!(touches(&a.phone()), 0);
+        let text = text_of(&reply);
+        assert_eq!(text.contains("No element"), !take, "{text}");
+        if take {
+            refused(&reply);
+        }
+    }
+}
+
+/// Typing that takes two seconds, with the person's field holding a private value afterwards:
+/// type_text reads the screen after typing to say where the text went.
+#[tokio::test(start_paused = true)]
+async fn type_text_does_not_report_the_persons_field_after_takeover() {
+    let field = |value: &str| screen(vec![text_field("Name", 400.).value(value)]);
+    for take in [true, false] {
+        let a = Agent::slow();
+        a.slowed().typing.store(true, Ordering::SeqCst);
+        a.phone().set_ui_tree(field(""));
+        let reply = a
+            .during(
+                "type_text",
+                json!({"text":"abc"}),
+                take,
+                Duration::from_millis(200),
+                async || a.phone().set_ui_tree(field(SECRET)),
+            )
+            .await;
+        let text = text_of(&reply);
+        if take {
+            refused(&reply);
+            assert!(text.starts_with("Sent text input."), "{text}");
+        } else {
+            assert!(
+                text.contains("now holds") && text.contains(SECRET),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// A plain audit whose read of the screen takes two seconds, with a takeover at 200 ms.
+#[tokio::test(start_paused = true)]
+async fn a_slow_plain_audit_is_withheld_after_takeover() {
+    for (take, format) in [
+        (true, json!({})),
+        (true, json!({"format":"json"})),
+        (false, json!({})),
+    ] {
+        let a = Agent::slow();
+        a.slowed().first.store(true, Ordering::SeqCst);
+        let reply = a
+            .during(
+                "accessibility_audit",
+                format.clone(),
+                take,
+                Duration::from_millis(200),
+                async || {
+                    a.phone().set_ui_tree(screen(vec![
+                        UiElement::new("Button", Rect::new(25., 460., 20., 20.)).label(SECRET),
+                    ]))
+                },
+            )
+            .await;
+        let text = text_of(&reply);
+        if !take {
+            assert!(text.contains(SECRET), "{text}");
+            continue;
+        }
+        refused(&reply);
+        if format["format"] == "json" {
+            let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+            assert!(value["screen_withheld"].is_string(), "{text}");
+        } else {
+            assert!(text.starts_with("The screen is not shown"), "{text}");
+        }
+    }
+}
+
+/// A read with no check of its own: an alert whose read takes two seconds.
+#[tokio::test(start_paused = true)]
+async fn a_slow_alert_read_is_withheld_after_takeover() {
+    for take in [true, false] {
+        let a = Agent::new();
+        a.prompts.inner.show(DEVICE, persons_prompt());
+        a.prompts.first.store(true, Ordering::SeqCst);
+        let reply = a
+            .during(
+                "get_alert",
+                json!({}),
+                take,
+                Duration::from_millis(200),
+                async || {},
+            )
+            .await;
+        let text = text_of(&reply);
+        if take {
+            refused(&reply);
+        } else {
+            assert!(text.contains(SECRET), "{text}");
+        }
+    }
+}
+
+/// A call that took a second or more is asked about once more, and only then, when the holder
+/// keeps the device.
+#[tokio::test(start_paused = true)]
+async fn only_a_slow_single_call_asks_the_holder_once_more() {
+    let a = Agent::new();
+    a.prompts.inner.show(DEVICE, persons_prompt());
+    let asked = || a.holder.asked.load(Ordering::SeqCst);
+    a.call("get_alert", json!({})).await.unwrap();
+    let quick = asked();
+    a.prompts.first.store(true, Ordering::SeqCst);
+    let text = a.call("get_alert", json!({})).await.unwrap().joined_text();
+    assert!(text.contains(SECRET), "{text}");
+    assert_eq!(asked() - quick, quick + 1, "one more ask for the slow read");
+}
+
+// MARK: F1-86-2: a read that decides an input is followed by an ask, then the input
+
+/// A largest-text audit whose first read takes two seconds, with a takeover at 200 ms: the
+/// person's text size must not change, and nothing the audit read goes back.
+#[tokio::test(start_paused = true)]
+async fn a_large_text_audit_leaves_the_text_size_alone_after_takeover() {
+    for take in [true, false] {
+        for contrast in [false, true] {
+            let a = Agent::slow();
+            let before = a.phone().settings_now().content_size;
+            a.slowed().first.store(true, Ordering::SeqCst);
+            let reply = a
+                .during(
+                    "accessibility_audit",
+                    json!({"largest_text":true,"contrast":contrast}),
+                    take,
+                    Duration::from_millis(200),
+                    async || {
+                        a.phone().set_ui_tree(screen(vec![
+                            UiElement::new("Button", Rect::new(25., 460., 20., 20.)).label(SECRET),
+                        ]))
+                    },
+                )
+                .await;
+            let switches = a.slowed().switches();
+            assert_eq!(a.phone().settings_now().content_size, before);
+            if take {
+                assert!(switches.is_empty(), "{switches:?}");
+                let text = refused(&reply);
+                assert!(!text.contains("Accessibility audit"), "{text}");
+            } else {
+                assert_eq!(
+                    switches.len(),
+                    2,
+                    "to the largest size and back: {switches:?}"
+                );
+                assert!(switches.iter().all(|(_, taken)| !taken));
+                assert!(text_of(&reply).contains("Accessibility audit"));
+            }
+        }
+    }
+}
+
+fn keyboard(action: &str) -> Vec<UiElement> {
+    let key = |label: &str, identifier: &str, frame: Rect| {
+        UiElement::new("Button", frame)
+            .label(label)
+            .identifier(identifier)
+    };
+    let mut keys: Vec<UiElement> = "qwertyuiopasdfghjklzxcvbnm"
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            let frame = Rect::new(
+                4.0 + 39.0 * (i % 10) as f64,
+                590.0 + 54.0 * (i / 10) as f64,
+                39.0,
+                54.0,
+            );
+            UiElement::new("Button", frame).label(c.to_string())
+        })
+        .collect();
+    keys.push(key("delete", "delete", Rect::new(348., 698., 51., 54.)));
+    keys.push(key("", "space", Rect::new(103., 752., 187., 54.)));
+    keys.push(key(action, action, Rect::new(330., 752., 69., 54.)));
+    keys
+}
+
+/// go_back, the keyboard's action key and hide_keyboard read the screen to find what to tap:
+/// with that read taking two seconds and a takeover at 200 ms, nothing is tapped.
+#[tokio::test(start_paused = true)]
+async fn a_slow_read_before_a_navigation_tap_sends_no_touch_after_takeover() {
+    let back = screen(vec![
+        UiElement::new("Button", Rect::new(16., 62., 44., 44.))
+            .label("Settings")
+            .identifier("BackButton"),
+    ]);
+    let mut done = keyboard("return");
+    done.push(
+        UiElement::new("Button", Rect::new(330., 545., 60., 40.))
+            .label("Done")
+            .identifier("Done"),
+    );
+    for take in [true, false] {
+        for (tool, args, tree) in [
+            ("go_back", json!({}), back.clone()),
+            (
+                "press_key",
+                json!({"key":"ime_action"}),
+                screen(keyboard("Search")),
+            ),
+            ("hide_keyboard", json!({}), screen(done.clone())),
+        ] {
+            let a = Agent::slow();
+            a.phone().set_ui_tree(tree);
+            a.slowed().first.store(true, Ordering::SeqCst);
+            let reply = a
+                .during(tool, args, take, Duration::from_millis(200), async || {})
+                .await;
+            if take {
+                assert_eq!(touches(&a.phone()), 0, "{tool}: {reply:?}");
+                refused(&reply);
+            } else {
+                assert_eq!(touches(&a.phone()), 1, "{tool}: {reply:?}");
+                assert!(
+                    reply.as_ref().is_ok_and(|o| !o.is_error),
+                    "{tool}: {reply:?}"
+                );
+            }
+        }
+    }
+}
+
+/// handle_alert reads the prompt, then answers it: with the read taking two seconds and a
+/// takeover at 200 ms, no answer reaches the host.
+#[tokio::test(start_paused = true)]
+async fn a_slow_alert_read_gets_no_answer_after_takeover() {
+    for take in [true, false] {
+        let a = Agent::new();
+        a.prompts.inner.show(DEVICE, persons_prompt());
+        a.prompts.first.store(true, Ordering::SeqCst);
+        let reply = a
+            .during(
+                "handle_alert",
+                json!({"action":"dismiss"}),
+                take,
+                Duration::from_millis(200),
+                async || {},
+            )
+            .await;
+        let answers = a.prompts.inner.answers();
+        if take {
+            assert!(answers.is_empty(), "{answers:?}");
+            refused(&reply);
+        } else {
+            assert_eq!(answers.len(), 1, "{reply:?}");
+        }
+    }
+}
+
+// MARK: F1-86-4: an edit keeps what it sent when a later part ends it
+
+/// A fill whose second field never appears, with a takeover at 600 ms, after the first field got
+/// its text: the call says it sent input to field 1, and nothing of how the wait ended.
+#[tokio::test(start_paused = true)]
+async fn a_fill_ended_by_a_later_field_keeps_its_receipt_after_takeover() {
+    let fill = json!({"fields":[{"label":"Name","text":"abc"},{"label":"Missing","text":"x"}]});
+    for take in [true, false] {
+        for path in ["fill", "batch"] {
+            let a = Agent::new();
+            a.phone()
+                .set_ui_tree(screen(vec![text_field("Name", 300.)]));
+            let args = match path {
+                "batch" => json!({"steps":[{"tool":"fill","arguments":fill.clone()}]}),
+                _ => fill.clone(),
+            };
+            let reply = a
+                .during(path, args, take, Duration::from_millis(600), async || {})
+                .await;
+            assert_eq!(touches(&a.phone()), 1, "{path}: {reply:?}");
+            let text = text_of(&reply);
+            if take {
+                refused(&reply);
+                assert!(
+                    text.contains("Sent input to field 1 of 2."),
+                    "{path}: {text}"
+                );
+                assert!(!text.contains("No element"), "{path}: {text}");
+                assert!(!text.contains("Filled"), "{path}: {text}");
+            } else {
+                assert!(text.contains("Could not fill field 2"), "{path}: {text}");
+                assert!(text.contains("Filled before it"), "{path}: {text}");
+            }
+        }
+    }
+}
+
+/// A fill and a type_text with `submit` whose Return press fails: an unchanged holder hears what
+/// was typed as well as the failure; after a takeover during the two seconds of typing, the
+/// receipt still says the input was sent, and no Return. The takeover comes at one second,
+/// during the typing, after the field was tapped.
+#[tokio::test(start_paused = true)]
+async fn an_edit_whose_return_press_fails_keeps_what_it_typed() {
+    for take in [true, false] {
+        for (tool, args) in [
+            (
+                "fill",
+                json!({"fields":[{"label":"Name","text":"abc"}],"submit":true}),
+            ),
+            ("type_text", json!({"text":"abc","submit":true})),
+        ] {
+            let a = Agent::slow();
+            a.phone()
+                .set_ui_tree(screen(vec![text_field("Name", 300.)]));
+            a.slowed().typing.store(true, Ordering::SeqCst);
+            a.slowed().fail_press.store(true, Ordering::SeqCst);
+            let reply = a
+                .during(tool, args, take, Duration::from_millis(1000), async || {})
+                .await;
+            let text = text_of(&reply);
+            if take {
+                refused(&reply);
+                let sent = match tool {
+                    "fill" => "Sent input to the requested fields.",
+                    _ => "Sent text input.",
+                };
+                assert!(text.starts_with(sent), "{tool}: {text}");
+                assert!(!text.contains("Return"), "{tool}: {text}");
+            } else {
+                assert!(
+                    matches!(reply, Err(ToolFailure::Failed(_))),
+                    "{tool}: {reply:?}"
+                );
+                assert!(
+                    text.contains("Return could not be pressed"),
+                    "{tool}: {text}"
+                );
+                let typed = match tool {
+                    "fill" => "Filled \"Name\" with \"abc\".",
+                    _ => "\"abc\"",
+                };
+                assert!(text.contains(typed), "{tool}: {text}");
+            }
+        }
+    }
+}
+
+/// A fill's fields after the first are named from the request, not from the element found on
+/// the screen ("Email address" here): they are found without asking the holder again.
+#[tokio::test(start_paused = true)]
+async fn a_fills_later_fields_are_named_from_the_request() {
+    let a = Agent::new();
+    a.phone().set_ui_tree(screen(vec![
+        text_field("Name", 300.),
+        text_field("Email address", 360.),
+    ]));
+    let reply = a
+        .call(
+            "fill",
+            json!({"fields":[{"label":"Name","text":"a"},{"label":"Email","text":"b"}]}),
+        )
+        .await;
+    assert_eq!(
+        text_of(&reply),
+        "Filled \"Name\" with \"a\".\nFilled \"Email\" with \"b\"."
+    );
+}

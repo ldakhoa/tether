@@ -229,6 +229,34 @@ struct SessionHandoverTests {
         return frames.withLock { $0 } - before
     }
 
+    @Test func takingControlOpensAFreshPictureAfterBothSpectatorStreamsEnd() async throws {
+        let fleet = try await HostSessionsTests.Fleet()
+        let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)
+        let (ben, _) = try await fleet.pair("Ben's Browser", member: Self.ben)
+        defer { ana.close(); ben.close() }
+        try #require(await fleet.sessions.agentCall(Self.phone) == nil)
+        let mine = try await ana.startStream(deviceID: Self.phone)
+        let other = try await ben.startStream(deviceID: Self.phone)
+        let (frames, reader) = Self.count(mine)
+        let (others, second) = Self.count(other)
+        defer { reader.cancel(); second.cancel() }
+        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0)
+        #expect(others.withLock { $0 } > 0)
+
+        let offer = try #require(ana.takeoverOffer(for: Self.phone))
+        try await ana.takeOver(offer)
+        #expect(await fleet.sessions.state(of: Self.phone)?.holder.person?.memberID == Self.ana.id)
+        try await eventually("both spectator streams to end") { mine.isEnded && other.isEnded }
+        #expect(await HostSessionsTests.failure { _ = try await ben.startStream(deviceID: Self.phone) }?.code == .busy)
+
+        let fresh = try await ana.startStream(deviceID: Self.phone)
+        let (picture, watching) = Self.count(fresh)
+        defer { watching.cancel() }
+        #expect(try await Self.framesWhileDrawing(fleet, picture) > 0)
+        try await ana.endSession(on: Self.phone)
+        try await eventually("Ana's new picture to end with her session") { fresh.isEnded }
+    }
+
     @Test func watchingAnAgentEndsWhenTheNextPersonTakesTheDevice() async throws {
         let fleet = try await HostSessionsTests.Fleet()
         let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)

@@ -358,7 +358,8 @@ impl<'a> StepRun<'a> {
             Err(failure) => Err(failure),
         };
         self.ran += 1;
-        let action = report.action().map(without_receipt);
+        let action = report.action();
+        let action = action.as_deref().map(without_receipt);
         if let Some(sentence) = report.withheld.get() {
             recorder.finish(
                 crate::host::ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
@@ -386,7 +387,7 @@ impl<'a> StepRun<'a> {
                 // partway read nothing after. Any other may have read it, if it waited, failed
                 // in the read after its action, or took long enough.
                 let read = waits || action.is_some() || late;
-                let unread = (read && !declined && !super::refused_within(&message))
+                let unread = (read && !declined && !report.refused())
                     .then(|| unread_line(&numbers, &written, action));
                 return self.fail(&numbers, &written, message, unread).await;
             }

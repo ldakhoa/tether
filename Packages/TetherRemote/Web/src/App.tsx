@@ -3075,13 +3075,17 @@ function RemoteApp() {
           </div>
           <AppInstallLayer apps={appInstall} />
           <RecordingLayer recording={browserRecording} />
-          <SessionLayer />
+          <SessionLayer onTakeControl={id => {
+            if (selectedIdRef.current === id && mirrorRef.current?.deviceId === id
+                && !gridActiveRef.current && stoppedMirrorIdRef.current !== id) reconnectMirror();
+          }} />
         </main>
 
         <ToolsPanel
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
           reviewBuildId={reviewEnded ? null : sharedBuild}
+          settingsUnavailable={controlReady ? null : selectedHeld ?? 'Hold this device to read its settings.'}
           logHold={!fleet ? 'direct' : controlReady && !(reviewEnded && sharedBuild !== null) ? holder?.sinceMs ?? null : null}
           reviewProcess={!reviewEnded && sharedBuild !== null ? buildProcess(build) : null}
           reviewBundleID={!reviewEnded && sharedBuild === build?.id ? build.bundle_id ?? null : null}
