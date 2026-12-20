@@ -304,24 +304,35 @@ Tether may offer more tools than this file lists.
   that step did but not its screen or how its wait ended, as JSON when the step asked for JSON;
   it gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
   command or before it shows the model another screen, with status taken, even during the
-  final read after a reply with no command. Use another device. A single call is refused
+  final read after a reply with no command. A takeover during model startup keeps the opening
+  screen out of the first request. A failed model request after takeover also returns no
+  screen. Use another device. A single call is refused
   when the device was taken while it waited for its turn, an approval, or the read that decides
   what it touches (its target, the back button, a keyboard key, an alert's buttons, or the text
-  size for an accessibility check at the largest size). Input already underway can finish (the
-  later fields of a `fill`, the later drags of a scroll search). Do not send it again.
-  `build_and_run` skips installation if the device was taken during the build. If the app
-  already launched, the result keeps that receipt, including in a batch. Check for a completed
-  swipe, button hold or keyboard action even when you did not request the screen. If a
+  size for an accessibility check at the largest size). A gesture, typed string or key sequence
+  already underway can finish. A gesture can last up to 60 seconds. Later fields of a `fill`
+  or later drags of a scroll search can still reach the device. Never repeat input already sent.
+  Tether checks control after measuring the display for `gesture`, reading the orientation for
+  `rotate` or waiting for the last touch in `terminate_app`. It also checks before a corrective
+  drag in `set_slider`, each tap in `set_picker_value` and each hinge angle in `fold_timeline`.
+  A receipt can confirm a picker tap, scroll, alert answer, slider drag, setting change or
+  rotation request without saying what appeared. A search reports only that it scrolled.
+  A late `rotate` with `timeout_ms` uses JSON with outcome_withheld.
+  `build_and_run` skips installation if the device was taken during the build. Compiler
+  errors still reach you. If the app already launched, the result keeps that receipt,
+  including in a batch. Check for a completed swipe, button hold or keyboard action even
+  when you did not request the screen. If a
   `repeat_until` step loses control during its final check, the receipt can show its last input.
   The count and condition are withheld. A tap, double tap or long press with `settle=true`
   defaults to JSON with a screen_withheld field, both alone and in a batch. Any call that
   took a second or more, whether it succeeded or failed, fails once the device is taken with
   what it sent (`Sent input to field 1 of 2.`), under screen_withheld or outcome_withheld in
   JSON, but not the screen, its changes, anything else it read (an audit, an alert, a web page,
-  the elements a target matched) or how its wait ended; an accessibility check at the largest
-  text size returns the audit from before the switch without that check. A withheld
-  screenshot or new review is never saved. When the
-  holder refuses a call or withholds its result, your earlier refs for that device fail with
+  the elements a target matched) or how its wait ended. A takeover during the check at the
+  largest text size leaves only the audit from before the switch. If the size did not need to
+  change or could not change, a withheld result has no audit. A withheld screenshot or new
+  review is never saved. When the holder refuses a call or withholds its result, your earlier
+  refs for that device fail with
   stale_ref. Call `describe_ui` again when the device is back. If no call was refused or
   withheld, earlier refs can still work.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step

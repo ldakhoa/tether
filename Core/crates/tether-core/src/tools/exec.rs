@@ -111,13 +111,13 @@ impl CallReport {
     }
 
     /// The call's receipt, unless it has one already: a one-step action's own words.
-    fn sent_once(&self, receipt: String) {
+    pub(super) fn sent_once(&self, receipt: String) {
         self.sent_now().get_or_insert(receipt);
     }
 
     /// The call's receipt so far, replacing the last: an edit of several parts (fields, the text
     /// and then Return) keeps what it sent even when a later part fails or is withheld.
-    fn sent_so_far(&self, receipt: String) {
+    pub(super) fn sent_so_far(&self, receipt: String) {
         *self.sent_now() = Some(receipt);
     }
 
@@ -248,8 +248,15 @@ impl Executor<'_> {
                 // The device's own session: the upright one would hide how it is held.
                 let device = require(device)?;
                 let session = self.host.registry.session(&device.id).await?;
-                return super::navigation::rotate(session.as_ref(), device, *target, *timeout)
-                    .await;
+                return super::navigation::rotate(
+                    session.as_ref(),
+                    device,
+                    *target,
+                    *timeout,
+                    async || self.before_input(&device.id).await,
+                    || self.report.sent_once("Sent a rotation request.".into()),
+                )
+                .await;
             }
             ToolCall::AppFiles(call) => {
                 let device = require(device)?;
@@ -289,10 +296,14 @@ impl Executor<'_> {
             }
             ToolCall::Alert(call) => {
                 let device = require(device)?;
-                return super::alert::run(self.host, device, call, async || {
+                let output = super::alert::run(self.host, device, call, async || {
                     self.before_input(&device.id).await
                 })
-                .await;
+                .await?;
+                if matches!(call, super::alert::AlertCall::Handle { .. }) {
+                    self.report.sent_once("Tapped an alert button.".into());
+                }
+                return Ok(output);
             }
             ToolCall::Web(call) => {
                 return super::webview::run(self.host, require(device)?, call).await;
@@ -573,13 +584,14 @@ impl Executor<'_> {
                     ));
                 }
                 let (result, tree) = self
-                    .set_picker_value(session, &device.id, target, value, *next, *max_steps)
+                    .set_picker_value(session, parsed, target, value, *next, *max_steps)
                     .await?;
-                after = Some(tree);
+                after = tree;
                 Ok(result)
             }
             ToolCall::SetSlider { target, value } => {
-                self.set_slider(session, &device.id, target, *value).await
+                self.set_slider(session, &device.id, target, *value, parsed)
+                    .await
             }
             ToolCall::Drag {
                 motion,
@@ -655,8 +667,11 @@ impl Executor<'_> {
                     format::point(center)
                 )))
             }
-            ToolCall::Gesture(call) => call.run(session).await,
-            ToolCall::FoldTimeline(call) => call.run(session).await,
+            ToolCall::Gesture(call) => {
+                call.run(session, async || self.before_input(&device.id).await)
+                    .await
+            }
+            ToolCall::FoldTimeline(call) => call.run(session, self, parsed).await,
             ToolCall::Scroll {
                 direction,
                 distance,
@@ -685,7 +700,7 @@ impl Executor<'_> {
                         )
                         && let Err(sentence) = self.may_show_screen(&device.id, began).await?
                     {
-                        return Ok(withheld(false, None, Withheld::Outcome, &sentence));
+                        return Ok(self.withheld_call(parsed, &sentence));
                     }
                     searched
                 }
@@ -961,6 +976,7 @@ impl Executor<'_> {
             }
             ToolCall::TerminateApp { bundle_id } => {
                 last_touch_answered(session).await?;
+                self.before_input(&device.id).await?;
                 session.terminate_app(bundle_id).await?;
                 Ok(ToolOutput::text(format!("Terminated {bundle_id}.")))
             }
@@ -1152,6 +1168,11 @@ impl Executor<'_> {
                     )));
                 }
                 let installing = tokio::time::Instant::now();
+                let _ = self.report.dispatched.set(installing);
+                self.report.sent_so_far(format!(
+                    "Built {} and began installing it on {}.",
+                    product.scheme, device.name
+                ));
                 let pid = install_and_launch(session, &product, &observer)
                     .await
                     .map_err(failed)?;
@@ -1164,7 +1185,7 @@ impl Executor<'_> {
                     device.name,
                     started.elapsed().as_secs_f64(),
                 );
-                self.report.sent_once(launched.clone());
+                self.report.sent_so_far(launched.clone());
                 let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
                 // Whether the app drew is how a wait ended, as for `launch_app`.
                 if let Err(sentence) = self.may_show_screen(&device.id, installing).await? {
@@ -1814,6 +1835,28 @@ impl Executor<'_> {
             return Err(ToolFailure::Cancelled);
         }
         Ok(())
+    }
+
+    /// A later input can be refused even though the first one reached the device.
+    /// Keep its receipt and withhold what the call read between inputs.
+    pub(super) async fn before_more_input(
+        &self,
+        device_id: &str,
+        parsed: &super::call::ParsedCall,
+    ) -> Result<Option<ToolOutput>, ToolFailure> {
+        if let Err(sentence) = self.holder.ask_again(device_id).await? {
+            let _ = self.report.withheld.set(sentence.clone());
+            return Ok(Some(self.withheld_call(parsed, &sentence)));
+        }
+        if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        Ok(None)
+    }
+
+    fn withheld_call(&self, parsed: &super::call::ParsedCall, sentence: &str) -> ToolOutput {
+        let (kind, json) = super::session::withholds_call(parsed);
+        withheld(json, self.report.action().as_deref(), kind, sentence)
     }
 
     fn receipt(point: Point, verified: bool) -> String {

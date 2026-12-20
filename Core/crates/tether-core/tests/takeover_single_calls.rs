@@ -14,13 +14,14 @@ use serde_json::{Value, json};
 use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::model::{
-    Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot, Keystroke, Point, Rect,
-    ScreenshotRequest, TouchPhase, UiElement,
+    Capabilities, DeviceDescriptor, DevicePosture, DeviceResult, EncodedScreenshot, FoldRequest,
+    Keystroke, Point, PostureState, Rect, ScreenshotRequest, TouchPhase, UiElement,
 };
+use tether_core::orientation::DeviceOrientation;
 use tether_core::prompts::fake::FakePromptHost;
 use tether_core::prompts::{Prompt, PromptAnswer, PromptButton, PromptHost, PromptResult};
 use tether_core::settings::{DeviceSetting, DeviceSettingsState, DeviceSettingsSupport};
-use tether_core::testing::{FakeBackend, FakeSession, sample_settings};
+use tether_core::testing::{FakeBackend, FakeEvent, FakeSession, sample_settings};
 use tether_core::tools::{ToolFailure, ToolOutput};
 use tokio::time::sleep;
 
@@ -119,6 +120,7 @@ struct Slow {
     first: AtomicBool,
     typing: AtomicBool,
     fail_press: AtomicBool,
+    delay_confirmation: AtomicBool,
     switches: std::sync::Mutex<Vec<(DeviceSetting, bool)>>,
 }
 
@@ -172,6 +174,32 @@ impl DeviceSession for Slow {
             ));
         }
         self.phone.press(keystroke).await
+    }
+
+    async fn current_orientation(&self) -> DeviceResult<DeviceOrientation> {
+        self.wait_if_first().await;
+        self.phone.current_orientation().await
+    }
+
+    async fn rotate_to(&self, orientation: DeviceOrientation) -> DeviceResult<()> {
+        self.phone.rotate_to(orientation).await?;
+        if self.delay_confirmation.load(Ordering::SeqCst) {
+            self.first.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    async fn posture_state(&self) -> DeviceResult<PostureState> {
+        self.wait_if_first().await;
+        self.phone.posture_state().await
+    }
+
+    async fn fold(&self, request: FoldRequest) -> DeviceResult<()> {
+        self.phone.fold(request).await?;
+        if self.delay_confirmation.load(Ordering::SeqCst) {
+            self.first.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
@@ -277,6 +305,7 @@ impl Agent {
                 first: AtomicBool::new(false),
                 typing: AtomicBool::new(false),
                 fail_press: AtomicBool::new(false),
+                delay_confirmation: AtomicBool::new(false),
                 switches: Default::default(),
             })
         });
@@ -601,6 +630,77 @@ async fn a_large_text_audit_leaves_the_text_size_alone_after_takeover() {
     }
 }
 
+/// With no size change the first read is the whole audit. There was no holder check
+/// before a switch to confirm the screen still belonged to the caller.
+#[tokio::test(start_paused = true)]
+async fn a_large_text_audit_with_no_switch_needs_a_current_screen() {
+    for size in [Some(tether_core::accessibility::LARGEST_TEXT), None] {
+        for format in ["text", "json"] {
+            for batch in [false, true] {
+                for take in [false, true] {
+                    let a = Agent::slow();
+                    let mut settings = sample_settings();
+                    settings.content_size = size;
+                    a.phone().set_settings(settings);
+                    a.slowed().first.store(true, Ordering::SeqCst);
+                    let args = json!({"largest_text":true, "contrast":false,"format":format});
+                    let (name, request) = if batch {
+                        (
+                            "batch",
+                            json!({"steps":[{"tool":"accessibility_audit","arguments":args}]}),
+                        )
+                    } else {
+                        ("accessibility_audit", args)
+                    };
+                    let reply = a
+                        .during(
+                            name,
+                            request,
+                            take,
+                            Duration::from_millis(200),
+                            async || {
+                                a.phone().set_ui_tree(screen(vec![
+                                    UiElement::new("Button", Rect::new(25., 460., 20., 20.))
+                                        .label(SECRET),
+                                ]));
+                            },
+                        )
+                        .await;
+                    assert!(a.slowed().switches().is_empty());
+                    assert_eq!(a.phone().settings_now().content_size, size);
+                    let all = text_of(&reply);
+                    if !take {
+                        assert!(reply.is_ok_and(|o| !o.is_error), "{all}");
+                        assert!(all.contains(SECRET), "{all}");
+                        continue;
+                    }
+                    refused(&reply);
+                    let why = format!(
+                        "The screen is not shown: the device is no longer the agents' to use. {TAKEN}"
+                    );
+                    if format == "json" {
+                        let value: Value =
+                            serde_json::from_str(&all).unwrap_or_else(|_| panic!("{all}"));
+                        let mut expected = json!({"screen_withheld":why});
+                        if batch {
+                            expected["stopped"] =
+                                json!("Stopped at step 1 of 1 (accessibility_audit).");
+                        }
+                        assert_eq!(value, expected);
+                    } else if batch {
+                        assert_eq!(
+                            all,
+                            format!("Stopped at step 1 of 1 (accessibility_audit).\n{why}")
+                        );
+                    } else {
+                        assert_eq!(all, why);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn keyboard(action: &str) -> Vec<UiElement> {
     let key = |label: &str, identifier: &str, frame: Rect| {
         UiElement::new("Button", frame)
@@ -894,4 +994,191 @@ async fn a_late_batch_result_with_no_keyboard_input_has_no_receipt() {
     assert!(value["outcome_withheld"].is_string(), "{all}");
     assert!(value.get("action").is_none(), "{all}");
     assert_eq!(touches(&a.phone()), 0);
+}
+
+fn foldable_agent() -> Agent {
+    let a = Agent::slow();
+    a.phone().set_posture_state(PostureState {
+        posture: DevicePosture::Closed,
+        settable: vec![DevicePosture::Closed, DevicePosture::Open],
+        unsupported_reason: None,
+        display: None,
+        hinge_angle: Some(0.0),
+        angle_settable: true,
+    });
+    a
+}
+
+fn movement_count(a: &Agent) -> usize {
+    a.phone()
+        .events()
+        .iter()
+        .filter(|event| matches!(event, FakeEvent::Rotate(_) | FakeEvent::Fold(_)))
+        .count()
+}
+
+fn movement_request(tool: &str, args: Value, batch: bool) -> (&str, Value) {
+    if batch {
+        ("batch", json!({"steps":[{"tool":tool,"arguments":args}]}))
+    } else {
+        (tool, args)
+    }
+}
+
+/// An orientation or posture read can outlast the agent's turn. There is no input to
+/// report if the person takes control during that first read.
+#[tokio::test(start_paused = true)]
+async fn a_delayed_orientation_or_posture_read_precedes_the_first_input() {
+    for (tool, args) in [
+        ("rotate", json!({"orientation":"left"})),
+        ("rotate", json!({"orientation":"right","timeout_ms":3500})),
+        (
+            "fold_timeline",
+            json!({"keyframes":[{"at_ms":0,"angle":30},{"at_ms":100,"angle":80}]}),
+        ),
+    ] {
+        for batch in [false, true] {
+            for take in [false, true] {
+                let a = foldable_agent();
+                a.slowed().first.store(true, Ordering::SeqCst);
+                let (name, request) = movement_request(tool, args.clone(), batch);
+                let reply = a
+                    .during(
+                        name,
+                        request,
+                        take,
+                        Duration::from_millis(500),
+                        async || {
+                            assert_eq!(movement_count(&a), 0);
+                        },
+                    )
+                    .await;
+                if take {
+                    assert_eq!(movement_count(&a), 0, "{tool} {batch}: {reply:?}");
+                    let all = refused(&reply);
+                    assert!(
+                        !all.contains("Sent a") && !all.contains("\"action\""),
+                        "{all}"
+                    );
+                } else {
+                    assert!(
+                        reply.as_ref().is_ok_and(|v| !v.is_error),
+                        "{tool} {batch}: {reply:?}"
+                    );
+                    assert_eq!(movement_count(&a), if tool == "rotate" { 1 } else { 2 });
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delayed_rotation_keeps_the_request_without_orientation_or_timeout() {
+    for timeout in [None, Some(1500), Some(3000)] {
+        for batch in [false, true] {
+            let a = Agent::slow();
+            a.slowed().delay_confirmation.store(true, Ordering::SeqCst);
+            let mut args = json!({"orientation":"left"});
+            if let Some(ms) = timeout {
+                args["timeout_ms"] = json!(ms);
+            }
+            let (name, request) = movement_request("rotate", args, batch);
+            let reply = a
+                .during(
+                    name,
+                    request,
+                    true,
+                    Duration::from_millis(500),
+                    async || {
+                        assert_eq!(movement_count(&a), 1);
+                    },
+                )
+                .await;
+            let all = refused(&reply);
+            assert_eq!(movement_count(&a), 1);
+            let action = "Sent a rotation request.";
+            let reason = format!(
+                "How it ended is not shown: the device is no longer the agents' to use. {TAKEN}"
+            );
+            if timeout.is_some() {
+                let value: Value = serde_json::from_str(&all).unwrap_or_else(|_| panic!("{all}"));
+                let mut expected = json!({"action":action,"outcome_withheld":reason});
+                if batch {
+                    expected["stopped"] = json!("Stopped at step 1 of 1 (rotate).");
+                }
+                assert_eq!(value, expected);
+            } else {
+                let prefix = if batch {
+                    "Stopped at step 1 of 1 (rotate): "
+                } else {
+                    ""
+                };
+                assert_eq!(all, format!("{prefix}{action}\n{reason}"));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rotation_already_at_its_target_has_no_receipt_when_withheld() {
+    let a = Agent::slow();
+    a.slowed().first.store(true, Ordering::SeqCst);
+    let reply = a
+        .during(
+            "rotate",
+            json!({"orientation":"portrait","timeout_ms":3500}),
+            true,
+            Duration::from_millis(500),
+            async || {},
+        )
+        .await;
+    let all = refused(&reply);
+    assert_eq!(movement_count(&a), 0);
+    let value: Value = serde_json::from_str(&all).unwrap_or_else(|_| panic!("{all}"));
+    assert!(
+        value.get("action").is_none() && value["outcome_withheld"].is_string(),
+        "{all}"
+    );
+    assert!(!all.contains("portrait"), "{all}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fold_keeps_only_the_angles_sent_before_takeover() {
+    for batch in [false, true] {
+        for between in [false, true] {
+            let a = foldable_agent();
+            a.slowed()
+                .delay_confirmation
+                .store(!between, Ordering::SeqCst);
+            let second = if between { 1500 } else { 100 };
+            let moves = if between { 1 } else { 2 };
+            let args = json!({"keyframes":[{"at_ms":0,"angle":20},{"at_ms":second,"angle":160}]});
+            let (name, request) = movement_request("fold_timeline", args, batch);
+            let reply = a
+                .during(
+                    name,
+                    request,
+                    true,
+                    Duration::from_millis(500),
+                    async || {
+                        assert_eq!(movement_count(&a), moves);
+                    },
+                )
+                .await;
+            let all = refused(&reply);
+            assert_eq!(movement_count(&a), moves);
+            let prefix = if batch {
+                "Stopped at step 1 of 1 (fold_timeline): "
+            } else {
+                ""
+            };
+            let reason = format!(
+                "How it ended is not shown: the device is no longer the agents' to use. {TAKEN}"
+            );
+            assert_eq!(
+                all,
+                format!("{prefix}Sent {moves} of 2 hinge angles.\n{reason}")
+            );
+        }
+    }
 }

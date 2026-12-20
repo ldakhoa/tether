@@ -1003,10 +1003,29 @@ impl ToolSession {
         {
             return Ok(Err(sentence));
         }
-        let _ = report.dispatched.set(tokio::time::Instant::now());
+        // A compiler failure has no device result to withhold. A successful build
+        // marks its first contact with the device at installation.
+        if tool != Tool::BuildAndRun {
+            let _ = report.dispatched.set(tokio::time::Instant::now());
+        }
         let result = self
             .dispatch(parsed, device, holds_turn, progress, report)
             .await;
+        // These replies can also say what the device reported after the request.
+        // Keep a separate receipt for the single call and for each batch attempt.
+        if matches!(&result, Ok(output) if !output.is_error) {
+            let receipt = match tool {
+                Tool::SetDeviceSetting => Some("Sent the device setting."),
+                Tool::BootDevice => Some("Sent the boot request."),
+                Tool::ShutdownDevice => Some("Sent the shutdown request."),
+                Tool::RestartDevice => Some("Sent the restart request."),
+                Tool::EraseDevice | Tool::EraseSimulator => Some("Sent the erase request."),
+                _ => None,
+            };
+            if let Some(receipt) = receipt {
+                report.sent_once(receipt.into());
+            }
+        }
         if let Some(sentence) = report.before_input.get() {
             return Ok(Err(sentence.clone()));
         }
@@ -2491,7 +2510,7 @@ fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, 
 
 /// What a call withholds once the device's holder refused it after it read the device, and
 /// whether its result would have been JSON, from what it asked for (see [`withholds`]).
-fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
+pub(super) fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
     let observation = parsed.observation.as_deref();
     let (screen, json) = match &parsed.call {
         ToolCall::Settle(options)
@@ -2511,6 +2530,9 @@ fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
             screen: Some(screen),
             ..
         } => (true, screen.json),
+        ToolCall::Navigation(super::navigation::NavigationCall::Rotate(_, Some(_))) => {
+            (false, true)
+        }
         ToolCall::DescribeUi { json, .. } => (true, *json),
         ToolCall::Screenshot { .. } => (true, false),
         ToolCall::Accessibility(audit) => (true, audit.json),

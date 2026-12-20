@@ -673,6 +673,12 @@ impl Executor<'_> {
                 self.before_input(device).await?;
             }
             scroll::glide(session, from, to).await?;
+            // The first drag confirms input. The count and any changes of direction
+            // would say something about what the search found.
+            if drags == 0 {
+                self.report
+                    .sent_once("Sent a scroll for the search.".into());
+            }
             drags += 1;
             let mut after = unless_cancelled(session.ui_tree()).await??;
             let measure = |after: &UiElement| match self.scope(device, after, search) {
@@ -860,10 +866,9 @@ impl Executor<'_> {
         } else {
             session.swipe(from, to, duration).await?;
         }
-        Ok(ToolOutput::text(format!(
-            "Scrolled {} inside the container.",
-            direction.as_str()
-        )))
+        let sent = format!("Scrolled {} inside the container.", direction.as_str());
+        self.report.sent_once(sent.clone());
+        Ok(ToolOutput::text(sent))
     }
 
     pub(super) async fn set_slider(
@@ -872,6 +877,7 @@ impl Executor<'_> {
         device: &str,
         target: &TapTarget,
         wanted: f64,
+        parsed: &super::call::ParsedCall,
     ) -> Result<ToolOutput, ToolFailure> {
         let mut identity = None;
         let mut correction = 0.0;
@@ -930,6 +936,8 @@ impl Executor<'_> {
             check_point(session, &tree, slider, end).await?;
             if attempt == 0 {
                 self.before_input(device).await?;
+            } else if let Some(output) = self.before_more_input(device, parsed).await? {
+                return Ok(output);
             }
             session
                 .drag(
@@ -938,6 +946,7 @@ impl Executor<'_> {
                     Duration::from_millis(350),
                 )
                 .await?;
+            self.report.sent_once("Dragged the slider.".into());
             before = Some(value);
             pause(Duration::from_millis(200)).await?;
         }

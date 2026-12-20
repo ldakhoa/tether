@@ -16,7 +16,7 @@ use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceResult, EncodedScreenshot,
     HardwareButton, Point, Rect, ScreenshotRequest, TouchPhase, UiElement,
 };
-use tether_core::settings::DeviceSettingsState;
+use tether_core::settings::{DeviceSetting, DeviceSettingsState};
 use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 use tether_core::tools::{Content, ToolFailure, ToolOutput};
 use tokio::time::sleep;
@@ -87,6 +87,13 @@ impl DeviceBackend for SlowPhone {
         Ok(vec![self.phone.device()])
     }
 
+    async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        assert_eq!(id, DEVICE);
+        assert!(self.delay.swap(false, Ordering::SeqCst), "shut down twice");
+        sleep(Duration::from_secs(2)).await;
+        Ok(())
+    }
+
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
         assert_eq!(id, DEVICE);
         Ok(Arc::new(self.clone()))
@@ -116,6 +123,10 @@ impl DeviceSession for SlowPhone {
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
         self.wait().await;
         self.phone.installed_apps().await
+    }
+
+    async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
+        self.phone.apply_setting(setting).await
     }
 
     async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
@@ -176,6 +187,7 @@ struct Model {
     delay: Option<Arc<AtomicBool>>,
     command: &'static str,
     reply: Option<&'static str>,
+    slow_send_failure: bool,
 }
 
 #[async_trait]
@@ -188,6 +200,11 @@ impl ModelStarter for Model {
 #[async_trait]
 impl Conversation for Model {
     async fn send(&mut self, message: &str) -> Result<(), ModelError> {
+        if self.slow_send_failure {
+            self.sent.lock().unwrap().push(message.into());
+            sleep(Duration::from_secs(2)).await;
+            return Err(ModelError::Turn("Send failed.".into()));
+        }
         let mut sent = self.sent.lock().unwrap();
         sent.push(message.into());
         self.reply = Some(if sent.len() == 1 {
@@ -224,6 +241,7 @@ impl Agent {
             delay: slow.as_ref().map(|s| s.delay.clone()),
             command,
             reply: None,
+            slow_send_failure: false,
         });
         let h = Harness::with(vec![], |host| {
             host.holds = Some(holder.clone());
@@ -510,7 +528,13 @@ async fn observed(search: bool, take: bool) {
             !text.contains(outcome) && !text.contains("drag") && !text.contains("5 s"),
             "{path}: {text}"
         );
-        if !search {
+        if search {
+            assert_eq!(
+                text.matches("Sent a scroll for the search.").count(),
+                1,
+                "{text}"
+            );
+        } else {
             assert!(
                 text.contains("Launched com.example.Notes (pid 4242)."),
                 "{path}: {text}"
@@ -526,6 +550,21 @@ async fn observed(search: bool, take: bool) {
 #[tokio::test(start_paused = true)]
 async fn an_observed_launch_withholds_whether_the_app_drew() {
     observed(false, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scroll_search_that_never_dragged_has_no_input_receipt() {
+    for path in ["direct", "batch"] {
+        let a = Agent::slow("");
+        let args = json!({"direction":"down","until":"Wanted","format":"json","return_ui":true});
+        let (reply, ()) = tokio::join!(a.call(path, "scroll", args), a.take_during_read());
+        assert_eq!(touches(&a.phone), 0);
+        let text = refused(reply);
+        let reply: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+        assert!(reply.get("action").is_none(), "{text}");
+        assert!(reply["screen_withheld"].is_string(), "{text}");
+        assert!(!text.contains("Wanted"), "{text}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -697,6 +736,58 @@ async fn a_late_read_keeps_the_requested_format_without_a_screen_request() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_setting_keeps_the_request_without_its_readback() {
+    for path in ["direct", "batch"] {
+        for take in [false, true] {
+            let a = Agent::slow("");
+            let args = json!({"setting":"reduce_motion","value":true});
+            let person = async {
+                if take {
+                    a.take_during_read().await;
+                }
+            };
+            let (answer, ()) = tokio::join!(a.call(path, "set_device_setting", args), person);
+            assert_eq!(
+                a.phone
+                    .events()
+                    .iter()
+                    .filter(|e| matches!(e, FakeEvent::Setting(DeviceSetting::ReduceMotion(true))))
+                    .count(),
+                1,
+                "{answer:?}"
+            );
+            if take {
+                let text = refused(answer);
+                assert_eq!(
+                    text.matches("Sent the device setting.").count(),
+                    1,
+                    "{text}"
+                );
+                assert!(!text.contains("device reports"), "{text}");
+            } else {
+                let text = answer.unwrap().joined_text();
+                assert!(text.contains("device reports reduce_motion: on"), "{text}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_shutdown_keeps_the_request_once() {
+    let a = Agent::slow("");
+    let (answer, ()) = tokio::join!(
+        a.call("direct", "shutdown_device", json!({})),
+        a.take_during_read()
+    );
+    let text = refused(answer);
+    assert_eq!(
+        text.matches("Sent the shutdown request.").count(),
+        1,
+        "{text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_late_batch_result_keeps_the_app_operation_once() {
     for (tool, receipt) in [
         ("install_app", "Installed Notes.app on Fake iPhone."),
@@ -771,6 +862,121 @@ async fn a_late_batch_result_keeps_the_app_operation_once() {
             let all = refused(reply);
             assert_eq!(sent(), 1);
             assert_eq!(all.matches(receipt).count(), 1, "{tool} {batch}: {all}");
+        }
+    }
+}
+
+/// The opening screen can be ready while model startup is still pending.
+struct DelayedStarter {
+    model: Arc<Model>,
+    fail: bool,
+}
+
+#[async_trait]
+impl ModelStarter for DelayedStarter {
+    async fn start(&self, setup: &ModelSetup) -> Result<Box<dyn Conversation>, ModelError> {
+        sleep(Duration::from_secs(2)).await;
+        if self.fail {
+            return Err(ModelError::Start("Could not start the model.".into()));
+        }
+        self.model.start(setup).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_goal_checks_after_model_startup_before_using_the_opening_screen() {
+    for fail in [false, true] {
+        for take in [false, true] {
+            let a = Agent::new("done \"Finished\"", None);
+            a.h.host.goals.set_starter(Some(Arc::new(DelayedStarter {
+                model: a.model.clone(),
+                fail,
+            })));
+            let person = async {
+                sleep(Duration::from_millis(850)).await;
+                assert!(a.model.sent.lock().unwrap().is_empty());
+                if take {
+                    a.holder.0.store(true, Ordering::SeqCst);
+                    a.phone.set_ui_tree(screen(&[PRIVATE]));
+                }
+            };
+            let (reply, ()) = tokio::join!(a.call("run_goal", "", json!({})), person);
+            let output = reply.unwrap();
+            let all = output.joined_text();
+            let sent = a.model.sent.lock().unwrap().len();
+            assert_eq!(touches(&a.phone), 0);
+            if take {
+                assert_eq!(sent, 0, "{all}");
+                assert!(
+                    output.is_error && all.starts_with("Status: taken\n"),
+                    "{all}"
+                );
+                assert!(all.contains(TAKEN), "{all}");
+                assert!(
+                    !all.contains("@e") && !all.contains("One") && !all.contains(PRIVATE),
+                    "{all}"
+                );
+                assert!(!all.contains("Could not start the model."), "{all}");
+                a.assert_fresh_diff().await;
+            } else if fail {
+                assert_eq!(sent, 0);
+                assert!(
+                    output.is_error && all.starts_with("Status: model_error\n"),
+                    "{all}"
+                );
+                assert!(
+                    all.contains("Could not start the model.") && all.contains("One"),
+                    "{all}"
+                );
+            } else {
+                assert_eq!(sent, 1);
+                assert!(
+                    !output.is_error && all.starts_with("Status: done\n"),
+                    "{all}"
+                );
+                assert!(all.contains("Finished"), "{all}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_model_send_preserves_a_takeover_while_it_was_pending() {
+    for take in [false, true] {
+        let a = Agent::new("done \"Finished\"", None);
+        let slow = Model {
+            slow_send_failure: true,
+            ..a.model.as_ref().clone()
+        };
+        a.h.host.goals.set_starter(Some(Arc::new(slow)));
+        let person = async {
+            sleep(Duration::from_millis(850)).await;
+            assert_eq!(a.model.sent.lock().unwrap().len(), 1);
+            if take {
+                a.holder.0.store(true, Ordering::SeqCst);
+            }
+        };
+        let (reply, ()) = tokio::join!(a.call("run_goal", "", json!({})), person);
+        let output = reply.unwrap();
+        let all = output.joined_text();
+        assert!(output.is_error);
+        assert_eq!(a.model.sent.lock().unwrap().len(), 1);
+        assert_eq!(touches(&a.phone), 0);
+        if take {
+            assert!(
+                all.starts_with("Status: taken\n") && all.contains(TAKEN),
+                "{all}"
+            );
+            assert!(
+                !all.contains("One") && !all.contains("Send failed."),
+                "{all}"
+            );
+            a.assert_fresh_diff().await;
+        } else {
+            assert!(
+                all.starts_with("Status: model_error\n") && all.contains("Send failed."),
+                "{all}"
+            );
         }
     }
 }

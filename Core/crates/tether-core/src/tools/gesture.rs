@@ -214,7 +214,11 @@ impl Gesture {
         }
     }
 
-    pub(super) async fn run(&self, session: &dyn DeviceSession) -> Result<ToolOutput, ToolFailure> {
+    pub(super) async fn run(
+        &self,
+        session: &dyn DeviceSession,
+        before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    ) -> Result<ToolOutput, ToolFailure> {
         let caps = session.capabilities();
         let single = matches!(&self.0, Input::Path(samples) if samples[0].value.len() == 1);
         if !caps.contains(Capabilities::TOUCH) {
@@ -252,6 +256,8 @@ impl Gesture {
                 return Err(ToolFailure::Invalid("gesture: the two fingers need distinct positions. Check the centre and radius.".into()));
             }
         }
+        // A device without a display stream had to read the tree for its size.
+        before_input().await?;
         play(session, samples).await?;
         Ok(ToolOutput::text(format!(
             "{} completed ({} ms).",
@@ -397,7 +403,7 @@ mod tests {
             frames: Mutex::default(),
         };
         assert!(
-            call.run(&session)
+            call.run(&session, async || Ok(()))
                 .await
                 .unwrap_err()
                 .to_string()
@@ -407,7 +413,7 @@ mod tests {
 
         session.caps = Capabilities::TOUCH | Capabilities::MULTI_TOUCH;
         assert_eq!(
-            call.run(&session).await.unwrap_err(),
+            call.run(&session, async || Ok(())).await.unwrap_err(),
             ToolFailure::Failed("Failed move.".into())
         );
         let frames = session.frames.lock().unwrap();

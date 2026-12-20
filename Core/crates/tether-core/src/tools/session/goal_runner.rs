@@ -458,6 +458,11 @@ impl ToolSession {
             let status = Status::Taken(sentence.clone());
             return Ok(log.output(status, &opening, &model_name, started));
         }
+        // The opening screen may have finished long before the model started. Check
+        // again before sending it or including it in a startup failure.
+        if let Err(sentence) = self.ask_holder_again(device).await? {
+            return Ok(log.output(Status::Taken(sentence), &opening, &model_name, started));
+        }
         if opening.declined {
             return Ok(log.output(Status::Declined, &opening, &model_name, started));
         }
@@ -501,6 +506,10 @@ impl ToolSession {
             }
             log.replies += 1;
             if let Err(error) = unless_cancelled(conversation.send(&message)).await? {
+                // A failed send can also have waited since the last screen check.
+                if let Err(sentence) = self.ask_holder_again(device).await? {
+                    break Status::Taken(sentence);
+                }
                 break Status::ModelError(error.to_string());
             }
             let turn = self

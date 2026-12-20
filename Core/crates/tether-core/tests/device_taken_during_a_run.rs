@@ -2154,7 +2154,10 @@ async fn a_scroll_search_says_nothing_of_what_it_found_once_a_person_took_the_de
     let output = output.unwrap();
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
-    assert_eq!(all, OUTCOME_WITHHELD);
+    assert_eq!(
+        all,
+        format!("Sent a scroll for the search.\n{OUTCOME_WITHHELD}")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2282,8 +2285,27 @@ async fn run_steps_says_nothing_of_a_scroll_search_that_ran_out_after_the_take()
     let output = output.unwrap();
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
+    let mut lines = all.lines();
+    assert_eq!(
+        lines.next(),
+        Some(
+            "1. scroll down until \"Never\": Sent a scroll for the search. How it ended is not shown."
+        ),
+        "{all}"
+    );
     assert!(
-        all.starts_with("1. scroll down until \"Never\": how it ended is not shown.\n"),
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("Stopped before line 2")),
+        "{all}"
+    );
+    assert_eq!(
+        all.matches("Sent a scroll for the search.").count(),
+        1,
+        "{all}"
+    );
+    assert!(
+        !all.contains("drag") && !all.contains("max_passes"),
         "{all}"
     );
     assert!(!all.contains(SECRET), "{all}");

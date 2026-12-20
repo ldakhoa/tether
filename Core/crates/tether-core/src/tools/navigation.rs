@@ -217,6 +217,8 @@ pub async fn rotate(
     device: &DeviceDescriptor,
     target: RotateTarget,
     timeout: Option<Duration>,
+    before_input: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    sent: impl FnOnce(),
 ) -> Result<ToolOutput, ToolFailure> {
     let fail = |error| match error {
         DeviceError::Unsupported(_) => rotate_unsupported(device),
@@ -237,29 +239,34 @@ pub async fn rotate(
         RotateTarget::Right => before.rotated_right(),
     };
     let name = &device.name;
+    // A relative turn depends on a fresh starting orientation. Check after that read,
+    // and record the request before waiting for confirmation from the device.
+    let turn = async {
+        before_input().await?;
+        session.rotate_to(wanted).await.map_err(fail)?;
+        sent();
+        Ok::<(), ToolFailure>(())
+    };
     if let Some((end, limit)) = deadline {
         let confirm = async {
             if crate::device::current_cancellation().is_some_and(|token| token.is_cancelled()) {
-                return Err(DeviceError::Cancelled);
+                return Err(ToolFailure::Cancelled);
             }
             if wanted != before {
-                session.rotate_to(wanted).await?;
-                while session.current_orientation().await? != wanted {
+                turn.await?;
+                while session.current_orientation().await.map_err(fail)? != wanted {
                     pause(Duration::from_millis(100)).await?;
                 }
             }
-            Ok::<(), DeviceError>(())
+            Ok::<(), ToolFailure>(())
         };
-        tokio::time::timeout_at(end, confirm)
-            .await
-            .map_err(|_| {
-                ToolFailure::Failed(format!(
-                    "The device did not confirm {} within {} ms.",
-                    orientation_name(wanted),
-                    limit.as_millis()
-                ))
-            })?
-            .map_err(fail)?;
+        tokio::time::timeout_at(end, confirm).await.map_err(|_| {
+            ToolFailure::Failed(format!(
+                "The device did not confirm {} within {} ms.",
+                orientation_name(wanted),
+                limit.as_millis()
+            ))
+        })??;
         let now = orientation_name(wanted);
         let report = json!({"before":orientation_name(before), "orientation":now});
         return Ok(ToolOutput::text(report.to_string())
@@ -272,7 +279,7 @@ pub async fn rotate(
                 .with_summary(format!("Rotate: already {}", held.replace('_', " "))),
         );
     }
-    session.rotate_to(wanted).await.map_err(fail)?;
+    turn.await?;
     let after = session.current_orientation().await.map_err(fail)?;
     let (was, now) = (orientation_name(before), orientation_name(after));
     let text = if after == wanted {

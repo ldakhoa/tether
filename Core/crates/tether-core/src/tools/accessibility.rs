@@ -142,7 +142,8 @@ pub fn summary(call: &AccessibilityCall) -> String {
 /// check at the largest size takes seconds, so `may_show` asks again before what it found is
 /// returned (see `Executor::may_show_screen`); if a person has taken the device since, the audit
 /// of the screen read before the switch (while the agents still held the device) is returned
-/// without it, as an error. The text size is set back either way: the change was the agents'
+/// without it, as an error. Without a check before a switch, a late refusal withholds the
+/// whole audit. The text size is set back either way: the change was the agents'
 /// own. A plain audit asks nothing here: a call that took a second or more is asked about as a
 /// whole (`ToolSession::unless_read_late`).
 pub async fn run(
@@ -160,13 +161,17 @@ pub async fn run(
             "height": size.height,
         })
     });
-    let mut withheld = false;
+    let mut withheld = None;
+    let mut base_confirmed = false;
     let mut refused = None;
     let report = accessibility::run_then(
         session,
         &call.options,
         async || match before_switch().await {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                base_confirmed = true;
+                Ok(true)
+            }
             Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
             Err(refusal) => {
                 refused = Some(refusal);
@@ -176,11 +181,12 @@ pub async fn run(
         async || match may_show().await {
             Ok(Ok(())) => Ok(None),
             Ok(Err(sentence)) => {
-                withheld = true;
-                Ok(Some(format!(
+                let note = format!(
                     "The check at the largest text size is not shown: {}",
                     super::session::no_longer_held(&sentence)
-                )))
+                );
+                withheld = Some(sentence);
+                Ok(Some(note))
             }
             Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
             Err(other) => Err(DeviceError::OperationFailed(other.to_string())),
@@ -190,7 +196,21 @@ pub async fn run(
     if let Some(refusal) = refused {
         return Err(refusal);
     }
+    // Only the check immediately before a size change confirmed the first screen.
+    // If the size was already at its largest or could not change, no such check ran.
+    if let Some(sentence) = &withheld
+        && !base_confirmed
+        && !matches!(report, Err(DeviceError::Cancelled))
+    {
+        return Ok(super::exec::withheld(
+            call.json,
+            None,
+            super::exec::Withheld::Screen,
+            sentence,
+        ));
+    }
     let report = report?;
+    let withheld = withheld.is_some();
     let summary = if withheld {
         format!(
             "Largest text size not shown: {}",

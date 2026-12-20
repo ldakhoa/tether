@@ -78,18 +78,23 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
     next command or step, or as a step that read the device ends. It says what that step did, but
     not how its wait ended, and returns no screen and no reason about the screen. This includes
-    the final read of a goal, even when the model gave no command. The model gets no further screen.
+    the final read of a goal, even when the model gave no command. If the person takes control
+    while the model starts, the goal reports `taken` without sending the opening screen. A model
+    error after takeover also leaves the screen out.
   - A call that was waiting for the device's turn or for a person's approval is refused, and
-    `build_and_run` skips installation if control changes during the build. A launch that already
-    happened stays in the result, including in a batch. The same applies to a keyboard
+    `build_and_run` skips installation if control changes during the build. Compiler errors
+    before installation still reach the caller. A launch that already happened stays in
+    the result, including in a batch. The same applies to a keyboard
     action or app installation. If control changes while a repeated step waits, the result
     can show the last input sent. It leaves out the condition, count and final screen.
     A tap, double tap or long press with `settle` still defaults to JSON with
     `screen_withheld`, even without `return_ui`. A call that reads the screen to decide
     what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
-    again between that read and its first input, and sends no input once the device is taken;
-    an `accessibility_audit` with `largest_text` then leaves the text size alone and fails with
-    nothing it read. A batch checks again after the initial read for `repeat_until`.
+    again between that read and its first input. The same check follows measuring the display,
+    reading the orientation or hinge position, and waiting for the last touch before closing
+    an app. It also precedes a second slider drag, each picker tap and each later angle in
+    `fold_timeline`.
+    A batch checks again after the initial read for `repeat_until`.
   - Any single call that ran for a second or more since the holder last let it through is asked
     about again when it ends, whether it succeeded or failed. If the device was taken, it fails
     with what it sent and that the device is no longer the agents' (in JSON, under
@@ -100,9 +105,16 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     field holds after typing) as well as audits, alerts, web pages, logs and network traffic. A
     withheld screenshot or new agent review is never saved. A `settle` did nothing but wait, so
     it returns only that sentence. An edit cut short says how far it got (`Sent input to field 1
-    of 2.`), never what the screen showed. An `accessibility_audit` with `largest_text` taken
-    during the check at the largest size returns the audit read before the switch, without the
-    large-text part; the text size is still put back.
+    of 2.`), never what the screen showed. A receipt for a picker tap, alert answer, slider
+    drag, container scroll or rotation confirms only that the request reached the device.
+    A scroll search confirms the first drag without revealing how many it needed or what
+    it found. A hinge sequence reports how many angles it sent. A setting, boot, shutdown, restart
+    or erase request keeps its receipt without reporting the resulting device state.
+  - With `largest_text`, an `accessibility_audit` checks control after reading the screen and
+    before changing the text size. If refused there, it leaves the size alone and returns no
+    audit. If control changes during the check at the largest size, it restores the size and
+    returns only the audit from before the switch. When the size was already at its largest
+    or cannot change, a withheld result contains no audit.
   - When the holder refuses a call or withholds its result, the caller loses its refs and
     diff baseline for that device. A call already in progress cannot put them back. Old refs
     fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as
@@ -114,10 +126,10 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     or saving without elements leaves their baseline alone.
 
   A call that ends within about a second of the take can still return a screen
-  read in that second. A call whose input is spread over several seconds (a press held up to ten
-  seconds, a scroll that searches, a gesture timeline, a fill of several fields) asks once, before
-  its first input. The remaining input can reach the device. Check the result for a completed
-  swipe or button hold before deciding what to do next. Never repeat input already sent.
+  read in that second. A gesture already underway can run for its full duration, up to 60
+  seconds. A button hold, a typed string or a key sequence can finish too. A scroll search or
+  a fill checks before the first input and can still send later drags or fields. Check what
+  reached the device before continuing. Never repeat input already sent.
 
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
