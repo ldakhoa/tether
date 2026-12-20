@@ -18,11 +18,19 @@ interface Question extends TakeOverQuestion {
   hold: HeldSession;
 }
 
+interface InFlightTakeOver {
+  readonly hold: HeldSession;
+  claimed: HeldSession | null;
+  invalidated: boolean;
+}
+
 /** The page's sessions: one connection, so one copy. */
 export class PageSessions {
   readonly book = new SessionBook();
   readonly notices = new LiveStore<readonly SessionEndedMessage[]>([]);
   readonly question = new LiveStore<Question | null>(null);
+  /** Devices with an active in-flight takeover request on this connection. */
+  readonly takingOver = new LiveStore<ReadonlySet<string>>(new Set());
   /**
    * The devices whose session this person ended here, until they hold one again. Neither someone
    * else's session on a device nor a connection that drops and comes back undoes it: afterwards
@@ -37,6 +45,7 @@ export class PageSessions {
   readonly endedStreams = new LiveStore<ReadonlyMap<string, string>>(new Map());
   #connection: SessionLink | null = null;
   #connectionGeneration = 0;
+  #inFlight = new Map<string, InFlightTakeOver>();
   #kept = false;
   #carried = new Map<string, string>();
   #listed: Set<string> | null = null;
@@ -66,15 +75,20 @@ export class PageSessions {
         this.#kept = true;
         this.book.apply(sessions, Date.now(), connection.protocolVersion);
         this.#forgetEnded(sessions.filter(session => session.holder.kind === 'you').map(session => session.deviceId));
+        this.#reconcileTakeOvers();
         const pending = this.question.getSnapshot();
         if (pending && !this.#current(pending.deviceId, pending.hold)) this.question.set(null);
       }),
       connection.on('devices', ({ devices }: { devices: Device[] }) => {
         this.#listed = new Set(devices.map(device => device.id));
+        for (const deviceId of [...this.#inFlight.keys()]) {
+          if (!this.#listed.has(deviceId)) this.#invalidateTakeOver(deviceId);
+        }
         const pending = this.question.getSnapshot();
         if (pending && !this.#listed.has(pending.deviceId)) this.question.set(null);
       }),
       connection.on('sessionEnded', (ended: SessionEndedMessage) => {
+        this.#invalidateTakeOver(ended.deviceId);
         if (this.question.getSnapshot()?.deviceId === ended.deviceId) this.question.set(null);
         this.notices.set([...this.notices.getSnapshot(), ended]);
       }),
@@ -85,6 +99,7 @@ export class PageSessions {
         this.#forget();
         this.#connection = null;
         this.#sender = null;
+        this.#toast = () => {};
       }
     };
   }
@@ -123,7 +138,13 @@ export class PageSessions {
     return (this.#connection?.protocolVersion ?? 0) >= SESSIONS_PROTOCOL_VERSION;
   }
 
+  /** Whether a takeover for `deviceId` is still awaiting the host's final reply. */
+  isTakingOver(deviceId: string): boolean {
+    return this.#inFlight.has(deviceId);
+  }
+
   async endSession(deviceId: string): Promise<void> {
+    this.#invalidateTakeOver(deviceId);
     const done = await this.#ask((requestId) => ({ type: 'endSession', requestId, deviceId }));
     if (done) this.endedHere.set(new Set(this.endedHere.getSnapshot()).add(deviceId));
   }
@@ -135,10 +156,53 @@ export class PageSessions {
     this.endedHere.set(new Set([...ended].filter(id => !deviceIds.includes(id))));
   }
 
+  #publishTakingOver(): void {
+    const current = this.takingOver.getSnapshot();
+    if (current.size === this.#inFlight.size && [...this.#inFlight.keys()].every(id => current.has(id))) return;
+    this.takingOver.set(new Set(this.#inFlight.keys()));
+  }
+
+  #invalidateTakeOver(deviceId?: string): void {
+    if (deviceId === undefined) {
+      if (!this.#inFlight.size) return;
+      for (const attempt of this.#inFlight.values()) attempt.invalidated = true;
+      this.#inFlight.clear();
+      this.#publishTakingOver();
+      return;
+    }
+    const attempt = this.#inFlight.get(deviceId);
+    if (!attempt) return;
+    attempt.invalidated = true;
+    this.#inFlight.delete(deviceId);
+    this.#publishTakingOver();
+  }
+
+  #reconcileTakeOvers(): void {
+    if (!this.#inFlight.size) return;
+    let changed = false;
+    for (const [deviceId, attempt] of [...this.#inFlight]) {
+      const latest = this.book.session(deviceId);
+      if (attempt.claimed === null) {
+        if (latest && sameSession(attempt.hold, latest)) continue;
+        if (latest && latest.holder.kind === 'you' && latest.waitingUntilMs === undefined) {
+          attempt.claimed = latest;
+          continue;
+        }
+      } else if (latest && sameSession(attempt.claimed, latest) && latest.waitingUntilMs === undefined) {
+        continue;
+      }
+      attempt.invalidated = true;
+      this.#inFlight.delete(deviceId);
+      changed = true;
+    }
+    if (changed) this.#publishTakingOver();
+  }
+
   /** What the page knows of who holds the devices, which a lost or new connection makes stale. */
   #clear(): void {
     this.#connectionGeneration++;
     this.#listed = null;
+    this.#invalidateTakeOver();
     this.question.set(null);
     this.book.clear();
   }
@@ -163,7 +227,7 @@ export class PageSessions {
 
   /** Bind the prompt to the rendered hold, even if a newer report arrived before this click. */
   askTakeOver(device: Pick<Device, 'id' | 'name'>, hold: HeldSession | undefined): void {
-    if (!hold || this.book.session(device.id) !== hold || !this.#current(device.id, hold)) return;
+    if (!hold || this.#inFlight.has(device.id) || this.book.session(device.id) !== hold || !this.#current(device.id, hold)) return;
     const question = takeOverQuestion(device.name, hold, Date.now());
     if (question) this.question.set({ ...question, deviceId: device.id, hold });
   }
@@ -173,15 +237,31 @@ export class PageSessions {
     if (this.question.getSnapshot() !== question) return;
     this.question.set(null);
     const { deviceId, hold } = question;
-    if (!this.#current(deviceId, hold)) return;
+    if (this.#inFlight.has(deviceId) || !this.#current(deviceId, hold)) return;
     const generation = this.#connectionGeneration;
-    const done = await this.#ask((requestId) => ({ type: 'takeOverExact', requestId, deviceId, takeoverId: hold.takeoverId }));
-    // The host ends every spectator stream, including the new holder's. Only this
-    // confirmed Take Control may start a fresh picture on the same connection.
-    if (!done || hold.holder.kind !== 'agent' || generation !== this.#connectionGeneration
-        || !this.#connection?.isConnected || (this.#listed && !this.#listed.has(deviceId))) return;
-    const current = this.book.session(deviceId);
-    if (current?.holder.kind === 'you' && current.waitingUntilMs === undefined) onTakeControl?.(deviceId);
+    const attempt: InFlightTakeOver = { hold, claimed: null, invalidated: false };
+    this.#inFlight.set(deviceId, attempt);
+    this.#publishTakingOver();
+    try {
+      const done = await this.#ask((requestId) => ({ type: 'takeOverExact', requestId, deviceId, takeoverId: hold.takeoverId }));
+      // The host ends every spectator stream, including the new holder's. Only this
+      // confirmed Take Control may start a fresh picture on the same connection.
+      const current = this.book.session(deviceId);
+      const confirmed = Boolean(
+        done && !attempt.invalidated && this.#inFlight.get(deviceId) === attempt
+        && hold.holder.kind === 'agent' && generation === this.#connectionGeneration
+        && this.#connection?.isConnected && (!this.#listed || this.#listed.has(deviceId))
+        && attempt.claimed && current && sameSession(attempt.claimed, current)
+        && current.holder.kind === 'you' && current.waitingUntilMs === undefined,
+      );
+      if (this.#inFlight.get(deviceId) === attempt) this.#inFlight.delete(deviceId);
+      // Restart before clearing `takingOver` so the ended spectator stream leaves `endedStreams`
+      // before `shownDevices` drops the takeover exemption.
+      if (confirmed) onTakeControl?.(deviceId);
+    } finally {
+      if (this.#inFlight.get(deviceId) === attempt) this.#inFlight.delete(deviceId);
+      this.#publishTakingOver();
+    }
   }
 
   dismissNotice(ended: SessionEndedMessage): void {
@@ -195,12 +275,12 @@ export class PageSessions {
     try {
       const result = await connection.request(build);
       if (result?.type === 'failed') {
-        this.#toast(result.message);
+        if (this.#connection === connection) this.#toast(result.message);
         return false;
       }
-      return true;
+      return result?.type === 'done';
     } catch (error) {
-      this.#toast(error instanceof Error ? error.message : String(error));
+      if (this.#connection === connection) this.#toast(error instanceof Error ? error.message : String(error));
       return false;
     }
   }

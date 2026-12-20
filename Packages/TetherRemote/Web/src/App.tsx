@@ -158,8 +158,8 @@ import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
 import { ACTING_SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
-import { pageSessions, SessionBar, SessionLayer, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions } from './components/Sessions.tsx';
-import { endedStays, heldCover, heldReason, mayShow, shownDevices, streamStep } from './lib/sessions.ts';
+import { pageSessions, SessionBar, SessionLayer, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions, useTakingOverDevices } from './components/Sessions.tsx';
+import { deviceControlState, endedStays, heldCover, heldReason, mayShow, shownDevices, streamStep, takeControlStreamStep } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -689,6 +689,7 @@ function RemoteApp() {
       status: mirror.status,
       lost: mirror.endedByConnection,
       kept: pageSessions.keepsSessions,
+      takingOver: device ? pageSessions.isTakingOver(device.id) : false,
     });
     if (step === 'stop') {
       input.cancelAll();
@@ -1133,15 +1134,16 @@ function RemoteApp() {
   const sessionsSnapshot = useSessions();
   const sessionNow = useSessionClock(sessionsSnapshot);
   const endedStreams = useEndedStreams();
-  useEffect(() => syncMirror(), [sessionsSnapshot, syncMirror]);
+  const takingOverDevices = useTakingOverDevices();
+  useEffect(() => syncMirror(), [sessionsSnapshot, takingOverDevices, syncMirror]);
   useEffect(() => {
     pageSessions.show(shownDevices({
       view: gridActive ? 'grid' : canvasActive ? 'canvas' : 'single',
       selectedId: selectedDevice?.id ?? null,
       canvasIds: canvas.members.map((member) => member.id),
       gridIds: devices.map((device) => device.id),
-    }, sessionsSnapshot, endedStreams));
-  }, [gridActive, canvasActive, selectedDevice, canvas.members, devices, sessionsSnapshot, endedStreams]);
+    }, sessionsSnapshot, endedStreams, takingOverDevices));
+  }, [gridActive, canvasActive, selectedDevice, canvas.members, devices, sessionsSnapshot, endedStreams, takingOverDevices]);
 
   const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const canTouchFingerprintSelected =
@@ -1152,8 +1154,17 @@ function RemoteApp() {
     ? heldReason(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id)) : null;
   const fleet = connectionRef.current?.config?.fleetHub === true && fleetRoute(location.pathname);
   const holder = liveDevice ? sessionsSnapshot.byDevice.get(liveDevice.id) : null;
-  const controlReady = connected && devicesReady && !selectedHeld
-    && ((!fleet && !sessionsSnapshot.kept) || (holder?.holder.kind === 'you' && holder.waitingUntilMs === undefined));
+  const control = deviceControlState({
+    connected,
+    devicesReady,
+    fleet,
+    keepsSessions: sessionsSnapshot.kept || pageSessions.keepsSessions,
+    device: liveDevice,
+    selectedHeld,
+    session: holder ?? undefined,
+    takingOver: Boolean(liveDevice && takingOverDevices.has(liveDevice.id)),
+  });
+  const controlReady = control.ready;
   const clipboardTarget = useRef<{ deviceId: string } | null>(null);
   const clipboardDeviceId = controlReady && liveDevice ? liveDevice.id : null;
   useLayoutEffect(() => {
@@ -3076,8 +3087,27 @@ function RemoteApp() {
           <AppInstallLayer apps={appInstall} />
           <RecordingLayer recording={browserRecording} />
           <SessionLayer onTakeControl={id => {
-            if (selectedIdRef.current === id && mirrorRef.current?.deviceId === id
-                && !gridActiveRef.current && stoppedMirrorIdRef.current !== id) reconnectMirror();
+            const device = devicesRef.current.find((entry) => entry.id === id);
+            const step = takeControlStreamStep({
+              deviceId: id,
+              deviceState: device?.state,
+              gridActive: gridActiveRef.current,
+              canvasActive: canvasActiveRef.current,
+              selectedId: selectedIdRef.current,
+              stoppedMirrorId: stoppedMirrorIdRef.current,
+              cycling: cyclesRef.current.has(id),
+              mainMirror: mainMirrorRef.current,
+              hasCanvasEngine: canvasEnginesRef.current.has(id),
+            });
+            if (step.main === 'clearEnded') {
+              mainInputRef.current?.cancelAll();
+              mainMirrorRef.current?.stop();
+            } else if (step.main === 'restart') {
+              mainInputRef.current?.cancelAll();
+              mainMirrorRef.current?.stop();
+              syncMirror(devicesRef.current, id);
+            }
+            if (step.canvasId) canvasEnginesRef.current.get(step.canvasId)?.restart();
           }} />
         </main>
 
@@ -3085,7 +3115,8 @@ function RemoteApp() {
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
           reviewBuildId={reviewEnded ? null : sharedBuild}
-          settingsUnavailable={controlReady ? null : selectedHeld ?? 'Hold this device to read its settings.'}
+          settingsUnavailable={control.settingsUnavailable}
+          settingsKey={control.settingsKey}
           logHold={!fleet ? 'direct' : controlReady && !(reviewEnded && sharedBuild !== null) ? holder?.sinceMs ?? null : null}
           reviewProcess={!reviewEnded && sharedBuild !== null ? buildProcess(build) : null}
           reviewBundleID={!reviewEnded && sharedBuild === build?.id ? build.bundle_id ?? null : null}

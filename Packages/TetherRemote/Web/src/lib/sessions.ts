@@ -176,7 +176,7 @@ export function endedStays({ kept, status, lost }: { kept: boolean; status: Mirr
  * takes the device for a tab nobody is using. It stays as it is, saying that it ended, until the
  * person chooses the device again.
  */
-export function streamStep({ wanted, streamable, session, shown, status, lost, kept }: {
+export function streamStep({ wanted, streamable, session, shown, status, lost, kept, takingOver = false }: {
   wanted: string | null;
   streamable: boolean;
   session: HeldSession | undefined;
@@ -184,11 +184,126 @@ export function streamStep({ wanted, streamable, session, shown, status, lost, k
   status: MirrorStatus;
   lost: boolean;
   kept: boolean;
+  takingOver?: boolean;
 }): StreamStep {
   if (wanted !== null && shown === wanted && endedStays({ kept, status, lost })) return 'leave';
   if (wanted === null || !streamable) return shown === null ? 'leave' : 'stop';
+  if (takingOver && (shown === null || shown === wanted)) return 'leave';
   if (!mayShow(session)) return shown === null || (shown === wanted && status === 'ended') ? 'leave' : 'stop';
   return shown === wanted ? 'leave' : 'start';
+}
+
+export interface TakeControlStreamStep {
+  main: 'restart' | 'clearEnded' | 'leave';
+  canvasId: string | null;
+}
+
+/**
+ * Which mirror to restart once Take Control is confirmed for `deviceId`: only the view that still
+ * shows `deviceId` (its own canvas tile even when another tile is selected, or the single view
+ * when `deviceId` is still selected). Hidden single-view mirrors left in an ended spectator state
+ * are cleared without starting a hidden stream.
+ */
+export function takeControlStreamStep({
+  deviceId,
+  deviceState,
+  gridActive,
+  canvasActive,
+  selectedId,
+  stoppedMirrorId,
+  cycling,
+  mainMirror,
+  hasCanvasEngine,
+}: {
+  deviceId: string;
+  deviceState: 'booted' | 'booting' | 'shutdown' | 'shuttingDown' | 'unavailable' | undefined;
+  gridActive: boolean;
+  canvasActive: boolean;
+  selectedId: string | null;
+  stoppedMirrorId: string | null;
+  cycling: boolean;
+  mainMirror: { deviceId: string | null; status: MirrorStatus } | null;
+  hasCanvasEngine: boolean;
+}): TakeControlStreamStep {
+  const mainEndedHere = mainMirror?.deviceId === deviceId && mainMirror.status === 'ended';
+  if (deviceState !== 'booted' || cycling || stoppedMirrorId === deviceId) {
+    return { main: 'leave', canvasId: null };
+  }
+  if (gridActive) {
+    return { main: mainEndedHere ? 'clearEnded' : 'leave', canvasId: null };
+  }
+  if (canvasActive) {
+    return {
+      main: mainEndedHere ? 'clearEnded' : 'leave',
+      canvasId: hasCanvasEngine ? deviceId : null,
+    };
+  }
+  if (selectedId === deviceId && mainMirror && (mainMirror.deviceId === deviceId || mainMirror.deviceId === null)) {
+    return { main: 'restart', canvasId: null };
+  }
+  return { main: 'leave', canvasId: null };
+}
+
+export interface DeviceControlState {
+  ready: boolean;
+  settingsUnavailable: string | null;
+  /** Identifies the active holder session so Settings reloads when control changes hands. */
+  settingsKey: string | null;
+}
+
+/**
+ * Whether this browser currently controls `device` (not merely watching an agent, waiting for
+ * Take Control cleanup to finish, or awaiting a session report), and why Settings must wait when
+ * it does not.
+ */
+export function deviceControlState({
+  connected,
+  devicesReady,
+  fleet,
+  keepsSessions,
+  device,
+  selectedHeld,
+  session,
+  takingOver,
+}: {
+  connected: boolean;
+  devicesReady: boolean;
+  fleet: boolean;
+  keepsSessions: boolean;
+  device: { name: string } | null;
+  selectedHeld: string | null;
+  session: HeldSession | undefined;
+  takingOver: boolean;
+}): DeviceControlState {
+  if (!connected || !devicesReady || !device) {
+    return {
+      ready: false,
+      settingsUnavailable: selectedHeld ?? 'Hold this device to read its settings.',
+      settingsKey: null,
+    };
+  }
+  if (takingOver) {
+    return {
+      ready: false,
+      settingsUnavailable: `Taking control of ${device.name}…`,
+      settingsKey: null,
+    };
+  }
+  const held = heldReason(device.name, session);
+  if (held) {
+    return { ready: false, settingsUnavailable: held, settingsKey: null };
+  }
+  if (!fleet && !keepsSessions) {
+    return { ready: true, settingsUnavailable: null, settingsKey: 'direct' };
+  }
+  if (session?.holder.kind === 'you' && session.waitingUntilMs === undefined) {
+    return { ready: true, settingsUnavailable: null, settingsKey: `you:${session.sinceMs}` };
+  }
+  return {
+    ready: false,
+    settingsUnavailable: 'Hold this device to read its settings.',
+    settingsKey: null,
+  };
 }
 
 /**
@@ -385,6 +500,7 @@ export function shownDevices(
   shown: ShownView,
   snapshot: SessionsSnapshot,
   ended: ReadonlyMap<string, string> = new Map(),
+  takingOver: ReadonlySet<string> = new Set(),
 ): string[] {
   let ids: readonly string[];
   switch (shown.view) {
@@ -402,7 +518,9 @@ export function shownDevices(
   }
   // A device the person's stream on ended stays out: telling the host the page shows it would take
   // it again, which is for the person to choose (the host takes a free device the page newly shows).
-  return [...new Set(ids)].filter((id) => !ended.has(id)).sort();
+  // While Take Control is in flight the host ends the spectator stream before replying; keeping
+  // the device in `shownDevices` avoids putting the new hold into waiting grace mid-handover.
+  return [...new Set(ids)].filter((id) => !ended.has(id) || takingOver.has(id)).sort();
 }
 
 /**

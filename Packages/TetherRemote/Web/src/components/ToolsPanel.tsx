@@ -184,6 +184,7 @@ interface ToolsPanelProps {
   open: boolean;
   reviewBuildId: number | null;
   settingsUnavailable: string | null;
+  settingsKey?: string | null;
   logHold: number | 'direct' | null;
   reviewProcess: string | null;
   reviewBundleID: string | null;
@@ -225,6 +226,7 @@ export function ToolsPanel({
   open,
   reviewBuildId,
   settingsUnavailable,
+  settingsKey = null,
   logHold,
   reviewProcess,
   reviewBundleID,
@@ -961,7 +963,13 @@ export function ToolsPanel({
             {settingsUnavailable ? (
               <p className="px-1 py-3 text-[12px] text-secondary" role="status">{settingsUnavailable}</p>
             ) : (
-              <DeviceSettings key={deviceId} device={device} mirror={mirrorView} callTool={callTool} toolNames={toolNames} />
+              <DeviceSettings
+                key={settingsKey ? `${deviceId}:${settingsKey}` : deviceId}
+                device={device}
+                mirror={mirrorView}
+                callTool={callTool}
+                toolNames={toolNames}
+              />
             )}
           </section>
         )}

@@ -34,7 +34,7 @@ import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { CanvasModel } from './canvasModel.ts';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MediaInput, MediaNotice, useMediaImport } from './MediaImport.tsx';
-import { pageSessions, useSessionClock, useSessions } from './Sessions.tsx';
+import { pageSessions, useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
 import type { StageMode } from './Stage.tsx';
 import { TouchRings } from './Stage.tsx';
 
@@ -808,6 +808,7 @@ const CanvasDevice = memo(function CanvasDevice({
 
   // Someone else's device shows who has it instead of its picture.
   const sessions = useSessions();
+  const takingOver = useTakingOver(id);
   const hold = sessions.byDevice.get(id);
   const cover = heldCover(name, hold, useSessionClock(sessions));
 
@@ -819,7 +820,7 @@ const CanvasDevice = memo(function CanvasDevice({
     if (!engine) return;
     const step = streamStep({
       wanted: id, streamable, session: hold, shown: engine.mirror.deviceId, status: engine.mirror.status,
-      lost: engine.mirror.endedByConnection, kept: pageSessions.keepsSessions,
+      lost: engine.mirror.endedByConnection, kept: pageSessions.keepsSessions, takingOver,
     });
     if (step === 'start') {
       engine.input.cancelAll();
@@ -828,7 +829,7 @@ const CanvasDevice = memo(function CanvasDevice({
       engine.input.cancelAll();
       engine.mirror.stop();
     }
-  }, [streamable, hold, id, connection, protocol, codecPreference]);
+  }, [streamable, hold, takingOver, id, connection, protocol, codecPreference]);
 
   // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {

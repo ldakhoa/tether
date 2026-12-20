@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import {
   SessionBook,
   ShownDevicesSender,
+  deviceControlState,
   heldCover,
   heldReason,
   endedStays,
@@ -15,6 +17,7 @@ import {
   sessionLabel,
   shownDevices,
   streamStep,
+  takeControlStreamStep,
   takeOverQuestion,
   tickInterval,
 } from '../../Web/src/lib/sessions.ts';
@@ -258,6 +261,480 @@ test('Take Control requests a fresh picture only after the host confirms the new
   assert.deepEqual(starts, [D]);
   await page.takeOver(question, id => starts.push(id));
   assert.deepEqual(starts, [D], 'a second submit cannot restart the picture');
+});
+
+function deferredControl(protocolVersion = 14) {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const requests: Array<{ message: object; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  const toasts: string[] = [];
+  const sent: object[] = [];
+  const page = new PageSessions();
+  const link = {
+    isConnected: true,
+    protocolVersion,
+    on(type: string, handler: (event: unknown) => void) {
+      listeners.set(type, handler);
+      return () => { listeners.delete(type); };
+    },
+    send(message: object) {
+      sent.push(message);
+      return true;
+    },
+    request(build: (requestId: number) => object) {
+      const message = build(requests.length + 1);
+      return new Promise((resolve, reject) => {
+        requests.push({ message, resolve, reject });
+      });
+    },
+  };
+  const detach = page.attach(link, message => toasts.push(message));
+  const emit = (type: string, event: unknown = {}) => listeners.get(type)?.(event);
+  const report = (...sessions: DeviceSessionMessage[]) => emit('deviceSessions', { sessions });
+  const ask = (id: string) => {
+    page.askTakeOver({ id, name: 'Phone' }, page.book.session(id));
+    return page.question.getSnapshot();
+  };
+  emit('established');
+  return { page, link, requests, toasts, sent, detach, emit, report, ask };
+}
+
+test('cancelling Take Control sends nothing and keeps the cancelled prompt inert even after reopening', async () => {
+  const { page, requests, toasts, report, ask } = deferredControl();
+  const starts: string[] = [];
+  report(fromHost[3]);
+  const cancelled = ask(D);
+  assert.ok(cancelled);
+  page.question.set(null);
+  await page.takeOver(cancelled, id => starts.push(id));
+  assert.deepEqual(requests, []);
+  assert.deepEqual(starts, []);
+  assert.deepEqual(toasts, []);
+
+  const reopened = ask(D);
+  assert.ok(reopened);
+  assert.notEqual(reopened, cancelled);
+  await page.takeOver(cancelled, id => starts.push(id));
+  assert.equal(page.question.getSnapshot(), reopened);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(starts, []);
+});
+
+test('refused, rejected, or non-done Take Control replies never restart the picture and detached rejections stay silent', async () => {
+  const { page, requests, toasts, report, ask } = deferredControl();
+  const starts: string[] = [];
+  report(fromHost[3]);
+
+  const first = ask(D);
+  assert.ok(first);
+  const failed = page.takeOver(first, id => starts.push(id));
+  requests[0].resolve({ type: 'failed', code: 'busy', message: 'The session changed.' });
+  await failed;
+  assert.deepEqual(starts, []);
+  assert.deepEqual(toasts, ['The session changed.']);
+
+  const second = ask(D);
+  assert.ok(second);
+  const rejected = page.takeOver(second, id => starts.push(id));
+  requests[1].reject(new Error('Connection lost.'));
+  await rejected;
+  assert.deepEqual(starts, []);
+  assert.deepEqual(toasts, ['The session changed.', 'Connection lost.']);
+
+  const third = ask(D);
+  assert.ok(third);
+  const unexpected = page.takeOver(third, id => starts.push(id));
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  requests[2].resolve({ type: 'tool', text: 'unexpected' });
+  await unexpected;
+  assert.deepEqual(starts, [], 'only an explicit done reply may restart the picture');
+
+  const detached = deferredControl();
+  detached.report(fromHost[3]);
+  const fourth = detached.ask(D);
+  assert.ok(fourth);
+  const pending = detached.page.takeOver(fourth, id => starts.push(id));
+  detached.detach();
+  detached.requests[0].reject(new Error('Late failure after detach'));
+  await pending;
+  assert.deepEqual(detached.toasts, []);
+  assert.deepEqual(starts, []);
+});
+
+test('repeated Take Control or Take Over confirmation while in flight sends only one request and restarts once', async () => {
+  for (const row of [fromHost[2], fromHost[3]]) {
+    const { page, requests, report, ask } = deferredControl();
+    const starts: string[] = [];
+    report(row);
+    const first = ask(row.deviceId);
+    assert.ok(first);
+    const pending = page.takeOver(first, id => starts.push(id));
+    assert.equal(requests.length, 1);
+    assert.equal(ask(row.deviceId), null, 'cannot reopen confirmation while takeover is already in flight');
+    report({ deviceId: row.deviceId, holder: { kind: 'you' }, sinceMs: NOW });
+    requests[0].resolve({ type: 'done' });
+    await pending;
+    assert.equal(requests.length, 1);
+    assert.deepEqual(starts, row.holder.kind === 'agent' ? [row.deviceId] : []);
+  }
+});
+
+test('late Take Control completion after any intermediate holder or device change never restarts a newer session', async () => {
+  const mine = { deviceId: D, holder: { kind: 'you' as const }, sinceMs: NOW };
+  const newerMine = { deviceId: D, holder: { kind: 'you' as const }, sinceMs: NOW + 5_000 };
+  const cases = [
+    'other-then-you',
+    'free-then-you',
+    'replacement-agent-then-you',
+    'you-waiting-then-you',
+    'you-replaced-by-newer-you',
+    'removed-then-relisted',
+    'sessionEnded-then-you',
+    'endSession-then-you',
+  ] as const;
+  for (const scenario of cases) {
+    const { page, requests, emit, report, ask } = deferredControl();
+    const starts: string[] = [];
+    emit('devices', { devices: [{ id: D, name: 'Phone' }] });
+    report(fromHost[3]);
+    const question = ask(D);
+    assert.ok(question);
+    const pending = page.takeOver(question, id => starts.push(id));
+    switch (scenario) {
+      case 'other-then-you':
+        report({ ...fromHost[1], deviceId: D });
+        report(mine);
+        break;
+      case 'free-then-you':
+        report();
+        report(mine);
+        break;
+      case 'replacement-agent-then-you':
+        report({ ...fromHost[3], takeoverId: 'agent-2' });
+        report(mine);
+        break;
+      case 'you-waiting-then-you':
+        report(mine);
+        report({ ...mine, waitingMsLeft: 30_000 });
+        report(mine);
+        break;
+      case 'you-replaced-by-newer-you':
+        report(mine);
+        report(newerMine);
+        break;
+      case 'removed-then-relisted':
+        emit('devices', { devices: [] });
+        emit('devices', { devices: [{ id: D, name: 'Phone' }] });
+        report(mine);
+        break;
+      case 'sessionEnded-then-you':
+        report(mine);
+        emit('sessionEnded', { deviceId: D, deviceName: 'Phone', reason: { kind: 'expired' }, atMs: NOW + 1_000 });
+        report(newerMine);
+        break;
+      case 'endSession-then-you': {
+        report(mine);
+        const ended = page.endSession(D);
+        requests[1].resolve({ type: 'done' });
+        await ended;
+        report(newerMine);
+        break;
+      }
+    }
+    requests[0].resolve({ type: 'done' });
+    await pending;
+    assert.deepEqual(starts, [], scenario);
+  }
+});
+
+test('a superseded Take Control finishing late after a newer Take Control never restarts twice', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const starts: string[] = [];
+  report(fromHost[3]);
+  const first = ask(D);
+  assert.ok(first);
+  const firstPending = page.takeOver(first, id => starts.push(id));
+
+  // A new agent hold replaces the first while the first request is still on the wire.
+  report({ ...fromHost[3], takeoverId: 'agent-2', sinceMs: NOW + 1_000 });
+  const second = ask(D);
+  assert.ok(second, 'a replacement agent hold can be taken over once the first attempt is outdated');
+  const secondPending = page.takeOver(second, id => starts.push(id));
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW + 2_000 });
+  requests[1].resolve({ type: 'done' });
+  await secondPending;
+  assert.deepEqual(starts, [D]);
+
+  requests[0].resolve({ type: 'done' });
+  await firstPending;
+  assert.deepEqual(starts, [D], 'the late first completion must not restart the stream again');
+});
+
+test('a spectator stream ending during Take Control does not drop the device from shownDevices until takeover finishes', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const starts: string[] = [];
+  const shownHistory: string[][] = [];
+  const view = { view: 'single' as const, selectedId: D, canvasIds: [], gridIds: [D] };
+  const recordShown = () => shownHistory.push(
+    shownDevices(view, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+  );
+  page.endedStreams.subscribe(recordShown);
+  page.takingOver.subscribe(recordShown);
+
+  report(fromHost[3]);
+  const question = ask(D);
+  assert.ok(question);
+  const pending = page.takeOver(question, id => {
+    starts.push(id);
+    assert.equal(page.isTakingOver(id), false, 'syncMirror sees takeover finished before restarting');
+    page.streamEnded(id, null);
+  });
+  assert.equal(page.takingOver.getSnapshot().has(D), true);
+  page.streamEnded(D, 'You no longer have access to Phone.');
+  assert.deepEqual(
+    shownDevices(view, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [D],
+    'the device stays shown while Take Control is in flight so the host does not mark it waiting',
+  );
+  // Switching to another device while Take Control is in flight still stops showing D.
+  assert.deepEqual(
+    shownDevices({ ...view, selectedId: A }, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [A],
+  );
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  requests[0].resolve({ type: 'done' });
+  await pending;
+  assert.deepEqual(starts, [D]);
+  assert.equal(page.takingOver.getSnapshot().has(D), false);
+  assert.ok(shownHistory.every(ids => ids.length === 1 && ids[0] === D), 'D never flickers out of shownDevices');
+
+  // If Take Control is refused after a stream ended, D drops from shownDevices once the refusal settles.
+  const refused = deferredControl();
+  refused.report(fromHost[3]);
+  const second = refused.ask(D);
+  assert.ok(second);
+  const refusedPending = refused.page.takeOver(second, id => starts.push(id));
+  refused.page.streamEnded(D, 'The stream ended.');
+  assert.deepEqual(
+    shownDevices(view, refused.page.book.getSnapshot(), refused.page.endedStreams.getSnapshot(), refused.page.takingOver.getSnapshot()),
+    [D],
+  );
+  refused.requests[0].resolve({ type: 'failed', code: 'busy', message: 'Refused.' });
+  await refusedPending;
+  assert.deepEqual(
+    shownDevices(view, refused.page.book.getSnapshot(), refused.page.endedStreams.getSnapshot(), refused.page.takingOver.getSnapshot()),
+    [],
+  );
+});
+
+test('Take Control restarts only the stream that still shows that device across single, canvas and grid views', () => {
+  const base = {
+    deviceId: D,
+    deviceState: 'booted' as const,
+    gridActive: false,
+    canvasActive: false,
+    selectedId: D,
+    stoppedMirrorId: null as string | null,
+    cycling: false,
+    mainMirror: { deviceId: D, status: 'ended' as const },
+    hasCanvasEngine: false,
+  };
+
+  // Single view: restart only when D is still selected and not stopped or cycling.
+  assert.deepEqual(takeControlStreamStep(base), { main: 'restart', canvasId: null });
+  assert.deepEqual(takeControlStreamStep({ ...base, mainMirror: { deviceId: null, status: 'idle' } }), { main: 'restart', canvasId: null });
+  assert.deepEqual(takeControlStreamStep({ ...base, selectedId: B, mainMirror: { deviceId: B, status: 'live' } }), { main: 'leave', canvasId: null });
+  assert.deepEqual(takeControlStreamStep({ ...base, stoppedMirrorId: D }), { main: 'leave', canvasId: null });
+  assert.deepEqual(takeControlStreamStep({ ...base, cycling: true }), { main: 'leave', canvasId: null });
+  assert.deepEqual(takeControlStreamStep({ ...base, deviceState: 'shutdown' }), { main: 'leave', canvasId: null });
+
+  // Canvas view: restart D's canvas engine even when another device is selected, never the selected device.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: true, mainMirror: { deviceId: null, status: 'idle' } }),
+    { main: 'leave', canvasId: D },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: true, mainMirror: { deviceId: D, status: 'ended' } }),
+    { main: 'clearEnded', canvasId: D },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: false, mainMirror: { deviceId: null, status: 'idle' } }),
+    { main: 'leave', canvasId: null },
+  );
+
+  // Grid view: clear an ended hidden single-view mirror for D without starting a hidden main stream.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: D, status: 'ended' } }),
+    { main: 'clearEnded', canvasId: null },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: B, status: 'ended' } }),
+    { main: 'leave', canvasId: null },
+  );
+});
+
+test('streamStep waits for in-flight Take Over cleanup before starting a previously unshown mirror', () => {
+  const mine = book([{ deviceId: C, holder: { kind: 'you' }, sinceMs: NOW }]).session(C);
+  const agent = book([fromHost[3]]).session(D);
+  assert.equal(
+    streamStep({ wanted: C, streamable: true, session: mine, shown: null, status: 'idle', lost: false, kept: true, takingOver: true }),
+    'leave',
+    'do not call startStream while Take Over cleanup is still running on the host',
+  );
+  assert.equal(
+    streamStep({ wanted: C, streamable: true, session: mine, shown: null, status: 'idle', lost: false, kept: true, takingOver: false }),
+    'start',
+    'start once Take Over confirms',
+  );
+  assert.equal(
+    streamStep({ wanted: D, streamable: true, session: agent, shown: D, status: 'live', lost: false, kept: true, takingOver: true }),
+    'leave',
+    'keep watching the spectator stream until the host answers Take Control',
+  );
+  assert.equal(
+    streamStep({ wanted: A, streamable: true, session: undefined, shown: D, status: 'live', lost: false, kept: true, takingOver: false }),
+    'start',
+    'switching to another device is unaffected',
+  );
+});
+
+test('Settings waits for Take Control cleanup and reloads under each current holder', () => {
+  const phone = { name: 'Test iPhone' };
+  const agent = book([fromHost[3]]).session(D);
+  const other = book([fromHost[1]]).session(B);
+  const waitingOther = book([fromHost[2]]).session(C);
+  const mine1 = book([{ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW }]).session(D);
+  const mine2 = book([{ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW + 10_000 }]).session(D);
+  const waitingMine = book([{ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW, waitingMsLeft: 30_000 }]).session(D);
+  const base = { connected: true, devicesReady: true, fleet: true, keepsSessions: true, device: phone, selectedHeld: null, takingOver: false };
+
+  // Agent or another person holds the device: Settings stays off with who holds it.
+  assert.deepEqual(deviceControlState({ ...base, session: agent }), {
+    ready: false,
+    settingsUnavailable: 'An agent is driving Test iPhone. Take control to use it.',
+    settingsKey: null,
+  });
+  assert.deepEqual(deviceControlState({ ...base, session: other }), {
+    ready: false,
+    settingsUnavailable: 'Test team is using Test iPhone.',
+    settingsKey: null,
+  });
+  assert.deepEqual(deviceControlState({ ...base, session: waitingOther }), {
+    ready: false,
+    settingsUnavailable: 'Test iPhone is kept for Other team, who is away.',
+    settingsKey: null,
+  });
+
+  // During Take Control, even after deviceSessions reports holder: you, Settings waits for cleanup (.done).
+  assert.deepEqual(deviceControlState({ ...base, session: mine1, takingOver: true }), {
+    ready: false,
+    settingsUnavailable: 'Taking control of Test iPhone…',
+    settingsKey: null,
+  });
+
+  // Once Take Control confirms, Settings mounts under this holder's key and remounts if a new hold begins.
+  assert.deepEqual(deviceControlState({ ...base, session: mine1, takingOver: false }), {
+    ready: true,
+    settingsUnavailable: null,
+    settingsKey: `you:${NOW}`,
+  });
+  assert.deepEqual(deviceControlState({ ...base, session: mine2, takingOver: false }), {
+    ready: true,
+    settingsUnavailable: null,
+    settingsKey: `you:${NOW + 10_000}`,
+  });
+
+  // Free, waiting-mine, or reconnecting to a sessions host waits for an active hold.
+  for (const session of [undefined, waitingMine]) {
+    assert.deepEqual(deviceControlState({ ...base, fleet: false, keepsSessions: true, session }), {
+      ready: false,
+      settingsUnavailable: 'Hold this device to read its settings.',
+      settingsKey: null,
+    });
+  }
+
+  // A standalone host without device sessions loads Settings directly.
+  assert.deepEqual(deviceControlState({ ...base, fleet: false, keepsSessions: false, session: undefined }), {
+    ready: true,
+    settingsUnavailable: null,
+    settingsKey: 'direct',
+  });
+});
+
+test('end-to-end Take Control flow coordinates confirmation, stream restart and Settings under the current holder', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const canvasRestarts: string[] = [];
+  const settingsFetches: string[] = [];
+  let mountedSettingsKey: string | null = null;
+  const syncSettings = () => {
+    const state = deviceControlState({
+      connected: true,
+      devicesReady: true,
+      fleet: true,
+      keepsSessions: page.keepsSessions,
+      device: { name: 'Phone' },
+      selectedHeld: heldReason('Phone', page.book.session(D)),
+      session: page.book.session(D),
+      takingOver: page.takingOver.getSnapshot().has(D),
+    });
+    const nextKey = state.settingsUnavailable ? null : state.settingsKey;
+    if (nextKey !== mountedSettingsKey) {
+      mountedSettingsKey = nextKey;
+      if (nextKey) settingsFetches.push(nextKey);
+    }
+  };
+  page.book.subscribe(syncSettings);
+  page.takingOver.subscribe(syncSettings);
+
+  report(fromHost[3]);
+  assert.equal(mountedSettingsKey, null);
+  assert.deepEqual(settingsFetches, []);
+
+  // User confirms Take Control on D while on a multi-device Canvas, then selects A before completion.
+  const question = ask(D);
+  assert.ok(question);
+  const pending = page.takeOver(question, id => {
+    const step = takeControlStreamStep({
+      deviceId: id,
+      deviceState: 'booted',
+      gridActive: false,
+      canvasActive: true,
+      selectedId: A,
+      stoppedMirrorId: null,
+      cycling: false,
+      mainMirror: { deviceId: null, status: 'idle' },
+      hasCanvasEngine: true,
+    });
+    if (step.canvasId) {
+      canvasRestarts.push(step.canvasId);
+      page.streamEnded(step.canvasId, null);
+    }
+  });
+  assert.equal(ask(D), null, 'repeated click cannot open a second prompt');
+  page.streamEnded(D, 'You no longer have access to Phone.');
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  assert.equal(mountedSettingsKey, null, 'Settings does not fetch while host cleanup is still running');
+  assert.deepEqual(settingsFetches, []);
+  assert.deepEqual(canvasRestarts, []);
+
+  requests[0].resolve({ type: 'done' });
+  await pending;
+  assert.deepEqual(canvasRestarts, [D], 'Canvas restarts D specifically even though A is selected');
+  assert.equal(mountedSettingsKey, `you:${NOW}`);
+  assert.deepEqual(settingsFetches, [`you:${NOW}`]);
+
+  // If another person takes the device later, Settings unmounts immediately.
+  report({ ...fromHost[1], deviceId: D });
+  assert.equal(mountedSettingsKey, null);
+});
+
+test('SessionBar, SessionLayer and ToolsPanel wire repeat-confirmation guards and holder-keyed Settings', () => {
+  const sessionsSource = readFileSync(new URL('../../Web/src/components/Sessions.tsx', import.meta.url), 'utf8');
+  assert.match(sessionsSource, /key=\{bar\.action\.kind\}/, 'SessionBar keys its button by action kind so focus never morphs into End Session');
+  assert.match(sessionsSource, /disabled=\{takingOver\}/, 'SessionBar disables the action button while Take Control is in flight');
+  assert.match(sessionsSource, /onClose=\{\(\) => \{[\s\S]*pageSessions\.question\.set\(null\)/, 'SessionLayer clears stale questions when the dialog closes');
+
+  const toolsSource = readFileSync(new URL('../../Web/src/components/ToolsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(toolsSource, /key=\{settingsKey \? `\$\{deviceId\}:\$\{settingsKey\}` : deviceId\}/, 'ToolsPanel keys DeviceSettings by the active holder');
 });
 
 test('a refused or outdated Take Control never restarts the picture', async () => {

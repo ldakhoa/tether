@@ -47,6 +47,17 @@ export function useEndedStreams(): ReadonlyMap<string, string> {
   return useSyncExternalStore(pageSessions.endedStreams.subscribe, pageSessions.endedStreams.getSnapshot);
 }
 
+/** Devices with an active in-flight takeover request. */
+export function useTakingOverDevices(): ReadonlySet<string> {
+  return useSyncExternalStore(pageSessions.takingOver.subscribe, pageSessions.takingOver.getSnapshot);
+}
+
+/** Whether a takeover request is currently in flight for `deviceId`. */
+export function useTakingOver(deviceId: string | undefined): boolean {
+  const takingOver = useTakingOverDevices();
+  return deviceId !== undefined && takingOver.has(deviceId);
+}
+
 /** The time now, redrawn every 15 seconds while a session waits, so minutes left stay true. */
 export function useSessionClock(snapshot: SessionsSnapshot): number {
   const [now, setNow] = useState(() => Date.now());
@@ -66,6 +77,7 @@ export function useSessionClock(snapshot: SessionsSnapshot): number {
  */
 export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'name'> | null; onEnd: () => void }) {
   const snapshot = useSessions();
+  const takingOver = useTakingOver(device?.id);
   const session = device ? snapshot.byDevice.get(device.id) : undefined;
   const bar = device && session ? sessionBar(device.name, session) : null;
   return (
@@ -80,16 +92,19 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
           <span className="min-w-0 flex-1">{bar.text}</span>
           {bar.action && (
             <button
+              key={bar.action.kind}
               type="button"
               className="push-button"
+              disabled={takingOver}
               onClick={() => {
+                if (takingOver) return;
                 if (bar.action?.kind === 'end') {
                   onEnd();
                   void pageSessions.endSession(device.id);
                 } else pageSessions.askTakeOver(device, session);
               }}
             >
-              {bar.action.label}
+              {takingOver && bar.action.kind === 'takeControl' ? 'Taking Control…' : bar.action.label}
             </button>
           )}
         </>
@@ -139,6 +154,9 @@ export function SessionLayer({ onTakeControl }: { onTakeControl: (deviceId: stri
         aria-labelledby="take-over-title"
         aria-describedby="take-over-message"
         onCancel={() => pageSessions.question.set(null)}
+        onClose={() => {
+          if (pageSessions.question.getSnapshot() === question) pageSessions.question.set(null);
+        }}
       >
         <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
           <div className="min-w-0">

@@ -8,7 +8,7 @@ import { sessionAccess, sessionLabel } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Protocol } from '../types.ts';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
-import { useSessionClock, useSessions } from './Sessions.tsx';
+import { useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
 
 interface GridPanelProps {
   devices: Device[];
@@ -44,8 +44,9 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
   // On a Mac that keeps one person per device the Grid draws only devices this person may already
   // see, so opening it takes no free device; Focus opens one.
   const sessions = useSessions();
+  const takingOver = useTakingOver(id);
   const access = sessionAccess(sessions.byDevice.get(id));
-  const streams = !sessions.kept || access === 'yours' || access === 'watch';
+  const streams = (!sessions.kept || access === 'yours' || access === 'watch') && !takingOver;
   const sessionText = sessionLabel(sessions, id, useSessionClock(sessions));
 
   useLayoutEffect(() => {
@@ -66,7 +67,7 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
       mounted = false;
       mirror.destroy();
     };
-  }, [connection, protocol, codecPreference, id, device.platform, streams]);
+  }, [connection, protocol, codecPreference, id, device.platform, streams, access]);
 
   const live = streams && view.status === 'live';
   const status = shuttingDown ? 'Shutting down…'
