@@ -79,6 +79,9 @@ static BOOL TSBAXWebContentProcess(int pid) {
 @property (nonatomic) unsigned int displayID;
 /// The frontmost interface's size, which hit-test points are in; zero when it is not known.
 @property (nonatomic) CGSize interfaceSize;
+/// Turns a point upright for the interface into the display's own space, where the simulator
+/// hit-tests; nil when the two are the same.
+@property (nonatomic, copy, nullable) CGPoint (^nativePoint)(CGPoint);
 @property (nonatomic) uint64_t deadline;  // dispatch_time_t
 @property (atomic) BOOL timedOut;
 /// Answers every request of this read, or nil to ask CoreSimulator.
@@ -462,6 +465,7 @@ static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, TSBAX
     if (unplacedSpace) *unplacedSpace = nil;
     unsigned contextID = 0;
     unsigned int displayID = context.displayID;
+    if (!nativePoint) nativePoint = context.nativePoint;
     TSBAXNode *node = TSBAXHit(translator, token, displayID, nativePoint ? nativePoint(point) : point, &contextID);
     if (!node || node.frame.size.width <= 0 || node.frame.size.height <= 0) return node;
     CGRect upright = [TSBAccessibility uprightFrame:node.frame hitAt:point interfaceSize:context.interfaceSize];
@@ -520,7 +524,9 @@ static void TSBAXFetchHits(TSBAXReadContext *context, NSArray<NSValue *> *covere
         for (NSValue *rect in covered) {
             if ((known = NSPointInRect(point.pointValue, rect.rectValue))) break;
         }
-        if (!known) [wanted addObject:point];
+        if (known) continue;
+        // The reader answers the hit tests that follow, which ask at native points.
+        [wanted addObject:context.nativePoint ? [NSValue valueWithPoint:context.nativePoint(point.pointValue)] : point];
     }
     if (![context.reader fetchHitsAt:wanted display:context.displayID deadline:context.deadline]) context.readerFailed = YES;
 }
@@ -924,7 +930,8 @@ static NSArray<NSValue *> *TSBAXSamplePages(TSBAXSampler *sampler, NSArray<NSVal
     NSMutableArray<NSValue *> *pages = [NSMutableArray array], *centers = [NSMutableArray array];
     for (NSValue *cell in cells) {
         NSPoint center = NSMakePoint(NSMidX(cell.rectValue), NSMidY(cell.rectValue));
-        TSBAXNode *node = TSBAXHit(sampler->translator, sampler->token, sampler->context.displayID, center, NULL);
+        TSBAXNode *node = TSBAXHit(sampler->translator, sampler->token, sampler->context.displayID,
+                                   sampler->context.nativePoint ? sampler->context.nativePoint(center) : center, NULL);
         if (!node.webContent) continue;
         [pages addObject:cell];
         [centers addObject:[NSValue valueWithPoint:center]];
@@ -1230,7 +1237,7 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
     });
 }
 
-+ (void)readTreeOfDevice:(TSBDevice *)device reader:(TSBAXReader *)reader displayID:(unsigned int)displayID timeout:(NSTimeInterval)timeout maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth sampleSize:(CGSize)sampleSize samplingPlan:(TSBAXSamplingPlan *)plan recheck:(BOOL)recheck observedVersion:(uint64_t)observedVersion completion:(void (^)(TSBAXNode *, NSArray<TSBAXNode *> *, BOOL, NSError *))completion {
++ (void)readTreeOfDevice:(TSBDevice *)device reader:(TSBAXReader *)reader displayID:(unsigned int)displayID timeout:(NSTimeInterval)timeout maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth sampleSize:(CGSize)sampleSize nativePoint:(CGPoint (^)(CGPoint, CGSize))nativePoint samplingPlan:(TSBAXSamplingPlan *)plan recheck:(BOOL)recheck observedVersion:(uint64_t)observedVersion completion:(void (^)(TSBAXNode *, NSArray<TSBAXNode *> *, BOOL, NSError *))completion {
     // The deadline starts now, so time spent queued behind another read counts against it.
     uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
     dispatch_async(TSBAXReadQueue(), ^{
@@ -1291,6 +1298,9 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
                 // the space hit tests use; a landscape app is wide although the display is not.
                 CGSize size = root.frame.size.width > 0 && root.frame.size.height > 0 ? root.frame.size : sampleSize;
                 context.interfaceSize = size;
+                if (nativePoint && !CGSizeEqualToSize(size, sampleSize)) {
+                    context.nativePoint = ^CGPoint(CGPoint point) { return nativePoint(point, size); };
+                }
                 traced = TSBTraceBegin();
                 @try {
                     TSBAXNode *visible = root;

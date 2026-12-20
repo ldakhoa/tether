@@ -377,12 +377,17 @@ NS_SWIFT_SENDABLE
 /// `timeout`, after which the read finishes with whatever it has and `truncated` set.
 /// `maxElements` bounds the size. `completion` runs on an arbitrary queue.
 ///
-/// With a non-zero `sampleSize` (the screen in the translator's points, upright), parts of the
+/// With a non-zero `sampleSize` (the display in its own space, in points), parts of the
 /// screen that no element of the tree covers are hit-tested on a grid, and elements found that
 /// way and missing from the tree come back in `extras` without children: web content, remote
 /// views and other processes' elements the tree walk cannot reach.
 /// A recheck before input or after a full observation can use the plan if the
 /// layout and the previously sampled parts of the picture are unchanged.
+///
+/// The simulator hit-tests in the display's own space, while the sampling works upright for the
+/// interface. When the frontmost interface is turned (its size differs from `sampleSize`),
+/// `nativePoint` turns a point upright for an interface of the given size into the display's
+/// space; nil leaves points as they are.
 + (void)readTreeOfDevice:(TSBDevice *)device
                   reader:(nullable TSBAXReader *)reader
                displayID:(unsigned int)displayID
@@ -390,6 +395,7 @@ NS_SWIFT_SENDABLE
              maxElements:(NSUInteger)maxElements
                 maxDepth:(NSUInteger)maxDepth
               sampleSize:(CGSize)sampleSize
+             nativePoint:(nullable CGPoint (NS_SWIFT_SENDABLE ^)(CGPoint point, CGSize interfaceSize))nativePoint
             samplingPlan:(nullable TSBAXSamplingPlan *)samplingPlan
                  recheck:(BOOL)recheck
          observedVersion:(uint64_t)observedVersion

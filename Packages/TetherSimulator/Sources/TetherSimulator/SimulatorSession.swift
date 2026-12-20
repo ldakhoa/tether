@@ -929,7 +929,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard device != .portrait else { return .portrait }
         let bridgeDevice = self.bridgeDevice
         let frame: CGRect? = try? await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, reader: accessibilityReader?.connection(), displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, samplingPlan: nil, recheck: false, observedVersion: 0) { root, _, _, error in
+            TSBAccessibility.readTree(of: bridgeDevice, reader: accessibilityReader?.connection(), displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0) { root, _, _, error in
                 if let root { resume(.success(root.frame)) } else { resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No application."), operation: "reading the frontmost application"))) }
             }
         }
@@ -1222,7 +1222,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         return try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
             TSBAccessibility.readTree(
                 of: bridgeDevice, reader: reader, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60,
-                sampleSize: .zero, samplingPlan: nil, recheck: false, observedVersion: 0
+                sampleSize: .zero, nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0
             ) { root, _, truncated, error in
                 guard let root, !truncated, error == nil else { return resume(.success(nil)) }
                 var scan = PasteField.Scan()
@@ -1549,8 +1549,19 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0" && !nativeOnly
         let sampleSize = sampling ? (display?.info.pointSize ?? .zero) : .zero
         let plan = sampling && tracksTouchResponse ? display?.samplingPlan : nil
+        // The simulator hit-tests in the display's own space, and the sampling works upright for
+        // the app's interface: a turned interface needs its points turned. The device orientation
+        // is asked before the read so the read can do that; the inner screen of a foldable reports
+        // frames its own way and keeps the points as they are.
+        let mainScreen = display.map { Self.screenTurn(screenName: $0.screenName) == .portrait } ?? false
+        let deviceOrientation: DeviceOrientation = mainScreen ? ((try? await orientationMonitor?.refresh()) ?? .portrait) : .portrait
+        let platform = self.device.platform
+        let nativeSize = display?.info.pointSize ?? .zero
+        let nativePoint: (@Sendable (CGPoint, CGSize) -> CGPoint)? = mainScreen && sampling ? { @Sendable point, interfaceSize in
+            SimulatorOrientation.hitTestPoint(point, interfaceSize: interfaceSize, device: deviceOrientation, nativeSize: nativeSize, platform: platform)
+        } : nil
         let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, reader: reader, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, samplingPlan: plan, recheck: recheck, observedVersion: observedVersion) { root, extras, truncated, error in
+            TSBAccessibility.readTree(of: bridgeDevice, reader: reader, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, nativePoint: nativePoint, samplingPlan: plan, recheck: recheck, observedVersion: observedVersion) { root, extras, truncated, error in
                 if let root {
                     let additional = extras.map { node in
                         var element = AccessibilityConversion.hitElement(from: node)
@@ -1586,8 +1597,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             let turn = Self.screenTurn(screenName: display.screenName)
             let interface: DeviceOrientation
             if turn == .portrait {
-                let device = (try? await orientationMonitor?.refresh()) ?? .portrait
-                interface = SimulatorOrientation.interfaceOrientation(device: device, applicationFrame: tree.applicationFrame, platform: self.device.platform)
+                interface = SimulatorOrientation.interfaceOrientation(device: deviceOrientation, applicationFrame: tree.applicationFrame, platform: self.device.platform)
             } else {
                 // On the inner screen apps report frames upright for the picture, while the Home
                 // Screen reports them in the panel's own space already.
