@@ -587,8 +587,7 @@ static void TSBAXLeaves(TSBAXNode *node, NSMutableArray<TSBAXNode *> *leaves) {
 
 /// What another process draws over the app at `point`, or nil: Notification Center and other
 /// SpringBoard overlays leave the app frontmost as far as accessibility goes.
-static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsigned int displayID, NSPoint point, int rootPID, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets) {
-    TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL, nil);
+static TSBAXNode *_Nullable TSBAXForeignIn(TSBAXNode *_Nullable hit, NSPoint point, int rootPID, NSSet<NSString *> *keys) {
     if (!hit || hit.pid == rootPID || hit.pid == 0) return nil;
     if ([keys containsObject:TSBAXKey(hit.role, hit.label, hit.frame)]) return nil;
     // A WebContent hit owns the input even if AX describes text next to it.
@@ -596,17 +595,23 @@ static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsig
     return NSPointInRect(point, NSInsetRect(hit.frame, -2, -2)) || hit.webContent ? hit : nil;
 }
 
+static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsigned int displayID, NSPoint point, int rootPID, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets) {
+    return TSBAXForeignIn(TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL, nil), point, rootPID, keys);
+}
+
 /// Leaves of the tree hidden behind another process's elements. Five probes decide whether
 /// anything foreign is on top at all, so the per-leaf check runs only when it is.
 static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, TSBAXNode *root, CGSize size, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets, TSBAXReadContext *context, CFAbsoluteTime stop, BOOL *hasForeignWindow, BOOL *cutShort) {
     CGFloat w = size.width, h = size.height;
     NSPoint probes[] = { {w / 2, h / 2}, {w / 4, h / 4}, {3 * w / 4, h / 4}, {w / 4, 3 * h / 4}, {3 * w / 4, 3 * h / 4} };
-    BOOL foreign = NO;
+    BOOL foreign = NO, webPageOnTop = NO;
     NSMutableArray<NSValue *> *points = [NSMutableArray array];
     for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) [points addObject:[NSValue valueWithPoint:probes[i]]];
     TSBAXFetchHits(context, @[], points);
-    for (size_t i = 0; i < sizeof probes / sizeof probes[0] && !foreign; i++) {
-        foreign = TSBAXForeignAt(translator, token, context.displayID, probes[i], root.pid, keys, offsets) != nil;
+    for (size_t i = 0; i < sizeof probes / sizeof probes[0] && !webPageOnTop; i++) {
+        TSBAXNode *cover = TSBAXForeignAt(translator, token, context.displayID, probes[i], root.pid, keys, offsets);
+        foreign = foreign || cover != nil;
+        webPageOnTop = cover.webContent;
     }
     *hasForeignWindow = foreign;
     if (!foreign) return [NSSet set];
@@ -622,13 +627,17 @@ static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, T
             break;
         }
         NSPoint centre = NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame));
-        TSBAXNode *cover = TSBAXForeignAt(translator, token, context.displayID, centre, root.pid, keys, offsets);
-        // Keep containers hosting remote children (e.g. widgets). Native leaves
-        // behind a web page must not mask its grid, even if the returned text
-        // fits entirely inside the leaf.
-        if (!cover) continue;
-        BOOL webOverlay = leaf.pid == root.pid && !TSBAXIsContainerRole(leaf.role) && cover.webContent;
-        if (webOverlay || !CGRectContainsRect(NSInsetRect(leaf.frame, -1, -1), cover.frame)) {
+        TSBAXNode *hit = TSBAXHitPlaced(translator, token, context.displayID, centre, offsets, NULL, nil);
+        // A hit test the simulator gave up on says nothing about what is there.
+        if (context.ended) {
+            *cutShort = YES;
+            break;
+        }
+        TSBAXNode *cover = TSBAXForeignIn(hit, centre, root.pid, keys);
+        TSBAXHitAnswer answer = cover ? TSBAXHitAnswerOther : hit ? TSBAXHitAnswerApp : TSBAXHitAnswerNothing;
+        if ([TSBAccessibility isElementHiddenWithRole:leaf.role frame:leaf.frame inApp:leaf.pid == root.pid answer:answer
+                                           coverFrame:cover ? cover.frame : NSZeroRect coverIsWeb:cover.webContent
+                                         webPageOnTop:webPageOnTop screenSize:size]) {
             [occluded addObject:leaf];
         }
     }
@@ -1345,6 +1354,29 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
         if (context.timedOut) error = TSBMakeError(TSBErrorTimedOut, @"the simulator's Split View layout", nil);
         completion(root, pids, error);
     });
+}
+
++ (BOOL)isElementHiddenWithRole:(NSString *)role frame:(CGRect)frame inApp:(BOOL)inApp answer:(TSBAXHitAnswer)answer
+                      coverFrame:(CGRect)coverFrame coverIsWeb:(BOOL)coverIsWeb webPageOnTop:(BOOL)webPageOnTop screenSize:(CGSize)size {
+    BOOL container = TSBAXIsContainerRole(role);
+    switch (answer) {
+    case TSBAXHitAnswerOther:
+        // Keep containers hosting remote children (e.g. widgets). Native leaves behind a web
+        // page must not mask its grid, even if the returned text fits entirely inside the leaf.
+        return (inApp && !container && coverIsWeb) || !CGRectContainsRect(NSInsetRect(frame, -1, -1), coverFrame);
+    case TSBAXHitAnswerNothing: {
+        // A page drawn over the app answers only where it has elements of its own. Where it has
+        // none, nothing at all answers, not even the app's element below it: no touch reaches
+        // that element, so it is no part of the screen. Elements outside the screen answer
+        // nothing either and are kept.
+        CGPoint centre = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+        BOOL onScreen = CGRectContainsPoint(CGRectMake(0, 0, size.width, size.height), centre);
+        return webPageOnTop && inApp && !container && onScreen;
+    }
+    case TSBAXHitAnswerApp:
+        return NO;
+    }
+    return NO;
 }
 
 + (BOOL)placeFrame:(CGRect)frame hitAt:(CGPoint)point elementAt:(BOOL (NS_NOESCAPE ^)(CGPoint))elementAt offset:(CGPoint *)offset {

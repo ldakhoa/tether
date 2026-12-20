@@ -435,6 +435,55 @@ struct HitTestPlacementTests {
     }
 }
 
+/// Deciding which of the app's elements another process draws over.
+struct CoveredElementTests {
+    private let screen = CGSize(width: 834, height: 1210)
+    // A native button on a wide screen, where a full-screen web page over the app has no element.
+    private let button = CGRect(x: 604, y: 74.5, width: 74, height: 30)
+
+    private func hidden(
+        _ frame: CGRect, role: String = "AXButton", inApp: Bool = true, answer: TSBAXHitAnswer,
+        cover: CGRect = .zero, coverIsWeb: Bool = false, webPageOnTop: Bool
+    ) -> Bool {
+        TSBAccessibility.isElementHidden(
+            withRole: role, frame: frame, inApp: inApp, answer: answer, coverFrame: cover, coverIsWeb: coverIsWeb,
+            webPageOnTop: webPageOnTop, screenSize: screen)
+    }
+
+    @Test func anElementWhereAPageOverTheAppAnswersNothingIsHidden() {
+        #expect(hidden(button, answer: .nothing, webPageOnTop: true))
+    }
+
+    @Test func anElementThatAnswersNothingWithoutAPageOnTopIsKept() {
+        #expect(!hidden(button, answer: .nothing, webPageOnTop: false))
+    }
+
+    @Test func anElementThatAnswersForItselfIsKept() {
+        #expect(!hidden(button, answer: .app, webPageOnTop: true))
+    }
+
+    @Test func anElementOutsideTheScreenIsKept() {
+        let below = button.offsetBy(dx: 0, dy: 2000)
+        #expect(!hidden(below, answer: .nothing, webPageOnTop: true))
+    }
+
+    @Test func containersAndOtherProcessesElementsAreKept() {
+        #expect(!hidden(button, role: "AXGroup", answer: .nothing, webPageOnTop: true))
+        #expect(!hidden(button, inApp: false, answer: .nothing, webPageOnTop: true))
+    }
+
+    @Test func anElementUnderAWebElementIsHidden() {
+        let heading = CGRect(x: 24, y: 56, width: 284, height: 51)
+        #expect(hidden(CGRect(x: 16, y: 74.5, width: 572, height: 30), answer: .other, cover: heading, coverIsWeb: true, webPageOnTop: true))
+    }
+
+    @Test func aContainerHostingAnotherProcessesElementIsKept() {
+        let widget = CGRect(x: 20, y: 100, width: 300, height: 300)
+        let inside = CGRect(x: 40, y: 120, width: 100, height: 100)
+        #expect(!hidden(widget, role: "AXGroup", answer: .other, cover: inside, webPageOnTop: false))
+    }
+}
+
 struct ContainerMergeTests {
     @Test func aNavigationPushCanExposeTwoPagesAtOnce() {
         let size = CGSize(width: 402, height: 874)

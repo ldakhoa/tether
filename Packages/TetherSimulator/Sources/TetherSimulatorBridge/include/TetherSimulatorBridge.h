@@ -357,6 +357,16 @@ NS_SWIFT_SENDABLE
 - (BOOL)waitUntilReady:(NSTimeInterval)timeout NS_SWIFT_NAME(waitUntilReady(_:));
 @end
 
+/// What a hit test at an element of the frontmost app answered.
+typedef NS_ENUM(NSInteger, TSBAXHitAnswer) {
+    /// Nothing answered.
+    TSBAXHitAnswerNothing,
+    /// The app itself, or something that does not cover the element.
+    TSBAXHitAnswerApp,
+    /// Another process that draws over the app there.
+    TSBAXHitAnswerOther,
+};
+
 /// Reads the iOS accessibility tree through AccessibilityPlatformTranslation and CoreSimulator.
 NS_SWIFT_SENDABLE
 @interface TSBAccessibility : NSObject
@@ -405,6 +415,14 @@ NS_SWIFT_SENDABLE
                        points:(NSArray<NSValue *> *)points
                       timeout:(NSTimeInterval)timeout
                    completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<NSNumber *> *pids, NSError *_Nullable error))completion;
+
+/// Whether an element of the screen (`role`, `frame`) is hidden behind what another process draws
+/// over the app, from what a hit test at its centre answered. `inApp` says the element is the
+/// frontmost app's own; `coverFrame` and `coverIsWeb` describe the other process's element when
+/// `answer` is `TSBAXHitAnswerOther`. `webPageOnTop` says a web page of another process was found
+/// drawn over the app.
++ (BOOL)isElementHiddenWithRole:(nullable NSString *)role frame:(CGRect)frame inApp:(BOOL)inApp answer:(TSBAXHitAnswer)answer
+                      coverFrame:(CGRect)coverFrame coverIsWeb:(BOOL)coverIsWeb webPageOnTop:(BOOL)webPageOnTop screenSize:(CGSize)size;
 
 /// Where an element found by hit-testing at `point` is on screen, when its reported `frame` may
 /// be in another space: elements another process draws inside the app (a system sheet, a Home
