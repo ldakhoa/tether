@@ -144,10 +144,10 @@ Tether may offer more tools than this file lists.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
   with their refs, roles, frames and centers, and sets the baseline for your next diff on the
-  device. Refs and that baseline are your own: the local agents share one set, a fleet agent has
-  its own, and what a person reads is in neither, so a ref read by someone else, or one issued
-  before the device changed hands, fails with stale_ref. For taps, prefer a ref from the most
-  recent snapshot or diff.
+  device. Local agents share one set of refs and a baseline. Each fleet agent has its own.
+  A person's browser reads, flow replays and draft reviews stay separate. A ref issued to
+  another holder fails with stale_ref. For taps, prefer a ref from the most recent snapshot
+  or diff.
   `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
@@ -309,9 +309,10 @@ Tether may offer more tools than this file lists.
   build; and a call that read the device a second or more after it began (`wait_for`, `settle`,
   `launch_app`, an action that waits, settles, searches or returns the screen, or
   an accessibility check at the largest text size) fails with what it did, under screen_withheld or
-  outcome_withheld in JSON, but not the screen, its changes or how its wait ended. The refs read
-  before are dropped then, and a ref from before fails with stale_ref: call `describe_ui` again
-  when the device is back.
+  outcome_withheld in JSON, but not the screen, its changes or how its wait ended. When the
+  holder refuses a call or withholds its result, your earlier refs for that device fail with
+  stale_ref. Call `describe_ui` again when the device is back. If no call was refused or
+  withheld, earlier refs can still work.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
@@ -454,6 +455,10 @@ tether buffer stop
   Marks a note resolved (or needing the person) and captures a fresh after-crop by default.
 - `save_review`: `device`, `request_id`, `outcome` (`submitted` | `approved` | `declined`),
   `prompt`, `title`, `notes`, `context`, `format` (`text` | `json`).
+  When a person submits a review with elements from the Mac or a browser, the local agents
+  get refs for its latest screen and that screen becomes their next diff baseline. Use the refs
+  on the saved notes. If a note no longer matches a unique element, look again with `describe_ui`.
+  A discarded draft or a review saved without elements leaves your baseline alone.
 
 ## Network capture (offered when Tether can record traffic)
 

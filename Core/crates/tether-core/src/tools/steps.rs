@@ -143,15 +143,14 @@ pub(super) fn final_screen(
     action: &str,
     skipped: bool,
 ) -> String {
-    let snapshot = ax_refs::lock(&host.ax_refs, refs)
-        .entry(device_id)
-        .snapshot(
-            tree,
-            SnapshotFilter {
-                interactive_only,
-                include_offscreen: false,
-            },
-        );
+    let snapshot = ax_refs::lock(&host.ax_refs, refs).snapshot(
+        device_id,
+        tree,
+        SnapshotFilter {
+            interactive_only,
+            include_offscreen: false,
+        },
+    );
     let mut result = json!({"action": action, "ui": snapshot});
     if skipped {
         result["skipped"] = json!(true);

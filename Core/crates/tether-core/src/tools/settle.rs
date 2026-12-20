@@ -179,9 +179,7 @@ pub(super) async fn run(
     let waited_ms = started.elapsed().as_millis() as u64;
     let tree = last.map(|(tree, _)| tree);
     let diff = tree.as_ref().map_or_else(UiDiff::default, |tree| {
-        ax_refs::lock(&host.ax_refs, refs)
-            .entry(device_id)
-            .diff(tree.clone())
+        ax_refs::lock(&host.ax_refs, refs).diff(device_id, tree.clone())
     });
     Ok(Settled {
         status: Status {

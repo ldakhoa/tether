@@ -268,8 +268,8 @@ impl ToolSession {
         self
     }
 
-    /// Makes what this session reads a person's (a paired browser's calls): no refs, diff
-    /// baseline or tap hint of theirs reaches an agent, and none of the agents' reaches them.
+    /// A paired browser's reads belong to the person. Saving a review with elements
+    /// takes a separate snapshot for the agents.
     pub(crate) fn reads_for_person(&mut self) {
         self.refs = RefOwner::Person;
     }
@@ -721,9 +721,28 @@ impl ToolSession {
                 "Start the device before clearing app data.".into(),
             ));
         }
+        let call = self.call_on(&parsed, device.as_ref(), recorder);
+        let Some(device) = &device else {
+            return call.await;
+        };
+        let owner = if tool == Tool::SaveReview {
+            super::review::recipient(&self.refs)
+        } else {
+            &self.refs
+        };
+        self.host.ax_refs.during_call(&device.id, owner, call).await
+    }
+
+    async fn call_on(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        mut recorder: ActivityRecorder,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let tool = parsed.tool;
         // One person per device: a person's device is not the agents' to read or drive. Releasing
         // asks nothing, since it only gives the device back.
-        if let (Some(device), Some(holds)) = (&device, self.device_holds())
+        if let (Some(device), Some(holds)) = (device, self.device_holds())
             && tool != Tool::ReleaseDevice
             && let Err(sentence) = unless_cancelled(self.claim(&device.id, holds.as_ref())).await?
         {
@@ -734,55 +753,39 @@ impl ToolSession {
                 false,
             ));
         }
-        if let (ToolCall::WatchFrame(_), Some(device)) = (&parsed.call, &device) {
+        if let (ToolCall::WatchFrame(_), Some(device)) = (&parsed.call, device) {
             // Never begun, so dropping it publishes nothing: the frame is part of a run.
             drop(recorder);
-            return self.watch_frame(&parsed, device).await;
+            return self.watch_frame(parsed, device).await;
         }
-        recorder.begin(parsed.call.summary(), device.as_ref().map(|d| d.id.clone()));
+        recorder.begin(parsed.call.summary(), device.map(|d| d.id.clone()));
 
         let result = match &parsed.call {
             ToolCall::RequestUser { message, reason } => {
-                self.request_user(message, *reason, device.as_ref()).await
+                self.request_user(message, *reason, device).await
             }
             ToolCall::Review(ReviewCall::Request { message, json }) => {
-                self.request_review(message, *json, device.as_ref()).await
+                self.request_review(message, *json, device).await
             }
             ToolCall::Review(call) => {
-                super::review::run(
-                    &self.host,
-                    &self.client(),
-                    &self.refs,
-                    device.as_ref(),
-                    call,
-                )
-                .await
+                super::review::run(&self.host, &self.client(), &self.refs, device, call).await
             }
-            ToolCall::Batch { steps, return_ui } => {
-                self.batch(steps, device.as_ref(), *return_ui).await
-            }
-            ToolCall::RunSteps { lines } => self.run_steps(lines, device.as_ref()).await,
+            ToolCall::Batch { steps, return_ui } => self.batch(steps, device, *return_ui).await,
+            ToolCall::RunSteps { lines } => self.run_steps(lines, device).await,
             ToolCall::RunGoal {
                 goal,
                 app,
                 max_steps,
                 save,
             } => {
-                self.run_goal(
-                    goal,
-                    app.as_deref(),
-                    *max_steps,
-                    save.as_deref(),
-                    device.as_ref(),
-                )
-                .await
+                self.run_goal(goal, app.as_deref(), *max_steps, save.as_deref(), device)
+                    .await
             }
             _ => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.run_one(&parsed, device.as_ref(), false, &progress, &note)
-                    .await
+                self.run_one(parsed, device, false, &progress, &note).await
             }
         };
         match result {
@@ -2554,5 +2557,83 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
             device.state == DeviceState::Booted
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ax_refs::{self, SnapshotFilter};
+    use crate::device::DeviceRegistry;
+    use crate::host::{FixedApprovals, NoObserver};
+    use crate::model::Rect;
+    use crate::testing::FakeBackend;
+    use serde_json::json;
+
+    /// Exercise the internal readers without widening the tools offered on pinned connections.
+    #[tokio::test(start_paused = true)]
+    async fn run_and_review_screens_belong_to_their_reader() {
+        let backend = Arc::new(FakeBackend::new());
+        let id = "FAKE-IPHONE";
+        let phone = backend.fake_session(id).unwrap();
+        let tree = UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![
+            UiElement::new("Button", Rect::new(20., 200., 120., 40.)).label("Private"),
+        ]);
+        phone.set_ui_tree(tree);
+        let mut host = ToolHost::new(
+            DeviceRegistry::new(vec![backend]),
+            Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+            Arc::new(NoObserver),
+        );
+        let folder = std::env::temp_dir().join(format!("reviews-{}", uuid::Uuid::new_v4()));
+        host.reviews = Arc::new(crate::review::ReviewStore::new(folder.clone()));
+        let host = Arc::new(host);
+        let mut session = ToolSession::new(host.clone(), AgentClient::new("Test Agent"));
+        session.refs = RefOwner::Lease("lease".into());
+        for (tool, args) in [
+            ("wait_for", json!({"label":"Private","return_ui":true})),
+            (
+                "batch",
+                json!({"return_ui":true,"steps":[
+                    {"tool":"tap","arguments":{"label":"Absent"},"when":{"label":"Absent"}}
+                ]}),
+            ),
+            ("run_steps", json!({"commands":"tap \"Absent\""})),
+            (
+                "save_review",
+                json!({"format":"json", "notes":[{"text":"Change the button"}]}),
+            ),
+        ] {
+            let mut args = args;
+            args["device"] = json!(id);
+            let local =
+                UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![
+                    UiElement::new("Button", Rect::new(20., 200., 120., 40.)).label("Local"),
+                ]);
+            ax_refs::lock(&host.ax_refs, &RefOwner::Agents).snapshot(
+                id,
+                local,
+                SnapshotFilter::default(),
+            );
+            host.ax_refs.forget(id, &session.refs);
+            let output = session.call(tool, args.as_object().unwrap()).await.unwrap();
+            assert_eq!(
+                output.is_error,
+                tool == "run_steps",
+                "{}",
+                output.joined_text()
+            );
+            assert!(
+                output.joined_text().contains("Private"),
+                "{tool}: {}",
+                output.joined_text()
+            );
+            for (owner, label) in [(&session.refs, "Private"), (&RefOwner::Agents, "Local")] {
+                let mut refs = ax_refs::lock(&host.ax_refs, owner);
+                let (_, screen) = refs.get(id).unwrap().latest_screen().unwrap();
+                assert!(screen.contains(label), "{tool}: {screen}");
+            }
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

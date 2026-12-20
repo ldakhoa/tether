@@ -327,15 +327,14 @@ impl Executor<'_> {
                         voiceover::describe(&tree, reader)
                     }
                 } else if *refs {
-                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs)
-                        .entry(&device.id)
-                        .snapshot(
-                            tree,
-                            SnapshotFilter {
-                                include_offscreen: *include_offscreen,
-                                interactive_only: *interactive_only,
-                            },
-                        );
+                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs).snapshot(
+                        &device.id,
+                        tree,
+                        SnapshotFilter {
+                            include_offscreen: *include_offscreen,
+                            interactive_only: *interactive_only,
+                        },
+                    );
                     if *json {
                         serde_json::json!(snapshot).to_string()
                     } else {
@@ -1304,24 +1303,21 @@ impl Executor<'_> {
             lines.push(wait.to_owned());
         }
         if shown.snapshot {
-            let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs)
-                .entry(device_id)
-                .snapshot(
-                    tree,
-                    SnapshotFilter {
-                        interactive_only: shown.interactive_only,
-                        include_offscreen: false,
-                    },
-                );
+            let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs).snapshot(
+                device_id,
+                tree,
+                SnapshotFilter {
+                    interactive_only: shown.interactive_only,
+                    include_offscreen: false,
+                },
+            );
             if shown.json {
                 result["ui"] = serde_json::json!(snapshot);
             } else {
                 lines.push(snapshot.text());
             }
         } else if shown.diff {
-            let diff = ax_refs::lock(&self.host.ax_refs, self.refs)
-                .entry(device_id)
-                .diff(tree);
+            let diff = ax_refs::lock(&self.host.ax_refs, self.refs).diff(device_id, tree);
             if shown.json {
                 result["diff"] = serde_json::json!(diff);
             } else {
@@ -1377,15 +1373,14 @@ impl Executor<'_> {
                         Some(tree) => tree,
                         None => unless_cancelled(session.ui_tree()).await??,
                     };
-                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs)
-                        .entry(device_id)
-                        .snapshot(
-                            tree,
-                            SnapshotFilter {
-                                interactive_only: screen.interactive_only,
-                                include_offscreen: false,
-                            },
-                        );
+                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs).snapshot(
+                        device_id,
+                        tree,
+                        SnapshotFilter {
+                            interactive_only: screen.interactive_only,
+                            include_offscreen: false,
+                        },
+                    );
                     result.render_with_ui(options.json, &text, &snapshot)
                 }
                 None => result.render(options.json, Some(&text)),

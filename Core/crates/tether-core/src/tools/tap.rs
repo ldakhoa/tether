@@ -268,3 +268,30 @@ impl Probe {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::DeviceRegistry;
+    use crate::host::{ApprovalDecision, FixedApprovals, NoObserver};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_tap_hint_belongs_only_to_its_reader_until_a_refusal() {
+        let host = ToolHost::new(
+            DeviceRegistry::new(Vec::new()),
+            Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+            Arc::new(NoObserver),
+        );
+        let owner = RefOwner::Lease("lease".into());
+        let query = ElementQuery::Label("Continue".into());
+        let tree = UiElement::new("Application", Rect::new(0., 0., 300., 600.)).children(vec![
+            UiElement::new("Button", Rect::new(20., 50., 120., 40.)).label("Continue"),
+        ]);
+        ax_refs::lock(&host.ax_refs, &owner).snapshot("phone", tree, Default::default());
+        assert!(hint(&host, &owner, "phone", &query).is_some());
+        assert!(hint(&host, &RefOwner::Agents, "phone", &query).is_none());
+        host.ax_refs.forget("phone", &owner);
+        assert!(hint(&host, &owner, "phone", &query).is_none());
+    }
+}

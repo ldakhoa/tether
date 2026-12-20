@@ -260,8 +260,8 @@ public final class TetherAgentServer: AgentServer {
         observer.activities.stream()
     }
 
-    /// Registers `tree` into the server's `ax_refs` store for `deviceID` and returns the visible
-    /// accessibility anchors with live `@e…` refs.
+    /// Reserves refs for the visible review anchors. The agents can use them once the
+    /// person saves this screen with elements.
     public func snapshotUIRefs(deviceID: DeviceID, tree: UIElement) -> [ReviewElementAnchor] {
         let nodes = FfiUiNode.flatten(tree)
         let json = core.snapshotUiRefs(deviceId: deviceID.rawValue, nodes: nodes)

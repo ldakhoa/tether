@@ -816,6 +816,10 @@ tether review resolve r1 1 "Moved price onto the Reserve button"
 tether review resolve r1 2 "Sign in with Face ID to verify checkout" --needs-user
 ```
 
+When the person submits a review with elements, use the refs on the saved notes. The latest
+screen they shared becomes the local agents' next diff baseline. A discarded draft or a review
+saved without elements leaves it alone.
+
 ## Approvals in a terminal
 
 Without the app, a `tether` command typed in a terminal asks its approvals there when nobody
@@ -839,8 +843,10 @@ waiting for its turn on the device fails the same way, and `tether build-run` in
 when the device was taken during the build. A command that read the device a second or more
 after it began (`tether wait-for`, `tether settle`, an action with `--settle`, `--return-ui` or a
 wait, a launch, a scroll that searches, an accessibility check at the largest text size) fails,
-printing what it did but not the screen, its changes or how its wait ended. The refs read before
-are dropped then: read the screen again when the device is back.
+printing what it did but not the screen, its changes or how its wait ended. When the holder
+refuses a command or withholds its result, the agents lose their refs for that device. Run
+`tether elements --refs` again when the device is back. If no call was refused or withheld,
+earlier refs can still work.
 `tether release <device>` gives a device back at once; one the agents leave alone for the grace
 period is released by itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how

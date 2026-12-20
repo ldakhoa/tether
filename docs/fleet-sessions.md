@@ -85,13 +85,15 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     screen settled, how long it waited, whether a launched app drew or a scroll found its target).
     A `settle` did nothing but wait, so it returns only that sentence. An `accessibility_audit`
     with `largest_text` leaves out the check at the largest size; the text size is still put back.
-  - The agents' refs, their last screen and the baseline their next diff compares with are
-    dropped. When they get the device back, a ref issued before fails with `stale_ref` and asks
-    for a new `describe_ui`, and the next diff lists the whole screen as added. Refs belong to
-    whoever read them: the local agents together, each remote fleet agent, and the people at
-    browsers. What a person reads, in a browser or by replaying a flow step, never becomes an
-    agent's, and a refusal drops only the refused holder's own refs, so a local agent refused on
-    a device a fleet agent holds takes nothing from the fleet agent, and the other way round.
+  - When the holder refuses a call or withholds its result, the caller loses its refs and
+    diff baseline for that device. A call already in progress cannot put them back. Old refs
+    fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as
+    added. If no call is refused or withheld, refs from before the takeover can still work.
+  - Local agents share one set of refs. Each fleet agent keeps its own. A refusal affects only
+    the caller's set. A person's browser reads, flow replays and review drafts stay separate.
+    When the person submits a review with elements from the Mac or a browser, the local agents
+    get refs for its latest screen, which becomes their next diff baseline. Discarding a draft
+    or saving without elements leaves their baseline alone.
 
   Two limits are accepted. A call that ends within a second of the take can still return a screen
   read in that second. A call whose input is spread over several seconds (a press held up to ten

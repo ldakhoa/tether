@@ -635,9 +635,11 @@ impl<'a> StepRun<'a> {
         if rest {
             tree = look::at_rest(session.as_ref(), tree).await?;
         }
-        let snapshot = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner())
-            .entry(&self.device.id)
-            .snapshot(tree.clone(), SnapshotFilter::default());
+        let snapshot = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner()).snapshot(
+            &self.device.id,
+            tree.clone(),
+            SnapshotFilter::default(),
+        );
         Ok((tree, snapshot.text()))
     }
 

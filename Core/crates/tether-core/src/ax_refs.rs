@@ -2,7 +2,7 @@
 //! never recycled by the host.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde::Serialize;
 use serde_json::json;
@@ -14,9 +14,8 @@ mod page;
 
 pub(crate) use page::{Page, new_titles, page_change};
 
-/// Whose calls read a device's screen. Each keeps its own refs, diff baseline and tap hints for
-/// the device, so what one reads is never handed to another: a ref resolves, a diff starts and a
-/// hint comes only from the owner's own reads.
+/// Each reader keeps its own refs, diff baseline and tap hints for the device. A review
+/// submitted with elements gives its recipient a separate snapshot of the shared screen.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RefOwner {
     /// The local agents: every MCP and command-line connection to this host, as one holder.
@@ -33,21 +32,26 @@ pub(crate) struct RefStore(Mutex<HashMap<String, DeviceRefs>>);
 
 #[derive(Default)]
 struct DeviceRefs {
-    /// The last ref issued by an owner whose state is gone.
+    /// A device reset invalidates even drafts that have not been submitted yet.
+    lifetime: Arc<()>,
+    /// The highest ref number reserved for a draft or issued by an owner whose state is gone.
     issued: u64,
     owners: HashMap<RefOwner, RefState>,
 }
 
 impl DeviceRefs {
+    fn last_issued(&self) -> u64 {
+        self.owners
+            .values()
+            .map(|state| state.issued)
+            .fold(self.issued, u64::max)
+    }
+
     /// The owner's state, empty if it has not read the device yet. Its numbering carries on from
     /// the last ref any owner was issued on the device, so a ref never comes to name an element
     /// other than the one it was issued for, and another owner's ref is stale to this one.
     fn state(&mut self, owner: &RefOwner) -> &mut RefState {
-        let issued = self
-            .owners
-            .values()
-            .map(|state| state.issued)
-            .fold(self.issued, u64::max);
+        let issued = self.last_issued();
         let state = self.owners.entry(owner.clone()).or_default();
         state.issued = issued;
         state
@@ -60,16 +64,71 @@ impl DeviceRefs {
     }
 }
 
+tokio::task_local! {
+    // The lifetime of one owner's refs when a call began, including every step of a run.
+    // Forgetting, retiring or removing that state ends the lifetime for all calls in flight.
+    static CALL_REFS: Weak<()>;
+}
+
+// Check under the store lock, so a refusal cannot slip between the check and the write.
+fn expired() -> bool {
+    CALL_REFS
+        .try_with(|refs| refs.strong_count() == 0)
+        .unwrap_or(false)
+}
+
 impl RefStore {
+    pub(crate) async fn during_call<F: Future>(
+        &self,
+        device_id: &str,
+        owner: &RefOwner,
+        call: F,
+    ) -> F::Output {
+        CALL_REFS.scope(self.lifetime(device_id, owner), call).await
+    }
+
+    fn lifetime(&self, device_id: &str, owner: &RefOwner) -> Weak<()> {
+        let mut devices = self.devices();
+        let device = devices.entry(device_id.to_owned()).or_default();
+        Arc::downgrade(&device.state(owner).lifetime)
+    }
+
     fn devices(&self) -> MutexGuard<'_, HashMap<String, DeviceRefs>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Reserve unique numbers for a frozen review without changing any owner's live view.
+    /// The snapshot becomes usable only if the review is saved with these elements.
+    pub(crate) fn review(
+        self: &Arc<Self>,
+        device_id: &str,
+        owner: &RefOwner,
+        tree: UiElement,
+    ) -> (ReviewSnapshot, Snapshot) {
+        let mut devices = self.devices();
+        let device = devices.entry(device_id.to_owned()).or_default();
+        let mut state = RefState {
+            issued: device.last_issued(),
+            ..RefState::default()
+        };
+        let snapshot = state.snapshot(tree, SnapshotFilter::default());
+        device.issued = state.issued;
+        let review = ReviewSnapshot {
+            store: Arc::downgrade(self),
+            device_id: device_id.to_owned(),
+            owner: owner.clone(),
+            lifetime: Arc::downgrade(&device.lifetime),
+            state,
+        };
+        (review, snapshot)
+    }
+
     /// Retires every owner's refs on the device: its screen changed under all of them.
     pub(crate) fn retire(&self, device_id: &str) {
         if let Some(device) = self.devices().get_mut(device_id) {
+            device.lifetime = Arc::default();
             device.owners.values_mut().for_each(RefState::retire);
         }
     }
@@ -96,6 +155,49 @@ impl RefStore {
     }
 }
 
+/// A frozen screen held by the reviewer. Its numbers are reserved, so another screen
+/// cannot be mistaken for it, even if the person starts a new draft on the same device.
+pub(crate) struct ReviewSnapshot {
+    store: Weak<RefStore>,
+    device_id: String,
+    owner: RefOwner,
+    lifetime: Weak<()>,
+    state: RefState,
+}
+
+impl ReviewSnapshot {
+    pub(crate) fn begin_submission(&self) -> Weak<()> {
+        self.store
+            .upgrade()
+            .map(|store| store.lifetime(&self.device_id, &self.owner))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn publish_submission(self, submission: Weak<()>) {
+        CALL_REFS.sync_scope(submission, || self.publish());
+    }
+
+    pub(crate) fn publish(self) {
+        let Some(store) = self.store.upgrade() else {
+            return;
+        };
+        let mut devices = store.devices();
+        // A refusal, a device reset or the end of a lease wins over an in-flight save.
+        if expired() || self.lifetime.strong_count() == 0 {
+            return;
+        }
+        let state = devices
+            .entry(self.device_id)
+            .or_default()
+            .state(&self.owner);
+        *state = RefState {
+            lifetime: state.lifetime.clone(),
+            issued: state.issued,
+            ..self.state
+        };
+    }
+}
+
 /// `owner`'s refs on every device, while the store is locked.
 pub(crate) struct Refs<'a> {
     devices: MutexGuard<'a, HashMap<String, DeviceRefs>>,
@@ -103,22 +205,46 @@ pub(crate) struct Refs<'a> {
 }
 
 impl Refs<'_> {
-    /// The owner's state on the device, if anyone read the device with refs before.
+    /// The owner's state on the device, unless this call has lost access to it.
     pub(crate) fn get(&mut self, device_id: &str) -> Option<&RefState> {
         self.get_mut(device_id).map(|state| &*state)
     }
 
     /// [`Refs::get`], to change.
     pub(crate) fn get_mut(&mut self, device_id: &str) -> Option<&mut RefState> {
+        if expired() {
+            return None;
+        }
         Some(self.devices.get_mut(device_id)?.state(self.owner))
     }
 
-    /// The owner's state on the device, made empty if nobody read it yet.
-    pub(crate) fn entry(&mut self, device_id: &str) -> &mut RefState {
-        self.devices
-            .entry(device_id.to_owned())
-            .or_default()
-            .state(self.owner)
+    /// A quick call can still finish after another connection was refused. Give its reply
+    /// fresh numbers, but leave no screen, live refs or tap hints for the next call.
+    fn publish<T>(&mut self, device_id: &str, read: impl FnOnce(&mut RefState) -> T) -> T {
+        let device = self.devices.entry(device_id.to_owned()).or_default();
+        if expired() {
+            let mut detached = RefState {
+                issued: device.last_issued(),
+                ..RefState::default()
+            };
+            let result = read(&mut detached);
+            device.issued = detached.issued;
+            return result;
+        }
+        read(device.state(self.owner))
+    }
+
+    pub(crate) fn snapshot(
+        &mut self,
+        device_id: &str,
+        tree: UiElement,
+        filter: SnapshotFilter,
+    ) -> Snapshot {
+        self.publish(device_id, |state| state.snapshot(tree, filter))
+    }
+
+    pub(crate) fn diff(&mut self, device_id: &str, tree: UiElement) -> UiDiff {
+        self.publish(device_id, |state| state.diff(tree))
     }
 }
 
@@ -367,6 +493,7 @@ impl UiDiff {
 
 #[derive(Default)]
 pub(crate) struct RefState {
+    lifetime: Arc<()>,
     // Resolution advances the live view and retires refs, even when it refuses the tap.
     // Only a returned snapshot or diff advances the diff baseline.
     live: Option<UiElement>,
@@ -419,6 +546,7 @@ impl RefState {
     }
 
     pub fn retire(&mut self) {
+        self.lifetime = Arc::default();
         self.published = false;
         self.live = None;
         self.ids.clear();
@@ -1086,6 +1214,24 @@ mod tests {
         state
             .resolve(state.check(name)?, &tree)
             .map(|target| target.element.center())
+    }
+
+    #[test]
+    fn a_review_save_cannot_replace_a_fresh_screen_after_a_refusal() {
+        let store = Arc::new(RefStore::default());
+        let owner = RefOwner::Agents;
+        let before = screen(vec![element("Button", "Before", 40.)]);
+        let (review, _) = store.review("phone", &owner, before);
+        let submission = review.begin_submission();
+        store.forget("phone", &owner);
+        let after = screen(vec![element("Button", "After", 40.)]);
+        let fresh =
+            lock(&store, &owner).snapshot("phone", after.clone(), SnapshotFilter::default());
+        review.publish_submission(submission);
+        let mut guard = lock(&store, &owner);
+        let live = guard.get("phone").unwrap();
+        assert_eq!(live.latest_screen().unwrap().0, &after);
+        live.check(&fresh.elements[0].reference).unwrap();
     }
 
     #[test]

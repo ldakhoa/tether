@@ -1525,6 +1525,7 @@ async fn run_goal_ends_taken_when_the_model_says_done_after_a_person_took_the_de
     assert_eq!(model.sent().len(), 2);
     assert_eq!(began(&h.phone()), 1);
     holder.assert_nothing_once_taken();
+    assert_fresh(&next_diff_after_give_back(&h, &holder).await);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2440,7 +2441,9 @@ async fn the_agents_refs_last_across_their_calls_and_connections() {
     second.keep_to_device_holds();
     taps(&second, &three).await.unwrap();
     taps(&h.session, &three).await.unwrap();
-    assert_eq!(began(&h.phone()), 3);
+    h.session.close().await;
+    taps(&second, &two).await.unwrap();
+    assert_eq!(began(&h.phone()), 4);
     // The second connection's diff starts from the first one's read: one set of agents.
     let diff = diff_of(&second).await;
     assert_unchanged(&diff);
@@ -2478,52 +2481,366 @@ async fn a_lease_keeps_no_refs_once_its_session_closes() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_review_made_at_the_mac_gives_the_agents_refs_they_can_tap() {
-    let agents = Holder::untaken();
-    let h = agent(&agents);
-    let anchors = h.host.snapshot_review_elements(DEVICE, three_buttons());
-    let two = anchors
-        .iter()
-        .find(|anchor| anchor.label.as_deref() == Some("Two"))
-        .and_then(|anchor| anchor.reference.clone())
-        .unwrap();
-    taps(&h.session, &two).await.unwrap();
-    assert_eq!(began(&h.phone()), 1);
+async fn a_device_clear_retires_the_leases_refs_too() {
+    let h = agent_on(
+        &Holder::untaken(),
+        vec![Some(ApprovalDecision::AllowOnce)],
+        |_| {},
+    );
+    let fleet = pinned(&h, &Holder::untaken(), "Fleet Agent");
+    let agents_ref = ref_of(&h.session, "Two").await;
+    let fleet_ref = ref_of(&fleet, "Two").await;
+    call(
+        &fleet,
+        "clear_app_data",
+        json!({"device": DEVICE, "bundle_id": "com.example.Notes"}),
+    )
+    .await
+    .unwrap();
+    for (session, old) in [(&fleet, fleet_ref), (&h.session, agents_ref)] {
+        let error = taps(session, &old).await.unwrap_err().to_string();
+        assert!(error.starts_with("stale_ref:"), "{error}");
+        assert_ne!(ref_of(session, "Two").await, old);
+    }
+    assert_eq!(began(&h.phone()), 0);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_review_a_person_saves_in_a_browser_gives_the_agents_refs_they_can_tap() {
-    let agents = Holder::untaken();
-    let h = agent(&agents);
-    let note = json!({"format": "json", "notes": [{
-        "number": 1,
-        "kind": "change",
-        "text": "Make Two bigger",
-        "shapes": [{"kind": "rect", "frame": {"x": 25, "y": 260, "width": 150, "height": 40},
-                    "color": "#ff3b30"}],
-    }]});
-    let saved = RemoteTools::new(h.host.clone())
+async fn a_leases_reads_and_gestures_leave_the_local_agents_screen_and_refs_alone() {
+    for (tool, args) in [
+        ("settle", json!({"device": DEVICE, "format":"json"})),
+        (
+            "tap",
+            json!({"device": DEVICE, "label": "Fleet Sign In", "return_diff": true}),
+        ),
+        (
+            "tap",
+            json!({"device": DEVICE, "label": "Fleet Sign In", "return_ui": true}),
+        ),
+    ] {
+        let h = agent(&Holder::untaken());
+        let local = ref_of(&h.session, "One").await;
+        let fleet = pinned(&h, &Holder::untaken(), "Fleet Agent");
+        h.phone().set_ui_tree(fleet_screen());
+        let output = call(&fleet, tool, args).await.unwrap();
+        let text = output.joined_text();
+        assert!(
+            !output.is_error && text.contains("Fleet Build 7"),
+            "{tool}: {text}"
+        );
+        assert!(!text.contains("Three"), "{tool}: {text}");
+        h.phone().set_ui_tree(three_buttons());
+        taps(&h.session, &local).await.unwrap();
+        assert_unchanged(&diff_of(&h.session).await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_leased_scroll_uses_the_leases_container_ref() {
+    let h = agent(&Holder::untaken());
+    let fleet = pinned(&h, &Holder::untaken(), "Fleet Agent");
+    let list = UiElement::new("ScrollView", Rect::new(0., 100., 402., 600.))
+        .label("List")
+        .children(vec![button("Visible", 200.)]);
+    h.phone().set_ui_tree(screen(vec![list]));
+    let local = ref_of(&h.session, "List").await;
+    let leased = ref_of(&fleet, "List").await;
+    let scroll = |inside: String| json!({"device": DEVICE, "direction": "down", "inside": inside, "until": "Visible"});
+    assert!(call(&fleet, "scroll", scroll(local)).await.is_err());
+    let result = call(&fleet, "scroll", scroll(leased))
+        .await
+        .unwrap()
+        .joined_text();
+    assert!(result.contains("visible after 0 drags"), "{result}");
+}
+
+fn assert_fresh(diff: &str) {
+    let json: Value = serde_json::from_str(diff).unwrap();
+    assert_eq!(json["diff"]["removed"], json!([]), "{diff}");
+    assert_eq!(json["diff"]["added"].as_array().unwrap().len(), 3, "{diff}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quick_read_finishing_after_another_connections_refusal_cannot_restore_refs() {
+    for option in ["return_ui", "return_diff", "settle"] {
+        let holder = Holder::untaken();
+        let h = agent(&holder);
+        let second = ToolSession::new(h.host.clone(), AgentClient::new("Second Agent"));
+        second.keep_to_device_holds();
+        let phone = h.phone();
+        let takeover = async {
+            for _ in 0..100 {
+                if began(&phone) != 0 {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(began(&phone), 1);
+            holder.take();
+            phone.set_ui_tree(persons_screen());
+            assert_refused(call(&second, "describe_ui", json!({"device":DEVICE})).await);
+        };
+        let mut args = json!({"device": DEVICE, "label":"One", option: true, "format":"json"});
+        if option != "settle" {
+            args["wait_for"] = json!({"label":"Wanted"});
+        }
+        let (output, ()) = tokio::join!(h.call("tap", args), takeover);
+        let text = output.unwrap().joined_text();
+        let result: Value = serde_json::from_str(&text).unwrap();
+        let late = result["ui"]["elements"][0]["ref"]
+            .as_str()
+            .or_else(|| result["diff"]["added"][0]["ref"].as_str())
+            .unwrap();
+        holder.give_back();
+        assert!(taps(&second, late).await.is_err(), "{option}: {text}");
+        phone.set_ui_tree(three_buttons());
+        let diff = diff_of(&second).await;
+        assert_fresh(&diff);
+        assert!(!diff.contains(late), "{diff}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_closed_during_a_read_cannot_restore_its_baseline() {
+    let h = agent(&Holder::untaken());
+    let lease = Holder::untaken();
+    let fleet = pinned(&h, &lease, "Fleet Agent");
+    h.phone().set_ui_tree(fleet_screen());
+    let close = async {
+        sleep(Duration::from_millis(50)).await;
+        fleet.close().await;
+    };
+    let (output, ()) = tokio::join!(call(&fleet, "settle", json!({"device": DEVICE})), close);
+    assert!(output.unwrap().joined_text().contains("Fleet Build 7"));
+    let again =
+        ToolSession::new(h.host.clone(), fleet.client()).pin_virtual_device(DEVICE.into(), lease);
+    h.phone().set_ui_tree(three_buttons());
+    assert_fresh(&diff_of(&again).await);
+}
+
+fn mac_draft(h: &Harness, tree: UiElement, include_elements: bool) -> Value {
+    let anchors = h.host.snapshot_review_elements(DEVICE, tree);
+    json!({
+        "deviceId": DEVICE, "deviceName": "Fake iPhone", "deviceKind":"simulator",
+        "context": {"includeElements": include_elements},
+        "screens": [{"size":{"width":402,"height":874},"elements":anchors}],
+        "notes": [{"text":"Make this bigger", "elements":[anchors[1]]}]
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_submitted_mac_review_with_elements_shares_its_notes_refs() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let original = ref_of(&h.session, "One").await;
+    holder.take();
+    let discarded = mac_draft(&h, persons_screen(), true);
+    let private = discarded["notes"][0]["elements"][0]["reference"]
+        .as_str()
+        .unwrap();
+    holder.give_back();
+    h.phone().set_ui_tree(persons_screen());
+    assert!(taps(&h.session, private).await.is_err());
+    h.phone().set_ui_tree(three_buttons());
+    taps(&h.session, &original).await.unwrap();
+    assert_unchanged(&diff_of(&h.session).await);
+
+    let excluded = mac_draft(&h, persons_screen(), false);
+    let saved = h
+        .host
+        .reviews
+        .save_review_json(&excluded.to_string(), vec![])
+        .unwrap();
+    assert!(saved.screens[0].elements.is_empty() && saved.notes[0].elements.is_empty());
+    assert_unchanged(&diff_of(&h.session).await);
+
+    let draft = mac_draft(&h, three_buttons(), true);
+    let two = draft["notes"][0]["elements"][0]["reference"]
+        .as_str()
+        .unwrap();
+    assert!(taps(&h.session, two).await.is_err());
+    // An unsuccessful update cannot share the draft, and a retry can still submit it.
+    assert!(
+        h.host
+            .reviews
+            .update_review_json("missing", &draft.to_string(), vec![])
+            .is_err()
+    );
+    assert!(taps(&h.session, two).await.is_err());
+    let sent = h
+        .host
+        .reviews
+        .save_review_json(&draft.to_string(), vec![])
+        .unwrap();
+    assert_eq!(sent.notes[0].elements[0].reference.as_deref(), Some(two));
+    taps(&h.session, two).await.unwrap();
+    assert_eq!(began(&h.phone()), 4);
+    assert_unchanged(&diff_of(&h.session).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn editing_a_mac_review_shares_only_the_screen_in_that_edit() {
+    let h = agent(&Holder::untaken());
+    let first = mac_draft(&h, three_buttons(), true);
+    let id = h
+        .host
+        .reviews
+        .save_review_json(&first.to_string(), vec![])
+        .unwrap()
+        .id;
+    let second = mac_draft(&h, persons_screen(), true);
+    let private = second["notes"][0]["elements"][0]["reference"]
+        .as_str()
+        .unwrap();
+    h.host
+        .reviews
+        .update_review_json(&id, &first.to_string(), vec![])
+        .unwrap();
+    assert_unchanged(&diff_of(&h.session).await);
+    h.phone().set_ui_tree(persons_screen());
+    assert!(taps(&h.session, private).await.is_err());
+    let edited = h
+        .host
+        .reviews
+        .update_review_json(&id, &second.to_string(), vec![])
+        .unwrap();
+    let sent = edited.notes[0].elements[0].reference.as_deref().unwrap();
+    assert_eq!(sent, private);
+    taps(&h.session, sent).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn submitting_a_mac_review_after_a_refusal_shares_only_the_screen_sent() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let old = ref_of(&h.session, "One").await;
+    holder.take();
+    let draft = mac_draft(&h, three_buttons(), true);
+    assert_refused(taps(&h.session, &old).await);
+    let saved = h
+        .host
+        .reviews
+        .save_review_json(&draft.to_string(), vec![])
+        .unwrap();
+    holder.give_back();
+    let shared = saved.notes[0].elements[0].reference.as_deref().unwrap();
+    assert!(taps(&h.session, &old).await.is_err());
+    taps(&h.session, shared).await.unwrap();
+    assert_unchanged(&diff_of(&h.session).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mac_screen_frozen_before_a_device_clear_cannot_revive_its_refs() {
+    let h = agent_on(
+        &Holder::untaken(),
+        vec![Some(ApprovalDecision::AllowOnce)],
+        |_| {},
+    );
+    let draft = mac_draft(&h, persons_screen(), true);
+    h.text(
+        "clear_app_data",
+        json!({"device": DEVICE, "bundle_id": "com.example.Notes"}),
+    )
+    .await;
+    h.host
+        .reviews
+        .save_review_json(&draft.to_string(), vec![])
+        .unwrap();
+    assert_fresh(&diff_of(&h.session).await);
+}
+
+async fn browser_json(h: &Harness, person: &AgentClient, tool: &str, mut args: Value) -> Value {
+    args["format"] = json!("json");
+    let text = RemoteTools::new(h.host.clone())
         .call(
-            AgentClient::new("Test Browser"),
+            person.clone(),
             DEVICE,
-            "save_review",
-            &note.to_string(),
+            tool,
+            &args.to_string(),
             Duration::from_secs(60),
             CancellationToken::new(),
         )
         .await
         .unwrap()
         .joined_text();
-    let saved: Value = serde_json::from_str(&saved).unwrap();
-    let two = saved["screens"][0]["elements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|element| element["label"] == "Two")
-        .unwrap_or_else(|| panic!("no Two in {saved}"))["reference"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    taps(&h.session, &two).await.unwrap();
-    assert_eq!(began(&h.phone()), 1);
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_browser_note_gets_the_submitted_screens_ref_only_when_it_still_matches() {
+    for sessions in [false, true] {
+        let holder = Holder::untaken();
+        let h = if sessions {
+            agent(&holder)
+        } else {
+            Harness::new(vec![])
+        };
+        h.phone().set_ui_tree(three_buttons());
+        let person = AgentClient::new("Test Browser");
+        let read = browser_json(&h, &person, "describe_ui", json!({"refs":true})).await;
+        let mut two = read["elements"][1].clone();
+        two["reference"] = two["ref"].clone();
+        // A JSON round trip through the browser can shift the last digit.
+        two["frame"]["x"] = json!(25.000000000000004);
+        let private = two["ref"].as_str().unwrap();
+        let mut moved = two.clone();
+        moved["frame"]["x"] = json!(100);
+        let saved = browser_json(
+            &h,
+            &person,
+            "save_review",
+            json!({"notes":[
+                {"text":"Make Two bigger","elements":[two,moved]}
+            ]}),
+        )
+        .await;
+        let text = h
+            .text("get_review", json!({"id":saved["id"], "format":"json"}))
+            .await;
+        let review: Value = serde_json::from_str(&text).unwrap();
+        let note = &review["notes"][0]["elements"];
+        let shared = note[0]["reference"].as_str().unwrap();
+        assert_eq!(shared, review["screens"][0]["elements"][1]["reference"]);
+        assert!(note[1]["reference"].is_null(), "{note}");
+        assert_ne!(private, shared);
+        assert!(taps(&h.session, private).await.is_err());
+        taps(&h.session, shared).await.unwrap();
+        assert_eq!(began(&h.phone()), 1);
+        assert_unchanged(&diff_of(&h.session).await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_browser_saving_without_elements_shares_no_notes_refs_or_baseline() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let old = ref_of(&h.session, "One").await;
+    holder.take();
+    h.phone().set_ui_tree(persons_screen());
+    let person = AgentClient::new("Test Browser");
+    let read = browser_json(&h, &person, "describe_ui", json!({"refs":true})).await;
+    let reads = h.phone().tree_reads();
+    let saved = browser_json(
+        &h,
+        &person,
+        "save_review",
+        json!({
+            "context":{"includeElements": false, "includeScreenshot": false},
+            "notes":[{"text":"Change this", "elements":read["elements"]}]
+        }),
+    )
+    .await;
+    let persisted = h
+        .host
+        .reviews
+        .get(saved["id"].as_str().unwrap(), None)
+        .unwrap();
+    assert!(persisted.screens[0].elements.is_empty() && persisted.notes[0].elements.is_empty());
+    assert_eq!(h.phone().tree_reads(), reads);
+    holder.give_back();
+    let private = read["elements"][1]["ref"].as_str().unwrap();
+    assert!(taps(&h.session, private).await.is_err());
+    h.phone().set_ui_tree(three_buttons());
+    taps(&h.session, &old).await.unwrap();
+    assert_unchanged(&diff_of(&h.session).await);
 }
