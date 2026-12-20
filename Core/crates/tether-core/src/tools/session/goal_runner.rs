@@ -20,8 +20,15 @@
 //! A reply that stops being commands stops running there; the model is told which line was not
 //! one. `done` is taken only alone in a reply, so the answer always rests on a screen the model
 //! has seen; `handoff` is taken anywhere. The goal ends on `done`, `handoff`, the reply limit, a
-//! declined approval, two replies in a row with nothing to run, a model that fails, or a cancelled
-//! call (which stops the model's program at once).
+//! declined approval, two replies in a row with nothing to run, a model that fails, a device that
+//! is no longer the agents', or a cancelled call (which stops the model's program at once).
+//!
+//! On a Mac that keeps one person per device, a person may take the device from the agents while
+//! the goal runs. Its holder is asked again before every command, and after the screen each turn
+//! sends the model was read (both by the [`StepRun`]); once it refuses, the goal ends with status
+//! `taken` and the holder's sentence, nothing more is sent to the device or the model, and no
+//! screen is returned. A reply that said `done` ends so too when the device was taken before its
+//! screen was read.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -33,7 +40,7 @@ use std::time::Instant;
 use super::super::step_text::{self, Command, Line, Target};
 use super::super::{Content, ToolFailure, ToolOutput};
 use super::step_runner::{Finished, Flow, StepRun};
-use super::{ToolSession, unless_cancelled};
+use super::{SCREEN_NOT_SHOWN, ToolSession, no_longer_held_alone, unless_cancelled};
 use crate::goal::model::ProgramStarter;
 use crate::goal::{Conversation, ModelSetup, ModelStarter, Piece, prompt};
 use crate::model::{DeviceDescriptor, UiElement};
@@ -47,6 +54,8 @@ enum Status {
     StepLimit,
     Failed(String),
     Declined,
+    /// The device's holder refused the agents, with this sentence: a person took the device.
+    Taken(String),
     ModelError(String),
 }
 
@@ -58,6 +67,7 @@ impl Status {
             Self::StepLimit => "step_limit",
             Self::Failed(_) => "failed",
             Self::Declined => "declined",
+            Self::Taken(_) => "taken",
             Self::ModelError(_) => "model_error",
         }
     }
@@ -346,7 +356,7 @@ impl<'a> ReplyRun<'a> {
             return Ok(());
         }
         let before = self.run.lines_run();
-        if self.run.run(&group).await? == Flow::Stopped {
+        if self.run.run(&group, None).await? == Flow::Stopped {
             self.stopped = true;
             if self.run.lines_run() == before {
                 self.not_run.extend(group);
@@ -433,7 +443,7 @@ impl ToolSession {
                         number: 1,
                         command: Command::Launch(app.to_owned()),
                     }];
-                    run.run(&launch).await?;
+                    run.run(&launch, None).await?;
                 }
                 None => run.look().await?,
             }
@@ -444,6 +454,10 @@ impl ToolSession {
         let opening = opening?;
         let conversation = conversation?;
         log.add("Before the model", &opening.report);
+        if let Some(sentence) = &opening.refused {
+            let status = Status::Taken(sentence.clone());
+            return Ok(log.output(status, &opening, &model_name, started));
+        }
         if opening.declined {
             return Ok(log.output(Status::Declined, &opening, &model_name, started));
         }
@@ -503,6 +517,10 @@ impl ToolSession {
                 model_error,
             } = turn;
             let declined = finished.declined;
+            if let Some(sentence) = finished.refused.clone() {
+                last = finished;
+                break Status::Taken(sentence);
+            }
             shown.add_screen(&finished.screen_text);
             script.add(&finished);
             message = prompt::next_turn(note.as_deref(), &finished.text);
@@ -679,6 +697,10 @@ impl GoalLog {
             Status::Declined => text.push_str(
                 "The person declined a command's approval, so the goal stopped. Do not retry it without asking.\n",
             ),
+            Status::Taken(sentence) => text.push_str(&format!(
+                "Why: {} Nothing more was sent to the device or the model.\n",
+                no_longer_held_alone(sentence)
+            )),
             Status::ModelError(why) => text.push_str(&format!(
                 "The model stopped: {why}\nWhat ran is below; nothing was sent again. Carry on yourself from this screen.\n"
             )),
@@ -705,14 +727,20 @@ impl GoalLog {
         if let Some(stop) = &last.stop {
             text.push_str(&format!("{stop}\n"));
         }
-        text.push_str("\nThe screen now:\n");
-        text.push_str(&last.screen_text);
+        if matches!(status, Status::Taken(_)) {
+            text.push('\n');
+            text.push_str(SCREEN_NOT_SHOWN);
+        } else {
+            text.push_str("\nThe screen now:\n");
+            text.push_str(&last.screen_text);
+        }
         let summary = match &status {
             Status::Done(_) => format!("Goal done in {} {replies}", self.replies),
             Status::Handoff(_) => "Goal handed to a person".to_owned(),
             Status::StepLimit => "Goal not finished".to_owned(),
             Status::Failed(_) => "Goal failed".to_owned(),
             Status::Declined => "Goal declined".to_owned(),
+            Status::Taken(_) => format!("Goal stopped: {}", super::NO_LONGER_HELD),
             Status::ModelError(_) => "Goal's model failed".to_owned(),
         };
         ToolOutput {

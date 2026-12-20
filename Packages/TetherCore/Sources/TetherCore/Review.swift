@@ -708,8 +708,8 @@ public protocol ReviewService: AnyObject, Sendable {
     func copyPrompt(for reviewID: String) async -> String?
     func imageURL(reviewID: String, filename: String) -> URL
     func imageData(reviewID: String, filename: String) -> Data?
-    /// Registers a frozen screen's UI tree with the agent server's `ax_refs` store so the review
-    /// gets real `@e…` element refs that agents can immediately tap.
+    /// Captures anchors for a draft. The live service shares refs with agents when the
+    /// person saves the screen with elements.
     func snapshotElements(deviceID: DeviceID, tree: UIElement) async -> [ReviewElementAnchor]
     /// Emits whenever any review is saved, resolved by an agent, updated, or deleted.
     func updates() -> AsyncStream<Void>

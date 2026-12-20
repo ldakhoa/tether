@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::args::Args;
 use super::{Tool, ToolFailure, ToolHost, ToolOutput};
-use crate::ax_refs::{self, SnapshotFilter};
+use crate::ax_refs::{self, RefOwner, ReviewSnapshot};
 use crate::host::AgentClient;
 use crate::model::{
     DeviceDescriptor, ImageFormat, ImageResolution, Point, Rect, ScreenshotRequest, Size,
@@ -796,11 +796,13 @@ fn parse_rect(v: &Value) -> Option<Rect> {
 }
 
 /// Runs `list_reviews`, `get_review`, `resolve_note`, and `save_review`.
-pub async fn run(
+pub(super) async fn run(
     host: &ToolHost,
     client: &AgentClient,
+    refs: &RefOwner,
     device: Option<&DeviceDescriptor>,
     call: &ReviewCall,
+    holder: &dyn super::exec::HolderCheck,
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
         ReviewCall::Request { .. } => Err(ToolFailure::Failed(
@@ -969,7 +971,7 @@ pub async fn run(
                 };
                 let saved = host
                     .reviews
-                    .update_review(id, draft)
+                    .update_review(id, with_screen_refs(draft))
                     .map_err(ToolFailure::Failed)?;
                 let folder = host.reviews.review_dir(&saved.id);
                 return Ok(build_review_tool_output(&saved, &folder, *json, false));
@@ -994,8 +996,25 @@ pub async fn run(
             let device = device.ok_or_else(|| {
                 ToolFailure::Failed("No device is booted to capture a review from.".into())
             })?;
-            let (png_bytes, size, scale, fg_title, bundle_id, elements) =
-                capture_screen_context(host, device).await;
+            let include_elements = context.include_elements && *outcome != ReviewOutcome::Declined;
+            let began = tokio::time::Instant::now();
+            let (mut screen, snapshot) =
+                capture_screen_context(host, device, recipient(refs), include_elements).await;
+            // A frozen review is still private. Check before saving it, publishing its refs
+            // or answering the pending request.
+            if began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN
+                && let Err(sentence) = holder.ask_again(&device.id).await?
+            {
+                return Ok(super::exec::withheld(
+                    *json,
+                    None,
+                    super::exec::Withheld::Screen,
+                    &sentence,
+                ));
+            }
+            if title.is_some() {
+                screen.title.clone_from(title);
+            }
 
             let draft = ReviewDraft {
                 device_id: device.id.clone(),
@@ -1005,23 +1024,19 @@ pub async fn run(
                 prompt: prompt.clone(),
                 outcome: *outcome,
                 context: *context,
-                screens: vec![ReviewScreenDraft {
-                    title: title.clone().or(fg_title),
-                    bundle_id,
-                    size,
-                    scale,
-                    png_bytes,
-                    elements,
-                }],
+                screens: vec![screen],
                 notes: notes.clone(),
                 network_summary: None,
                 logs_summary: None,
             };
             let saved = host
                 .reviews
-                .save_review(draft)
+                .save_review(with_screen_refs(draft))
                 .map_err(ToolFailure::Failed)?;
 
+            if let Some(snapshot) = snapshot {
+                snapshot.publish();
+            }
             if let Some(req_id) = request_id {
                 host.reviews.answer_pending(
                     req_id,
@@ -1037,22 +1052,72 @@ pub async fn run(
     }
 }
 
-/// Captures a frozen upright screenshot, foreground app, and accessibility `@e…` element snapshot
-/// from `device` so reviews created via `save_review` (including from paired browsers) carry rich
-/// context and live refs.
+/// The person sends the review to the local agents. An agent's own review stays its own.
+pub(super) fn recipient(refs: &RefOwner) -> &RefOwner {
+    match refs {
+        RefOwner::Person => &RefOwner::Agents,
+        owner => owner,
+    }
+}
+
+/// Notes may carry older refs or the browser's private refs. Rebind each one to the
+/// submitted screen, dropping the ref if the control moved or is ambiguous.
+fn with_screen_refs(mut draft: ReviewDraft) -> ReviewDraft {
+    if draft.context.include_elements {
+        for note in &mut draft.notes {
+            let screen = draft
+                .screens
+                .get(note.screen_index.saturating_sub(1) as usize);
+            for anchor in &mut note.elements {
+                let mut matches = screen
+                    .into_iter()
+                    .flat_map(|s| &s.elements)
+                    .filter(|e| e.same_element(anchor));
+                anchor.reference = match (matches.next(), matches.next()) {
+                    (Some(one), None) => one.reference.clone(),
+                    _ => None,
+                };
+            }
+        }
+    }
+    draft
+}
+
+pub(super) fn anchors(snapshot: ax_refs::Snapshot) -> Vec<ElementAnchor> {
+    snapshot
+        .elements
+        .into_iter()
+        .map(|e| ElementAnchor {
+            reference: Some(e.reference),
+            role: e.role,
+            label: e.label,
+            value: e.value,
+            identifier: e.identifier,
+            enabled: e.enabled,
+            frame: e.frame,
+        })
+        .collect()
+}
+
+/// Captures the current screen for a new review. Keep the refs private until the save succeeds.
 async fn capture_screen_context(
     host: &ToolHost,
     device: &DeviceDescriptor,
-) -> (
-    Vec<u8>,
-    Size,
-    f64,
-    Option<String>,
-    Option<String>,
-    Vec<ElementAnchor>,
-) {
+    owner: &RefOwner,
+    include_elements: bool,
+) -> (ReviewScreenDraft, Option<ReviewSnapshot>) {
     let Ok(raw_session) = host.registry.session(&device.id).await else {
-        return (Vec::new(), Size::default(), 1.0, None, None, Vec::new());
+        return (
+            ReviewScreenDraft {
+                title: None,
+                bundle_id: None,
+                size: Size::default(),
+                scale: 1.0,
+                png_bytes: Vec::new(),
+                elements: Vec::new(),
+            },
+            None,
+        );
     };
     let session = UprightSession::wrap(raw_session).await;
     let info = session.display_info();
@@ -1074,28 +1139,25 @@ async fn capture_screen_context(
     };
 
     let mut elements = Vec::new();
-    if let Ok(tree) = session.ui_tree().await {
-        let snapshot = ax_refs::lock(&host.ax_refs)
-            .entry(device.id.clone())
-            .or_default()
-            .snapshot(tree, SnapshotFilter::default());
+    let mut frozen = None;
+    if include_elements && let Ok(tree) = session.ui_tree().await {
+        let (draft, snapshot) = host.ax_refs.review(&device.id, owner, tree);
         if size.width <= 0.0 || size.height <= 0.0 {
             size = Size::new(snapshot.screen.width, snapshot.screen.height);
         }
-        elements = snapshot
-            .elements
-            .into_iter()
-            .map(|e| ElementAnchor {
-                reference: Some(e.reference),
-                role: e.role,
-                label: e.label,
-                value: e.value,
-                identifier: e.identifier,
-                enabled: e.enabled,
-                frame: e.frame,
-            })
-            .collect();
+        elements = anchors(snapshot);
+        frozen = Some(draft);
     }
 
-    (png_bytes, size, scale, title, bundle_id, elements)
+    (
+        ReviewScreenDraft {
+            title,
+            bundle_id,
+            size,
+            scale,
+            png_bytes,
+            elements,
+        },
+        frozen,
+    )
 }

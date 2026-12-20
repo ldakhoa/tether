@@ -143,8 +143,11 @@ Tether may offer more tools than this file lists.
   `have`. A run of these calls on a device is one "Watching the screen" entry in the activity list.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
-  with their refs, roles, frames and centers, and sets the baseline for the device's next diff.
-  For taps, prefer a ref from the most recent snapshot or diff.
+  with their refs, roles, frames and centers, and sets the baseline for your next diff on the
+  device. Local agents share one set of refs and a baseline. Each fleet agent has its own.
+  A person's browser reads, flow replays and draft reviews stay separate. A ref issued to
+  another holder fails with stale_ref. For taps, prefer a ref from the most recent snapshot
+  or diff.
   `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
@@ -292,7 +295,28 @@ Tether may offer more tools than this file lists.
   result has one line per command that ran, the line it stopped at, and the screen with refs as
   text, static text included. When the run came to a page and left it again, the result also
   tells what that page showed then, without refs, before the screen it ends on. Use gone only for something known to disappear (a spinner, a
-  sheet).
+  sheet). On a Mac that keeps one person per device, a person may take the device from the agents
+  while the run goes on: the run stops before its next command with an error that gives the Mac's
+  sentence, lists what ran and what did not, and shows no screen; a command that read the device
+  (a wait, or one that returns the screen) says what it did but not how its wait ended. `batch`
+  stops the same way before its next step, the next run of a `repeat_until`, or the step a `when`
+  waited for, and after a step that took a second or more or asked for the screen, keeping what
+  that step did but not its screen or how its wait ended, as JSON when the step asked for JSON;
+  it gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
+  command or before it shows the model another screen, with status taken, even during the
+  final read after a reply with no command. Use another device. A single call is refused
+  when the device was taken while it waited for its turn, an approval or its first target.
+  Input already underway can finish. Do not send it again. `build_and_run` installs nothing
+  when the device was taken during the build. A call that read the device a second or more
+  after it began (`describe_ui`, `screenshot`, `save_screenshot`, `watch_frame`, a new
+  `save_review` capture, `wait_for`, `settle`,
+  `launch_app`, an action that waits, settles, searches or returns the screen, or
+  an accessibility check at the largest text size) fails with what it did, under screen_withheld or
+  outcome_withheld in JSON, but not the screen, its changes or how its wait ended. A withheld
+  screenshot or new review is never saved. When the
+  holder refuses a call or withholds its result, your earlier refs for that device fail with
+  stale_ref. Call `describe_ui` again when the device is back. If no call was refused or
+  withheld, earlier refs can still work.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
@@ -308,9 +332,10 @@ Tether may offer more tools than this file lists.
   repeats. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
   result begins `Status:` with done, handoff, step_limit (out of replies), failed (a command
   failed or the model wrote nothing that could run twice), declined (the person declined an
-  action) or model_error (the model's program failed or went quiet; nothing is sent again),
-  then the answer, every command that ran by reply, and the screen with refs. Only done and handoff
-  are successes. After done the result ends its log with the commands that ran as one text for
+  action), taken (a person took the device from the agents; see `run_steps`) or model_error (the
+  model's program failed or went quiet; nothing is sent again), then the answer, every command
+  that ran by reply, and the screen with refs (none after taken). Only done and handoff are
+  successes. After done the result ends its log with the commands that ran as one text for
   `run_steps`: the launch first, refs written as identifiers or labels, and a wait for the new
   page wherever the model went on from a page a command had just opened. Give that text to
   `run_steps` to do the same steps again without the model (it stops where a screen differs;
@@ -434,6 +459,10 @@ tether buffer stop
   Marks a note resolved (or needing the person) and captures a fresh after-crop by default.
 - `save_review`: `device`, `request_id`, `outcome` (`submitted` | `approved` | `declined`),
   `prompt`, `title`, `notes`, `context`, `format` (`text` | `json`).
+  When a person submits a review with elements from the Mac or a browser, the local agents
+  get refs for its latest screen and that screen becomes their next diff baseline. Use the refs
+  on the saved notes. If a note no longer matches a unique element, look again with `describe_ui`.
+  A discarded draft or a review saved without elements leaves your baseline alone.
 
 ## Network capture (offered when Tether can record traffic)
 

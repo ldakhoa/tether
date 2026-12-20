@@ -217,8 +217,8 @@ impl FfiAgentServer {
         self.server.socket_path().to_string_lossy().into_owned()
     }
 
-    /// Registers `nodes` into the server's `ax_refs` store for `device_id` and returns the
-    /// resulting accessibility elements (with live `@e…` refs) as a JSON array.
+    /// Freezes review anchors as a JSON array. The refs become live for the agents when
+    /// the person saves the review with elements.
     pub fn snapshot_ui_refs(&self, device_id: String, nodes: Vec<FfiUiNode>) -> String {
         let Ok(tree) = ui_tree_from_nodes(nodes) else {
             return "[]".into();

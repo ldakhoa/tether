@@ -253,7 +253,8 @@ pub async fn replay(
         if mode == Mode::Check {
             return Ok(ToolOutput::text(json!({"status":"ready"}).to_string()));
         }
-        let session = ToolSession::new(host, client).pin_virtual_device(device, lease.clone());
+        // What the step reads is the browser's person's, never an agent's.
+        let session = ToolSession::new(host, client).pin_device_for_person(device, lease.clone());
         tokio::task::spawn_blocking(move || {
             let mut browser = Browser {session, lease, input};
             let mut evidence = Evidence::default();

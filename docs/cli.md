@@ -282,8 +282,8 @@ tether goal "Sign in as someone@example.com with password example-password, open
   --app com.example.app
 ```
 
-The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined` or
-`model_error`), then the answer, every command that ran by reply, and the screen with refs.
+The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined`, `taken`
+or `model_error`), then the answer, every command that ran by reply, and the screen with refs.
 `--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
 take more than five minutes. The model's `wait` commands run only for something the goal names or
 a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
@@ -816,6 +816,10 @@ tether review resolve r1 1 "Moved price onto the Reserve button"
 tether review resolve r1 2 "Sign in with Face ID to verify checkout" --needs-user
 ```
 
+When the person submits a review with elements, use the refs on the saved notes. The latest
+screen they shared becomes the local agents' next diff baseline. A discarded draft or a review
+saved without elements leaves it alone.
+
 ## Approvals in a terminal
 
 Without the app, a `tether` command typed in a terminal asks its approvals there when nobody
@@ -831,8 +835,23 @@ A Mac joined to a fleet hub, or one started with `tether serve --device-sessions
 device for one holder at a time. Every agent and every `tether` command on the Mac counts as one
 holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
-device. `tether release <device>` gives a device back at once; one the agents leave alone for the
-grace period is released by itself. Such a Mac also refuses a free device while it is too busy,
+device. A person may also take a device from the agents while `tether steps`, `tether batch` or
+`tether goal` runs on it: the run stops before its next command or step, or as a step that read
+the device ends (a goal with status `taken`), says so with that sentence, what that step did and
+what did not run, and shows no screen and not how the step's wait ended. The model gets no
+further screen, even if it just reported success. A command still waiting for its turn or for
+its first target sends no input, and `tether build-run` installs nothing
+when the device was taken during the build. A command that read the device a second or more
+after it began (`tether wait-for`, `tether settle`, an action with `--settle`, `--return-ui` or a
+wait, a launch, a scroll that searches, an accessibility check at the largest text size) fails,
+printing what it did but not the screen, its changes or how its wait ended. This includes time
+spent reading elements or capturing a screenshot. A withheld screenshot or new review is
+never saved. Input already underway can finish. Do not send it again. When the holder
+refuses a command or withholds its result, the agents lose their refs for that device. Run
+`tether elements --refs` again when the device is back. If no call was refused or withheld,
+earlier refs can still work.
+`tether release <device>` gives a device back at once; one the agents leave alone for the grace
+period is released by itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
 long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
 <percent|off>` and `--agent-devices <count|auto>` set both

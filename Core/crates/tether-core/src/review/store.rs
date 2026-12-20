@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use chrono::{SecondsFormat, Utc};
 use tokio::sync::{broadcast, oneshot};
 
+use crate::ax_refs::ReviewSnapshot;
 use crate::review::host::{ReviewHostOutcome, ReviewRequest};
 use crate::review::model::{
-    NoteResolution, NoteStatus, PendingReviewInfo, Review, ReviewDraft, ReviewNote, ReviewOutcome,
-    ReviewScreen, ReviewSummary,
+    ElementAnchor, NoteResolution, NoteStatus, PendingReviewInfo, Review, ReviewDraft, ReviewNote,
+    ReviewOutcome, ReviewScreen, ReviewSummary,
 };
 use crate::review::render::{compute_crop_rect, render_marked_screen, render_note_crop};
 
@@ -39,6 +40,8 @@ pub struct ReviewStore {
     io_lock: Mutex<()>,
     pending: Mutex<HashMap<String, PendingEntry>>,
     events: broadcast::Sender<ReviewEvent>,
+    /// Only the most recently frozen screen on each device can still be live at submission.
+    mac_drafts: Mutex<HashMap<String, (ReviewSnapshot, Vec<ElementAnchor>)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -69,6 +72,7 @@ impl ReviewStore {
             io_lock: Mutex::new(()),
             pending: Mutex::new(HashMap::new()),
             events,
+            mac_drafts: Mutex::default(),
         }
     }
 
@@ -165,6 +169,65 @@ impl ReviewStore {
         list
     }
 
+    pub(crate) fn stage_screen(
+        &self,
+        device_id: &str,
+        snapshot: ReviewSnapshot,
+        elements: &[ElementAnchor],
+    ) {
+        lock(&self.mac_drafts).insert(device_id.to_owned(), (snapshot, elements.to_vec()));
+    }
+
+    /// Share only the screen the person submitted from the Mac. A refusal while the
+    /// draft was being edited predates that decision. One during the save wins.
+    fn save_from_mac(&self, id: Option<&str>, draft: ReviewDraft) -> Result<Review, String> {
+        let device_id = draft.device_id.clone();
+        let pending = if draft.context.include_elements
+            && matches!(
+                draft.outcome,
+                ReviewOutcome::Submitted | ReviewOutcome::Approved
+            )
+            && let Some(screen) = draft.screens.last()
+            && !screen.elements.is_empty()
+        {
+            let mut drafts = lock(&self.mac_drafts);
+            if let Some((_, elements)) = drafts.get(&device_id)
+                && elements.len() == screen.elements.len()
+                && elements
+                    .iter()
+                    .zip(&screen.elements)
+                    .all(|(a, b)| a.reference == b.reference && a.same_element(b))
+            {
+                drafts.remove(&device_id)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let save = || match id {
+            Some(id) => self.update_review(id, draft),
+            None => self.save_review(draft),
+        };
+        let Some((snapshot, elements)) = pending else {
+            return save();
+        };
+        let submission = snapshot.begin_submission();
+        match save() {
+            Ok(saved) => {
+                snapshot.publish_submission(submission);
+                Ok(saved)
+            }
+            Err(error) => {
+                // Allow a retry unless the person has started a new draft.
+                lock(&self.mac_drafts)
+                    .entry(device_id)
+                    .or_insert((snapshot, elements));
+                Err(error)
+            }
+        }
+    }
+
     // MARK: Persistence
 
     /// Saves a draft review to disk: writes raw screen PNGs, renders marked PNGs and per-note
@@ -251,7 +314,11 @@ impl ReviewStore {
                 captured_at: timestamp.clone(),
                 image_file,
                 marked_image_file: None,
-                elements: screen.elements,
+                elements: if draft.context.include_elements {
+                    screen.elements
+                } else {
+                    Vec::new()
+                },
             });
         }
 
@@ -289,7 +356,11 @@ impl ReviewStore {
                 kind: note.kind,
                 text: note.text,
                 shapes: note.shapes,
-                elements: note.elements,
+                elements: if draft.context.include_elements {
+                    note.elements
+                } else {
+                    Vec::new()
+                },
                 linked_notes: note.linked_notes,
                 network: note.network,
                 crop_rect: None,
@@ -378,7 +449,7 @@ impl ReviewStore {
         screen_pngs: Vec<Vec<u8>>,
     ) -> Result<Review, String> {
         let draft = parse_draft_json(draft_json, screen_pngs)?;
-        self.save_review(draft)
+        self.save_from_mac(None, draft)
     }
 
     /// Updates an existing saved review in place from camelCase draft JSON plus raw PNG buffers.
@@ -389,7 +460,7 @@ impl ReviewStore {
         screen_pngs: Vec<Vec<u8>>,
     ) -> Result<Review, String> {
         let draft = parse_draft_json(draft_json, screen_pngs)?;
-        self.update_review(id, draft)
+        self.save_from_mac(Some(id), draft)
     }
 
     /// Reads one review by `id`, or `"latest"` for the newest saved review (optionally for

@@ -113,6 +113,9 @@ impl Executor<'_> {
             if sample(session, wheel, at).await? != value {
                 return Err(changed());
             }
+            if seen.len() == 1 {
+                self.before_input(device).await?;
+            }
             session.tap(at).await?;
             let deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
             let mut previous = None;

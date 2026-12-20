@@ -72,7 +72,38 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   confirming, and the person who lost it is told who took it and when as soon as they come back.
   A person who is still connected cannot lose their device. A device an agent drives can be
   watched by anyone paired, without sending input, and taken over with Take Control; the agents'
-  calls on it are then refused until that person's session ends.
+  calls on it are then refused until that person's session ends. Nothing read from the device
+  after the take goes back to the agents:
+  - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
+    next command or step, or as a step that read the device ends. It says what that step did, but
+    not how its wait ended, and returns no screen and no reason about the screen. This includes
+    the final read of a goal, even when the model gave no command. The model gets no further screen.
+  - A call that was waiting for the device's turn or for a person's approval is refused, and
+    `build_and_run` installs nothing it built meanwhile. A call still waiting for its first
+    target sends no input. A batch checks again after the initial read for `repeat_until`.
+  - A call that read the device a second or more after it began fails with what it did and that
+    the device is no longer the agents' (in JSON, under `screen_withheld` or `outcome_withheld`):
+    no screen, no diff and not how its wait ended (whether an element appeared, whether the
+    screen settled, how long it waited, whether a launched app drew or a scroll found its target).
+    This includes time spent reading the screen itself. A withheld screenshot or new agent
+    review is never saved. A `settle` did nothing but wait, so it returns only that sentence.
+    An `accessibility_audit`
+    with `largest_text` leaves out the check at the largest size; the text size is still put back.
+  - When the holder refuses a call or withholds its result, the caller loses its refs and
+    diff baseline for that device. A call already in progress cannot put them back. Old refs
+    fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as
+    added. If no call is refused or withheld, refs from before the takeover can still work.
+  - Local agents share one set of refs. Each fleet agent keeps its own. A refusal affects only
+    the caller's set. A person's browser reads, flow replays and review drafts stay separate.
+    When the person submits a review with elements from the Mac or a browser, the local agents
+    get refs for its latest screen, which becomes their next diff baseline. Discarding a draft
+    or saving without elements leaves their baseline alone.
+
+  Two limits are accepted. A call that ends within a second of the take can still return a screen
+  read in that second. A call whose input is spread over several seconds (a press held up to ten
+  seconds, a scroll that searches, a gesture timeline, a fill of several fields) asks once, before
+  its first input, so the rest of its input still reaches the device.
+
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
   cannot claim a free device or displace a replacement. Older Macs and pages
