@@ -251,7 +251,7 @@ struct CaptureSettingsPane: View {
             }
             Section("Recordings") {
                 Picker("Format", selection: $recordingFormat) {
-                    ForEach(MovieFormat.allCases) { format in
+                    ForEach(MovieFormat.allCases, id: \.self) { format in
                         Text(format.title).tag(format.rawValue)
                     }
                 }

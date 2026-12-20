@@ -27,6 +27,7 @@ let project = Project(
         .package(path: "Packages/TetherCore"),
         // Help ▸ Export Diagnostics…
         .package(path: "Packages/TetherDiagnostics"),
+        .package(path: "Packages/TetherHost"),
         .package(path: "Packages/TetherInspector"),
         .package(path: "Packages/TetherLookin"),
         .package(path: "Packages/TetherPhysical"),
@@ -332,6 +333,7 @@ let project = Project(
                 // The fakes back `--demo`.
                 .package(product: "TetherCoreTesting"),
                 .package(product: "TetherAgent"),
+                .package(product: "TetherHost"),
                 .package(product: "TetherHubLink"),
                 .package(product: "TetherAndroid"),
                 .package(product: "TetherDiagnostics"),

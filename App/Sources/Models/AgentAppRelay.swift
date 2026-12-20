@@ -1,6 +1,7 @@
 import Foundation
 import TetherAgent
 import TetherDiagnostics
+import TetherHost
 import TetherTheme
 
 /// What agents and the `tether` command ask of Tether itself: read and change a few of its
@@ -43,18 +44,15 @@ final class AgentAppRelay: AgentAppControl {
 
     // MARK: Settings an agent may change
 
-    /// A setting an agent may change: the key the tools use, its name in Settings, and what it
-    /// accepts. The one list the relay answers from, whatever the core sends.
-    enum Key: String, CaseIterable {
+    /// The app's additional settings. The shared keys live in `HostSettings`.
+    private enum Key: String, CaseIterable {
         case appearance
         case playSoundForRequests = "play_sound_for_requests"
-        case slimSimulators = "slim_simulators"
         case showInMenuBar = "show_in_menu_bar"
         case showDeviceFrame = "show_device_frame"
         case showTouches = "show_touches"
         case copyScreenshotsToClipboard = "copy_screenshots_to_clipboard"
         case screenshotsIncludeFrame = "screenshots_include_frame"
-        case recordingFormat = "recording_format"
         case recordingsIncludeFrame = "recordings_include_frame"
 
         /// The name Settings shows, so refusals and the question to the person agree.
@@ -62,28 +60,24 @@ final class AgentAppRelay: AgentAppControl {
             switch self {
             case .appearance: SettingsItem.appearance.title
             case .playSoundForRequests: SettingsItem.playSoundForRequests.title
-            case .slimSimulators: SettingsItem.slimSimulators.title
             case .showInMenuBar: SettingsItem.showInMenuBar.title
             case .showDeviceFrame: SettingsItem.showDeviceFrame.title
             case .showTouches: SettingsItem.showTouches.title
             case .copyScreenshotsToClipboard: SettingsItem.copyScreenshots.title
             case .screenshotsIncludeFrame: SettingsItem.screenshotFrame.title
-            case .recordingFormat: SettingsItem.recordingFormat.title
             case .recordingsIncludeFrame: SettingsItem.recordingFrame.title
             }
         }
 
-        /// The defaults key of a setting that is only a switch or a choice stored there.
+        /// The defaults key of a switch stored directly in preferences.
         var defaultsKey: String? {
             switch self {
             case .appearance, .showInMenuBar: nil
             case .playSoundForRequests: Preferences.playSoundForRequests
-            case .slimSimulators: Preferences.startSimulatorsSlim
             case .showDeviceFrame: Preferences.showDeviceFrame
             case .showTouches: Preferences.showTouches
             case .copyScreenshotsToClipboard: Preferences.copyScreenshotsToClipboard
             case .screenshotsIncludeFrame: Preferences.screenshotsIncludeFrame
-            case .recordingFormat: Preferences.recordingFormat
             case .recordingsIncludeFrame: Preferences.recordingsIncludeFrame
             }
         }
@@ -91,37 +85,32 @@ final class AgentAppRelay: AgentAppControl {
         /// What the person gets when they never chose.
         var defaultValue: Bool {
             switch self {
-            case .playSoundForRequests, .slimSimulators, .showDeviceFrame, .showTouches, .copyScreenshotsToClipboard:
+            case .playSoundForRequests, .showDeviceFrame, .showTouches, .copyScreenshotsToClipboard:
                 true
             default:
                 false
             }
         }
+    }
 
-        var isSwitch: Bool { self != .appearance && self != .recordingFormat }
-
-        var choices: [String] {
-            switch self {
-            case .appearance: AppearancePreference.allCases.map(\.rawValue)
-            case .recordingFormat: MovieFormat.allCases.map(\.rawValue)
-            default: []
-            }
-        }
+    private var hostSettings: HostSettings {
+        HostSettings(
+            slimSimulators: defaults.object(forKey: Preferences.startSimulatorsSlim) as? Bool ?? HostSettings().slimSimulators,
+            recordingFormat: Preferences.recordingFormat(in: defaults)
+        )
     }
 
     func settings() async throws -> [AgentSetting] {
-        Key.allCases.map { AgentSetting(key: $0.rawValue, value: value(of: $0)) }
+        hostSettings.readings + Key.allCases.map { AgentSetting(key: $0.rawValue, value: value(of: $0)) }
     }
 
     /// The current value of `key` as the tools show it.
-    func value(of key: Key) -> String {
+    private func value(of key: Key) -> String {
         switch key {
         case .appearance:
             return (themes?.appearance ?? defaults.string(forKey: ThemeStore.Keys.appearance).flatMap(AppearancePreference.init(rawValue:)) ?? .system).rawValue
         case .showInMenuBar:
             return String(model?.menuBar.isShown ?? false)
-        case .recordingFormat:
-            return Preferences.recordingFormat(in: defaults).rawValue
         default:
             let stored = key.defaultsKey.flatMap { defaults.object(forKey: $0) as? Bool }
             return String(stored ?? key.defaultValue)
@@ -129,26 +118,39 @@ final class AgentAppRelay: AgentAppControl {
     }
 
     func change(_ name: String, to value: String) async throws -> String {
-        guard let key = Key(rawValue: name) else {
-            throw AgentAppRefusal("\(name) is not a setting an agent may change; the person changes it in Tether's Settings.")
-        }
         guard let model else { throw AgentAppRefusal("Tether is still starting; try again in a moment.") }
-        let value = value.lowercased()
-        if key.isSwitch {
-            guard let isOn = Bool(value) else {
-                throw AgentAppRefusal("\(key.title) takes true or false, not \"\(value)\".")
+        if let key = HostSettings.Key(rawValue: name) {
+            var settings = hostSettings
+            switch key {
+            case .slimSimulators:
+                try settings.change(key, to: value, title: SettingsItem.slimSimulators.title)
+                defaults.set(settings.slimSimulators, forKey: Preferences.startSimulatorsSlim)
+            case .recordingFormat:
+                try settings.change(key, to: value, title: SettingsItem.recordingFormat.title)
+                defaults.set(settings.recordingFormat.rawValue, forKey: Preferences.recordingFormat)
             }
-            try apply(key, isOn: isOn, in: model)
+        } else if let key = Key(rawValue: name) {
+            try change(key, to: value, in: model)
         } else {
-            guard key.choices.contains(value) else {
-                throw AgentAppRefusal("\(key.title) takes one of \(key.choices.joined(separator: ", ")), not \"\(value)\".")
-            }
-            try apply(key, choice: value)
+            throw AgentAppRefusal("\(name) is not a setting an agent may change; the person changes it in Tether's Settings.")
         }
         return "Tether applied it at once, as if it had been changed in Settings."
     }
 
-    private func apply(_ key: Key, isOn: Bool, in model: AppModel) throws {
+    private func change(_ key: Key, to value: String, in model: AppModel) throws {
+        let value = value.lowercased()
+        if key == .appearance {
+            guard let appearance = AppearancePreference(rawValue: value) else {
+                let choices = AppearancePreference.allCases.map(\.rawValue).joined(separator: ", ")
+                throw AgentAppRefusal("\(key.title) takes one of \(choices), not \"\(value)\".")
+            }
+            guard let themes else { throw AgentAppRefusal("Tether is still starting; try again in a moment.") }
+            themes.appearance = appearance
+            return
+        }
+        guard let isOn = Bool(value) else {
+            throw AgentAppRefusal("\(key.title) takes true or false, not \"\(value)\".")
+        }
         if key == .showInMenuBar {
             // Headless there is no menu bar, and the person's saved choice must stay as it is.
             if headless { throw AgentAppRefusal("Tether is running headless, which shows no menu bar item.") }
@@ -157,20 +159,6 @@ final class AgentAppRelay: AgentAppControl {
         }
         guard let defaultsKey = key.defaultsKey else { return }
         defaults.set(isOn, forKey: defaultsKey)
-    }
-
-    private func apply(_ key: Key, choice: String) throws {
-        switch key {
-        case .appearance:
-            guard let themes, let appearance = AppearancePreference(rawValue: choice) else {
-                throw AgentAppRefusal("Tether is still starting; try again in a moment.")
-            }
-            themes.appearance = appearance
-        case .recordingFormat:
-            defaults.set(choice, forKey: Preferences.recordingFormat)
-        default:
-            break
-        }
     }
 
     // MARK: Diagnostics

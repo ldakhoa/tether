@@ -3,7 +3,7 @@ import PackageDescription
 
 let packages = [
     "TetherCore", "TetherSimulator", "TetherAndroid", "TetherAgent", "TetherRecording",
-    "TetherPrompts", "TetherWebInspector", "TetherLookin", "TetherPhysical",
+    "TetherHost", "TetherPhysical",
 ]
 let warnings: [SwiftSetting] = [.treatAllWarnings(as: .error)]
 
@@ -34,6 +34,8 @@ let package = Package(
             dependencies: [
                 "TetherDaemonCore", "tether-daemon", .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
+                .product(name: "TetherHost", package: "TetherHost"),
+                .product(name: "TetherRecording", package: "TetherRecording"),
                 .product(name: "TetherSimulator", package: "TetherSimulator"),
                 // Pairs with a running daemon as a browser does.
                 .product(name: "TetherRemoteClient", package: "TetherRemote"),

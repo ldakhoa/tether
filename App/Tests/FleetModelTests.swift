@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 import TetherCore
 import TetherCoreTesting
+import TetherHost
 import TetherHubLink
 import TetherRemoteHost
 @testable import Tether

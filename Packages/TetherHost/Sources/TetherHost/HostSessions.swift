@@ -1,0 +1,58 @@
+import Foundation
+import TetherAgent
+import TetherCore
+import TetherHubLink
+import TetherRemoteHost
+
+/// The remote server, the hub and the local agents share one set of device holds. Admission
+/// and the hub use readings from the same Mac load monitor even before the link starts.
+public struct HostSessions: AgentDeviceHolds {
+    public let sessions: DeviceSessions
+    private let load: MacLoad
+
+    public init(
+        registry: DeviceRegistry, grace: TimeInterval = DeviceSessions.defaultGrace,
+        fleetAgentsOnly: Bool = false, afterSingleUse: (@Sendable () -> Void)? = nil,
+        admission: SessionAdmission = SessionAdmission(), shutdownStore: SessionShutdownStore? = nil,
+        deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full }
+    ) async {
+        let load = MacLoad()
+        self.load = load
+        var admission = admission
+        admission.readings = { load.latest() }
+        sessions = await DeviceSessions.serving(
+            registry, grace: grace, fleetAgentsOnly: fleetAgentsOnly, afterSingleUse: afterSingleUse,
+            admission: admission, shutdownStore: shutdownStore, deviceScope: deviceScope
+        )
+    }
+
+    /// Only a server using these sessions can expose them through the hub. The caller
+    /// decides whether to offer agents at all and when the link may start.
+    public func link(
+        server: RemoteControlServer, hub: String, token: String, agents: TetherAgentServer?
+    ) throws -> HubLink {
+        guard server.deviceSessions === sessions else {
+            throw HubLinkError(message: "The Fleet link and its remote server must share device sessions.")
+        }
+        return try HubLink(server: server, hub: hub, token: token, load: load, agents: agents)
+    }
+
+    public func agentCall(deviceID: String) async -> String? {
+        await sessions.agentRefusal(deviceID)
+    }
+
+    public func release(deviceID: String) async -> Bool {
+        await sessions.agentDone(deviceID)
+    }
+
+    public func beginStart(deviceID: String) async -> AgentStartAnswer {
+        switch await sessions.beginStart(deviceID, by: .agent) {
+        case .go(let note): .go(note: note)
+        case .refused(let sentence): .refused(sentence)
+        }
+    }
+
+    public func endStart(deviceID: String) async {
+        await sessions.endStart(deviceID)
+    }
+}

@@ -4,6 +4,7 @@ import Testing
 import TetherAgent
 import TetherCore
 import TetherCoreTesting
+import TetherHost
 import TetherRemoteHost
 import TetherRemoteKit
 @testable import Tether

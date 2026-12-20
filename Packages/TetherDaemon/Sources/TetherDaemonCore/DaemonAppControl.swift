@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import TetherAgent
 import TetherCore
+import TetherHost
 import TetherRecording
 import TetherRemoteHost
 
@@ -27,16 +28,9 @@ import TetherRemoteHost
 /// `remove_device_control` (`tether control on` and `off`), through `DaemonPhysicalDevices`,
 /// which keeps the choices in `DeviceControl.json`.
 public final class DaemonAppControl: AgentAppControl {
-    /// A setting this host offers: the key the tools use.
-    enum Key: String, CaseIterable {
-        case slimSimulators = "slim_simulators"
-        case recordingFormat = "recording_format"
-    }
-
     /// What `Settings.json` holds.
     struct Values: Codable, Equatable {
-        var slimSimulators = true
-        var recordingFormat = RecordingOptions.Container.mp4
+        var host = HostSettings()
         // An explicit switch takes precedence over older per-app permissions.
         var jevEnabled: Bool?
         var jevBundleID: String?
@@ -60,18 +54,18 @@ public final class DaemonAppControl: AgentAppControl {
             jevBundleID = try? container.decodeIfPresent(String.self, forKey: .jevBundleID)
             runGoal = try? container.decodeIfPresent(Bool.self, forKey: .runGoal)
             if let slim = try? container.decodeIfPresent(Bool.self, forKey: .slimSimulators) {
-                slimSimulators = slim
+                host.slimSimulators = slim
             }
             if let format = try? container.decodeIfPresent(String.self, forKey: .recordingFormat),
                let known = RecordingOptions.Container(rawValue: format) {
-                recordingFormat = known
+                host.recordingFormat = known
             }
         }
 
         func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(slimSimulators, forKey: .slimSimulators)
-            try container.encode(recordingFormat.rawValue, forKey: .recordingFormat)
+            try container.encode(host.slimSimulators, forKey: .slimSimulators)
+            try container.encode(host.recordingFormat.rawValue, forKey: .recordingFormat)
             try container.encodeIfPresent(jevEnabled, forKey: .jevEnabled)
             try container.encodeIfPresent(jevBundleID, forKey: .jevBundleID)
             try container.encodeIfPresent(runGoal, forKey: .runGoal)
@@ -92,7 +86,7 @@ public final class DaemonAppControl: AgentAppControl {
     }
 
     /// Whether simulators the host boots start slim.
-    public var slimSimulators: Bool { values.withLock(\.slimSimulators) }
+    public var slimSimulators: Bool { values.withLock(\.host.slimSimulators) }
 
     /// Browser-only authorization, deliberately outside the general MCP settings list.
     var jevScope: JevScope {
@@ -136,39 +130,22 @@ public final class DaemonAppControl: AgentAppControl {
     }
 
     /// The movie format of the host's recordings.
-    public var recordingFormat: RecordingOptions.Container { values.withLock(\.recordingFormat) }
+    public var recordingFormat: RecordingOptions.Container { values.withLock(\.host.recordingFormat) }
 
     // MARK: AgentAppControl
 
     public func settings() async throws -> [AgentSetting] {
-        let current = values.withLock { $0 }
-        return Key.allCases.map { key in
-            switch key {
-            case .slimSimulators: AgentSetting(key: key.rawValue, value: String(current.slimSimulators))
-            case .recordingFormat: AgentSetting(key: key.rawValue, value: current.recordingFormat.rawValue)
-            }
-        }
+        values.withLock(\.host).readings
     }
 
     public func change(_ name: String, to value: String) async throws -> String {
-        guard let key = Key(rawValue: name) else {
+        guard let key = HostSettings.Key(rawValue: name) else {
             // The core refuses these first; this is the second check.
             throw AgentAppRefusal("This Tether does not have the \(name) setting; get_tether_settings lists the ones it has.")
         }
-        let value = value.lowercased()
         try values.withLock { current in
             var next = current
-            switch key {
-            case .slimSimulators:
-                guard let isOn = Bool(value) else { throw AgentAppRefusal("slim_simulators takes true or false, not \"\(value)\".") }
-                next.slimSimulators = isOn
-            case .recordingFormat:
-                guard let format = RecordingOptions.Container(rawValue: value) else {
-                    let words = RecordingOptions.Container.allCases.map(\.rawValue).joined(separator: ", ")
-                    throw AgentAppRefusal("recording_format takes one of \(words), not \"\(value)\".")
-                }
-                next.recordingFormat = format
-            }
+            try next.host.change(key, to: value)
             // Written before it becomes current, so a failed write changes nothing.
             try save(next)
             current = next

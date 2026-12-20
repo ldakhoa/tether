@@ -107,10 +107,11 @@ Each check cleans up only the simulator or emulator it creates.
   elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside, and
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
   created for it; `README.md` shows them and the landing page shows crops of them).
-- `Packages/`: 19 Swift packages the app and standalone daemon link, one per concern: `TetherCore`
+- `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
   (device model, sessions, identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real
-  devices and the input driver), `TetherAgent` (the bridge to the Rust core), `TetherDaemon` (the
-  standalone `tether-daemon` host), `TetherInspector` (the inspector column), `TetherWebInspector`,
+  devices and the input driver), `TetherAgent` (the bridge to the Rust core), `TetherHost` (services
+  shared by the app and daemon, browser tools and Fleet sessions), `TetherDaemon` (the standalone
+  `tether-daemon` host), `TetherInspector` (the inspector column), `TetherWebInspector`,
   `TetherTheme`, `TetherRecording`, `TetherRemote` (remote host, client and browser SPA),
   `TetherWebShared` (build review controls, flow checks and live store shared by Web Remote and
   the Fleet dashboard), `TetherNetworkFilter` (optional signed macOS Network Extension for offline

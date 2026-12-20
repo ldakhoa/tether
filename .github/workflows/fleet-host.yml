@@ -67,7 +67,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           status=0
-          for package in TetherCore TetherAgent TetherRemote TetherDaemon TetherSimulator TetherAndroid; do
+          for package in TetherCore TetherAgent TetherRemote TetherHost TetherDaemon TetherSimulator TetherAndroid; do
             echo "::group::$package"
             # These hold a display to 60 and 120 frames a second, which a shared virtual machine
             # cannot keep up with. `make test-packages` runs them.

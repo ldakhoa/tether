@@ -1,6 +1,7 @@
 import Foundation
 import TetherAgent
 import TetherCore
+import TetherHost
 import TetherHubLink
 import TetherRemoteHost
 
@@ -30,8 +31,8 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
             .components(separatedBy: .controlCharacters).joined(separator: " ").prefix(320))
     }
 
-    func link(server: RemoteControlServer, load: MacLoad, agents: TetherAgentServer) throws -> HubLink {
-        try HubLink(server: server, hub: origin, token: token, load: load, agents: agents)
+    func link(server: RemoteControlServer, sharing: HostSessions, agents: TetherAgentServer) throws -> HubLink {
+        try sharing.link(server: server, hub: origin, token: token, agents: agents)
     }
 }
 
@@ -125,17 +126,15 @@ struct FleetHosting: Sendable {
             let devices = DeviceRegistry(backends: backends + [usb])
             await devices.start()
             await devices.refresh()
-            let load = MacLoad()
-            let sessions = await DeviceSessions.serving(
-                devices, admission: SessionAdmission(readings: { load.latest() }), shutdownStore: shutdownStore, deviceScope: usb.scope
-            )
+            let sharing = await HostSessions(registry: devices, shutdownStore: shutdownStore, deviceScope: usb.scope)
+            let sessions = sharing.sessions
             usb.bind(to: devices, sessions: sessions)
             let remote = LiveRemoteControl(
                 registry: devices, store: MemorySecureStore(),
                 toolRunner: AgentToolRunner(server: server, fleetRegistry: registry), sessions: sessions
             )
             do {
-                let link = try enrollment.link(server: remote.loaded(), load: load, agents: server)
+                let link = try enrollment.link(server: remote.loaded(), sharing: sharing, agents: server)
                 return FleetConnection(service: remote, link: link, sessions: sessions, usb: usb)
             } catch {
                 await sessions.endAll()

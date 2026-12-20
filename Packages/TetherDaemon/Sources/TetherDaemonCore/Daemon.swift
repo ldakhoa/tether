@@ -5,14 +5,12 @@ import TetherAgent
 import TetherAndroid
 import TetherCore
 import TetherCoreTesting
+import TetherHost
 import TetherHubLink
-import TetherLookin
 import TetherPhysical
-import TetherPrompts
 import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
-import TetherWebInspector
 
 public enum Daemon {
     public static func run(_ options: DaemonOptions) async throws {
@@ -204,27 +202,10 @@ public enum Daemon {
         await registry.start()
         async let inventory = registry.refresh()
 
-        // The standalone host's own capture proxy. Its certificate and ports stay in the state
-        // folder, so they are never the app's.
-        var network: ProxyNetworkCaptureService?
-        do {
-            network = try ProxyNetworkCaptureService(dataDirectory: state.appending(path: "Network"))
-        } catch {
-            output.emit("error", "Network capture is unavailable: \(error.localizedDescription)")
-        }
         let handoff = DaemonHandoff(interactive: interactive, output: output) { id in
             await registry.devices().first { $0.id == id }?.name
         }
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
-        let lookin = LookinClient()
-        let recorder = SurfaceRecorder(options: {
-            RecordingOptions(
-                container: settings.recordingFormat, directory: state.appending(path: "Recordings"),
-                writeIndex: IndexedRecordingService.writesIndex
-            )
-        })
-        let recordings = IndexedRecordingService(recorder)
-        let rollingBuffer = RollingBufferStore(registry: registry)
         let recency = DeviceRecency(
             file: state.appending(path: "RecentDevices.json"),
             simulatorDevices: options.demo || options.androidOnly ? nil : privateSet?.directory ?? options.deviceSet
@@ -232,12 +213,9 @@ public enum Daemon {
         )
         // One person per device: always on a joined Mac, on another with --device-sessions. Such a
         // Mac also says no when it is full, by readings it shares with the hub link.
-        let load = options.deviceSessions ? MacLoad() : nil
-        let sessions: DeviceSessions?
-        if let load {
-            var admission = SessionAdmission(
-                loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
-            )
+        let sharing: HostSessions?
+        if options.deviceSessions {
+            var admission = SessionAdmission(loadLimit: options.loadLimit, agentDevices: options.agentDevices)
             if let slot {
                 admission.workerReady = {
                     do {
@@ -252,13 +230,14 @@ public enum Daemon {
             }
             // Disposable workers have provider-specific fences and retire the whole guest.
             let shutdownStore = options.hub != nil && slot == nil ? try SessionShutdownStore(state: state) : nil
-            sessions = await DeviceSessions.serving(
-                registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly, afterSingleUse: singleUse,
+            sharing = await HostSessions(
+                registry: registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly, afterSingleUse: singleUse,
                 admission: admission, shutdownStore: shutdownStore
             )
         } else {
-            sessions = nil
+            sharing = nil
         }
+        let sessions = sharing?.sessions
 
         // Isolate credentials across standalone profiles without putting paths in Keychain labels.
         let profile = SHA256.hash(data: Data(state.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -271,38 +250,38 @@ public enum Daemon {
         let reviewHost = DaemonReviewHost(interactive: interactive, output: output) {
             await browser.hasConnectedBrowser
         }
-        let server = TetherAgentServer(
-            registry: registry, approvals: approvals, handoff: handoff, recording: recordings,
-            rollingBuffer: rollingBuffer,
-            inputObserver: { deviceID, input in
-                let kind = RecordingInputEvent.Kind(rawValue: input.kind.rawValue) ?? .other
-                let event = RecordingInputEvent(
-                    timestamp: input.timestamp, kind: kind, action: input.action, summary: input.action,
-                    x: input.point.map { Double($0.x) }, y: input.point.map { Double($0.y) },
-                    endTimestamp: input.endTimestamp,
-                    endX: input.endPoint.map { Double($0.x) }, endY: input.endPoint.map { Double($0.y) }
+        let helper = options.agentHelper()
+        let host = TetherHost(
+            registry: registry, approvals: approvals, handoff: handoff,
+            recordingOptions: {
+                RecordingOptions(
+                    container: settings.recordingFormat, directory: state.appending(path: "Recordings"),
+                    writeIndex: IndexedRecordingService.writesIndex
                 )
-                await recorder.recordEvent(event, deviceID: deviceID)
-                await rollingBuffer.recordEvent(event, deviceID: deviceID)
             },
+            networkDirectory: state.appending(path: "Network"),
+            onNetworkError: { output.emit("error", "Network capture is unavailable: \($0.localizedDescription)") },
             socketURL: options.socket, serverVersion: "standalone",
-            options: .init(
-                screenshotsFolder: state.appending(path: "Screenshots"),
-                downloadsFolder: state.appending(path: "Downloads"),
-                derivedDataFolder: state.appending(path: "Builds"),
-                cachesFolder: state.appending(path: "Caches"),
-                lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
-                app: settings, browser: browser, deviceHolds: sessions.map(DaemonDeviceHolds.init),
-                headless: true,
-                jevScope: { options.demo || options.hub != nil ? .off : settings.jevScope },
-                jevAPIKey: { try await jevKeys.apiKey() }, temporarySimulators: temporary,
-                buildHistoryStore: state.appending(path: "BuildHistory.json"),
-                reviews: reviewHost,
-                // `--run-goal`, or the paired browser's last choice; never in the demo.
-                runGoal: settings.runGoalAtStart(options),
-                runGoalConfig: state.appending(path: "run-goal.json")
-            )
-        )
+            helper: helper.helper, helperEnvironment: helper.environment
+        ) { agent in
+            agent.screenshotsFolder = state.appending(path: "Screenshots")
+            agent.downloadsFolder = state.appending(path: "Downloads")
+            agent.derivedDataFolder = state.appending(path: "Builds")
+            agent.cachesFolder = state.appending(path: "Caches")
+            agent.app = settings
+            agent.browser = browser
+            agent.deviceHolds = sharing
+            agent.headless = true
+            agent.jevScope = { options.demo || options.hub != nil ? .off : settings.jevScope }
+            agent.jevAPIKey = { try await jevKeys.apiKey() }
+            agent.temporarySimulators = temporary
+            agent.buildHistoryStore = state.appending(path: "BuildHistory.json")
+            agent.reviews = reviewHost
+            // `--run-goal`, or the paired browser's last choice; never in the demo.
+            agent.runGoal = settings.runGoalAtStart(options)
+            agent.runGoalConfig = state.appending(path: "run-goal.json")
+        }
+        let server = host.agentServer
 
         let initialDevices = await inventory
         if options.json, options.deviceSet != nil {
@@ -333,12 +312,7 @@ public enum Daemon {
             }
         }
         defer { noting.cancel() }
-        // Made before the browser page can start, so a browser that pairs later still gets the
-        // calls agents made before it.
-        let helper = options.agentHelper()
-        await browser.attach(server, agents: AgentActivityFeed(
-            server: server, address: options.socket, helper: helper.helper, environment: helper.environment
-        ))
+        await browser.attach(server, agents: host.activity)
         var access: DaemonBrowser.Access?
         var pairing: AgentBrowserPairing?
         var hubLink: HubLink?
@@ -372,8 +346,9 @@ public enum Daemon {
                 throw DaemonOptionError(message: "--tailscale: \(problem). Connect Tailscale, or run without --tailscale.")
             }
             if let hub = options.hub, let token = options.hubToken {
-                hubLink = try HubLink(
-                    server: try await browser.remoteServer(), hub: hub, token: token.value, load: load,
+                guard let sharing else { throw DaemonOptionError(message: "Joining a Fleet hub requires device sessions.") }
+                hubLink = try sharing.link(
+                    server: try await browser.remoteServer(), hub: hub, token: token.value,
                     agents: options.fleetAgentAccess ? server : nil
                 )
             }
@@ -500,12 +475,9 @@ public enum Daemon {
         await browser.stop()
         // Nobody can reach the devices now: end every session, shutting down what one started.
         await sessions?.endAll(reason: .stopped)
-        for (device, error) in await network?.stopAllCaptures() ?? [:] {
+        for (device, error) in await host.stopCaptures() {
             output.emit("error", "\(device.rawValue) may still be set to use the capture proxy: \(error.localizedDescription)")
         }
-        await rollingBuffer.stopAll()
-        await recorder.stopAll()
-        await lookin.disconnectAll()
         if let slot {
             await registry.closeSession(for: slot.created.id)
             guard let sessions, await sessions.fleetInventory().unavailable.isEmpty else {
