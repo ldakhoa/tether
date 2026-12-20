@@ -424,6 +424,12 @@ NS_SWIFT_SENDABLE
 + (BOOL)isElementHiddenWithRole:(nullable NSString *)role frame:(CGRect)frame inApp:(BOOL)inApp answer:(TSBAXHitAnswer)answer
                       coverFrame:(CGRect)coverFrame coverIsWeb:(BOOL)coverIsWeb webPageOnTop:(BOOL)webPageOnTop screenSize:(CGSize)size;
 
+/// The frame of an element found by hit-testing at `point`, in the interface's space: on a turned
+/// iPad, SpringBoard answers for the status bar with frames in the display's own portrait space,
+/// while hit-test points and the app's elements are upright for the interface of `size`. Returns
+/// `frame` unchanged unless it misses the point and a quarter turn of it holds the point.
++ (CGRect)uprightFrame:(CGRect)frame hitAt:(CGPoint)point interfaceSize:(CGSize)size;
+
 /// Where an element found by hit-testing at `point` is on screen, when its reported `frame` may
 /// be in another space: elements another process draws inside the app (a system sheet, a Home
 /// Screen widget) report frames in their own window's space. `elementAt` says whether a hit test

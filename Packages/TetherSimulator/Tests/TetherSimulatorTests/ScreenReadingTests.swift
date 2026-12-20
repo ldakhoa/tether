@@ -572,3 +572,42 @@ struct StrongPasswordSheetTests {
     }
 }
 
+
+/// A turned iPad's status bar answers hit tests with frames in the display's own portrait space,
+/// while the points and the app's elements are upright for the interface.
+struct UprightFrameTests {
+    // An iPad Pro 11-inch in landscape: the interface is wide, the display portrait.
+    private let landscape = CGSize(width: 1210, height: 834)
+
+    @Test func aStatusBarClockReportedInPortraitSpaceTurnsUpright() {
+        // The clock drawn at the top left of the landscape interface, reported tall and narrow
+        // at the right edge of the portrait display.
+        let reported = CGRect(x: 809.5, y: 25, width: 17, height: 54.5)
+        let upright = TSBAccessibility.uprightFrame(reported, hitAt: CGPoint(x: 52, y: 16), interfaceSize: landscape)
+        #expect(upright == CGRect(x: 25, y: 7.5, width: 54.5, height: 17))
+    }
+
+    @Test func theOtherQuarterTurnIsFoundToo() {
+        let reported = CGRect(x: 809.5, y: 25, width: 17, height: 54.5)
+        let upright = TSBAccessibility.uprightFrame(reported, hitAt: CGPoint(x: 1158, y: 818), interfaceSize: landscape)
+        #expect(upright == CGRect(x: 1130.5, y: 809.5, width: 54.5, height: 17))
+    }
+
+    @Test func aFrameThatHoldsThePointIsKept() {
+        let frame = CGRect(x: 556.5, y: 246, width: 97.5, height: 22.5)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 605, y: 257), interfaceSize: landscape) == frame)
+    }
+
+    @Test func aPortraitInterfaceIsNeverTurned() {
+        let frame = CGRect(x: 809.5, y: 25, width: 17, height: 54.5)
+        let portrait = CGSize(width: 834, height: 1210)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 52, y: 16), interfaceSize: portrait) == frame)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 52, y: 16), interfaceSize: .zero) == frame)
+    }
+
+    @Test func aFrameNoTurnPutsUnderThePointIsKept() {
+        // An element another window reports in its own space is placed by offset, not by turning.
+        let frame = CGRect(x: 100, y: 400, width: 200, height: 60)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 700, y: 300), interfaceSize: landscape) == frame)
+    }
+}
