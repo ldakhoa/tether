@@ -24,9 +24,12 @@ use tether_core::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalProvider, ApprovalRequest,
 };
 use tether_core::model::{Rect, TouchPhase, UiElement};
+use tether_core::settings::{ContentSize, DeviceSetting};
 use tether_core::testing::{FakeEvent, FakeSession};
+use tether_core::tools::remote::RemoteTools;
 use tether_core::tools::{ToolFailure, ToolOutput, ToolSession};
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 
 const DEVICE: &str = "FAKE-IPHONE";
 const IN_USE: &str = "Fake iPhone is in use by Someone.";
@@ -35,6 +38,13 @@ const NOT_SHOWN: &str = "The screen is not shown: the device is no longer the ag
 const SECRET: &str = "PersonSecret";
 /// The refusal that follows a screen the agents do not get.
 const WITHHELD: &str = "The screen is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone.";
+/// What a call or step that asked for no screen says in place of how it ended.
+const OUTCOME_WITHHELD: &str = "How it ended is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone.";
+
+/// The JSON a batch puts first when it withholds what a step read.
+fn first_json(all: &str) -> Value {
+    serde_json::from_str(all.lines().next().unwrap_or_default()).unwrap_or_default()
+}
 
 /// What the device had been sent and how often its screen had been read, at one moment.
 #[derive(Debug, Clone, Copy)]
@@ -110,6 +120,11 @@ impl Holder {
 
     fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    /// The person gives the device back to the agents.
+    fn give_back(&self) {
+        self.taken.store(false, Ordering::SeqCst);
     }
 
     fn assert_nothing_since(&self, at: Seen, when: &str) {
@@ -618,18 +633,21 @@ async fn a_batch_returns_no_screen_once_a_person_takes_the_device_after_its_last
         .unwrap();
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
-    assert!(all.starts_with("Step 1 (tap): Tapped \"One\""), "{all}");
+    // The batch's result would have been JSON, with the screen: so is what stands for it.
+    let result = first_json(&all);
     assert!(
-        all.ends_with(
-            "\nThe screen is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone."
-        ),
+        result["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("Tapped \"One\"")),
         "{all}"
     );
+    assert_eq!(result["stopped"], "Stopped at step 1 of 1 (tap).", "{all}");
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
     assert!(!all.contains("\"ui\""), "{all}");
     assert!(!all.contains("\"Three\""), "{all}");
     assert_eq!(
         output.summary.as_deref(),
-        Some("Batch ran, but its screen is not shown: the device is no longer the agents'")
+        Some("Batch stopped at step 1 of 1: the device is no longer the agents'")
     );
     // The tap was on its way; it read the screen it left, which goes back to no one.
     assert_eq!(began(&h.phone()), 1);
@@ -651,22 +669,19 @@ async fn a_last_step_whose_wait_ran_out_returns_no_screen_once_a_person_takes_th
         .unwrap();
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
+    let result = first_json(&all);
     assert!(
-        all.starts_with("Stopped at step 1 of 1 (tap): Tapped \"One\""),
+        result["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("Tapped \"One\"")),
         "{all}"
     );
-    // What the wait said, less its word that the screen follows.
-    assert!(
-        all.contains("The action was delivered: do not repeat it blindly.\n"),
-        "{all}"
-    );
+    assert_eq!(result["stopped"], "Stopped at step 1 of 1 (tap).", "{all}");
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    // Nothing of how the wait ended: it reads as a wait that did not run out would.
+    assert!(!all.contains("Later"), "{all}");
+    assert!(!all.contains("repeat it blindly"), "{all}");
     assert!(!all.contains("is included"), "{all}");
-    assert!(
-        all.ends_with(
-            "\nThe screen is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone."
-        ),
-        "{all}"
-    );
     assert!(!all.contains("\"ui\""), "{all}");
     assert!(!all.contains("\"Three\""), "{all}");
     assert_eq!(
@@ -752,20 +767,15 @@ async fn a_repeated_last_step_returns_no_screen_once_a_person_takes_the_device()
 
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
-    assert!(
-        all.starts_with("Step 1 (tap): Ran 2 times, until "),
-        "{all}"
-    );
-    assert!(
-        all.ends_with(
-            "\nThe screen is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone."
-        ),
-        "{all}"
-    );
+    // Whether the condition came to hold is how the repetition ended.
+    let result = first_json(&all);
+    assert_eq!(result["stopped"], "Stopped at step 1 of 1 (tap).", "{all}");
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    assert!(!all.contains("Ran 2 times"), "{all}");
     assert!(!all.contains("Page 3"), "{all}");
     assert_eq!(
         output.summary.as_deref(),
-        Some("Batch ran, but its screen is not shown: the device is no longer the agents'")
+        Some("Batch stopped at step 1 of 1: the device is no longer the agents'")
     );
     assert_eq!(began(&phone), 2);
     holder.assert_nothing_after_refusal();
@@ -791,16 +801,11 @@ async fn a_step_that_ran_out_of_runs_returns_no_screen_once_a_person_takes_the_d
 
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
-    assert!(
-        all.starts_with("Stopped at step 1 of 1 (tap): Ran 2 times (max_times) and "),
-        "{all}"
-    );
-    assert!(
-        all.ends_with(
-            "\nThe screen is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone."
-        ),
-        "{all}"
-    );
+    // It reads as the repetition that met its condition does above.
+    let result = first_json(&all);
+    assert_eq!(result["stopped"], "Stopped at step 1 of 1 (tap).", "{all}");
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    assert!(!all.contains("max_times"), "{all}");
     assert!(!all.contains("Page 3"), "{all}");
     assert_eq!(
         output.summary.as_deref(),
@@ -879,16 +884,21 @@ async fn a_middle_step_whose_wait_ran_out_returns_no_screen_once_a_person_takes_
     // return_ui would stop the batch with the screen the wait read last: the person's.
     assert!(output.is_error, "{all}");
     assert!(!all.contains(SECRET), "{all}");
+    let result = first_json(&all);
     assert!(
-        all.starts_with("Stopped at step 1 of 2 (tap): Tapped \"One\""),
+        result["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("Tapped \"One\"")),
         "{all}"
     );
-    assert!(
-        all.ends_with(&format!(
-            "The action was delivered: do not repeat it blindly. Step 2 did not run.\n{WITHHELD}"
-        )),
+    assert_eq!(
+        result["stopped"], "Stopped at step 1 of 2 (tap). Step 2 did not run.",
         "{all}"
     );
+    // The step asked for no screen of its own: what is withheld is how its wait ended.
+    assert_eq!(result["outcome_withheld"], OUTCOME_WITHHELD, "{all}");
+    assert!(!all.contains("Never"), "{all}");
+    assert!(!all.contains("repeat it blindly"), "{all}");
     assert_eq!(
         output.summary.as_deref(),
         Some("Batch stopped at step 1 of 2: the device is no longer the agents'")
@@ -925,18 +935,21 @@ async fn a_middle_step_returns_no_screen_its_wait_read_after_a_person_took_the_d
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
     assert!(!all.contains(SECRET), "{all}");
+    let result = first_json(&all);
     assert!(
-        all.starts_with("Stopped at step 1 of 2 (tap): Tapped \"One\""),
+        result["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("Tapped \"One\"")),
         "{all}"
     );
-    assert!(
-        all.contains(". Element with label \"Wanted\" appeared after 120"),
+    assert_eq!(
+        result["stopped"], "Stopped at step 1 of 2 (tap). Step 2 did not run.",
         "{all}"
     );
-    assert!(
-        all.ends_with(&format!(" ms. Step 2 did not run.\n{WITHHELD}")),
-        "{all}"
-    );
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    // That the element appeared, two minutes on, is the person's screen too.
+    assert!(!all.contains("Wanted"), "{all}");
+    assert!(!all.contains("appeared"), "{all}");
     assert_eq!(
         output.summary.as_deref(),
         Some("Batch stopped at step 1 of 2: the device is no longer the agents'")
@@ -1076,16 +1089,12 @@ async fn a_tap_returns_no_screen_its_wait_read_after_a_person_took_the_device() 
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
     assert!(!all.contains(SECRET), "{all}");
-    // What the tap and its wait said, and no `ui`.
+    // What the tap said, and neither how its wait ended nor the screen.
     let result = serde_json::from_str::<Value>(&all).unwrap();
     let said = |key: &str| result[key].as_str().unwrap_or_default().to_owned();
     assert!(said("action").starts_with("Tapped \"One\""), "{all}");
-    assert!(
-        said("wait_for").starts_with("Element with label \"Wanted\" appeared after 120"),
-        "{all}"
-    );
     assert_eq!(said("screen_withheld"), WITHHELD, "{all}");
-    assert_eq!(result.as_object().map(|o| o.len()), Some(3), "{all}");
+    assert_eq!(result.as_object().map(|o| o.len()), Some(2), "{all}");
     assert_eq!(
         output.summary.as_deref(),
         Some("Screen not shown: the device is no longer the agents'")
@@ -1115,15 +1124,10 @@ async fn wait_for_returns_no_screen_read_after_a_person_took_the_device() {
     let output = output.unwrap();
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
+    // Not even that the element appeared, five minutes on.
     let result = serde_json::from_str::<Value>(&all).unwrap();
-    assert!(
-        result["wait_for"].as_str().is_some_and(
-            |wait| wait.starts_with("Element with label \"Wanted\" appeared after 300")
-        ),
-        "{all}"
-    );
     assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
-    assert_eq!(result.as_object().map(|o| o.len()), Some(2), "{all}");
+    assert_eq!(result.as_object().map(|o| o.len()), Some(1), "{all}");
     assert_eq!(
         output.summary.as_deref(),
         Some("Screen not shown: the device is no longer the agents'")
@@ -1565,4 +1569,672 @@ async fn run_goal_launches_nothing_on_a_device_taken_before_its_first_command() 
     assert!(h.phone().launches().is_empty());
     holder.assert_nothing_once_taken();
     assert!(model.sent().is_empty());
+}
+
+// MARK: Nothing read once a person has the device stays for the agents
+
+/// The person gives the device back on the agents' screen, and the agent's next call asks for
+/// what changed since the last screen the agents were shown.
+async fn next_diff_after_give_back(h: &Harness, holder: &Holder) -> String {
+    h.phone().set_ui_tree(three_buttons());
+    holder.give_back();
+    h.call(
+        "tap",
+        json!({"device": DEVICE, "label": "One", "return_diff": true}),
+    )
+    .await
+    .unwrap()
+    .joined_text()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withheld_settle_leaves_nothing_for_the_next_diff() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    h.call("describe_ui", json!({"device": DEVICE, "refs": true}))
+        .await
+        .unwrap();
+    let (output, ()) = tokio::join!(
+        h.call("settle", json!({"device": DEVICE, "timeout_ms": 3000})),
+        restless_person(&holder, &phone, 0, Duration::from_millis(200)),
+    );
+    assert_eq!(output.unwrap().joined_text(), WITHHELD);
+    // The settle followed the person's screen as it changed; none of it is a baseline now.
+    let next = next_diff_after_give_back(&h, &holder).await;
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withheld_batch_step_leaves_nothing_for_the_next_diff() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(120)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "steps": [
+                {"tool": "tap", "label": "One", "return_ui": true,
+                 "wait_for": {"label": "Wanted", "timeout_ms": 600000}},
+                {"tool": "tap", "label": "Two"},
+            ]}),
+        ),
+        person,
+    );
+    let all = output.unwrap().joined_text();
+    assert!(!all.contains(SECRET), "{all}");
+    let next = next_diff_after_give_back(&h, &holder).await;
+    assert!(!next.contains(SECRET), "{next}");
+    assert!(!next.contains("Wanted"), "{next}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withheld_run_steps_wait_leaves_nothing_for_the_next_diff() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_millis(1500)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "run_steps",
+            json!({"device": DEVICE,
+                   "commands": "tap \"One\"\nwait \"Wanted\"\ntap \"Two\""}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    // The wait's line says nothing of how it ended, and the stop nothing of the screen the next
+    // command would have acted on: the holder is asked before that is judged.
+    assert_eq!(
+        all,
+        format!(
+            "1. tap \"One\": Tapped \"One\" at (100, 220).\n\
+             2. wait \"Wanted\": how it ended is not shown.\n\
+             Stopped before line 3 (tap \"Two\"): the device is no longer the agents' to use. \
+             Fake iPhone is in use by Someone. The remaining 1 command, from line 3, did not \
+             run.\n\n{NOT_SHOWN}"
+        )
+    );
+    let next = next_diff_after_give_back(&h, &holder).await;
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withheld_tap_leaves_nothing_for_the_next_diff() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    h.call("describe_ui", json!({"device": DEVICE, "refs": true}))
+        .await
+        .unwrap();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(120)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "tap",
+            json!({"device": DEVICE, "label": "One", "return_diff": true,
+                   "wait_for": {"label": "Wanted", "timeout_ms": 600000}}),
+        ),
+        person,
+    );
+    assert!(output.unwrap().is_error);
+    let next = next_diff_after_give_back(&h, &holder).await;
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ref_issued_before_the_device_was_taken_asks_for_a_new_read() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    h.call("describe_ui", json!({"device": DEVICE, "refs": true}))
+        .await
+        .unwrap();
+    let (output, ()) = tokio::join!(
+        h.call("settle", json!({"device": DEVICE, "timeout_ms": 3000})),
+        restless_person(&holder, &phone, 0, Duration::from_millis(200)),
+    );
+    assert!(output.unwrap().is_error);
+    phone.set_ui_tree(three_buttons());
+    holder.give_back();
+    let failure = h
+        .call("tap", json!({"device": DEVICE, "ref": "@e1"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        failure,
+        "stale_ref: @e1 was issued before the device was taken from the agents, and its refs were dropped then. Call describe_ui with refs enabled to read the screen again."
+    );
+    assert_eq!(began(&phone), 0);
+    // A fresh read gives refs that work. They are numbered on from the dropped ones, so the old
+    // ref never comes to mean an element of the new screen.
+    let fresh = h
+        .call(
+            "describe_ui",
+            json!({"device": DEVICE, "refs": true, "format": "json"}),
+        )
+        .await
+        .unwrap()
+        .joined_text();
+    let fresh: Value = serde_json::from_str(&fresh).unwrap();
+    let one = fresh["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|element| element["label"] == "One")
+        .unwrap()["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(one, "@e1");
+    h.call("tap", json!({"device": DEVICE, "ref": one}))
+        .await
+        .unwrap();
+    let old = h
+        .call("tap", json!({"device": DEVICE, "ref": "@e1"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(old.starts_with("stale_ref: @e1 "), "{old}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pinned_session_keeps_nothing_read_after_its_lease_refused() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let lease: Arc<dyn DeviceHolds> = holder.clone();
+    let pinned = ToolSession::new(h.host.clone(), AgentClient::new("Fleet Agent"))
+        .pin_virtual_device(DEVICE.into(), lease);
+    let phone = h.phone();
+    let describe = json!({"device": DEVICE, "refs": true});
+    pinned
+        .call("describe_ui", describe.as_object().unwrap())
+        .await
+        .unwrap();
+    let tap = json!({"device": DEVICE, "label": "One", "settle": true, "return_ui": true,
+                     "timeout_ms": 3000});
+    let (output, ()) = tokio::join!(
+        pinned.call("tap", tap.as_object().unwrap()),
+        restless_person(&holder, &phone, 1, Duration::ZERO),
+    );
+    assert!(output.unwrap().is_error);
+    phone.set_ui_tree(three_buttons());
+    holder.give_back();
+    let diff = json!({"device": DEVICE, "label": "One", "return_diff": true});
+    let next = pinned
+        .call("tap", diff.as_object().unwrap())
+        .await
+        .unwrap()
+        .joined_text();
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pinned_session_keeps_nothing_a_browser_read_while_the_person_had_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let lease: Arc<dyn DeviceHolds> = holder.clone();
+    let pinned = ToolSession::new(h.host.clone(), AgentClient::new("Fleet Agent"))
+        .pin_virtual_device(DEVICE.into(), lease);
+    let describe = json!({"device": DEVICE, "refs": true});
+    pinned
+        .call("describe_ui", describe.as_object().unwrap())
+        .await
+        .unwrap();
+    holder.take();
+    h.phone().set_ui_tree(persons_screen());
+    browser_reads(&h).await;
+    h.phone().set_ui_tree(three_buttons());
+    holder.give_back();
+    let diff = json!({"device": DEVICE, "label": "One", "return_diff": true});
+    let next = pinned
+        .call("tap", diff.as_object().unwrap())
+        .await
+        .unwrap()
+        .joined_text();
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+/// The person reads their screen with refs from a paired browser.
+async fn browser_reads(h: &Harness) {
+    let read = RemoteTools::new(h.host.clone())
+        .call(
+            AgentClient::new("Test Browser"),
+            DEVICE,
+            "describe_ui",
+            r#"{"refs": true}"#,
+            Duration::from_secs(60),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(read.joined_text().contains(SECRET));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_persons_browser_read_does_not_become_the_agents_baseline() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    h.call("describe_ui", json!({"device": DEVICE, "refs": true}))
+        .await
+        .unwrap();
+    holder.take();
+    h.phone().set_ui_tree(persons_screen());
+    browser_reads(&h).await;
+    let next = next_diff_after_give_back(&h, &holder).await;
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+// In real time: the replay runs its step on a blocking thread, where paused time never advances.
+#[tokio::test]
+async fn what_a_persons_flow_replay_read_does_not_become_the_agents_baseline() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    h.call("describe_ui", json!({"device": DEVICE, "refs": true}))
+        .await
+        .unwrap();
+    holder.take();
+    h.phone().set_ui_tree(persons_screen());
+    // The person replays a step of their flow from the browser, which reads their screen.
+    tether_core::flow::browser::replay(
+        h.host.clone(),
+        AgentClient::new("Test Browser"),
+        DEVICE.into(),
+        json!({"mode": "match", "step": {"visible": {"label": SECRET}}}).to_string(),
+        CancellationToken::new(),
+        || true,
+    )
+    .await
+    .unwrap();
+    let next = next_diff_after_give_back(&h, &holder).await;
+    assert!(!next.contains(SECRET), "{next}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_largest_text_audit_returns_nothing_read_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    // The person takes the device two seconds in, on a screen whose button runs past the side.
+    let person = async {
+        sleep(Duration::from_secs(2)).await;
+        holder.take();
+        phone.set_ui_tree(screen(vec![
+            button("One", 200.),
+            UiElement::new("Button", Rect::new(300., 460., 150., 40.)).label(SECRET),
+        ]));
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "accessibility_audit",
+            json!({"device": DEVICE, "largest_text": true, "contrast": false}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    assert!(
+        all.contains("The check at the largest text size is not shown: the device is no longer the agents' to use. Fake iPhone is in use by Someone."),
+        "{all}"
+    );
+    assert_eq!(
+        output.summary.as_deref(),
+        Some("Largest text size not shown: the device is no longer the agents'")
+    );
+    // The text size the audit changed was set back all the same: the change was the agents'.
+    let at = holder.at_take.lock().unwrap().expect("taken");
+    let sizes: Vec<ContentSize> = phone
+        .events()
+        .split_off(at.events)
+        .into_iter()
+        .filter_map(|event| match event {
+            FakeEvent::Setting(DeviceSetting::ContentSize(size)) => Some(size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes, [ContentSize::Large]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_without_a_screen_says_nothing_of_how_it_ended_after_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        sleep(Duration::from_secs(120)).await;
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "wait_for",
+            json!({"device": DEVICE, "label": "Wanted", "timeout_ms": 600000}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    assert!(output.is_error);
+    assert_eq!(output.joined_text(), OUTCOME_WITHHELD);
+    assert_eq!(
+        output.summary.as_deref(),
+        Some("Outcome not shown: the device is no longer the agents'")
+    );
+    assert_eq!(holder.asked(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_whose_wait_runs_out_after_the_take_says_only_what_it_did() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "tap",
+            json!({"device": DEVICE, "label": "One",
+                   "wait_for": {"label": "Never", "timeout_ms": 3000}}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    let result = serde_json::from_str::<Value>(&all).unwrap();
+    assert!(
+        result["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("Tapped \"One\"")),
+        "{all}"
+    );
+    assert_eq!(result["outcome_withheld"], OUTCOME_WITHHELD, "{all}");
+    assert_eq!(result.as_object().map(|o| o.len()), Some(2), "{all}");
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_middle_wait_for_step_that_ran_out_with_its_own_screen_returns_no_screen() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "steps": [
+                {"tool": "wait_for", "label": "Never", "timeout_ms": 3000, "return_ui": true},
+                {"tool": "tap", "label": "Two"},
+            ]}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    let result = first_json(&all);
+    assert_eq!(
+        result["stopped"], "Stopped at step 1 of 2 (wait_for). Step 2 did not run.",
+        "{all}"
+    );
+    assert_eq!(result["screen_withheld"], WITHHELD, "{all}");
+    assert_eq!(began(&phone), 0);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_step_whose_observation_fails_late_says_only_what_it_did() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "steps": [
+                {"tool": "tap", "label": "One", "format": "text",
+                 "wait_for": {"label": "Never", "timeout_ms": 3000}},
+                {"tool": "tap", "label": "Two"},
+            ]}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    // In text, as the step asked; nothing of the wait that ran out.
+    assert_eq!(
+        all,
+        format!(
+            "Stopped at step 1 of 2 (tap): Tapped \"One\" at (100, 220). Step 2 did not run.\n{OUTCOME_WITHHELD}"
+        )
+    );
+    assert_eq!(began(&phone), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_steps_says_nothing_of_a_failed_wait_once_a_person_takes_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "run_steps",
+            json!({"device": DEVICE, "commands": "tap \"One\"\nwait \"Never\"\ntap \"Two\""}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(!all.contains(SECRET), "{all}");
+    assert!(!all.contains("is included"), "{all}");
+    assert!(!all.contains("failed"), "{all}");
+    assert!(
+        all.contains("\n2. wait \"Never\": how it ended is not shown.\nStopped: the device is no longer the agents' to use."),
+        "{all}"
+    );
+    assert!(all.ends_with(&format!("\n\n{NOT_SHOWN}")), "{all}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_says_nothing_of_whether_the_app_drew_once_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    // The launched app stays behind what is on screen, so the launch waits for it to draw.
+    phone.set_tree_process_ids(&[77]);
+    phone.set_launches_stay_behind(true);
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "launch_app",
+            json!({"device": DEVICE, "bundle_id": "com.example.Notes"}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert_eq!(
+        all,
+        format!("Launched com.example.Notes (pid 4242).\n{OUTCOME_WITHHELD}")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scroll_search_says_nothing_of_what_it_found_once_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "scroll",
+            json!({"device": DEVICE, "direction": "down", "until": SECRET}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert_eq!(all, OUTCOME_WITHHELD);
+}
+
+#[tokio::test(start_paused = true)]
+async fn build_and_run_says_nothing_of_whether_the_app_drew_once_a_person_took_the_device() {
+    let holder = Holder::untaken();
+    let (h, project) = agent_building(&holder);
+    let phone = h.phone();
+    phone.set_tree_process_ids(&[77]);
+    phone.set_launches_stay_behind(true);
+    // The person takes the device once the build is installed and launched.
+    let person = async {
+        while !phone
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::Launch(..)))
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+        holder.take();
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "build_and_run",
+            json!({"device": DEVICE, "project": project}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(
+        all.starts_with("Built Notes and launched com.example.Notes (pid 4242) on Fake iPhone in "),
+        "{all}"
+    );
+    assert!(all.ends_with(&format!(" s.\n{OUTCOME_WITHHELD}")), "{all}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repetition_that_ends_after_the_take_says_nothing_of_how_it_ended() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    // The person takes the device after the first tap, while the repetition waits for the screen
+    // to come to rest, which it never does.
+    let (output, ()) = tokio::join!(
+        h.call(
+            "batch",
+            json!({"device": DEVICE, "steps": [
+                {"tool": "tap", "label": "One", "repeat_until": {"label": "Done", "max_times": 1}},
+            ]}),
+        ),
+        restless_person(&holder, &phone, 1, Duration::ZERO),
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert_eq!(
+        all,
+        format!("Stopped at step 1 of 1 (tap).\n{OUTCOME_WITHHELD}")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_steps_says_nothing_of_a_scroll_search_that_ran_out_after_the_take() {
+    let holder = Holder::untaken();
+    let h = agent(&holder);
+    let phone = h.phone();
+    let person = async {
+        sleep(Duration::from_millis(500)).await;
+        holder.take();
+        phone.set_ui_tree(persons_screen());
+    };
+    let (output, ()) = tokio::join!(
+        h.call(
+            "run_steps",
+            json!({"device": DEVICE, "commands": "scroll down until \"Never\"\ntap \"Two\""}),
+        ),
+        person,
+    );
+    let output = output.unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    assert!(
+        all.starts_with("1. scroll down until \"Never\": how it ended is not shown.\n"),
+        "{all}"
+    );
+    assert!(!all.contains(SECRET), "{all}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_steps_keeps_what_a_command_read_before_the_holder_last_let_it_go_on() {
+    // The person takes the device once the failed launch on line 2 is to be reported: the wait
+    // on line 1 read the device while it was still the agents', as the ask before line 2 showed.
+    let holder = Holder::taken_after_asks(4);
+    let h = agent(&holder);
+    let output = h
+        .call(
+            "run_steps",
+            json!({"device": DEVICE, "commands": "wait \"One\"\nlaunch \"com.example.Missing\""}),
+        )
+        .await
+        .unwrap();
+    let all = output.joined_text();
+    assert!(output.is_error, "{all}");
+    let first = all.lines().next().unwrap();
+    assert!(first.starts_with("1. wait \"One\": "), "{all}");
+    assert!(!first.contains("not shown"), "{all}");
+    assert!(
+        all.contains("\n2. launch \"com.example.Missing\": failed. "),
+        "{all}"
+    );
 }

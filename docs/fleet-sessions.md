@@ -72,11 +72,29 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   confirming, and the person who lost it is told who took it and when as soon as they come back.
   A person who is still connected cannot lose their device. A device an agent drives can be
   watched by anyone paired, without sending input, and taken over with Take Control; the agents'
-  calls on it are then refused until that person's session ends. A run of the agents' still
-  going on it (`run_steps`, `batch` or `run_goal`) stops before its next command or step, or as a
-  step's wait ends, and returns no screen; a call that was waiting for the device's turn or for a
-  person's approval is refused, `build_and_run` installs nothing it built meanwhile, and a call
-  that would return a screen read a second or more after it began returns what it did without it.
+  calls on it are then refused until that person's session ends. Nothing read from the device
+  after the take goes back to the agents:
+  - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
+    next command or step, or as a step that read the device ends. It says what that step did, but
+    not how its wait ended, and returns no screen and no reason about the screen.
+  - A call that was waiting for the device's turn or for a person's approval is refused, and
+    `build_and_run` installs nothing it built meanwhile.
+  - A call that read the device a second or more after it began fails with what it did and that
+    the device is no longer the agents' (in JSON, under `screen_withheld` or `outcome_withheld`):
+    no screen, no diff and not how its wait ended (whether an element appeared, whether the
+    screen settled, how long it waited, whether a launched app drew or a scroll found its target).
+    A `settle` did nothing but wait, so it returns only that sentence. An `accessibility_audit`
+    with `largest_text` leaves out the check at the largest size; the text size is still put back.
+  - The refs, the last screen and the baseline a diff compares with are dropped, and so is what a
+    person's own browser read while they had the device. When the agents get it back, a ref
+    issued before fails with `stale_ref` and asks for a new `describe_ui`, and the next diff lists
+    the whole screen as added.
+
+  Two limits are accepted. A call that ends within a second of the take can still return a screen
+  read in that second. A call whose input is spread over several seconds (a press held up to ten
+  seconds, a scroll that searches, a gesture timeline, a fill of several fields) asks once, before
+  its first input, so the rest of its input still reaches the device.
+
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
   cannot claim a free device or displace a replacement. Older Macs and pages

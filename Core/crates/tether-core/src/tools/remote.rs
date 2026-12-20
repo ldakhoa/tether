@@ -1018,6 +1018,12 @@ impl RemoteTools {
                 "{name} is not available in this Tether."
             )));
         }
+        // On a Mac that keeps one person per device, a browser's call reaches only a device its
+        // person holds. What the call reads there (`describe_ui` with refs keeps it as the
+        // device's refs) is theirs: none of it may stay for the agents' next diff.
+        if self.host.holds.is_some() {
+            self.host.not_the_agents(device_id);
+        }
         // Held until the call ends, so calls running at once count against the limit too.
         let creating = if matches!(
             spec.tool,

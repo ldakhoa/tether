@@ -313,6 +313,33 @@ impl ToolHost {
         }
     }
 
+    /// What the device's holder answered an agent's call on the device with `device_id`, through
+    /// the Mac's device sessions or through the lease of a session pinned to one device:
+    /// `allowed`, or refused because a person has the device. A refusal drops every screen read
+    /// from the device (see [`ToolHost::not_the_agents`]). The first answer that lets the agents
+    /// in after that drops, once, what was read meanwhile: by a call that was already running,
+    /// or by the person's own calls from a browser.
+    pub(crate) fn holder_answered(&self, device_id: &str, allowed: bool) {
+        if !allowed {
+            return self.not_the_agents(device_id);
+        }
+        if let Some(state) = crate::ax_refs::lock(&self.ax_refs).get_mut(device_id) {
+            state.allowed_again();
+        }
+    }
+
+    /// The device with `device_id` is not the agents' now: its holder refused them, or a person's
+    /// own call reaches it. Drops every screen read from it, so nothing read once a person had it
+    /// stays to reach any agent connection later as a diff's baseline (what a diff lists as
+    /// removed), a ref or a tap hint; and again when the agents are let back in (see
+    /// [`ToolHost::holder_answered`]).
+    pub(crate) fn not_the_agents(&self, device_id: &str) {
+        crate::ax_refs::lock(&self.ax_refs)
+            .entry(device_id.to_owned())
+            .or_default()
+            .forget_after_refusal();
+    }
+
     /// Snapshots `tree` into this host's `ax_refs` store for `device_id` and returns the visible
     /// elements as [`crate::review::ElementAnchor`] records with live `@e…` refs.
     pub fn snapshot_review_elements(

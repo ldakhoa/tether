@@ -268,6 +268,9 @@ pub(crate) struct RefState {
     issued: u64,
     /// Whether `live` is the tree `last` was made from.
     published: bool,
+    /// The device stopped being the agents' since this state was last forgotten: a person has
+    /// it, and anything read until the agents are let back in is theirs.
+    refused: bool,
 }
 
 impl RefState {
@@ -314,6 +317,29 @@ impl RefState {
         self.published = false;
         self.live = None;
         self.ids.clear();
+    }
+
+    /// Forgets every screen read so far: the device is not the agents' now (its holder refused
+    /// them, or a person's own call reaches it), and what was read from it may be a person's.
+    /// Nothing of it stays to be handed back later as a diff's baseline (what a diff lists as
+    /// removed), a ref or a tap hint. Refs keep their numbering, so one issued before never
+    /// names an element read after.
+    pub fn forget_after_refusal(&mut self) {
+        *self = Self {
+            filter: self.filter,
+            issued: self.issued,
+            refused: true,
+            ..Self::default()
+        };
+    }
+
+    /// The device's holder let the agents in again. Forgets, once, what was read since the device
+    /// stopped being theirs: by a call that was already running then, or by the person.
+    pub fn allowed_again(&mut self) {
+        if self.refused {
+            self.forget_after_refusal();
+            self.refused = false;
+        }
     }
 
     pub fn snapshot(&mut self, tree: UiElement, filter: SnapshotFilter) -> Snapshot {
@@ -370,7 +396,12 @@ impl RefState {
 
     pub fn check(&self, reference: &str) -> Result<u64, RefError> {
         if self.last.is_none() {
-            return Err(RefError::NoSnapshot);
+            // Refs were issued, and then forgotten when a person took the device.
+            return Err(if self.issued == 0 {
+                RefError::NoSnapshot
+            } else {
+                RefError::Forgotten
+            });
         }
         let id = reference
             .strip_prefix("@e")
@@ -468,6 +499,9 @@ pub(crate) fn clipped_elements(tree: &UiElement) -> impl Iterator<Item = (&UiEle
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RefError {
     NoSnapshot,
+    /// The refs were dropped when the device was taken from the agents (see
+    /// [`RefState::forget_after_refusal`]), and no screen was read for them since.
+    Forgotten,
     Unknown,
     Stale,
     Offscreen,
@@ -477,6 +511,9 @@ impl RefError {
     pub fn message(&self, reference: &str) -> String {
         match self {
             Self::NoSnapshot => "no_snapshot: Call describe_ui with refs enabled first.".into(),
+            Self::Forgotten => format!(
+                "stale_ref: {reference} was issued before the device was taken from the agents, and its refs were dropped then. Call describe_ui with refs enabled to read the screen again."
+            ),
             Self::Unknown => format!("unknown_ref: {reference} was never issued on this device."),
             Self::Stale => format!(
                 "stale_ref: {reference} no longer identifies the same element. Call describe_ui with refs enabled for the current screen."

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::args::Args;
 use super::{ToolFailure, ToolHost, ToolOutput};
 use crate::accessibility::{self, AuditOptions, Scope};
-use crate::model::{DeviceDescriptor, Rect};
+use crate::model::{DeviceDescriptor, DeviceError, Rect};
 use crate::ui::ElementQuery;
 use crate::upright::UprightSession;
 
@@ -135,11 +135,16 @@ pub fn summary(call: &AccessibilityCall) -> String {
 }
 
 /// Runs the audit. With `largest_text` it changes the text size, which is input to the device:
-/// the caller holds the device's turn then (see `ToolSession::execute_on`).
+/// the caller holds the device's turn then (see `ToolSession::execute_on`). The check at the
+/// largest size takes seconds, so `may_show` asks the device's holder again before what it found
+/// is returned (see `Executor::may_show_screen`); if a person has taken the device since, the
+/// audit of the screen read at the start is returned without it, as an error. The text size is
+/// set back either way: the change was the agents' own.
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &AccessibilityCall,
+    may_show: impl AsyncFnOnce() -> Result<Result<(), String>, ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
     let session = UprightSession::wrap(host.registry.session(&device.id).await?).await;
     let screen = session.display_info().map(|info| {
@@ -149,13 +154,33 @@ pub async fn run(
             "height": size.height,
         })
     });
-    let report = accessibility::run(session, &call.options).await?;
-    let summary = format!(
-        "Audit accessibility: {} errors, {} warnings, {} notices",
-        report.count(accessibility::Severity::Error),
-        report.count(accessibility::Severity::Warning),
-        report.count(accessibility::Severity::Notice)
-    );
+    let mut withheld = false;
+    let report = accessibility::run_then(session, &call.options, async || match may_show().await {
+        Ok(Ok(())) => Ok(None),
+        Ok(Err(sentence)) => {
+            withheld = true;
+            Ok(Some(format!(
+                "The check at the largest text size is not shown: {}",
+                super::session::no_longer_held(&sentence)
+            )))
+        }
+        Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
+        Err(other) => Err(DeviceError::OperationFailed(other.to_string())),
+    })
+    .await?;
+    let summary = if withheld {
+        format!(
+            "Largest text size not shown: {}",
+            super::session::NO_LONGER_HELD
+        )
+    } else {
+        format!(
+            "Audit accessibility: {} errors, {} warnings, {} notices",
+            report.count(accessibility::Severity::Error),
+            report.count(accessibility::Severity::Warning),
+            report.count(accessibility::Severity::Notice)
+        )
+    };
     let body = if call.json {
         let issues: Vec<Value> = report
             .issues
@@ -203,5 +228,7 @@ pub async fn run(
     } else {
         report.text()
     };
-    Ok(ToolOutput::text(body).with_summary(summary))
+    let mut output = ToolOutput::text(body).with_summary(summary);
+    output.is_error = withheld;
+    Ok(output)
 }

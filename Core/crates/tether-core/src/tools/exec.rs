@@ -250,7 +250,11 @@ impl Executor<'_> {
                     .await;
             }
             ToolCall::Accessibility(call) => {
-                return super::accessibility::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                return super::accessibility::run(self.host, device, call, async || {
+                    self.may_show_screen(&device.id, began).await
+                })
+                .await;
             }
             _ => {}
         }
@@ -353,7 +357,7 @@ impl Executor<'_> {
                 )
                 .await?;
                 if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
-                    return Ok(screen_withheld(options.json, &[], &sentence));
+                    return Ok(withheld(options.json, None, Withheld::Screen, &sentence));
                 }
                 Ok(ToolOutput::text(result.render(options.json, None)))
             }
@@ -574,16 +578,26 @@ impl Executor<'_> {
                 search,
             } => match search {
                 Some(search) => {
-                    self.scroll_to(
-                        session,
-                        &device.id,
-                        *direction,
-                        *distance,
-                        search,
-                        *stop_before_lift,
-                        &mut after,
-                    )
-                    .await
+                    let searched = self
+                        .scroll_to(
+                            session,
+                            &device.id,
+                            *direction,
+                            *distance,
+                            search,
+                            *stop_before_lift,
+                            &mut after,
+                        )
+                        .await;
+                    // Whether the element turned up is how a search of seconds ended. An
+                    // observation after a search that found it asks for itself.
+                    if (observation.is_none() || searched.is_err())
+                        && !matches!(searched, Err(ToolFailure::Cancelled))
+                        && let Err(sentence) = self.may_show_screen(&device.id, began).await?
+                    {
+                        return Ok(withheld(false, None, Withheld::Outcome, &sentence));
+                    }
+                    searched
                 }
                 None => scroll(session, *direction, *distance, *stop_before_lift).await,
             },
@@ -706,31 +720,42 @@ impl Executor<'_> {
                 gone,
                 screen,
             } => {
-                let waited = wait_for(session, query, *timeout_ms, *gone, None).await?;
-                let Some(screen) = screen else {
-                    return match waited {
-                        Waited::Met(message, _) => Ok(ToolOutput::text(message)),
-                        Waited::TimedOut { message, .. } => Err(ToolFailure::Failed(message)),
+                let read = async {
+                    let (message, tree, timed_out) =
+                        match wait_for(session, query, *timeout_ms, *gone, None).await? {
+                            Waited::Met(message, tree) => (message, tree, false),
+                            Waited::TimedOut { message, tree } => (message, tree, true),
+                        };
+                    if screen.is_none() {
+                        return Ok((message, None, timed_out));
+                    }
+                    match look::at_rest(session, tree).await {
+                        Ok(tree) => Ok((message, Some(tree), timed_out)),
+                        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+                        // The wait did run out: say so even when the screen cannot be read again.
+                        Err(_) if timed_out => Err(ToolFailure::Failed(message)),
+                        Err(error) => Err(error),
+                    }
+                }
+                .await;
+                if let Err(ToolFailure::Cancelled) = read {
+                    return Err(ToolFailure::Cancelled);
+                }
+                // How the wait ended is a read of the device as much as the screen is.
+                if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
+                    return Ok(match screen {
+                        Some(screen) => withheld(screen.json, None, Withheld::Screen, &sentence),
+                        None => withheld(false, None, Withheld::Outcome, &sentence),
+                    });
+                }
+                let (mut message, tree, timed_out) = read?;
+                let (Some(screen), Some(tree)) = (screen, tree) else {
+                    return if timed_out {
+                        Err(ToolFailure::Failed(message))
+                    } else {
+                        Ok(ToolOutput::text(message))
                     };
                 };
-                let (mut message, tree, timed_out) = match waited {
-                    Waited::Met(message, tree) => (message, tree, false),
-                    Waited::TimedOut { message, tree } => (message, tree, true),
-                };
-                let tree = match look::at_rest(session, tree).await {
-                    Ok(tree) => tree,
-                    // The wait did run out: say so even when the screen cannot be read again.
-                    Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
-                    Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
-                    Err(error) => return Err(error),
-                };
-                if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
-                    return Ok(screen_withheld(
-                        screen.json,
-                        &[("wait_for", message.as_str())],
-                        &sentence,
-                    ));
-                }
                 if timed_out {
                     message.push_str(SCREEN_INCLUDED);
                 }
@@ -809,10 +834,19 @@ impl Executor<'_> {
                     1 => " with 1 environment variable".to_owned(),
                     n => format!(" with {n} environment variables"),
                 };
-                Ok(ToolOutput::text(format!(
-                    "Launched {shown}{pid}{variables}.{}",
-                    drawn.note()
-                )))
+                let launched = format!("Launched {shown}{pid}{variables}.");
+                // Whether the app drew is how a wait ended. An observation asks for itself.
+                if observation.is_none()
+                    && let Err(sentence) = self.may_show_screen(&device.id, began).await?
+                {
+                    return Ok(withheld(
+                        false,
+                        Some(&launched),
+                        Withheld::Outcome,
+                        &sentence,
+                    ));
+                }
+                Ok(ToolOutput::text(format!("{launched}{}", drawn.note())))
             }
             ToolCall::TerminateApp { bundle_id } => {
                 last_touch_answered(session).await?;
@@ -1005,21 +1039,31 @@ impl Executor<'_> {
                         super::session::no_longer_held(&sentence)
                     )));
                 }
+                let installing = tokio::time::Instant::now();
                 let pid = install_and_launch(session, &product, &observer)
                     .await
                     .map_err(failed)?;
                 drop(turn);
                 let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
-                Ok(ToolOutput::text(format!(
-                    "Built {} and launched {}{pid} on {} in {:.1} s.{}",
+                let launched = format!(
+                    "Built {} and launched {}{pid} on {} in {:.1} s.",
                     product.scheme,
                     product.bundle_id,
                     device.name,
                     started.elapsed().as_secs_f64(),
-                    drawn.note()
-                ))
-                .with_summary(format!("Build and run {}", product.scheme)))
+                );
+                // Whether the app drew is how a wait ended, as for `launch_app`.
+                if let Err(sentence) = self.may_show_screen(&device.id, installing).await? {
+                    return Ok(withheld(
+                        false,
+                        Some(&launched),
+                        Withheld::Outcome,
+                        &sentence,
+                    ));
+                }
+                Ok(ToolOutput::text(format!("{launched}{}", drawn.note()))
+                    .with_summary(format!("Build and run {}", product.scheme)))
             }
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
@@ -1056,10 +1100,12 @@ impl Executor<'_> {
             return Ok(output);
         };
         let action = output.joined_text();
-        let (mut observed, withheld) = self.observe_action(session, &device.id, began, request, &action, probe, after).await
+        let (mut observed, withheld) = self
+            .observe_action(session, &device.id, began, request, &action, probe, after)
+            .await
             .map_err(|e| match e {
                 ToolFailure::Cancelled => e,
-                _ => ToolFailure::Failed(format!("{action} Post-{} observation failed: {e} Inspect the current UI before retrying.", parsed.tool.name())),
+                _ => ToolFailure::Failed(observation_failed(&action, parsed.tool.name(), &e)),
             })?;
         if !withheld {
             observed.summary = output.summary;
@@ -1081,9 +1127,10 @@ impl Executor<'_> {
         }
     }
 
-    /// The action's result with what its observation asked for. The `bool` is true when the
-    /// screen is withheld: the device's holder refused it after the wait (see
-    /// [`Executor::may_show_screen`]).
+    /// The action's result with what its observation asked for. The `bool` is true when that is
+    /// withheld: the device's holder refused the agents once the wait and the reads were over
+    /// (see [`Executor::may_show_screen`]). Nothing read after the action, how its wait ended
+    /// included, is returned then.
     #[allow(clippy::too_many_arguments)]
     async fn observe_action(
         &self,
@@ -1095,6 +1142,48 @@ impl Executor<'_> {
         probe: Option<super::tap::Probe>,
         after: Option<UiElement>,
     ) -> Result<(ToolOutput, bool), ToolFailure> {
+        let read = self
+            .read_observation(session, request, action, probe, after)
+            .await;
+        if let Err(ToolFailure::Cancelled) = read {
+            return Err(ToolFailure::Cancelled);
+        }
+        if let Err(sentence) = self.may_show_screen(device_id, began).await? {
+            let asked = Shown::of(request);
+            let kind = if asked.snapshot || asked.diff {
+                Withheld::Screen
+            } else {
+                Withheld::Outcome
+            };
+            return Ok((withheld(request.json, Some(action), kind, &sentence), true));
+        }
+        let (message, tree, shown, timed_out) = match read? {
+            Observation::Said(output) => return Ok((output, false)),
+            Observation::Read {
+                message,
+                tree,
+                shown,
+                timed_out,
+            } => (message, tree, shown, timed_out),
+        };
+        let wait = request.wait.is_some().then_some(message.as_str());
+        let mut output = self.observed(device_id, Some(action), wait, tree, shown, timed_out);
+        if timed_out {
+            output.summary = Some("Timed out waiting for the element".into());
+        }
+        Ok((output, false))
+    }
+
+    /// Everything [`Executor::observe_action`] reads from the device, before it asks whether
+    /// any of it may go back.
+    async fn read_observation(
+        &self,
+        session: &dyn DeviceSession,
+        request: &ActionObservation,
+        action: &str,
+        probe: Option<super::tap::Probe>,
+        after: Option<UiElement>,
+    ) -> Result<Observation, ToolFailure> {
         let mut shown = Shown::of(request);
         let mut timed_out = false;
         let (mut message, mut tree) = if let Some(condition) = &request.wait {
@@ -1107,14 +1196,11 @@ impl Executor<'_> {
                     condition.query.description(),
                     start.elapsed().as_millis()
                 );
-                return Ok((
-                    ToolOutput::text(if request.json {
-                        serde_json::json!({"action": action, "wait_for": message}).to_string()
-                    } else {
-                        format!("{action}\n{message}")
-                    }),
-                    false,
-                ));
+                return Ok(Observation::Said(ToolOutput::text(if request.json {
+                    serde_json::json!({"action": action, "wait_for": message}).to_string()
+                } else {
+                    format!("{action}\n{message}")
+                })));
             }
             let waited = wait_for(
                 session,
@@ -1154,35 +1240,26 @@ impl Executor<'_> {
                 Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
                 Err(error) => return Err(error),
             };
-            let mut included = "";
             if let Some(condition) = &request.wait {
                 let holds = ui::matches(&condition.query, &tree).is_empty() == condition.gone;
                 if timed_out {
                     message.push_str(" The action was delivered: do not repeat it blindly.");
-                    included = if holds {
+                    message.push_str(if holds {
                         HOLDS_ON_THE_SCREEN_INCLUDED
                     } else {
                         SCREEN_INCLUDED
-                    };
+                    });
                 } else if !holds {
                     message.push_str(" That changed again before the screen came to rest.");
                 }
             }
-            if let Err(sentence) = self.may_show_screen(device_id, began).await? {
-                let mut said = vec![("action", action)];
-                if request.wait.is_some() {
-                    said.push(("wait_for", message.as_str()));
-                }
-                return Ok((screen_withheld(shown.json, &said, &sentence), true));
-            }
-            message.push_str(included);
         }
-        let wait = request.wait.is_some().then_some(message.as_str());
-        let mut output = self.observed(device_id, Some(action), wait, tree, shown, timed_out);
-        if timed_out {
-            output.summary = Some("Timed out waiting for the element".into());
-        }
-        Ok((output, false))
+        Ok(Observation::Read {
+            message,
+            tree,
+            shown,
+            timed_out,
+        })
     }
 
     /// Asks the device's holder again before a screen read after a wait goes back to the agent
@@ -1278,9 +1355,10 @@ impl Executor<'_> {
                     other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
                 })?;
             if let Err(sentence) = self.may_show_screen(device_id, began).await? {
-                return Ok(screen_withheld(
+                return Ok(withheld(
                     options.json,
-                    &[("action", text.as_str())],
+                    Some(&text),
+                    Withheld::Screen,
                     &sentence,
                 ));
             }
@@ -1796,37 +1874,86 @@ pub(super) const SCREEN_INCLUDED: &str = " The latest screen is included.";
 pub(super) const HOLDS_ON_THE_SCREEN_INCLUDED: &str =
     " The condition holds on the latest screen, which is included.";
 
-/// What a call returns in place of a screen it read after a wait once the device's holder
-/// refused it (see [`Executor::may_show_screen`]): what the call said before the screen, under
-/// the keys it has in JSON (`action`, `wait_for`), and why no screen follows. Whatever the call
-/// sent was delivered; only the screen is withheld.
-fn screen_withheld(json: bool, said: &[(&str, &str)], sentence: &str) -> ToolOutput {
-    let why = format!(
-        "The screen is not shown: {}",
-        super::session::no_longer_held(sentence)
-    );
+/// What a call or a run's step keeps back once the device's holder refused the agents after it
+/// read the device (see [`Executor::may_show_screen`]). Whatever it sent was delivered; nothing
+/// it read is returned, not even how a wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Withheld {
+    /// It asked for the screen (and may have waited first).
+    Screen,
+    /// It asked for no screen, but waited or read the device in some other way.
+    Outcome,
+}
+
+impl Withheld {
+    /// The key of the sentence in a JSON result.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Screen => "screen_withheld",
+            Self::Outcome => "outcome_withheld",
+        }
+    }
+
+    /// "The screen is not shown: the device is no longer the agents' to use. …", with the
+    /// holder's own sentence at the end.
+    pub(super) fn sentence(self, holder: &str) -> String {
+        let what = match self {
+            Self::Screen => "The screen is not shown",
+            Self::Outcome => "How it ended is not shown",
+        };
+        format!("{what}: {}", super::session::no_longer_held(holder))
+    }
+
+    /// The activity list's line.
+    pub(super) fn summary(self) -> String {
+        let what = match self {
+            Self::Screen => "Screen not shown",
+            Self::Outcome => "Outcome not shown",
+        };
+        format!("{what}: {}", super::session::NO_LONGER_HELD)
+    }
+}
+
+/// What a call returns in place of what it read once the device's holder refused it: the
+/// action it performed, if any (under `action` in JSON), and why nothing more follows.
+fn withheld(json: bool, action: Option<&str>, kind: Withheld, holder: &str) -> ToolOutput {
+    let why = kind.sentence(holder);
     let text = if json {
         let mut result = serde_json::Map::new();
-        for (key, text) in said {
-            result.insert((*key).to_owned(), serde_json::json!(text));
+        if let Some(action) = action {
+            result.insert("action".into(), serde_json::json!(action));
         }
-        result.insert("screen_withheld".into(), serde_json::json!(why));
+        result.insert(kind.key().into(), serde_json::json!(why));
         serde_json::Value::Object(result).to_string()
     } else {
-        said.iter()
-            .map(|(_, text)| *text)
+        action
+            .into_iter()
             .chain([why.as_str()])
             .collect::<Vec<_>>()
             .join("\n")
     };
     ToolOutput {
         content: vec![Content::Text(text)],
-        summary: Some(format!(
-            "Screen not shown: {}",
-            super::session::NO_LONGER_HELD
-        )),
+        summary: Some(kind.summary()),
         is_error: true,
     }
+}
+
+/// The message of an action whose observation failed: the action's own words, then why.
+pub(super) fn observation_failed(action: &str, tool: &str, error: &ToolFailure) -> String {
+    format!(
+        "{action}{OBSERVATION_FAILED}{tool} observation failed: {error} Inspect the current UI before retrying."
+    )
+}
+
+/// What [`observation_failed`] puts between the action and the tool's name.
+const OBSERVATION_FAILED: &str = " Post-";
+
+/// The action of a message from [`observation_failed`], so a run that withholds how the
+/// observation ended can still say what was done; `None` for any other message.
+pub(super) fn action_of_failed_observation<'m>(message: &'m str, tool: &str) -> Option<&'m str> {
+    let marker = format!("{OBSERVATION_FAILED}{tool} observation failed: ");
+    message.find(&marker).map(|at| &message[..at])
 }
 
 /// How long an app that is about to be ended may take to act on the touch before.
@@ -2258,6 +2385,20 @@ async fn type_text(
 enum Waited {
     Met(String, UiElement),
     TimedOut { message: String, tree: UiElement },
+}
+
+/// What [`Executor::read_observation`] read, before anything of it goes back.
+enum Observation {
+    /// A result complete in itself.
+    Said(ToolOutput),
+    /// The wait's message (empty without a wait) and the screen it ended on, to show as `shown`
+    /// says.
+    Read {
+        message: String,
+        tree: UiElement,
+        shown: Shown,
+        timed_out: bool,
+    },
 }
 
 /// What an observation shows of the screen it read.

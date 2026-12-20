@@ -824,13 +824,15 @@ device for one holder at a time. Every agent and every `tether` command on the M
 holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
 device. A person may also take a device from the agents while `tether steps`, `tether batch` or
-`tether goal` runs on it: the run stops before its next command or step, or as a step's wait ends
-(a goal with status `taken`), says so with that sentence and what did and did not run, and shows
-no screen. A command that was waiting for its turn on the device fails the same way, `tether
-build-run` installs nothing when the device was taken during the build, and a command that would
-show a screen read a second or more after it began (`tether wait-for --return-ui`, `tether
-settle`, an action with `--settle` or `--return-ui`) fails, printing what it did and how its wait
-ended but not the screen.
+`tether goal` runs on it: the run stops before its next command or step, or as a step that read
+the device ends (a goal with status `taken`), says so with that sentence, what that step did and
+what did not run, and shows no screen and not how the step's wait ended. A command that was
+waiting for its turn on the device fails the same way, and `tether build-run` installs nothing
+when the device was taken during the build. A command that read the device a second or more
+after it began (`tether wait-for`, `tether settle`, an action with `--settle`, `--return-ui` or a
+wait, a launch, a scroll that searches, an accessibility check at the largest text size) fails,
+printing what it did but not the screen, its changes or how its wait ended. The refs read before
+are dropped then: read the screen again when the device is back.
 `tether release <device>` gives a device back at once; one the agents leave alone for the grace
 period is released by itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how

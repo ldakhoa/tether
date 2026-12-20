@@ -60,6 +60,19 @@ pub async fn run(
     session: Arc<dyn DeviceSession>,
     options: &AuditOptions,
 ) -> DeviceResult<AuditReport> {
+    run_then(session, options, async || Ok(None)).await
+}
+
+/// [`run`], asking `may_show` once the large-text check has read the screen at the largest text
+/// size and set the size back, before what it found joins the report. `Some(note)` leaves that
+/// out and adds the note in its place: the device may have changed hands during the seconds the
+/// check takes (see `accessibility_audit`). A text size that could not be set back is reported
+/// either way, because the change was the audit's own.
+pub async fn run_then(
+    session: Arc<dyn DeviceSession>,
+    options: &AuditOptions,
+    may_show: impl AsyncFnOnce() -> DeviceResult<Option<String>>,
+) -> DeviceResult<AuditReport> {
     let root = session.ui_tree().await?;
     let mut notes = Vec::new();
     let pixels = if options.contrast {
@@ -91,16 +104,24 @@ pub async fn run(
         );
     }
     if options.largest_text {
-        match largest_text(&session, &root).await {
-            Ok(run) => {
-                report.issues.extend(run.issues);
-                notes.extend(run.notes);
-            }
-            Err(DeviceError::Cancelled) => return Err(DeviceError::Cancelled),
-            Err(error) => notes.push(format!(
-                "The largest text size was not checked: {}",
-                sentence(&error.to_string())
-            )),
+        let run = largest_text(&session, &root).await;
+        if let Err(DeviceError::Cancelled) = run {
+            return Err(DeviceError::Cancelled);
+        }
+        let not_restored = run.as_ref().ok().and_then(|run| run.not_restored.clone());
+        notes.extend(not_restored);
+        match may_show().await? {
+            Some(note) => notes.push(note),
+            None => match run {
+                Ok(run) => {
+                    report.issues.extend(run.issues);
+                    notes.extend(run.notes);
+                }
+                Err(error) => notes.push(format!(
+                    "The largest text size was not checked: {}",
+                    sentence(&error.to_string())
+                )),
+            },
         }
         report.finish();
     }
@@ -139,7 +160,10 @@ fn sentence(text: &str) -> String {
 
 struct LargeTextRun {
     issues: Vec<Issue>,
+    /// What the reads at the largest size showed besides the issues.
     notes: Vec<String>,
+    /// Why the text size is not back to what it was, when setting it back failed.
+    not_restored: Option<String>,
 }
 
 /// How long the app gets to lay out again after the text size changes.
@@ -163,6 +187,7 @@ async fn largest_text(
                 "The device is already at the largest text size, so the audit above ran at that size; there was no smaller size to compare with."
                     .to_owned(),
             ],
+            not_restored: None,
         });
     }
     let mut restore = Restore {
@@ -176,17 +201,18 @@ async fn largest_text(
     let restored = restore.now().await;
     let (after, changed) = after?;
     let mut notes = Vec::new();
-    match restored {
+    let not_restored = match restored {
         Ok(()) => {
             // Let the screen return to how it was, so what is highlighted matches what is shown.
             let _ = settle(session.as_ref(), &after, true).await;
+            None
         }
-        Err(error) => notes.push(format!(
+        Err(error) => Some(format!(
             "The text size could not be set back to {}: {}",
             previous.as_str(),
             sentence(&error.to_string())
         )),
-    }
+    };
     if !changed {
         notes.push(
             "The screen's accessibility tree did not change at the largest text size within five seconds."
@@ -196,6 +222,7 @@ async fn largest_text(
     Ok(LargeTextRun {
         issues: large_text::compare(before, &after),
         notes,
+        not_restored,
     })
 }
 

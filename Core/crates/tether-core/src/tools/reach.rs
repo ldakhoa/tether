@@ -86,7 +86,12 @@ pub fn remote_reason(
         }
     }
     if let Some(reference) = named("ref") {
-        for error in [RefError::NoSnapshot, RefError::Unknown, RefError::Offscreen] {
+        for error in [
+            RefError::NoSnapshot,
+            RefError::Forgotten,
+            RefError::Unknown,
+            RefError::Offscreen,
+        ] {
             if message == error.message(reference) {
                 return Some(
                     match error {

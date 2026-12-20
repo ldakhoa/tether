@@ -277,16 +277,21 @@ Tether may offer more tools than this file lists.
   tells what that page showed then, without refs, before the screen it ends on. Use gone only for something known to disappear (a spinner, a
   sheet). On a Mac that keeps one person per device, a person may take the device from the agents
   while the run goes on: the run stops before its next command with an error that gives the Mac's
-  sentence, lists what ran and what did not, and shows no screen. `batch` stops the same way
-  before its next step, the next run of a `repeat_until`, or the step a `when` waited for, and
-  after a step that took a second or more, keeping what that step did but not its screen; it
-  gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
+  sentence, lists what ran and what did not, and shows no screen; a command that read the device
+  (a wait, or one that returns the screen) says what it did but not how its wait ended. `batch`
+  stops the same way before its next step, the next run of a `repeat_until`, or the step a `when`
+  waited for, and after a step that took a second or more or asked for the screen, keeping what
+  that step did but not its screen or how its wait ended, as JSON when the step asked for JSON;
+  it gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
   command or before it shows the model another screen, with status taken. Do not run it again on
   that device; use another. A single call is refused when the device was taken while it waited
   for its turn or an approval; `build_and_run` installs nothing when it was taken during the
-  build; and a call that would return the screen, or its changes, read a second or more after it
-  began (`wait_for`, `settle`, or an action that waits, settles or returns the screen) fails with
-  what it did and how its wait ended, but no screen.
+  build; and a call that read the device a second or more after it began (`wait_for`, `settle`,
+  `launch_app`, an action that waits, settles, searches or returns the screen, or
+  an accessibility check at the largest text size) fails with what it did, under screen_withheld or
+  outcome_withheld in JSON, but not the screen, its changes or how its wait ended. The refs read
+  before are dropped then, and a ref from before fails with stale_ref: call `describe_ui` again
+  when the device is back.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
