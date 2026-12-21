@@ -625,7 +625,16 @@ struct LoopbackTests {
         let deviceID = "FAKE-IPHONE"
         let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
         let inner = FakeDisplay(pixelSize: CGSize(width: 320, height: 400), scale: 1)
-        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .seconds(2))
+        let (firstFoldGate, releaseFirstFold) = AsyncStream<Void>.makeStream()
+        defer { releaseFirstFold.finish() }
+        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .seconds(2)) { request in
+            guard request == .hingeAngle(15) else { return }
+            // Keep the serial input queue occupied even if a replacement has cancelled this fold.
+            await Task {
+                var signal = firstFoldGate.makeAsyncIterator()
+                _ = await signal.next()
+            }.value
+        }
         let client = try await loop.pairCore()
         defer { client.close(.closedByClient) }
 
@@ -634,7 +643,20 @@ struct LoopbackTests {
         let first = Task {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(15)) }
         }
+        defer { first.cancel() }
         try await eventually("the first fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
+
+        // Closing also wakes requests waiting for replies, even if their tasks have been cancelled.
+        func replyDeadline(_ message: String) -> Task<Void, Error> {
+            Task {
+                try await Task.sleep(for: .seconds(5))
+                Issue.record(Comment(rawValue: message))
+                client.close(.closedByClient)
+                releaseFirstFold.finish()
+            }
+        }
+        let deadline = replyDeadline("timed out waiting for the host to acknowledge the replacement folds")
+        defer { deadline.cancel() }
         // Submit the two slider values in order before awaiting either reply.
         let second = Task.immediate {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(20)) }
@@ -642,7 +664,14 @@ struct LoopbackTests {
         let third = Task.immediate {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(25)) }
         }
-        defer { [first, second, third].forEach { $0.cancel() } }
+        defer { [second, third].forEach { $0.cancel() } }
+
+        // This reply comes from the host's ordered message reader, outside the input queue.
+        let barrier = try await client.request { .listTools(requestId: $0) }
+        guard case .tools(let tools) = barrier, tools.isEmpty else {
+            throw TestFailure("the host did not acknowledge the replacement folds")
+        }
+        releaseFirstFold.finish()
 
         // The first stops for the newest and the one between never starts; both are answered
         // without waiting out their folds.
@@ -650,12 +679,15 @@ struct LoopbackTests {
         #expect(try await second.value == .done)
         #expect(ContinuousClock.now - started < .seconds(1.5))
         #expect(try await third.value == .done)
+        deadline.cancel()
         #expect(ContinuousClock.now - started >= .seconds(2))
         let folds = fake.events.filter { if case .fold = $0 { true } else { false } }
         #expect(folds == [.fold(.hingeAngle(15)), .fold(.hingeAngle(25))])
         #expect(try await fake.postureState().hingeAngle == 25)
 
         // With nothing after it, a fold runs to its end as before.
+        let finalDeadline = replyDeadline("timed out waiting for the standalone fold reply")
+        defer { finalDeadline.cancel() }
         let alone = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(40)) }
         #expect(alone == .done)
         #expect(try await fake.postureState().hingeAngle == 40)

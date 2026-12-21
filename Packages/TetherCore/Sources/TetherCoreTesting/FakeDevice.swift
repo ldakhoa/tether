@@ -587,6 +587,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         var isShown = false
         /// How long a fold takes to finish after the screen changed, as a simulator's hinge eases.
         var foldDuration: Duration
+        var beforeFoldDelay: (@Sendable (FoldRequest) async -> Void)? = nil
     }
 
     public let device: DeviceDescriptor
@@ -711,10 +712,16 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     /// `coverDisplayClosing`, reports it through `activeDisplayUpdates()`, and turns the picture's
     /// orientation a quarter turn clockwise while the inner screen is shown, as the inner panel
     /// draws sideways. The fold then takes `foldDuration` to return, as a simulator's hinge eases.
-    public func makeTwoScreenFoldable(inner: FakeDisplay, foldDuration: Duration = .milliseconds(600)) {
+    /// Tests can suspend a fold after it starts by supplying `beforeFoldDelay`.
+    public func makeTwoScreenFoldable(
+        inner: FakeDisplay, foldDuration: Duration = .milliseconds(600),
+        beforeFoldDelay: (@Sendable (FoldRequest) async -> Void)? = nil
+    ) {
         let cover = ActiveDisplay(id: 1, name: "Cover", info: fakeDisplay.info)
-        let screen = InnerScreen(display: inner, cover: cover, inner: ActiveDisplay(id: 3, name: "Inner", info: inner.info),
-                                 foldDuration: foldDuration)
+        let screen = InnerScreen(
+            display: inner, cover: cover, inner: ActiveDisplay(id: 3, name: "Inner", info: inner.info),
+            foldDuration: foldDuration, beforeFoldDelay: beforeFoldDelay
+        )
         state.withLock { state in
             state.fold = (PostureState(posture: .closed, settable: Set(DevicePosture.presets), hingeAngle: 0, angleSettable: true), cover)
             state.innerScreen = screen
@@ -1079,7 +1086,10 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     /// does, and fails with the state's reason otherwise. A two-screen foldable also changes the
     /// screen it shows (see `makeTwoScreenFoldable`).
     public func fold(_ request: FoldRequest) async throws {
-        let change = try state.withLock { state -> (display: ActiveDisplay, orientation: DeviceOrientation, duration: Duration)? in
+        let change = try state.withLock { state -> (
+            display: ActiveDisplay, orientation: DeviceOrientation, duration: Duration,
+            beforeFoldDelay: (@Sendable (FoldRequest) async -> Void)?
+        )? in
             guard var fold = state.fold else { throw DeviceError.unsupported("folding") }
             let allowed = switch request {
             case .posture(let posture): fold.state.settable.contains(posture)
@@ -1100,11 +1110,12 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
             fold.display = inner.isShown ? inner.inner : inner.cover
             state.fold = fold
             state.innerScreen = inner
-            return (fold.display, Self.pictureOrientation(state), inner.foldDuration)
+            return (fold.display, Self.pictureOrientation(state), inner.foldDuration, inner.beforeFoldDelay)
         }
         guard let change else { return }
         activeDisplays.send(change.display)
         orientations.send(change.orientation)
+        await change.beforeFoldDelay?(request)
         if change.duration > .zero {
             try await Task.sleep(for: change.duration)
         }

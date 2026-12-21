@@ -1,13 +1,14 @@
 import CoreGraphics
+import Dispatch
 import Foundation
 import IOSurface
+import Synchronization
 import Testing
 import TetherCore
-import TetherCoreTesting
+@testable import TetherCoreTesting
 
 /// Pixels of a frame, read back from its surface.
-private func barPosition(in frame: DisplayFrame, row: Int) -> Int? {
-    let surface = frame.surface
+private func barPosition(in surface: IOSurface, row: Int) -> Int? {
     surface.lock(options: .readOnly, seed: nil)
     defer { surface.unlock(options: .readOnly, seed: nil) }
     let line = surface.baseAddress + row * surface.bytesPerRow
@@ -39,7 +40,7 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
     let task = Task { () -> [Received] in
         var received: [Received] = []
         for await frame in display.frames() {
-            received.append(Received(frame: frame, barLeft: barPosition(in: frame, row: 100), sample: pixel(5, 200, in: frame)))
+            received.append(Received(frame: frame, barLeft: barPosition(in: frame.surface, row: 100), sample: pixel(5, 200, in: frame)))
         }
         return received
     }
@@ -145,26 +146,77 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         #expect(abs(rate - 120) / 120 < 0.03, "\(rate) frames a second, statistics \(String(describing: statistics))")
     }
 
-    @Test func jitterDeliversFramesUnevenlyButKeepsTheRateAndTheSteps() async {
+    @Test func jitterDeliversFramesUnevenlyButKeepsTheRateAndTheSteps() async throws {
         let display = makeDisplay()
         display.startAnimating(framesPerSecond: 60, jitterMilliseconds: 6)
         let frames = await collect(from: display, seconds: 2)
-        let statistics = display.animationStatistics
+        let animator = display.animator.withLock { $0 }
+        let accounting = try #require(animator?.timerAccounting)
         display.stopAnimating()
+        let statistics = accounting.statistics
         let sequences = frames.map(\.frame.sequence)
         #expect(sequences == sequences.sorted())
         let span = Double(sequences.last! - sequences.first!)
         #expect(span >= 100 && span <= 130, "published \(span) frames in about 2 s at 60 a second")
         // Some frame was held back by a good part of the 6 ms, none by more.
-        let longest = statistics?.longestDelayMicros ?? 0
+        let longest = statistics.longestDelayMicros
         #expect(longest > 3000 && longest <= 6000, "longest delay \(longest) µs")
-        #expect(statistics?.missedTicks == 0)
+        // There is one draw per timer delivery plus frame zero. Count merged ticks separately.
+        #expect(statistics.frames + accounting.pendingFrames == accounting.deliveries + 1)
+        #expect(statistics.missedTicks == accounting.ticks - accounting.deliveries)
         let surfaceWidth = frames[0].frame.surface.width
         for (earlier, later) in zip(frames, frames.dropFirst()) {
             let gap = Int(later.frame.sequence - earlier.frame.sequence)
             guard gap >= 1, let from = earlier.barLeft, let to = later.barLeft else { continue }
             #expect((to - from + surfaceWidth) % surfaceWidth == gap * FakeDisplay.animationBarStep % surfaceWidth)
         }
+    }
+
+    @Test(arguments: [false, true])
+    func jitterPublishesEveryDeliveryInOrder(merged: Bool) throws {
+        let width = 240
+        var deliveries = Array(repeating: 1, count: 120)
+        if merged { deliveries[60] = 3 }
+        let ticks = deliveries
+        let received = Mutex<[Int?]>([])
+        let publishedLastFrame = DispatchSemaphore(value: 0)
+        let animator = FakeDisplayAnimator(
+            width: width, height: 120, scale: 1, framesPerSecond: 60, jitterMicroseconds: 6000
+        ) { surface in
+            let count = received.withLock { bars in
+                bars.append(barPosition(in: surface, row: 100))
+                return bars.count
+            }
+            if count == ticks.count + 1 { publishedLastFrame.signal() }
+        }
+
+        // The next draw releases each pending frame. The last frame has to use its delayed callback.
+        #expect(animator.start(tickCounts: ticks) == 120)
+        try #require(publishedLastFrame.wait(timeout: .now() + .seconds(5)) == .success)
+        let accounting = animator.timerAccounting
+        let statistics = accounting.statistics
+        #expect(accounting.deliveries == 120)
+        #expect(accounting.ticks == (merged ? 122 : 120))
+        let expected: [Int?] = (0...120).map { $0 * FakeDisplay.animationBarStep % width }
+        #expect(received.withLock { $0 } == expected)
+        #expect(statistics.frames == 121)
+        #expect(statistics.missedTicks == (merged ? 2 : 0))
+        #expect(statistics.longestDelayMicros > 3000 && statistics.longestDelayMicros <= 6000)
+    }
+
+    @Test func coalescedTicksAdvanceOneFrameAndCountEachMiss() {
+        let received = Mutex<[Int?]>([])
+        let animator = FakeDisplayAnimator(width: 240, height: 120, scale: 1, framesPerSecond: 60) { surface in
+            received.withLock { $0.append(barPosition(in: surface, row: 100)) }
+        }
+
+        #expect(animator.start(tickCounts: [1, 4, 2, 1]) == 5)
+        let statistics = animator.statistics
+        let expected: [Int?] = (0...4).map { $0 * FakeDisplay.animationBarStep }
+        #expect(received.withLock { $0 } == expected)
+        #expect(statistics.frames == 5)
+        #expect(statistics.missedTicks == 4)
+        #expect(statistics.longestDelayMicros == 0)
     }
 
     @Test func withoutJitterNoFrameIsHeldBack() async {
