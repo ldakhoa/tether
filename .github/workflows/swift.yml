@@ -73,7 +73,7 @@ jobs:
           (needs.bindings.result == 'success' || needs.plan.outputs.share == 'false') }}
     name: ${{ matrix.name }}
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.app && matrix.standalone && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -85,30 +85,41 @@ jobs:
       - uses: ./.github/actions/mac-build
         id: build
         with:
-          # The standalone job still compiles the Fleet client.
-          rust: ${{ matrix.target == 'standalone' && 'native' || 'defer' }}
+          rust: defer
 
       - uses: ./.github/actions/mac-build/bindings
+        id: products
         with:
           toolchain: ${{ steps.build.outputs.key }}
           role: ${{ needs.plan.outputs.share == 'true' && 'consumer' || 'single' }}
           attempt: ${{ needs.bindings.outputs.attempt || github.run_attempt }}
           expected: ${{ needs.bindings.outputs.fingerprint }}
 
-      # Only the app needs Tuist. mise.toml pins the version used by Xcode Cloud.
-      - uses: jdx/mise-action@v3
-        if: matrix.target == 'test-app'
+      # Only standalone needs Cargo on a cache hit or after an artifact transfer.
+      - uses: ./.github/actions/mac-build/rust
+        if: matrix.standalone && steps.products.outputs.built != 'true'
+        with:
+          toolchain: ${{ steps.build.outputs.key }}
+          web: 'false'
 
       - uses: ./.github/actions/mac-build/standalone
-        if: matrix.target == 'standalone'
+        if: matrix.standalone
+        timeout-minutes: 60
 
       - name: Test Swift packages
-        if: matrix.target == 'test-packages'
+        if: matrix.packages
         env:
           SOURCES: ${{ needs.plan.outputs.sources }}
           TESTS: ${{ needs.plan.outputs.tests }}
         run: python3 -B Scripts/ci/swift_checks.py test-packages
 
+      # A failed standalone build or smoke test still fails the job. Run the
+      # independent app checks whenever the shared inputs were verified.
+      - uses: jdx/mise-action@v3
+        id: tuist
+        if: ${{ !cancelled() && matrix.app && steps.products.outcome == 'success' }}
+
       - name: Test the Mac app
-        if: matrix.target == 'test-app'
+        if: ${{ !cancelled() && matrix.app && steps.tuist.outcome == 'success' }}
+        timeout-minutes: 60
         run: make test-app

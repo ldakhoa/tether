@@ -171,13 +171,18 @@ to Swift sources also tests packages that depend on them and the app. Changes to
 follow both bindings into their Swift consumers. Changes to shared build inputs, pushes to
 `main` and manual Swift runs test the app and every package.
 
-Fleet host runs the demo integration tests with Debug libraries. On pull requests the Swift
-workflow also schedules the standalone Release build and first start for changes to its inputs.
-The standalone workflow remains available for manual runs. When at least two checks need the
-Release bindings, one Mac prepares the Rust libraries, helpers, generated Swift and browser
-assets. The others download a one-day artifact from the same run and verify the compiler,
-inputs and file contents. To retry after the artifact expires, rerun the whole Swift workflow.
-A single check prepares its own bindings. Cargo caches stay separate by toolchain and profile.
+Fleet host runs portable Node and Python tests on Linux. Changes confined to those tests skip
+the Fleet and Swift Mac jobs. The lock, process and XML report checks run on macOS alongside
+the demo integration tests using Debug libraries. `make test-flow-fleet` still runs both groups
+of Node tests locally.
+
+On pull requests the standalone Release build and first start share the app's Mac. Package
+tests can run on another Mac at the same time. When both Macs are needed, one preparation job
+shares the Rust libraries, helpers, generated Swift and browser assets. Both Macs download a
+one-day artifact from the same run and verify the compiler, inputs and file contents. To retry
+after the artifact expires, rerun the whole Swift workflow. A single Mac prepares its own
+bindings. Cargo caches stay separate by toolchain and profile. The standalone workflow remains
+available for manual runs.
 
 The iOS Simulator workflow runs live backend and session tests nightly and on manual dispatch
 using a disposable iPhone simulator.

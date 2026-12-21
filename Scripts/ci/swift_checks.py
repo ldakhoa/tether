@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 
+import fleet_checks
+
 
 def changed_files():
     # Compare the synthetic merge with its base parent, including deletions and
@@ -32,6 +34,8 @@ def select(files):
             "Project.swift", "Tuist.swift", "mise.toml", ".package.resolved"
         ):
             app = True
+        elif fleet_checks.fixture_test(path) or path.startswith("Tools/tether-middleware/"):
+            continue  # Exercised by Fleet host and Core, respectively.
         elif path.startswith(("docs/", ".github/ISSUE_TEMPLATE/", ".claude/")) or (
             "/" not in path and path.endswith(".md")
         ):
@@ -64,6 +68,8 @@ def standalone(files):
     if not files:
         return True
     for path in files:
+        if fleet_checks.fixture_test(path):
+            continue
         if re.fullmatch(r"(Packages/[^/]+/Tests|Core/crates/[^/]+/tests)/.+", path):
             continue
         if path.startswith((
@@ -89,6 +95,20 @@ def plan(event, files):
     app, sources, tests = select(files if event == "pull_request" else [])
     jobs = matrix(app, sources, tests, event == "pull_request" and standalone(files))
     return jobs, sources, tests
+
+
+def runners(checks):
+    """Use the same Mac for the app and standalone, keeping package tests independent."""
+    targets = {check["target"] for check in checks}
+    app = "test-app" in targets
+    release = "standalone" in targets
+    jobs = []
+    if app or release:
+        names = [check["name"] for check in checks if check["target"] != "test-packages"]
+        jobs.append({"name": " + ".join(names), "app": app, "standalone": release, "packages": False})
+    if "test-packages" in targets:
+        jobs.append({"name": "Swift packages", "app": False, "standalone": False, "packages": True})
+    return jobs
 
 
 def dependencies():
@@ -145,9 +165,14 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["test-packages"]:
         run_packages(affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split())))
     else:
-        files = changed_files() if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else []
-        jobs, sources, tests = plan(os.environ["GITHUB_EVENT_NAME"], files)
+        event = os.environ["GITHUB_EVENT_NAME"]
+        files = changed_files() if event == "pull_request" else []
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            if sys.argv[1:] == ["fleet"]:
+                print(f"demo={'false' if fleet_checks.portable_only(event, files) else 'true'}", file=output)
+                sys.exit(0)
+            checks, sources, tests = plan(event, files)
+            jobs = runners(checks)
             print(f"run={'true' if jobs else 'false'}", file=output)
             print(f"share={'true' if len(jobs) > 1 else 'false'}", file=output)
             print("matrix=" + json.dumps({"include": jobs}), file=output)

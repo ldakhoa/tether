@@ -14,6 +14,9 @@ inputs:
     description: Product fingerprint from the producer
     required: false
 outputs:
+  built:
+    description: Whether this runner already prepared Cargo for a local build
+    value: ${{ steps.compile.outcome == 'success' }}
   fingerprint:
     description: SHA-256 covering the generated files and their names
     value: ${{ steps.verify.outputs.fingerprint }}
@@ -55,6 +58,7 @@ runs:
         toolchain: ${{ inputs.toolchain }}
 
     - name: Build and package the Release products
+      id: compile
       if: inputs.role != 'consumer' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |

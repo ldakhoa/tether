@@ -1,11 +1,61 @@
 """Run from the repository root with python3 -B Scripts/ci/test_swift_checks.py."""
 
 import io
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
 
+import fleet_checks as fleet
 import swift_checks as ci
+
+
+class MacScheduling(unittest.TestCase):
+    def test_each_selected_check_runs_once_and_packages_have_their_own_mac(self):
+        for app in (False, True):
+            for packages in (False, True):
+                for release in (False, True):
+                    checks = ci.matrix(app, {"*"} if packages else set(), set(), release)
+                    jobs = ci.runners(checks)
+                    self.assertEqual(len(jobs), int(app or release) + int(packages))
+                    for key, wanted in (("app", app), ("packages", packages), ("standalone", release)):
+                        self.assertEqual(sum(job[key] for job in jobs), int(wanted))
+                    self.assertTrue(all(not job["packages"] or not (job["app"] or job["standalone"])
+                                        for job in jobs))
+
+    def test_app_and_release_without_packages_prepare_only_one_build(self):
+        checks, _, _ = ci.plan("pull_request", ["Tools/panel-preview/build.sh"])
+        jobs = ci.runners(checks)
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue(jobs[0]["app"] and jobs[0]["standalone"])
+
+    def test_fleet_node_suites_are_partitioned_without_omissions(self):
+        root = Path("Scripts/fixtures")
+        all_tests = {str(path) for pattern in ("*.test.mjs", "*/*.test.mjs") for path in root.glob(pattern)}
+        self.assertCountEqual(fleet.portable_node() + fleet.MAC_NODE, all_tests)
+        for name in ("heavy", "fleet-priority", "fleet-resources", "live-report"):
+            self.assertIn(f"Scripts/fixtures/{name}.test.mjs", fleet.MAC_NODE)
+        self.assertIn("Scripts/fixtures/ios-session/probe.test.mjs", fleet.portable_node())
+
+    def test_only_portable_test_changes_can_skip_the_fleet_mac(self):
+        files = ["Scripts/fixtures/fleet-listening.test.mjs", "Scripts/fixtures/test_flow_simulator.py"]
+        self.assertTrue(fleet.portable_only("pull_request", files))
+        self.assertEqual(ci.plan("pull_request", files)[0], [])
+        self.assertFalse(fleet.portable_only("workflow_dispatch", files))
+        self.assertFalse(fleet.portable_only("pull_request", []))
+        for path in ("Scripts/fixtures/removed.test.mjs", "Scripts/fixtures/heavy.test.mjs",
+                     "Scripts/fixtures/test_report_stuck.py", "Scripts/fixtures/fleet-resources.test.mjs",
+                     "Scripts/fixtures/live-report.test.mjs", "Scripts/fixtures/fleet-resources.mjs",
+                     "Scripts/test-flow-fleet.mjs", "Makefile"):
+            self.assertFalse(fleet.portable_only("pull_request", files + [path]), path)
+
+    def test_fixture_and_middleware_edits_do_not_mask_app_or_shared_changes(self):
+        files = ["Scripts/fixtures/test_check_fleet_slots.py", "Tools/tether-middleware/index.mjs"]
+        self.assertEqual(ci.plan("pull_request", files)[0], [])
+        app, _, _ = ci.plan("pull_request", files + ["App/Sources/Pane.swift"])
+        self.assertEqual([check["target"] for check in app], ["test-app"])
+        full, _, _ = ci.plan("pull_request", files + ["Scripts/build-standalone.sh"])
+        self.assertEqual([check["target"] for check in full], ["test-app", "test-packages", "standalone"])
 
 
 class Selection(unittest.TestCase):

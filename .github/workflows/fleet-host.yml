@@ -34,8 +34,30 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  fixtures:
+    name: Fleet fixtures on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      demo: ${{ steps.plan.outputs.demo }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        run: python3 -B Scripts/ci/swift_checks.py fleet
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - run: python3 -B Scripts/ci/fleet_checks.py linux
+
   demo:
     name: Packages and demo fleet
+    needs: fixtures
+    # A failed Linux test must not hide independent host failures.
+    if: ${{ !cancelled() && needs.fixtures.outputs.demo != 'false' }}
     runs-on: macos-26
     timeout-minutes: 75
     steps:
@@ -43,13 +65,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mac-build
-      - name: Test the Fleet verification tools
-        run: |
-          /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
-          /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
-      # One make invocation builds the phony CLI prerequisites only once.
+      - name: Check stuck process reports with macOS sample
+        run: /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
       - name: Run both CLIs, the hub and MCP clients against demo hosts
-        run: make standalone-cli standalone-web fleet-cli test-flow-fleet
+        run: |
+          make standalone-cli standalone-web fleet-cli
+          Scripts/heavy.sh python3 -B Scripts/ci/fleet_checks.py mac
       - name: Print crash reports
         if: failure()
         run: |
