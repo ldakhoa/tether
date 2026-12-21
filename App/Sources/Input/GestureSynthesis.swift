@@ -21,9 +21,8 @@ enum GesturePhase: Equatable, Sendable {
 /// Scrolling as a one-finger drag that follows the scroll deltas.
 ///
 /// The finger goes down where the pointer is on the first movement (so the content does not
-/// jump), moves by each delta, and lifts when the gesture and its momentum are over, or after a
-/// short pause for a wheel mouse. A gesture that never moves sends nothing, so it cannot turn
-/// into a tap.
+/// jump), moves by each delta, and lifts when momentum ends or reaches the screen edge.
+/// A wheel mouse lifts after a short pause. A gesture that never moves sends nothing.
 struct ScrollSynthesizer {
     struct Input: Equatable, Sendable {
         /// Upright display points the content should move by.
@@ -68,7 +67,9 @@ struct ScrollSynthesizer {
         case (.changed, _):
             if !isActive { start(at: input.location) }
             return Output(touches: move(by: input.delta))
-        case (.ended, _), (.cancelled, _):
+        case (.cancelled, _):
+            return Output(touches: finish())
+        case (.ended, _):
             guard isActive else { return Output() }
             let touches = move(by: input.delta)
             // Nothing moved: there is no finger to keep down for momentum.
@@ -80,7 +81,13 @@ struct ScrollSynthesizer {
         case (.none, .began), (.none, .changed):
             // Momentum only continues a drag that is still down.
             guard isActive else { return Output() }
-            return Output(touches: move(by: input.delta))
+            let touches = move(by: input.delta)
+            // Lift while the device can still carry the flick. Holding a stationary
+            // finger against the edge for the rest of Mac momentum stops the scroll.
+            if let finger, reachedEdge(at: finger, movingBy: input.delta) {
+                return Output(touches: touches + finish())
+            }
+            return Output(touches: touches)
         case (.none, .ended), (.none, .cancelled):
             guard isActive else { return Output() }
             let touches = move(by: input.delta)
@@ -107,20 +114,22 @@ struct ScrollSynthesizer {
 
     private mutating func move(by delta: CGVector) -> [TouchPoint] {
         guard delta.dx != 0 || delta.dy != 0 else { return [] }
-        var touches: [TouchPoint] = []
-        let from: CGPoint
-        if let finger {
-            from = finger
-        } else {
-            from = anchor
-            touches.append(TouchPoint(phase: .began, location: anchor))
-        }
+        let from = finger ?? anchor
         let to = clamp(CGPoint(x: from.x + delta.dx, y: from.y + delta.dy))
-        if to != from || finger == nil {
-            touches.append(TouchPoint(phase: .moved, location: to))
-        }
+        guard to != from else { return [] }
+        var touches: [TouchPoint] = []
+        if finger == nil { touches.append(TouchPoint(phase: .began, location: anchor)) }
+        touches.append(TouchPoint(phase: .moved, location: to))
         finger = to
         return touches
+    }
+
+    /// A little sideways drift at the edge must not end a vertical flick, or vice versa.
+    private func reachedEdge(at point: CGPoint, movingBy delta: CGVector) -> Bool {
+        if abs(delta.dx) > abs(delta.dy) {
+            return delta.dx < 0 ? point.x <= 1 : point.x >= area.width - 1
+        }
+        return (delta.dy < 0 && point.y <= 1) || (delta.dy > 0 && point.y >= area.height - 1)
     }
 
     private mutating func reset() {

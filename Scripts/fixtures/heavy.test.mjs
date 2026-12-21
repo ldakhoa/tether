@@ -14,7 +14,7 @@ test('optional checks respect the build lock without joining its queue',
         const lock = join(dir, 'lock')
         const options = {
             encoding: 'utf8', timeout: 5000,
-            env: { PATH: process.env.PATH, TETHER_HEAVY_LOCK: lock, TETHER_HEAVY_WAIT_SECONDS: '0' },
+            env: { HOME: dir, PATH: process.env.PATH, TETHER_HEAVY_LOCK: lock, TETHER_HEAVY_WAIT_SECONDS: '0' },
         }
         const busy = spawnSync('/usr/bin/lockf', ['-k', lock, wrapper, '--try', 'echo', 'ran'], options)
         assert.equal(busy.status, 75, busy.stderr)
