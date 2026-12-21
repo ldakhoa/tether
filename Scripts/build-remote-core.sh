@@ -115,8 +115,8 @@ echo "==> cargo build (wasm-release, $WASM_TARGET)"
 cargo build --manifest-path "$CORE/Cargo.toml" --target "$WASM_TARGET" --profile wasm-release -p tether-remote-wasm -p tether-h264-wasm
 
 # The browser client's module and glue, which the page in Web/ imports.
-WASM_MODULE="$CORE/target/$WASM_TARGET/wasm-release/tether_remote_wasm.wasm"
-VIDEO_MODULE="$CORE/target/$WASM_TARGET/wasm-release/tether_h264_wasm.wasm"
+WASM_MODULE="$CARGO_TARGET_DIR/$WASM_TARGET/wasm-release/tether_remote_wasm.wasm"
+VIDEO_MODULE="$CARGO_TARGET_DIR/$WASM_TARGET/wasm-release/tether_h264_wasm.wasm"
 WEB_PROJECT="$PACKAGE/Web"
 WEB_PKG="$WEB_PROJECT/src/pkg"
 WEB_STAMP="$BUILD_DIR/remote-web.stamp"

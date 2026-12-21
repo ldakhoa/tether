@@ -144,11 +144,10 @@ package-fleet-cli: fleet-cli ## Package the Fleet client for this host or FLEET_
 	COPYFILE_DISABLE=1 tar -czf "build/tether-fleet-$(FLEET_TARGET).tar.gz" -C "$(FLEET_OUT)" bin/tether-fleet LICENSE RUST-NOTICES.txt
 
 .PHONY: clean
-clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
+clean: ## Delete local build products and keep Cargo's cache
 	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \
 		Packages/TetherSimulator/SimCamera/build Packages/TetherViewProbe/Probe/build \
 		Packages/TetherAndroid/Agent/build
-	@echo "For the Rust build cache as well: (cd Core && cargo clean)"
 
 ##@ Check
 

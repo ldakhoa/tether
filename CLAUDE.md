@@ -38,11 +38,17 @@ a Mac of your own the wrappers cost nothing.
   the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run
   side by side, each on its own device, which is right for checks and wrong for measuring time.
   `Scripts/with-emulator.sh` does the same for Android, always alone.
-- Clean up after yourself to save disk space: each worktree builds 10–30 GB (`Core/target`,
-  `Derived`, `.build`). Once your branch is merged or dropped, remove the worktree you created
+- On this Mac, `Scripts/heavy.sh` and the Rust binding scripts default `CARGO_TARGET_DIR` to
+  `$HOME/Library/Caches/tether/cargo-target`. Worktrees share dependencies. Use the wrappers
+  so Cargo can distinguish their workspace crates. To isolate a build, set `CARGO_TARGET_DIR`
+  to an absolute directory for that command. GitHub Actions keeps its `Core/target` cache.
+- Run the CLI and MCP helper from this worktree's `Core/build/` after `make core`. The next
+  build can replace executables in the shared target. Keep Swift `.build` and Xcode `Derived`
+  local to each worktree.
+- Never run `cargo clean` on the shared cache or delete it. `make clean` keeps it intact.
+  Once your branch is merged or dropped, remove the worktree you created
   (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
-  files and folders you wrote. In a worktree you keep across tasks, run `cargo clean` in `Core`
-  when `Core/target` passes about 20 GB. Leave other sessions' worktrees and files alone.
+  files and folders you wrote. Leave other sessions' worktrees and files alone.
 
 `make` lists the commands that string the scripts together, each already wrapped in `heavy.sh`
 with 8 jobs: `make setup` for a clean checkout, `make build`, `make run`, `make check` for the full
