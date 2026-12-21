@@ -169,6 +169,11 @@ workflow selects the required checks and requests at most one Mac. Portable Flee
 run on Linux alongside the Mac checks. Changes confined to those fixtures, the middleware,
 the Fleet action or the Core workflow need only Linux.
 
+If GitHub reports that it could not assign a hosted runner to the PR's `macOS checks` job
+and no step started, a workflow on the default branch retries just that job. It waits one
+minute before the first retry and two before the second, then stops. It skips closed or
+superseded PRs, manual cancellations and build or test failures.
+
 An app-only change runs app tests. A package test change runs that package. A change to Swift
 sources also tests packages that depend on them and the app. Changes to Rust sources follow
 both bindings into their Swift consumers. Shared build inputs select the full Swift suite.
