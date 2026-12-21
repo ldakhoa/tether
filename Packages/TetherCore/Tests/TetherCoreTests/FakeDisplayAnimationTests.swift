@@ -161,8 +161,9 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         // Some frame was held back by a good part of the 6 ms, none by more.
         let longest = statistics.longestDelayMicros
         #expect(longest > 3000 && longest <= 6000, "longest delay \(longest) µs")
-        // Every source tick was served by a draw or was counted as missed. Frame 0 is extra.
-        #expect(accounting.ticks == statistics.frames + accounting.pendingFrames - 1 + statistics.missedTicks)
+        // There is one draw per timer delivery plus frame zero. Count merged ticks separately.
+        #expect(statistics.frames + accounting.pendingFrames == accounting.deliveries + 1)
+        #expect(statistics.missedTicks == accounting.ticks - accounting.deliveries)
         let surfaceWidth = frames[0].frame.surface.width
         for (earlier, later) in zip(frames, frames.dropFirst()) {
             let gap = Int(later.frame.sequence - earlier.frame.sequence)
@@ -171,9 +172,12 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         }
     }
 
-    @Test func singleTicksWithJitterPublishEveryStep() throws {
+    @Test(arguments: [false, true])
+    func jitterPublishesEveryDeliveryInOrder(merged: Bool) throws {
         let width = 240
-        let ticks = Array(repeating: 1, count: 120)
+        var deliveries = Array(repeating: 1, count: 120)
+        if merged { deliveries[60] = 3 }
+        let ticks = deliveries
         let received = Mutex<[Int?]>([])
         let publishedLastFrame = DispatchSemaphore(value: 0)
         let animator = FakeDisplayAnimator(
@@ -189,11 +193,14 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         // The next draw releases each pending frame. The last frame has to use its delayed callback.
         #expect(animator.start(tickCounts: ticks) == 120)
         try #require(publishedLastFrame.wait(timeout: .now() + .seconds(5)) == .success)
-        let statistics = animator.timerAccounting.statistics
+        let accounting = animator.timerAccounting
+        let statistics = accounting.statistics
+        #expect(accounting.deliveries == 120)
+        #expect(accounting.ticks == (merged ? 122 : 120))
         let expected: [Int?] = (0...120).map { $0 * FakeDisplay.animationBarStep % width }
         #expect(received.withLock { $0 } == expected)
         #expect(statistics.frames == 121)
-        #expect(statistics.missedTicks == 0)
+        #expect(statistics.missedTicks == (merged ? 2 : 0))
         #expect(statistics.longestDelayMicros > 3000 && statistics.longestDelayMicros <= 6000)
     }
 

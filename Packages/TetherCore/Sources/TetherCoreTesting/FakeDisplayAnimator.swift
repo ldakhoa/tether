@@ -107,6 +107,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     // The animation queue tallies the raw tick counts from the timer.
     private var timerTicks = 0
+    private var deliveries = 0
     // Only the animation queue reads or replaces this frame.
     private var pendingFrame: IOSurface?
     private let ring: [IOSurface]
@@ -164,8 +165,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         timer.setEventHandler { [weak self, weak timer] in
             guard let self, let timer else { return }
             let ticks = Int(timer.data)
-            timerTicks += ticks
-            handleTicks(ticks)
+            deliver(ticks)
         }
         self.timer = timer
         timer.resume()
@@ -176,9 +176,15 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     func start(tickCounts: [Int]) -> Int {
         queue.sync {
             drawNextFrame()
-            for ticks in tickCounts { handleTicks(ticks) }
+            for ticks in tickCounts { deliver(ticks) }
             return statistics.frames
         }
+    }
+
+    private func deliver(_ ticks: Int) {
+        deliveries += 1
+        timerTicks += ticks
+        handleTicks(ticks)
     }
 
     private func handleTicks(_ ticks: Int) {
@@ -198,8 +204,8 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     var statistics: FakeDisplayAnimationStatistics { counts.withLock { $0 } }
 
     /// Captures the timer and publication counts at the same point on the queue.
-    var timerAccounting: (ticks: Int, statistics: FakeDisplayAnimationStatistics, pendingFrames: Int) {
-        queue.sync { (timerTicks, statistics, pendingFrame == nil ? 0 : 1) }
+    var timerAccounting: (ticks: Int, deliveries: Int, statistics: FakeDisplayAnimationStatistics, pendingFrames: Int) {
+        queue.sync { (timerTicks, deliveries, statistics, pendingFrame == nil ? 0 : 1) }
     }
 
     private func publishPendingFrame() {

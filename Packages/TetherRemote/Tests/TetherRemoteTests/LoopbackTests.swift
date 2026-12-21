@@ -647,12 +647,15 @@ struct LoopbackTests {
         try await eventually("the first fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
 
         // Closing also wakes requests waiting for replies, even if their tasks have been cancelled.
-        let deadline = Task {
-            try await Task.sleep(for: .seconds(5))
-            Issue.record("timed out waiting for the host to acknowledge the replacement folds")
-            client.close(.closedByClient)
-            releaseFirstFold.finish()
+        func replyDeadline(_ message: String) -> Task<Void, Error> {
+            Task {
+                try await Task.sleep(for: .seconds(5))
+                Issue.record(Comment(rawValue: message))
+                client.close(.closedByClient)
+                releaseFirstFold.finish()
+            }
         }
+        let deadline = replyDeadline("timed out waiting for the host to acknowledge the replacement folds")
         defer { deadline.cancel() }
         // Submit the two slider values in order before awaiting either reply.
         let second = Task.immediate {
@@ -668,7 +671,6 @@ struct LoopbackTests {
         guard case .tools(let tools) = barrier, tools.isEmpty else {
             throw TestFailure("the host did not acknowledge the replacement folds")
         }
-        deadline.cancel()
         releaseFirstFold.finish()
 
         // The first stops for the newest and the one between never starts; both are answered
@@ -677,12 +679,15 @@ struct LoopbackTests {
         #expect(try await second.value == .done)
         #expect(ContinuousClock.now - started < .seconds(1.5))
         #expect(try await third.value == .done)
+        deadline.cancel()
         #expect(ContinuousClock.now - started >= .seconds(2))
         let folds = fake.events.filter { if case .fold = $0 { true } else { false } }
         #expect(folds == [.fold(.hingeAngle(15)), .fold(.hingeAngle(25))])
         #expect(try await fake.postureState().hingeAngle == 25)
 
         // With nothing after it, a fold runs to its end as before.
+        let finalDeadline = replyDeadline("timed out waiting for the standalone fold reply")
+        defer { finalDeadline.cancel() }
         let alone = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(40)) }
         #expect(alone == .done)
         #expect(try await fake.postureState().hingeAngle == 40)
