@@ -17,6 +17,8 @@ timer and still works.
   views and a child view controller), UIKit with a web view beside native controls and a web page
   that covers them, React Native and Flutter. The Android fixtures are classic views, views with a
   web view, and Jetpack Compose.
+  The SwiftUI fixture also has two screens outside the timed set, a list under a tab bar and one
+  under a bottom toolbar, for checking what a read finds in a bar drawn over scrolled content.
 - **System apps**, read-mostly: iOS Settings, Safari on a page the runner serves, Android
   Settings, and the Lakeside sample (`Tools/LakesideDemo`), native and web.
 - **Workloads**, listed in `workloads.json`: a tool call or a few, the target (by ref, identifier

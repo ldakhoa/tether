@@ -44,19 +44,23 @@ public struct AndroidFoldableSpec: Sendable, Hashable {
     public var openMinAngle: Double
     /// Device state identifiers reported by `cmd device_state print-states`, if known.
     public var deviceStateIDs: [DevicePosture: Int]
+    /// Whether the AVD reports a hinge sensor. Some foldable profiles report 0° at all times.
+    public var hasHingeSensor: Bool
 
     public init(
         axis: FoldAxis,
         layout: DisplayLayout,
         closedMaxAngle: Double = 30,
         openMinAngle: Double = 150,
-        deviceStateIDs: [DevicePosture: Int] = [:]
+        deviceStateIDs: [DevicePosture: Int] = [:],
+        hasHingeSensor: Bool = true
     ) {
         self.axis = axis
         self.layout = layout
         self.closedMaxAngle = closedMaxAngle
         self.openMinAngle = openMinAngle
         self.deviceStateIDs = deviceStateIDs
+        self.hasHingeSensor = hasHingeSensor
     }
 
     public var formFactor: DeviceFormFactor {
@@ -68,7 +72,13 @@ public struct AndroidFoldableSpec: Sendable, Hashable {
         return cover.size
     }
 
+    /// Tether switches this emulator between the inner and cover sizes through Android.
+    var usesDisplaySizeForPosture: Bool {
+        !hasHingeSensor && regionCoverSize != nil && deviceStateIDs.isEmpty
+    }
+
     func isCoverSize(_ size: CGSize, scale: Double) -> Bool {
+        if usesDisplaySizeForPosture { return size == regionCoverSize }
         if case .displayRegion(let full, _, let cover) = layout, cover.size != full {
             let distanceToCover = abs(size.width - cover.width) + abs(size.height - cover.height)
             let distanceToInner = abs(size.width - full.width) + abs(size.height - full.height)
@@ -92,20 +102,21 @@ public struct AndroidFoldableSpec: Sendable, Hashable {
     /// Parses foldable hardware properties from an AVD `config.ini` dictionary. Returns nil if the
     /// AVD is not a foldable device.
     public static func fromAVDConfig(_ config: [String: String]) -> AndroidFoldableSpec? {
-        let hingeEnabled = config["hw.sensor.hinge"]?.lowercased() == "yes"
         let hingeCount = config["hw.sensor.hinge.count"].flatMap(Int.init) ?? 0
+        let hasHingeSensor = config["hw.sensor.hinge"].map { $0.lowercased() == "yes" } ?? (hingeCount > 0)
         let regionW = config["hw.displayRegion.0.1.width"].flatMap(Double.init) ?? 0
         let regionH = config["hw.displayRegion.0.1.height"].flatMap(Double.init) ?? 0
         let display1W = config["hw.display1.width"].flatMap(Double.init) ?? 0
         let display1H = config["hw.display1.height"].flatMap(Double.init) ?? 0
         let deviceName = (config["hw.device.name"] ?? "").lowercased()
 
-        let looksFoldable = hingeEnabled || hingeCount > 0 || (regionW > 0 && regionH > 0)
+        let looksFoldable = hasHingeSensor || (regionW > 0 && regionH > 0)
             || deviceName.contains("fold") || deviceName.contains("flip")
         guard looksFoldable else { return nil }
 
         let axis: FoldAxis
-        if let hingeType = config["hw.sensor.hinge.type"].flatMap(Int.init) {
+        // Without a hinge sensor the hinge type is only the default (0) and says nothing.
+        if hasHingeSensor, let hingeType = config["hw.sensor.hinge.type"].flatMap(Int.init) {
             // Android hardware-properties.ini: 0 = horizontal (clamshell/flip), 1 = vertical (book).
             axis = hingeType == 0 ? .horizontal : .vertical
         } else if deviceName.contains("flip") || deviceName.contains("6.7in") || deviceName.contains("clamshell") {
@@ -158,7 +169,8 @@ public struct AndroidFoldableSpec: Sendable, Hashable {
             axis: axis,
             layout: layout,
             closedMaxAngle: closedMax,
-            openMinAngle: openMin
+            openMinAngle: openMin,
+            hasHingeSensor: hasHingeSensor
         )
     }
 

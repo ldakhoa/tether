@@ -35,6 +35,7 @@ explanation for readers using a plain Markdown viewer.
 | Diagnose a missing or stale device | [Host connection and discovery](#host-connection-and-discovery) |
 | Change permissions or storage | [Identity and trust](#identity-and-trust) · [Durable state](#durable-state) |
 | Work on the dashboard, pairing or takeover | [Browser path](#browser-path) · [Ownership on the Mac](#ownership-on-the-mac) |
+| Trace device selection across Macs | [Device Router](fleet-architecture-runtime.md#device-router) · [Safe fallback](fleet-architecture-runtime.md#the-last-safe-point-to-switch) |
 | Add automation or scheduling behavior | [Agent path](#agent-path) · [Capacity and disposable workers](#capacity-and-disposable-workers) |
 | Work on builds, tests or live results | [Builds and reviews](#builds-and-reviews) · [Flows, reports and Watch](#flows-reports-and-watch) |
 | Ship a change or investigate a failure | [Change recipes](#change-recipes) · [Verification](#verification) · [Failure diagnosis](#failure-diagnosis) |
@@ -272,6 +273,10 @@ with a call already dispatched. Its effect may be visible, but the new holder mu
 wait for cleanup and remain the owner after the old circuit exits.
 
 ## Agent path
+
+The [Device Router](fleet-architecture-runtime.md#device-router) coordinates
+client ranking, hub reservations and Mac admission. Follow the two-Mac example
+to see why a worker can switch before dispatch and why a lost grant ends the attempt.
 
 `tether-fleet mcp` and `tether mcp fleet` expose Fleet tools over stdio. The
 client then talks to the hub. Neither requires a local device socket on the runner.

@@ -200,8 +200,9 @@ actor HostClientSession {
             self.clientID = clientID
             self.clientName = clientName
             self.version = version
-            guard server.sessionEstablished(self, clientID: clientID) else {
-                await close(reason: .revoked)
+            server.beforeEstablishing?()
+            if let refusal = server.sessionEstablished(self, clientID: clientID) {
+                await close(reason: refusal)
                 return
             }
             await joinDeviceSessions()

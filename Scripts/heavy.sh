@@ -5,6 +5,7 @@
 #   Scripts/heavy.sh swift build -j 8
 #   Scripts/heavy.sh cargo test -j 8
 #   Scripts/heavy.sh xcodebuild -jobs 8 ...
+#   Scripts/heavy.sh --try make test-core    # optional check, exit 75 if the Mac is busy
 #
 # Wrap builds and test runs. Do not wrap anything that keeps running (a server, the app, a log
 # stream): it would hold the lock and stop everyone else. Simulators are booted through
@@ -41,8 +42,14 @@ if [ "${1:-}" = "--inside-lock" ]; then
     exec nice -n 10 "$@"
 fi
 
+options=(-k)
+if [[ ${1:-} == --try ]]; then
+    shift
+    options+=(-t 0)
+fi
+
 if [ "$#" -eq 0 ]; then
-    echo "usage: Scripts/heavy.sh command [arguments...]" >&2
+    echo "usage: Scripts/heavy.sh [--try] command [arguments...]" >&2
     exit 64
 fi
 
@@ -52,4 +59,4 @@ fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 export TETHER_HEAVY_HELD=1
-exec /usr/bin/lockf -k "${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}" "$here/heavy.sh" --inside-lock "$@"
+exec /usr/bin/lockf "${options[@]}" "${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}" "$here/heavy.sh" --inside-lock "$@"
