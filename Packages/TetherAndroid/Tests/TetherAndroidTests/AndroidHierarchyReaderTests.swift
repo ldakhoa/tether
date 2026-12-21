@@ -12,10 +12,13 @@ struct AndroidHierarchyReaderTests {
     private let dex = Fixture.url("uiautomator-settings.xml")
 
     private final class Transport: AdbTransport {
-        enum Mode: CaseIterable { case valid, peer, empty, invalidXML, oversized, extraByte, eof, never }
+        enum Mode: CaseIterable { case valid, peer, empty, invalidXML, oversized, extraByte, eof, never, oldAgent }
         struct Counts {
             var open = 0
             var read = 0
+            var touchMaps = 0
+            var inFlight = 0
+            var overlapped = false
             var close = 0
             var dump = 0
             var deployed = 0
@@ -64,6 +67,15 @@ struct AndroidHierarchyReaderTests {
 
             func write(_ data: Data) async throws {
                 if data == Data("Q".utf8) { finish(nil); return }
+                adb.counts.withLock { state in
+                    state.inFlight += 1
+                    if state.inFlight > 1 { state.overlapped = true }
+                }
+                defer { adb.counts.withLock { $0.inFlight -= 1 } }
+                if data == Data("T".utf8) {
+                    try await touchMap()
+                    return
+                }
                 #expect(data == Data("R".utf8))
                 let number = adb.counts.withLock { state in
                     state.read += 1
@@ -81,9 +93,35 @@ struct AndroidHierarchyReaderTests {
                 case .never: return
                 case .empty: xml = "<hierarchy/>"
                 case .invalidXML: xml = "<hierarchy><node>"
-                case .valid, .extraByte, .peer: break
+                case .valid, .extraByte, .peer, .oldAgent: break
                 }
-                let payload = Data(xml.utf8)
+                send(Data(xml.utf8))
+            }
+
+            /// Answers a touch-map request as the agent does: the JSON of `TouchMap`, numbered.
+            private func touchMap() async throws {
+                let number = adb.counts.withLock { state in
+                    state.touchMaps += 1
+                    return state.touchMaps
+                }
+                await Task.yield()
+                switch adb.mode {
+                case .oldAgent: finish(nil); return  // An agent without the request ends its loop.
+                case .eof: receive(Data([0, 0, 0, 10, 123])); finish(nil); return
+                case .oversized: receive(Data([0, 64, 0, 1])); return
+                case .never: return
+                default: break
+                }
+                let json = """
+                    {"width":1080,"height":2400,"rotation":0,"covers":[],"nodes":[\
+                    {"parent":-1,"order":0,"attributes":{"bounds":"[0,0][1080,2400]"}},\
+                    {"parent":0,"order":0,"attributes":{"bounds":"[0,0][540,300]","clickable":"true",\
+                    "class":"android.widget.Button","text":"Map \(number)"}}]}
+                    """
+                send(Data(json.utf8))
+            }
+
+            private func send(_ payload: Data) {
                 var frame = withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) } + payload
                 if adb.mode == .extraByte { frame.append(10) }
                 receive(frame.prefix(1))
@@ -137,7 +175,7 @@ struct AndroidHierarchyReaderTests {
     }
 
     @Test func invalidRepliesFallBackToFreshDump() async throws {
-        for mode in Transport.Mode.allCases where mode != .valid && mode != .peer {
+        for mode in Transport.Mode.allCases where ![.valid, .peer, .oldAgent].contains(mode) {
             let adb = Transport(mode)
             let reader = AndroidHierarchyReader(dexURL: dex, timeout: .milliseconds(50))
             let result = try await reader.tree(over: adb, geometry: geometry)
@@ -270,5 +308,164 @@ struct AndroidHierarchyReaderTests {
             #expect(!other.offReason.isEmpty)
         }
         #expect(choose(api: 32).offReason == "Android API 32 is older than 33")
+    }
+
+    // MARK: Touch maps on the warm reader
+
+    private func decodeMap(_ data: Data) throws -> AndroidTouchMap {
+        try AndroidTouchMap(data: data, geometry: geometry)
+    }
+
+    private func label(_ map: AndroidTouchMap) -> String? {
+        map.hit(at: CGPoint(x: 10, y: 10))?.label
+    }
+
+    @Test func theWarmReaderAnswersATouchMapInItsFramedReply() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        let fallbacks = Mutex(0)
+        let map = try await reader.touchMap(over: adb, decode: decodeMap) {
+            fallbacks.withLock { $0 += 1 }
+            throw DeviceError.operationFailed("unexpected fallback")
+        }
+        // The length and the JSON arrive split across three callbacks.
+        #expect(label(map) == "Map 1")
+        #expect(fallbacks.withLock { $0 } == 0)
+        #expect(adb.totals.touchMaps == 1)
+        #expect(adb.totals.open == 1)
+        #expect(adb.totals.dump == 0)
+        await reader.close()
+    }
+
+    @Test func aTouchMapKeepsTheReaderAttachedForTheNextRead() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        _ = try await reader.tree(over: adb, geometry: geometry)
+        let map = try await reader.touchMap(over: adb, decode: decodeMap) { throw CancellationError() }
+        let tree = try await reader.tree(over: adb, geometry: geometry)
+        #expect(label(map) == "Map 1")
+        #expect(tree.children.first?.children.first?.label == "Step 2")
+        #expect(adb.totals.open == 1)
+        #expect(adb.totals.close == 0)
+        #expect(adb.totals.deployed == 1)
+        await reader.close()
+    }
+
+    @Test func aTouchMapOnAColdReaderAttachesItOnce() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        _ = try await reader.touchMap(over: adb, decode: decodeMap) { throw CancellationError() }
+        _ = try await reader.tree(over: adb, geometry: geometry)
+        _ = try await reader.touchMap(over: adb, decode: decodeMap) { throw CancellationError() }
+        #expect(adb.totals.open == 1)
+        #expect(adb.totals.touchMaps == 2)
+        #expect(adb.totals.read == 1)
+        await reader.close()
+    }
+
+    @Test func aFailedOrUnknownTouchMapRequestFallsBackWithTheReaderReleased() async throws {
+        for mode in [Transport.Mode.oldAgent, .eof, .oversized, .never, .extraByte] {
+            let adb = Transport(mode)
+            let reader = AndroidHierarchyReader(dexURL: dex, timeout: .milliseconds(50))
+            let closedBeforeFallback = Mutex<Int?>(nil)
+            let value = try await reader.touchMap(over: adb, decode: { _ in "agent" }) {
+                closedBeforeFallback.withLock { $0 = adb.totals.close }
+                return "one-shot"
+            }
+            #expect(value == "one-shot", "\(mode)")
+            #expect((closedBeforeFallback.withLock { $0 } ?? 0) >= 1, "\(mode)")
+            #expect(adb.totals.touchMaps == 1, "\(mode)")
+            // The next read starts a new stream; the old one's bytes cannot reach it.
+            if mode == .oldAgent {
+                let tree = try await reader.tree(over: adb, geometry: geometry)
+                #expect(tree.children.first?.children.first?.label == "Step 1")
+                #expect(adb.totals.open == 2)
+                #expect(adb.totals.dump == 0)
+            }
+            await reader.close()
+        }
+    }
+
+    @Test func aTouchMapTheHostRejectsIsNotUsed() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        let turned = AndroidAccessibility.Geometry(nativePixelSize: geometry.nativePixelSize, scale: 3, orientation: .landscapeLeft)
+        let value = try await reader.touchMap(
+            over: adb, decode: { try AndroidTouchMap(data: $0, geometry: turned) }, fallback: { nil as AndroidTouchMap? })
+        #expect(value == nil)
+        #expect(adb.totals.close == 1)
+        await reader.close()
+    }
+
+    @Test func withoutTheFastReaderOrWithAnotherClientTheOneShotAnswers() async throws {
+        for (adb, reader) in [
+            (Transport(), AndroidHierarchyReader(dexURL: nil, offReason: "off")),
+            (Transport(.peer), AndroidHierarchyReader(dexURL: dex)),
+        ] {
+            let value = try await reader.touchMap(over: adb, decode: { _ in "agent" }) { "one-shot" }
+            #expect(value == "one-shot")
+            #expect(adb.totals.open == 0)
+            #expect(adb.totals.touchMaps == 0)
+            await reader.close()
+        }
+    }
+
+    @Test func touchMapsAndReadsTakeTurnsOnOneStream() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        let labels = try await withThrowingTaskGroup(of: String.self) { group in
+            for index in 0..<16 {
+                group.addTask { [geometry] in
+                    if index.isMultiple(of: 2) {
+                        let tree = try await reader.tree(over: adb, geometry: geometry)
+                        return try #require(tree.children.first?.children.first?.label)
+                    }
+                    let map = try await reader.touchMap(over: adb, decode: { try AndroidTouchMap(data: $0, geometry: geometry) }) {
+                        throw DeviceError.operationFailed("unexpected fallback")
+                    }
+                    return try #require(map.hit(at: CGPoint(x: 10, y: 10))?.label)
+                }
+            }
+            var values = Set<String>()
+            for try await label in group { values.insert(label) }
+            return values
+        }
+        #expect(labels == Set((1...8).map { "Step \($0)" } + (1...8).map { "Map \($0)" }))
+        #expect(adb.totals.open == 1)
+        #expect(adb.totals.close == 0)
+        #expect(!adb.totals.overlapped)
+        await reader.close()
+    }
+
+    @Test func aTouchMapWaitsForAnotherUiAutomationClient() async throws {
+        let adb = Transport()
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        async let held: Void = reader.withUiAutomation { try await Task.sleep(for: .milliseconds(80)) }
+        try await Task.sleep(for: .milliseconds(20))
+        async let waiting = reader.touchMap(over: adb, decode: { _ in "agent" }) { "one-shot" }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(adb.totals.open == 0)
+        let (_, value) = try await (held, waiting)
+        #expect(value == "agent")
+        #expect(adb.totals.open == 1)
+        await reader.close()
+    }
+
+    @Test func cancellingATouchMapDoesNotStartTheOneShot() async throws {
+        let adb = Transport(.never)
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        let fallbacks = Mutex(0)
+        let task = Task {
+            try await reader.touchMap(over: adb, decode: { _ in "agent" }) {
+                fallbacks.withLock { $0 += 1 }
+                return "one-shot"
+            }
+        }
+        for _ in 0..<100 where adb.totals.touchMaps == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(fallbacks.withLock { $0 } == 0)
+        #expect(adb.totals.close >= 1)
+        await reader.close()
     }
 }

@@ -27,6 +27,28 @@ struct SimulatorOrientationTests {
         #expect(SimulatorMapping.digitizerHomeEdge(for: content, in: size, orientation: orientation) == .none)
     }
 
+    @Test func aTurnedInterfaceIsHitTestedInTheDisplaysOwnSpace() {
+        // An iPad Pro 11-inch turned left: a button near the right end of the wide interface is
+        // past the right edge of the portrait display, so asking there as is finds nothing.
+        let native = CGSize(width: 834, height: 1210)
+        let wide = CGSize(width: 1210, height: 834)
+        let button = CGPoint(x: 1017, y: 89.5)
+        let point = SimulatorOrientation.hitTestPoint(button, interfaceSize: wide, device: .landscapeLeft, nativeSize: native, platform: .iPadOS)
+        #expect(point == CGPoint(x: 744.5, y: 1017))
+        #expect(CGRect(origin: .zero, size: native).contains(point))
+        // The status bar's clock, at the top left of the interface, is at the display's right edge.
+        let clock = SimulatorOrientation.hitTestPoint(CGPoint(x: 52, y: 16), interfaceSize: wide, device: .landscapeLeft, nativeSize: native, platform: .iPadOS)
+        #expect(CGRect(x: 809.5, y: 25, width: 17, height: 54.5).contains(clock))
+    }
+
+    @Test func anUprightInterfaceIsHitTestedWhereItIs() {
+        let native = CGSize(width: 402, height: 874)
+        let point = CGPoint(x: 100, y: 300)
+        #expect(SimulatorOrientation.hitTestPoint(point, interfaceSize: native, device: .portrait, nativeSize: native, platform: .iOS) == point)
+        // The Home Screen stays portrait while the phone is turned.
+        #expect(SimulatorOrientation.hitTestPoint(point, interfaceSize: native, device: .landscapeLeft, nativeSize: native, platform: .iOS) == point)
+    }
+
     @Test func flatAndUnknownHaveNoOrientation() {
         #expect(SimulatorOrientation.orientation(fromWire: "faceUp") == nil)
         #expect(SimulatorOrientation.orientation(fromWire: "unknown") == nil)
@@ -64,6 +86,31 @@ struct AccessibilityMergeTests {
         let merged = AccessibilityConversion.merge([heading, status], into: root)
         #expect(merged.children.map(\.label) == ["web area", "9:41"])
         #expect(merged.children[0].children.map(\.label) == ["native", "Title"])
+    }
+
+    @Test func barItemsStayOutOfContentScrolledUnderTheBar() {
+        // A form scrolled so that a segmented control sits under the navigation bar.
+        let tabs = UIElement(role: "TabGroup", frame: CGRect(x: 32, y: 100, width: 338, height: 31))
+        let row = UIElement(role: "Button", label: "Row", frame: CGRect(x: 16, y: 140, width: 370, height: 54))
+        let content = UIElement(role: "Group", label: "content", frame: CGRect(x: 0, y: 62, width: 402, height: 812), children: [tabs, row])
+        let root = UIElement(role: "Application", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [content])
+        let close = UIElement(role: "Button", label: "Close", frame: CGRect(x: 20, y: 82, width: 77, height: 36))
+        let title = UIElement(role: "Heading", label: "Edit Item", frame: CGRect(x: 157, y: 90, width: 88, height: 21))
+        let segment = UIElement(role: "RadioButton", label: "Second", frame: CGRect(x: 145, y: 120, width: 112, height: 10))
+        let merged = AccessibilityConversion.merge([close, title, segment], into: root)
+        #expect(merged.children.map(\.label) == ["content", "Close", "Edit Item"])
+        // Something reaching below the bars still goes where its centre is.
+        #expect(merged.children[0].children[0].children.map(\.label) == ["Second"])
+    }
+
+    @Test func barItemsStayInAWindowThatStartsAtTheTop() {
+        let window = UIElement(role: "Group", label: "window", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [
+            UIElement(role: "Button", label: "Row", frame: CGRect(x: 16, y: 300, width: 370, height: 54)),
+        ])
+        let root = UIElement(role: "Application", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [window])
+        let back = UIElement(role: "Button", label: "Back", frame: CGRect(x: 16, y: 62, width: 44, height: 44))
+        let merged = AccessibilityConversion.merge([back], into: root)
+        #expect(merged.children[0].children.map(\.label) == ["Row", "Back"])
     }
 }
 

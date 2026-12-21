@@ -27,6 +27,7 @@ let project = Project(
         .package(path: "Packages/TetherCore"),
         // Help ▸ Export Diagnostics…
         .package(path: "Packages/TetherDiagnostics"),
+        .package(path: "Packages/TetherHost"),
         .package(path: "Packages/TetherInspector"),
         .package(path: "Packages/TetherLookin"),
         .package(path: "Packages/TetherPhysical"),
@@ -69,8 +70,8 @@ let project = Project(
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
                 "CFBundleDisplayName": "$(TETHER_DISPLAY_NAME)",
-                "CFBundleShortVersionString": "0.6.1",
-                "CFBundleVersion": "16",
+                "CFBundleShortVersionString": "0.7.0",
+                "CFBundleVersion": "17",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
                 // A connected device's screen arrives as an external capture device, which macOS
                 // files under camera access; without this text macOS ends the app when it asks.
@@ -332,6 +333,7 @@ let project = Project(
                 // The fakes back `--demo`.
                 .package(product: "TetherCoreTesting"),
                 .package(product: "TetherAgent"),
+                .package(product: "TetherHost"),
                 .package(product: "TetherHubLink"),
                 .package(product: "TetherAndroid"),
                 .package(product: "TetherDiagnostics"),

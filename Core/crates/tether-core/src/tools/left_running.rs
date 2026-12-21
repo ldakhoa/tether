@@ -1,29 +1,29 @@
 //! An agent's starts and stops of work that runs on after its call (a recording, a network
 //! capture, a rolling frame buffer), each seen through with its report to the agents' session on
-//! the device ([`DeviceHolds`]), even when the call is cancelled.
+//! the device ([`WorkPermit`]), even when the call is cancelled.
 //!
 //! The device's side of a start or a stop runs in Swift, and dropping the Rust future that waits
-//! for it does not stop it: the work comes up, or stops, anyway. So the start and its report of
-//! what it left running ([`DeviceHolds::left_running`]), or the stop and its report of what it
-//! stopped ([`DeviceHolds::stopped_running`]), run as one unit in a task of their own, and a
-//! cancelled call only stops waiting for it. What a cancelled start brings up therefore stays with
-//! the agents' session, which stops it when it ends; the agents can also stop it themselves.
+//! for it does not stop it. A task of its own reserves the current session, dispatches the work and
+//! reports its result on that same ticket. A cancelled caller stops waiting. The next holder
+//! cannot use the device while the operation or its cleanup is outstanding.
 //!
 //! Each unit holds the device's turn for its kind of work ([`DeviceLocks::work_turn`]) from
 //! before the start or stop until its report is in. The agents' starts and stops of one kind on a
-//! device, with their reports, so happen one at a time in the order they were asked for, and a
+//! device, with their reports, so happen one at a time once approved, and a
 //! stop's report never takes off what a later start left running.
 //!
 //! [`DeviceLocks::work_turn`]: super::locks::DeviceLocks::work_turn
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolHost};
+use crate::ax_refs::RefOwner;
 use crate::device::current_cancellation;
-use crate::device_holds::{DeviceHolds, LeftRunning};
+use crate::device_holds::{LeftRunning, WorkChange, WorkPermit};
 use crate::host::RecordingService;
 use crate::model::Recording;
 
@@ -32,87 +32,130 @@ pub(super) const RECORDING: &str = "recording";
 pub(super) const NETWORK_CAPTURE: &str = "network capture";
 pub(super) const ROLLING_BUFFER: &str = "rolling buffer";
 
-/// Runs `unit`, an agent's start or stop of `work` on the device with `device_id` together with
-/// its report, in a task of its own that holds the device's turn for `work` until `unit` is over.
-/// The call waits for that turn, and then for `unit`, unless it is cancelled: a call cancelled
-/// before it has the turn starts or stops nothing, and one cancelled later answers `Cancelled`
-/// at once while `unit` goes on to the end.
-async fn seen_through<T: Send + 'static>(
+pub(super) const SESSION_ENDED: &str =
+    "Your session on the device ended before the call could run.";
+
+/// Recheck the original grant. A fresh agent call would claim a released device.
+/// A permit may reserve a ticket to check the hold. Return it even if the
+/// caller disappears during the check. Actual operations take their own tickets.
+pub(super) async fn still_held(
+    permit: &Arc<dyn WorkPermit>,
+) -> Result<Result<(), String>, ToolFailure> {
+    let permit = permit.clone();
+    let check = tokio::spawn(async move { permit.renew().await });
+    unless_cancelled(check)
+        .await?
+        .map_err(|_| ToolFailure::Failed("Could not confirm the device session.".into()))
+}
+
+/// The network capture the agents last started or took over with `network_start` on each
+/// device, by its id ([`crate::network::NetworkCaptureStatus::capture_id`]). It is the capture
+/// their session stops when it ends, so it is the only one whose conditions an agent may set:
+/// conditions on any other capture would outlive the session. Written under the network turn.
+#[derive(Default)]
+pub(crate) struct AgentCaptures(Mutex<HashMap<String, Option<u64>>>);
+
+impl AgentCaptures {
+    fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<u64>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn started(&self, device_id: &str, capture: Option<u64>) {
+        self.locked().insert(device_id.to_owned(), capture);
+    }
+
+    pub(super) fn stopped(&self, device_id: &str) {
+        self.locked().remove(device_id);
+    }
+
+    /// Whether `capture`, running on the device, is the agents'. From a host that cannot tell
+    /// captures apart (no ids), any capture the agents started and have not stopped is.
+    pub(super) fn owns(&self, device_id: &str, capture: Option<u64>) -> bool {
+        self.locked().get(device_id) == Some(&capture)
+    }
+}
+
+/// Take the per-kind turn before asking for a ticket. A call that was waiting for an earlier
+/// start must not run if the device was handed over meanwhile. Once dispatched, the operation
+/// and its report outlive the caller, and the turn lasts through the report.
+pub(super) async fn seen_through<T: Send + 'static>(
     host: &ToolHost,
+    holds: &Arc<dyn WorkPermit>,
     device_id: &str,
     work: &'static str,
-    unit: impl Future<Output = T> + Send + 'static,
-) -> Result<T, ToolFailure> {
+    unit: impl Future<Output = (T, WorkChange)> + Send + 'static,
+) -> Result<(T, bool), ToolFailure> {
     let cancelled = current_cancellation().unwrap_or_default();
     if cancelled.is_cancelled() {
         return Err(ToolFailure::Cancelled);
     }
     let turn = unless_cancelled(host.locks.work_turn(device_id, work)).await?;
-    let (answer, mut waiting) = tokio::sync::oneshot::channel();
-    // The tools run on a Tokio runtime: the FFI's own, the daemon's or a test's.
-    tokio::spawn(async move {
-        let outcome = unit.await;
-        drop(turn);
-        // Nobody waits when the call was cancelled: what the unit did stays reported.
-        let _ = answer.send(outcome);
+    let permit = holds.clone();
+    let refs = host.ax_refs.clone();
+    let device = device_id.to_owned();
+    // The caller may be dropped while Swift is reserving the work, even if no explicit
+    // cancellation was sent. Return the ticket without dispatch in that case.
+    let token = cancelled.child_token();
+    let _on_drop = token.clone().drop_guard();
+    let mut task = tokio::spawn(async move {
+        let _turn = turn;
+        let Some(ticket) = permit.begin().await else {
+            // Only the local agents hold work permits. A refusal after the per-kind wait
+            // retires their refs just as a refusal at the start of the call does.
+            refs.forget(&device, &RefOwner::Agents);
+            return Err(ToolFailure::Denied(SESSION_ENDED.into()));
+        };
+        if token.is_cancelled() {
+            ticket.finish(WorkChange::Unchanged).await;
+            return Err(ToolFailure::Cancelled);
+        }
+        let (outcome, report) = unit.await;
+        let runs_on = ticket.finish(report).await;
+        Ok((outcome, runs_on))
     });
     tokio::select! {
         biased;
-        answer = &mut waiting => {
-            let ended = || ToolFailure::Failed("The task ended without an answer.".into());
-            return answer.map_err(|_| ended());
-        }
-        () = cancelled.cancelled() => {}
+        answer = &mut task => answer.map_err(|_| ToolFailure::Failed("The task ended without an answer.".into()))?,
+        // Dropping the JoinHandle detaches the task. It never aborts a dispatched action.
+        () = cancelled.cancelled() => Err(ToolFailure::Cancelled),
     }
-    // An outcome already there is still the call's answer.
-    waiting.close();
-    waiting.try_recv().map_err(|_| ToolFailure::Cancelled)
 }
 
-/// Runs `start` for an agent's call and tells `holds` what it left running on the device with
-/// `device_id` (see [`seen_through`]). `start` gives the call's outcome and the work it left
-/// running, if any.
-///
-/// Returns the outcome and whether the work runs on: `false` when the agents' session on the
-/// device had ended by the time the work was up, so the Mac stopped it at once.
+/// Returns the start's outcome and whether the work can stay with the agents.
 pub(super) async fn start<T: Send + 'static>(
     host: &ToolHost,
-    holds: &Arc<dyn DeviceHolds>,
+    holds: &Arc<dyn WorkPermit>,
     device_id: &str,
     work: &'static str,
     start: impl Future<Output = (T, Option<LeftRunning>)> + Send + 'static,
 ) -> Result<(T, bool), ToolFailure> {
-    let (holds, id) = (holds.clone(), device_id.to_owned());
-    let unit = async move {
-        let (outcome, left) = start.await;
-        let runs_on = match left {
-            Some(work) => holds.left_running(&id, work).await,
-            None => true,
-        };
-        (outcome, runs_on)
-    };
-    seen_through(host, device_id, work, unit).await
+    seen_through(host, holds, device_id, work, async move {
+        let (outcome, started) = start.await;
+        (
+            outcome,
+            started.map_or(WorkChange::Unchanged, WorkChange::Started),
+        )
+    })
+    .await
 }
 
-/// Runs `stop` for an agent's call and tells `holds` what it stopped on the device with
-/// `device_id` (see [`seen_through`]). `stop` gives the call's outcome and the work it stopped,
-/// if it stopped any.
+/// Only a successful stop takes the corresponding cleanup off the session.
 pub(super) async fn stop<T: Send + 'static>(
     host: &ToolHost,
-    holds: &Arc<dyn DeviceHolds>,
+    holds: &Arc<dyn WorkPermit>,
     device_id: &str,
     work: &'static str,
     stop: impl Future<Output = (T, Option<LeftRunning>)> + Send + 'static,
 ) -> Result<T, ToolFailure> {
-    let (holds, id) = (holds.clone(), device_id.to_owned());
-    let unit = async move {
+    let (outcome, _) = seen_through(host, holds, device_id, work, async move {
         let (outcome, stopped) = stop.await;
-        if let Some(work) = stopped {
-            holds.stopped_running(&id, work).await;
-        }
-        outcome
-    };
-    seen_through(host, device_id, work, unit).await
+        (
+            outcome,
+            stopped.map_or(WorkChange::Unchanged, WorkChange::Stopped),
+        )
+    })
+    .await?;
+    Ok(outcome)
 }
 
 /// Starts recording the device for a call, the agents' when it keeps to `holds` (see [`start`]).
@@ -120,7 +163,7 @@ pub(super) async fn stop<T: Send + 'static>(
 pub(super) async fn start_recording(
     host: &ToolHost,
     service: &Arc<dyn RecordingService>,
-    holds: Option<&Arc<dyn DeviceHolds>>,
+    holds: Option<&Arc<dyn WorkPermit>>,
     device_id: &str,
     path: Option<PathBuf>,
     write_index: bool,
@@ -150,7 +193,7 @@ pub(super) async fn start_recording(
 pub(super) async fn stop_recording(
     host: &ToolHost,
     service: &Arc<dyn RecordingService>,
-    holds: Option<&Arc<dyn DeviceHolds>>,
+    holds: Option<&Arc<dyn WorkPermit>>,
     device_id: &str,
 ) -> Result<Result<(PathBuf, Option<PathBuf>), String>, ToolFailure> {
     let Some(holds) = holds else {
@@ -170,12 +213,11 @@ pub(super) async fn stop_recording(
     stop(host, holds, device_id, RECORDING, stopping).await
 }
 
-/// The answer to a start whose work the Mac stopped at once, `what` being "The recording" or the
-/// like.
-pub(super) fn stopped_at_once(what: &str, device_name: &str) -> String {
+/// Cleanup can still fail. The only thing we know when the start returns is that its
+/// session ended and the Mac has taken responsibility for stopping it.
+pub(super) fn cleanup_pending(what: &str, device_name: &str) -> String {
     format!(
-        "{what} on {device_name} was stopped as soon as it started: your session on the device \
-         had ended by then."
+        "{what} on {device_name} is scheduled to stop because your session on the device had ended."
     )
 }
 
@@ -188,7 +230,7 @@ mod tests {
 
     use super::*;
     use crate::device::{DeviceRegistry, with_cancellation};
-    use crate::device_holds::fake::FakeDeviceHolds;
+    use crate::device_holds::{DeviceHolds, fake::FakeDeviceHolds};
     use crate::host::{ApprovalDecision, FixedApprovals, NoObserver};
 
     fn host() -> ToolHost {
@@ -212,7 +254,7 @@ mod tests {
     async fn a_call_cancelled_before_it_starts_or_stops_does_neither() {
         let host = host();
         let fake = Arc::new(FakeDeviceHolds::default());
-        let holds: Arc<dyn DeviceHolds> = fake.clone();
+        let holds = fake.clone().claim_work("FAKE-IPHONE").await.unwrap();
         // The turn is free, so only the check of the call's token keeps the unit from running:
         // waiting for the turn alone picks either way.
         for _ in 0..32 {
@@ -234,7 +276,7 @@ mod tests {
     async fn a_call_cancelled_while_it_waits_for_the_turn_starts_nothing() {
         let host = Arc::new(host());
         let fake = Arc::new(FakeDeviceHolds::default());
-        let holds: Arc<dyn DeviceHolds> = fake.clone();
+        let holds = fake.clone().claim_work("FAKE-IPHONE").await.unwrap();
         let turn = host.locks.work_turn("FAKE-IPHONE", ROLLING_BUFFER).await;
         let (token, ran) = (CancellationToken::new(), Arc::new(AtomicBool::new(false)));
         let (waiting, unit) = (host.clone(), noted(&ran));
@@ -252,10 +294,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaving_while_the_ticket_is_on_its_way_returns_it_without_dispatch() {
+        use crate::device_holds::AgentWork;
+        use tokio::sync::Notify;
+        struct Gate {
+            entered: Notify,
+            ready: Notify,
+            returned: Arc<AtomicBool>,
+        }
+        struct Ticket(Arc<AtomicBool>);
+        #[async_trait::async_trait]
+        impl WorkPermit for Gate {
+            async fn begin(&self) -> Option<Box<dyn AgentWork>> {
+                self.entered.notify_one();
+                self.ready.notified().await;
+                Some(Box::new(Ticket(self.returned.clone())))
+            }
+        }
+        #[async_trait::async_trait]
+        impl AgentWork for Ticket {
+            async fn finish(self: Box<Self>, change: WorkChange) -> bool {
+                assert!(matches!(change, WorkChange::Unchanged));
+                assert!(!self.0.swap(true, Ordering::SeqCst));
+                true
+            }
+        }
+        for (drop_caller, check_only) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
+            let host = Arc::new(host());
+            let gate = Arc::new(Gate {
+                entered: Notify::new(),
+                ready: Notify::new(),
+                returned: Arc::new(AtomicBool::new(false)),
+            });
+            let (token, ran) = (CancellationToken::new(), Arc::new(AtomicBool::new(false)));
+            let (waiting, unit) = (host.clone(), noted(&ran));
+            let permit: Arc<dyn WorkPermit> = gate.clone();
+            let call = tokio::spawn(with_cancellation(token.clone(), async move {
+                if check_only {
+                    still_held(&permit).await.map(|_| ())
+                } else {
+                    start(&waiting, &permit, "FAKE-IPHONE", ROLLING_BUFFER, unit)
+                        .await
+                        .map(|_| ())
+                }
+            }));
+            tokio::time::timeout(Duration::from_secs(2), gate.entered.notified())
+                .await
+                .unwrap();
+            if drop_caller {
+                call.abort();
+                assert!(call.await.unwrap_err().is_cancelled());
+                assert!(!token.is_cancelled());
+            } else {
+                token.cancel();
+                assert!(matches!(call.await, Ok(Err(ToolFailure::Cancelled))));
+            }
+            gate.ready.notify_one();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                if check_only {
+                    // A check returns a ticket without taking the operation's turn.
+                    while !gate.returned.load(Ordering::SeqCst) {
+                        tokio::task::yield_now().await;
+                    }
+                } else {
+                    let _turn = host.locks.work_turn("FAKE-IPHONE", ROLLING_BUFFER).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!ran.load(Ordering::SeqCst));
+            assert!(gate.returned.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
     async fn a_call_cancelled_after_its_start_began_answers_at_once_and_the_start_is_reported() {
         let host = host();
         let fake = Arc::new(FakeDeviceHolds::default());
-        let holds: Arc<dyn DeviceHolds> = fake.clone();
+        let holds = fake.clone().claim_work("FAKE-IPHONE").await.unwrap();
         let token = CancellationToken::new();
         let slow = async {
             tokio::time::sleep(Duration::from_millis(200)).await;

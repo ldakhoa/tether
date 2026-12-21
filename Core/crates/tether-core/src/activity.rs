@@ -12,6 +12,8 @@ pub struct ActivityRecorder {
     note: Option<String>,
     started: bool,
     finished: bool,
+    /// Publishes nothing ([`ActivityRecorder::unlisted`]).
+    unlisted: bool,
 }
 
 impl ActivityRecorder {
@@ -32,7 +34,15 @@ impl ActivityRecorder {
             note: None,
             started: false,
             finished: false,
+            unlisted: false,
         }
+    }
+
+    /// Keeps the call out of the activity list: for a status the browser page reads on its own,
+    /// again and again, which nobody asked for and which changes nothing.
+    pub fn unlisted(mut self) -> Self {
+        self.unlisted = true;
+        self
     }
 
     pub fn begin(&mut self, summary: String, device_id: Option<String>) {
@@ -54,6 +64,9 @@ impl ActivityRecorder {
     }
 
     fn publish(&self) {
+        if self.unlisted {
+            return;
+        }
         let mut shown = self.activity.clone();
         if let Some(note) = &self.note {
             shown.summary = format!("{} · {note}", shown.summary);

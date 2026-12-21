@@ -23,6 +23,9 @@ pub struct Client {
     /// Answers the server's questions for the person at this command's terminal
     /// ([`tether_core::terminal::METHOD`]); `None` when nobody is there.
     asker: Option<Box<dyn Asker>>,
+    /// Says "Asking for approval…" on standard error when the server puts a question about the
+    /// call to the host's person ([`tether_core::terminal::ASKING`]).
+    pub announces_questions: bool,
 }
 
 enum Transport {
@@ -45,6 +48,7 @@ impl Client {
             next_id: 1,
             verbose,
             asker: None,
+            announces_questions: false,
         }
     }
 
@@ -102,6 +106,7 @@ impl Client {
             next_id: 1,
             verbose,
             asker: None,
+            announces_questions: false,
         })
     }
 
@@ -274,6 +279,15 @@ impl Client {
                 let answer = self.answer_server(method, request_id, message.get("params"));
                 deadline += asked.elapsed();
                 self.send(&answer, timeout)?;
+                continue;
+            }
+            if message.get("id").is_none()
+                && message.get("method").and_then(Value::as_str)
+                    == Some(tether_core::terminal::ASKING)
+            {
+                if self.announces_questions {
+                    eprintln!("Asking for approval…");
+                }
                 continue;
             }
             if message.get("id") == Some(&json!(id)) {

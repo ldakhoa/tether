@@ -657,6 +657,7 @@ async fn a_device_that_cannot_simulate_a_location_says_so() {
 
 fn entry(index: u64, message: String) -> LogEntry {
     LogEntry {
+        date_is_estimated: false,
         date: UNIX_EPOCH + Duration::from_secs(1_796_292_000 + index),
         level: LogLevel::Error,
         process: "NotesDemo".into(),
@@ -786,6 +787,7 @@ async fn list_crash_reports_waits_for_a_report_written_after_the_call_began() {
         name: "Trailmix-2026-12-06-120000.ips".into(),
         process_name: "Trailmix".into(),
         bundle_id: Some("com.example.Trailmix".into()),
+        date_is_estimated: false,
         date: std::time::SystemTime::now(),
     };
     reports.push(late);

@@ -35,12 +35,23 @@ final class DemoRecordingService: RecordingService {
 
     @discardableResult
     func stopRecording(deviceID: DeviceID) async throws -> URL {
-        let (recording, all) = try recordings.withLock { recordings -> (Recording, [Recording]) in
-            guard let recording = recordings.removeValue(forKey: deviceID) else {
-                throw DeviceError.operationFailed("That device is not being recorded.")
-            }
+        guard let url = try finish(deviceID: deviceID, matching: nil) else {
+            throw DeviceError.operationFailed("That device is not being recorded.")
+        }
+        return url
+    }
+
+    func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws {
+        _ = try finish(deviceID: deviceID, matching: movie)
+    }
+
+    private func finish(deviceID: DeviceID, matching movie: URL?) throws -> URL? {
+        let result = recordings.withLock { recordings -> (Recording, [Recording])? in
+            if let movie, recordings[deviceID]?.url.standardizedFileURL.path != movie.standardizedFileURL.path { return nil }
+            guard let recording = recordings.removeValue(forKey: deviceID) else { return nil }
             return (recording, Array(recordings.values))
         }
+        guard let (recording, all) = result else { return nil }
         try FileManager.default.createDirectory(at: recording.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: recording.url)
         updates.send(all)

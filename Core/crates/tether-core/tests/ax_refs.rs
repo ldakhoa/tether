@@ -566,3 +566,38 @@ async fn a_ref_touches_a_switch_row_where_a_selector_does() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_ref_to_one_of_two_identical_buttons_touches_that_one() {
+    let card = |y: f64| {
+        UiElement::new("Group", Rect::new(0.0, y, 402.0, 120.0)).children(vec![
+            UiElement::new("Button", Rect::new(24.0, y + 20.0, 160.0, 44.0)).label("Edit"),
+            UiElement::new("Button", Rect::new(200.0, y + 20.0, 160.0, 44.0)).label("Practice"),
+        ])
+    };
+    let tree = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new("Heading", Rect::new(24.0, 40.0, 200.0, 40.0)).label("Alarms"),
+        card(120.0),
+        card(300.0),
+    ]);
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(tree);
+    let snapshot = output(&h, "describe_ui", json!({"refs": true, "format": "json"})).await;
+    let edits: Vec<_> = snapshot["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["label"] == "Edit")
+        .map(|e| e["ref"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(edits.len(), 2);
+    for (edit, y) in [(&edits[1], 342.0), (&edits[0], 162.0)] {
+        h.text("tap", json!({"ref": edit})).await;
+        assert_eq!(
+            phone.touches().last(),
+            Some(&(TouchPhase::Ended, Point::new(104.0, y))),
+            "{edit}"
+        );
+    }
+}

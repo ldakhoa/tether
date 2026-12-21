@@ -28,7 +28,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
     private let foldWatch = Mutex<Task<Void, Never>?>(nil)
     private let angleWatcher = Mutex<FoldableAngleWatcher?>(nil)
-    private let hid: TSBHIDClient?
+    /// Internal so live tests can watch the input connection.
+    let hid: TSBHIDClient?
     private let orientationMonitor: OrientationMonitor?
     let simctl: Simctl
     private let isInvalidated = Mutex(false)
@@ -928,7 +929,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard device != .portrait else { return .portrait }
         let bridgeDevice = self.bridgeDevice
         let frame: CGRect? = try? await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, reader: accessibilityReader?.connection(), displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, samplingPlan: nil, recheck: false, observedVersion: 0) { root, _, _, error in
+            TSBAccessibility.readTree(of: bridgeDevice, reader: accessibilityReader?.connection(), displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0) { root, _, _, error in
                 if let root { resume(.success(root.frame)) } else { resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No application."), operation: "reading the frontmost application"))) }
             }
         }
@@ -1221,7 +1222,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         return try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
             TSBAccessibility.readTree(
                 of: bridgeDevice, reader: reader, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60,
-                sampleSize: .zero, samplingPlan: nil, recheck: false, observedVersion: 0
+                sampleSize: .zero, nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0
             ) { root, _, truncated, error in
                 guard let root, !truncated, error == nil else { return resume(.success(nil)) }
                 var scan = PasteField.Scan()
@@ -1548,8 +1549,19 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0" && !nativeOnly
         let sampleSize = sampling ? (display?.info.pointSize ?? .zero) : .zero
         let plan = sampling && tracksTouchResponse ? display?.samplingPlan : nil
+        // The simulator hit-tests in the display's own space, and the sampling works upright for
+        // the app's interface: a turned interface needs its points turned. The device orientation
+        // is asked before the read so the read can do that; the inner screen of a foldable reports
+        // frames its own way and keeps the points as they are.
+        let mainScreen = display.map { Self.screenTurn(screenName: $0.screenName) == .portrait } ?? false
+        let deviceOrientation: DeviceOrientation = mainScreen ? ((try? await orientationMonitor?.refresh()) ?? .portrait) : .portrait
+        let platform = self.device.platform
+        let nativeSize = display?.info.pointSize ?? .zero
+        let nativePoint: (@Sendable (CGPoint, CGSize) -> CGPoint)? = mainScreen && sampling ? { @Sendable point, interfaceSize in
+            SimulatorOrientation.hitTestPoint(point, interfaceSize: interfaceSize, device: deviceOrientation, nativeSize: nativeSize, platform: platform)
+        } : nil
         let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, reader: reader, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, samplingPlan: plan, recheck: recheck, observedVersion: observedVersion) { root, extras, truncated, error in
+            TSBAccessibility.readTree(of: bridgeDevice, reader: reader, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, nativePoint: nativePoint, samplingPlan: plan, recheck: recheck, observedVersion: observedVersion) { root, extras, truncated, error in
                 if let root {
                     let additional = extras.map { node in
                         var element = AccessibilityConversion.hitElement(from: node)
@@ -1585,8 +1597,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             let turn = Self.screenTurn(screenName: display.screenName)
             let interface: DeviceOrientation
             if turn == .portrait {
-                let device = (try? await orientationMonitor?.refresh()) ?? .portrait
-                interface = SimulatorOrientation.interfaceOrientation(device: device, applicationFrame: tree.applicationFrame, platform: self.device.platform)
+                interface = SimulatorOrientation.interfaceOrientation(device: deviceOrientation, applicationFrame: tree.applicationFrame, platform: self.device.platform)
             } else {
                 // On the inner screen apps report frames upright for the picture, while the Home
                 // Screen reports them in the panel's own space already.
@@ -2213,7 +2224,9 @@ enum AccessibilityConversion {
     /// Puts elements found by hit-testing into the tree: each goes under the smallest element
     /// with children, or container listed without them (a segmented control's tab group), whose
     /// frame contains its centre, after that element's own children, in reading order (top to
-    /// bottom, then left to right).
+    /// bottom, then left to right). An element wholly within the bars at the top of the screen
+    /// stays out of a container that starts under those bars and runs on below them: that is
+    /// content scrolled under the bars, which draw over it, not the window that holds them.
     static func merge(_ extras: [UIElement], into root: UIElement) -> UIElement {
         guard !extras.isEmpty else { return root }
         var root = root
@@ -2226,8 +2239,10 @@ enum AccessibilityConversion {
     }
 
     private static func insert(_ extra: UIElement, at centre: CGPoint, into node: inout UIElement) {
+        let inTopBars = extra.frame.maxY <= topBarsReach
         if let index = node.children.indices
             .filter({ holdsOthers(node.children[$0]) && node.children[$0].frame.contains(centre) && node.children[$0] != extra })
+            .filter({ !inTopBars || !startsUnderTheTopBars(node.children[$0].frame) })
             .min(by: { area(node.children[$0].frame) < area(node.children[$1].frame) }) {
             insert(extra, at: centre, into: &node.children[index])
         } else {
@@ -2236,6 +2251,14 @@ enum AccessibilityConversion {
     }
 
     private static func area(_ rect: CGRect) -> CGFloat { rect.width * rect.height }
+
+    /// How far down the screen the status bar and an inline navigation bar reach, as hit-test
+    /// sampling takes it (the bridge's TSBAXTopBarsReach).
+    static let topBarsReach: CGFloat = 120
+
+    private static func startsUnderTheTopBars(_ frame: CGRect) -> Bool {
+        frame.minY > 0 && frame.minY < topBarsReach && frame.maxY > topBarsReach
+    }
 
     /// Roles that hold other elements even when the tree lists none under them; hit tests find
     /// what is inside (the bridge's TSBAXIsContainerRole). Plain groups are left out: a leaf

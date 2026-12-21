@@ -192,10 +192,10 @@ struct CanvasDisplayOptions: View {
             }
             .disabled(model.mode == .twoD)
             VStack(alignment: .leading, spacing: 6) {
-                Stepper(value: Binding(get: { model.levelRange.lowerBound }, set: model.setLowestLevel), in: 0...model.maxLevel) {
+                Stepper(value: Binding(get: { model.levelRange.lowerBound }, set: { model.setLowestLevel($0) }), in: 0...model.maxLevel) {
                     LabeledContent("Farthest Level", value: model.levelRange.lowerBound.formatted())
                 }
-                Stepper(value: Binding(get: { model.levelRange.upperBound }, set: model.setHighestLevel), in: 0...model.maxLevel) {
+                Stepper(value: Binding(get: { model.levelRange.upperBound }, set: { model.setHighestLevel($0) }), in: 0...model.maxLevel) {
                     LabeledContent("Nearest Level", value: model.levelRange.upperBound.formatted())
                 }
                 Button("Show All Levels") { model.levelRange = 0...model.maxLevel }

@@ -84,6 +84,17 @@ public final class SurfaceRecorder: RecordingService {
 
     @discardableResult
     public func stopRecording(deviceID: DeviceID) async throws -> URL {
+        guard let url = try await stopRecording(deviceID: deviceID, matching: nil) else {
+            throw DeviceError.operationFailed("Device \(deviceID) is not being recorded.")
+        }
+        return url
+    }
+
+    public func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws {
+        _ = try await stopRecording(deviceID: deviceID, matching: movie)
+    }
+
+    private func stopRecording(deviceID: DeviceID, matching movie: URL?) async throws -> URL? {
         let stoppedAt = ContinuousClock.now
         enum Found {
             case running(RecordingEngine, UUID)
@@ -92,8 +103,11 @@ public final class SurfaceRecorder: RecordingService {
         }
         let found = state.withLock { state -> Found in
             if let slot = state.slots[deviceID], let active = slot.active {
+                if let movie, slot.url.standardizedFileURL.path != movie.standardizedFileURL.path { return .none }
                 return .running(active.engine, slot.token)
             }
+            // Cleanup must leave the result of a recording that ended by itself for its caller.
+            guard movie == nil else { return .none }
             if let outcome = state.outcomes.removeValue(forKey: deviceID) {
                 return .ended(outcome)
             }
@@ -101,7 +115,7 @@ public final class SurfaceRecorder: RecordingService {
         }
         switch found {
         case .none:
-            throw DeviceError.operationFailed("Device \(deviceID) is not being recorded.")
+            return nil
         case .ended(let outcome):
             return try outcome.result.get()
         case .running(let engine, let token):

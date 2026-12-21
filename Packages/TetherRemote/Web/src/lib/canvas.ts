@@ -7,6 +7,8 @@
 import type { Device, Point, Rect, Size } from '../types.ts';
 import { inDisplayOrder } from './devices.ts';
 import { BARE_MARGIN, BARE_SHAPE, VIEW_MARGIN, placeholderScreenSize, shapeForDevice } from './frame.ts';
+import { PREVIEW_VERSION, SESSIONS_PROTOCOL_VERSION, mayPreview } from './sessions.ts';
+import type { SessionsSnapshot } from './sessions.ts';
 
 /**
  * The most devices the canvas holds. Neither host limits the streams one connection may run (the
@@ -324,6 +326,32 @@ export function sameViewport(a: Viewport, b: Viewport): boolean {
 export function initialMembers(devices: readonly Device[]): string[] {
   return devices.filter((device) => device.state === 'booted').sort(inDisplayOrder)
     .slice(0, CANVAS_SEED_LIMIT).map((device) => device.id);
+}
+
+export interface CanvasSeedContext {
+  sessions: SessionsSnapshot;
+  keepsSessions: boolean;
+  fleetHub: boolean;
+  protocolVersion: number;
+}
+
+/** Wait for the first report on this connection, including after a reconnect. */
+export function canvasWaitingForSessions({
+  sessions, keepsSessions, fleetHub, protocolVersion,
+}: CanvasSeedContext): boolean {
+  return (keepsSessions || fleetHub) && !sessions.kept && protocolVersion >= SESSIONS_PROTOCOL_VERSION;
+}
+
+type CanvasSeedPlan = { status: 'wait' } | { status: 'ready'; ids: string[] };
+
+/** An older hub connection cannot report sessions. Leave its canvas empty until the person adds a device. */
+export function canvasSeedPlan(context: CanvasSeedContext & { devices: readonly Device[] }): CanvasSeedPlan {
+  if (canvasWaitingForSessions(context)) return { status: 'wait' };
+  const { devices, sessions, keepsSessions, fleetHub } = context;
+  const managed = sessions.kept || keepsSessions || fleetHub;
+  if (managed && context.protocolVersion < PREVIEW_VERSION) return { status: 'ready', ids: [] };
+  const available = managed ? devices.filter((device) => mayPreview(sessions.byDevice.get(device.id), true)) : devices;
+  return { status: 'ready', ids: initialMembers(available) };
 }
 
 /** The members whose devices the host still lists: a device it no longer lists drops off. */

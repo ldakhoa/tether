@@ -153,9 +153,65 @@ public enum AndroidAccessibility {
             frame: frame, isEnabled: attributes["enabled"] != "false", traits: traits)
     }
 
+    /// A node as read, with what is needed to tell whether a view drawn in front hides it.
+    private struct ReadNode {
+        var element: UIElement
+        /// The order among its siblings in which Android draws it (higher is in front), when the
+        /// reader reports it. `uiautomator dump` does not.
+        var drawingOrder: Int?
+        /// Whether a touch on it stops here instead of reaching what lies behind.
+        var takesTouches: Bool
+        var children: [ReadNode] = []
+    }
+
+    /// The drawing orders of one parent's children, with the ones Android left out filled in
+    /// where they follow from the rest, and nil where they cannot be known.
+    ///
+    /// Android numbers a parent's children from 1 in the order it draws them, each counting the
+    /// views drawn before it. A view whose node comes from a node provider (a web page) reports
+    /// 0 instead. When the known numbers leave no room below them (each is one more than the
+    /// number of known siblings below it), nothing unknown is drawn before them, so every
+    /// unknown sibling is drawn after all of them, in front. Otherwise an unknown sibling's
+    /// place is unknown (nil). Children that all report 0 keep 0: they are drawn at one height
+    /// as far as Tether can tell. `uiautomator dump` reports no order at all (nil).
+    static func drawingOrders(_ reported: [Int?]) -> [Int?] {
+        let known = reported.compactMap { $0 }.filter { $0 > 0 }
+        guard !known.isEmpty, reported.contains(0) else { return reported }
+        let fillsBack = known.max() == known.count && Set(known).count == known.count
+        let front = fillsBack ? known.count + 1 : nil
+        return reported.map { $0 == 0 ? front : $0 }
+    }
+
+    /// The element tree without the nodes a view drawn in front of them covers completely.
+    ///
+    /// Android reports every view of a window as visible to the user, also those another view
+    /// hides: a web page laid over native buttons leaves the buttons in the tree. A node is left
+    /// out when a sibling of it, or of one of its ancestors, is drawn after it, takes touches
+    /// itself (clickable, scrollable, a web page, a field or a slider) and contains its whole
+    /// frame: a touch there goes to that view and never to the node. Siblings drawn at the same
+    /// height, nodes without a drawing order and a cover that leaves part of the node out keep it.
+    private static func uncovered(_ node: ReadNode, covers: [CGRect]) -> UIElement {
+        var element = node.element
+        let orders = drawingOrders(node.children.map(\.drawingOrder))
+        element.children = node.children.indices.compactMap { index in
+            let child = node.children[index]
+            var inherited = covers
+            if let order = orders[index] {
+                for (other, sibling) in zip(orders, node.children)
+                where sibling.takesTouches && !sibling.element.frame.isEmpty {
+                    if let other, other > order { inherited.append(sibling.element.frame) }
+                }
+            }
+            let frame = child.element.frame
+            if !frame.isEmpty, inherited.contains(where: { $0.contains(frame) }) { return nil }
+            return uncovered(child, covers: inherited)
+        }
+        return element
+    }
+
     private final class TreeBuilder: NSObject, XMLParserDelegate {
         var geometry: Geometry
-        var stack: [UIElement] = []
+        var stack: [ReadNode] = []
         var root: UIElement?
 
         init(geometry: Geometry) {
@@ -174,28 +230,34 @@ public enum AndroidAccessibility {
                     geometry.orientation = AndroidParsing.orientation(rotation: rotation)
                 }
                 let size = geometry.nativePixelSize
-                stack.append(
-                    UIElement(
+                stack.append(ReadNode(
+                    element: UIElement(
                         role: "Application", label: nil,
-                        frame: CGRect(x: 0, y: 0, width: size.width / geometry.scale, height: size.height / geometry.scale)))
+                        frame: CGRect(x: 0, y: 0, width: size.width / geometry.scale, height: size.height / geometry.scale)),
+                    drawingOrder: nil, takesTouches: false))
             case "node":
                 // Keep the window owner separate from its views' resource IDs. Permission
                 // prompts are only actionable when Android's permission controller owns them.
                 if stack.count == 1 {
-                    stack[0].identifier = stack[0].children.isEmpty ? attributes["package"] : nil
+                    stack[0].element.identifier = stack[0].children.isEmpty ? attributes["package"] : nil
                 }
-                stack.append(AndroidAccessibility.element(attributes: attributes, geometry: geometry))
+                let element = AndroidAccessibility.element(attributes: attributes, geometry: geometry)
+                let takesTouches = attributes["clickable"] == "true" || attributes["scrollable"] == "true"
+                    || ["Slider", "TextField", "SecureTextField", "WebArea"].contains(element.role)
+                stack.append(ReadNode(
+                    element: element, drawingOrder: attributes["drawing-order"].flatMap(Int.init),
+                    takesTouches: takesTouches))
             default:
                 break
             }
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
-            guard elementName == "hierarchy" || elementName == "node", let element = stack.popLast() else { return }
+            guard elementName == "hierarchy" || elementName == "node", let node = stack.popLast() else { return }
             if stack.isEmpty {
-                root = element
+                root = AndroidAccessibility.uncovered(node, covers: [])
             } else {
-                stack[stack.count - 1].children.append(element)
+                stack[stack.count - 1].children.append(node)
             }
         }
     }

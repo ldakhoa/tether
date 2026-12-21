@@ -325,6 +325,11 @@ struct HostSoundTests {
         defer { ada.close(); ben.close() }
         let adaHeard = Heard(ada.core), benHeard = Heard(ben.core)
 
+        // Listening without first opening a device must not take it.
+        ada.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        _ = try await ada.core.request { .listTools(requestId: $0) }
+        #expect(await fleet.sessions.state(of: "FAKE-IPHONE") == nil)
+        ada.show(["FAKE-IPHONE"])
         ada.core.send(.listen(deviceId: "FAKE-IPHONE"))
         try await eventually("Ada to hear it") { adaHeard.of("FAKE-IPHONE") == Self.playing }
         ben.core.send(.listen(deviceId: "FAKE-IPHONE"))
@@ -345,6 +350,11 @@ struct HostSoundTests {
         try await HostSessionsTests.eventuallyAsync("the session to exist") { await deviceSessions.state(of: "FAKE-IPHONE") != nil }
         _ = await deviceSessions.endAll()
         try await eventually("the capture to stop") { !capture.isRunning }
+        // The page can retarget before it learns that its session ended.
+        ada.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        _ = try await ada.core.request { .listTools(requestId: $0) }
+        #expect(await deviceSessions.state(of: "FAKE-IPHONE") == nil)
+        #expect(!capture.isRunning)
     }
 
     /// A simulator held while shut down is captured, and so muted on the Mac, once it starts.
@@ -432,6 +442,7 @@ struct HostSoundTests {
         let (second, _) = try await fleet.pair("Second")
         defer { first.close(); second.close() }
         let before = Heard(first.core), after = Heard(second.core)
+        first.show(["FAKE-IPHONE"])
         first.core.send(.listen(deviceId: "FAKE-IPHONE"))
         try await eventually("the first listener") { before.of("FAKE-IPHONE") == Self.playing }
         let capture = try fleet.loop.session().sound

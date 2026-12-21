@@ -45,6 +45,15 @@ public actor IndexedRecordingService: RecordingService {
         return RecordingResult(url: url, indexURL: hasIndex ? sidecar : nil)
     }
 
+    public func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws {
+        try reserve(deviceID)
+        defer { pending.remove(deviceID) }
+        try await recorder.finishRecording(deviceID: deviceID, ifWriting: movie)
+        if indexed[deviceID]?.standardizedFileURL.path == movie.standardizedFileURL.path {
+            indexed[deviceID] = nil
+        }
+    }
+
     private func reserve(_ deviceID: DeviceID) throws {
         guard pending.insert(deviceID).inserted else {
             throw DeviceError.operationFailed("A recording is already starting or stopping for this device.")

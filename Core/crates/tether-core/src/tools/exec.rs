@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
@@ -14,7 +14,7 @@ use super::call::{
 use super::look::{self, Look};
 use super::navigation::{self, NavigationCall};
 use super::session::unless_cancelled;
-use super::{Content, ToolFailure, ToolHost, ToolOutput, reach, settle};
+use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, reach, settle};
 use crate::accessibility::voiceover;
 use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
@@ -24,6 +24,7 @@ use crate::keyboard::{HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
 use crate::upright::UprightSession;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy)]
 pub struct Gesture {
@@ -70,21 +71,155 @@ struct RefTouch {
     element: UiElement,
 }
 
+/// Whoever holds a device for the agents, asked again partway through a call that has a long
+/// phase before its input or its answer: a person may take the device from the agents meanwhile,
+/// with Take Control. See `CallContext::check`.
+#[async_trait::async_trait]
+pub(super) trait HolderCheck: Send + Sync {
+    /// Whether the device with `device_id` is still the agents' to use. The inner `Err` is the
+    /// holder's sentence for the agent.
+    async fn ask_again(&self, device_id: &str) -> Result<Result<(), String>, ToolFailure>;
+}
+
+/// How long a call may have waited before a screen it read is handed back without asking the
+/// device's holder again: a person could have taken the device during a longer wait.
+pub(super) const ASK_BEFORE_A_LATE_SCREEN: Duration = Duration::from_secs(1);
+
+/// A long gesture can keep sending touches between a person's takeover and the next check.
+const GESTURE_ASK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Per-call facts for the enclosing batch or command run. Retain the input separately from
+/// anything learned afterwards, even when the observation fails. Never parse a rendered result
+/// to decide what can be shown after takeover.
+#[derive(Default)]
+pub(super) struct CallReport {
+    /// What the call sent so far, as a receipt that names nothing read from the screen.
+    sent: std::sync::Mutex<Option<String>>,
+    pub(super) before_input: OnceLock<String>,
+    pub(super) withheld: OnceLock<String>,
+    /// The holder's sentence when the device's holder refused the call partway, after which
+    /// nothing more was read: a fact of the call, never read off its message, which can repeat
+    /// text the agent chose (what a fill typed, say).
+    refused: OnceLock<String>,
+    /// When the call went to the device, right after the holder's last ask before it.
+    pub(super) dispatched: OnceLock<tokio::time::Instant>,
+}
+
+impl CallReport {
+    pub(super) fn action(&self) -> Option<String> {
+        self.sent_now().clone()
+    }
+
+    fn sent_now(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.sent.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The call's receipt, unless it has one already: a one-step action's own words.
+    pub(super) fn sent_once(&self, receipt: String) {
+        self.sent_now().get_or_insert(receipt);
+    }
+
+    /// A successful request may be followed by a readback the caller can no longer see.
+    /// Keep delivery separate, with one report for each call or batch attempt.
+    pub(super) fn sent_on_success(&self, tool: Tool) {
+        let receipt = match tool {
+            Tool::SetDeviceSetting => "Sent the device setting.",
+            Tool::SetLocation | Tool::ClearLocation | Tool::PlayRoute => {
+                "Sent the location request."
+            }
+            Tool::OpenUrl => "Sent the request to open a URL.",
+            Tool::BootDevice => "Sent the boot request.",
+            Tool::ShutdownDevice => "Sent the shutdown request.",
+            Tool::RestartDevice => "Sent the restart request.",
+            Tool::EraseDevice | Tool::EraseSimulator => "Sent the erase request.",
+            // These calls confirm a request on every successful return. Use only its
+            // public tool name. The result can contain text, paths or other device data.
+            // Tools which can succeed without sending anything record delivery themselves.
+            Tool::LoadEmulatorSnapshot
+            | Tool::SaveEmulatorSnapshot
+            | Tool::DeleteEmulatorSnapshot
+            | Tool::WipeEmulatorData
+            | Tool::CloneSimulator
+            | Tool::DuplicateEmulator
+            | Tool::SetAppPermission
+            | Tool::ResetKeychain
+            | Tool::SendPushNotification
+            | Tool::SetStatusBar
+            | Tool::ClearStatusBar
+            | Tool::PasteText
+            | Tool::SetClipboard
+            | Tool::CopySelection
+            | Tool::AddMedia
+            | Tool::SimulateMemoryWarning
+            | Tool::SetCaDebug
+            | Tool::WriteAppFile
+            | Tool::EvaluateWebviewJs
+            | Tool::LookinModifyView
+            | Tool::SetUpDeviceControl
+            | Tool::RemoveDeviceControl
+            | Tool::UnpairDevice
+            | Tool::ImportContacts
+            | Tool::ClearContacts
+            | Tool::ClearPhotos
+            | Tool::ClearNotifications
+            | Tool::SetRadio
+            | Tool::SetTimeZone
+            | Tool::SimulateBiometric
+            | Tool::IncomingCall
+            | Tool::IncomingSms
+            | Tool::SimulateMedia
+            | Tool::SplitView
+            | Tool::SetCameraFeed
+            | Tool::StartRecording
+            | Tool::StopRecording => {
+                return self.sent_once(format!("Sent the {} request.", tool.name()));
+            }
+            _ => return,
+        };
+        self.sent_once(receipt.into());
+    }
+
+    /// The call's receipt so far, replacing the last: an edit of several parts (fields, the text
+    /// and then Return) keeps what it sent even when a later part fails or is withheld.
+    pub(super) fn sent_so_far(&self, receipt: String) {
+        *self.sent_now() = Some(receipt);
+    }
+
+    /// Records that the device's holder refused the call with `sentence`, and returns the
+    /// failure that ends it.
+    pub(super) fn refuse(&self, sentence: String) -> String {
+        let _ = self.refused.set(sentence.clone());
+        sentence
+    }
+
+    /// Whether the call ended on the holder's own refusal (see [`CallReport::refuse`]), before
+    /// its first input or partway: nothing was read after it, so its failure may go back as it
+    /// is.
+    pub(super) fn refused(&self) -> bool {
+        self.refused.get().is_some() || self.before_input.get().is_some()
+    }
+}
+
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
     pub virtual_lease: Option<&'a dyn crate::device_holds::DeviceHolds>,
+    /// Asked again after targeting and before publishing late reads.
+    pub(super) holder: &'a dyn HolderCheck,
+    pub(super) report: &'a CallReport,
+    pub(super) began: tokio::time::Instant,
     /// The connection making the call (see [`crate::temporary`]).
     pub owner: crate::temporary::Owner,
+    /// Whose refs the call reads and uses (see [`ax_refs::RefOwner`]).
+    pub(super) refs: &'a ax_refs::RefOwner,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
-    /// The network tools see only requests that started after this (see
-    /// [`super::ToolSession::show_network_since`]).
-    pub network_since: Option<std::time::SystemTime>,
-    /// The device sessions an agent's call keeps to, told what the call leaves running on the
-    /// device and what it stops ([`crate::device_holds::DeviceHolds::left_running`]). `None` for
-    /// a call that keeps to none, such as a paired browser's: the remote control looks after
-    /// what a browser leaves running itself.
-    pub holds: Option<&'a Arc<dyn crate::device_holds::DeviceHolds>>,
+    /// Network requests, log entries and crash reports are limited to this session (see
+    /// [`super::ToolSession::show_session_since`]).
+    pub session_since: Option<std::time::SystemTime>,
+    pub(super) remote_work: Option<&'a super::remote::RemoteWork>,
+    /// The session that admitted an agent's start or stop, before any wait. The remote
+    /// control looks after a paired browser's work itself.
+    pub work: Option<&'a Arc<dyn crate::device_holds::WorkPermit>>,
 }
 
 impl Executor<'_> {
@@ -99,9 +234,11 @@ impl Executor<'_> {
     ) -> Result<ToolOutput, ToolFailure> {
         let call = &parsed.call;
         let observation = parsed.observation.as_deref();
+        // The holder was last asked just before this call, so a wait is timed from here.
+        let began = self.began;
         match call {
-            ToolCall::ListDevices { booted_only } => {
-                return Ok(self.list_devices(*booted_only).await);
+            ToolCall::ListDevices { booted_only, json } => {
+                return Ok(self.list_devices(*booted_only, *json).await);
             }
             ToolCall::ListSchemes { project } => {
                 let schemes = self
@@ -142,7 +279,10 @@ impl Executor<'_> {
                     .release(&device.id, holds.as_ref())
                     .await
                 {
-                    format!("Released {}: anyone can use it now.", device.name)
+                    format!(
+                        "Released {}. The next session must wait for cleanup.",
+                        device.name
+                    )
                 } else {
                     format!("The agents did not hold {}; nothing changed.", device.name)
                 };
@@ -153,12 +293,12 @@ impl Executor<'_> {
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
             | ToolCall::RunGoal { .. }
-            | ToolCall::RestartDevice
+            | ToolCall::RestartDevice { .. }
             | ToolCall::EraseDevice => {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
             }
             ToolCall::Simulators(call) => {
-                let output = super::simulators::run(self.host, self.owner, device, call).await?;
+                let output = super::simulators::run(self, device, call, parsed).await?;
                 if let super::simulators::SimulatorsCall::Erase = call {
                     self.retire_refs(&require(device)?.id);
                 }
@@ -168,6 +308,7 @@ impl Executor<'_> {
                 let device = require(device)?;
                 super::snapshots::refuse_unless_running_emulator(device)?;
                 let session = self.host.registry.session(&device.id).await?;
+                self.before_input(&device.id).await?;
                 let output = super::snapshots::run(session.as_ref(), device, call).await?;
                 if let super::snapshots::SnapshotsCall::Load { .. } = call {
                     // The screen is another one now: element refs from before mean nothing.
@@ -179,13 +320,19 @@ impl Executor<'_> {
                 // The device's own session: the upright one would hide how it is held.
                 let device = require(device)?;
                 let session = self.host.registry.session(&device.id).await?;
-                return super::navigation::rotate(session.as_ref(), device, *target, *timeout)
-                    .await;
+                return super::navigation::rotate(
+                    session.as_ref(),
+                    device,
+                    *target,
+                    *timeout,
+                    async || self.before_input(&device.id).await,
+                    || self.report.sent_once("Sent a rotation request.".into()),
+                )
+                .await;
             }
             ToolCall::AppFiles(call) => {
                 let device = require(device)?;
-                return super::app_files::run(self.host, device, call, self.returns_app_files)
-                    .await;
+                return super::app_files::run(self, device, call).await;
             }
             ToolCall::Window(call) => {
                 // The window, not the device: no session is opened.
@@ -197,7 +344,9 @@ impl Executor<'_> {
             }
             ToolCall::Control(call) => {
                 // The host replaces the device's session itself.
-                return super::device_control::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                self.before_input(&device.id).await?;
+                return super::device_control::run(self.host, device, call).await;
             }
             ToolCall::ManageBrowser(action) => {
                 let browser = self.host.browser.as_ref().ok_or_else(|| {
@@ -213,39 +362,56 @@ impl Executor<'_> {
                 return super::browser::run(self.host, call).await;
             }
             ToolCall::Lookin(call) => {
-                return super::lookin::run(self.host, require(device)?, call).await;
+                return super::lookin::run(self, require(device)?, call).await;
             }
             ToolCall::BuildHistory(call) => {
                 return super::build_history::run(self.host, call).await;
             }
             ToolCall::Alert(call) => {
-                return super::alert::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                return super::alert::run(
+                    self.host,
+                    device,
+                    call,
+                    async || self.before_input(&device.id).await,
+                    || self.report.sent_once("Tapped an alert button.".into()),
+                )
+                .await;
             }
             ToolCall::Web(call) => {
-                return super::webview::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                self.before_input(&device.id).await?;
+                return super::webview::run(self.host, device, call).await;
             }
             ToolCall::Buffer(call) => {
-                return super::buffer::run(self.host, require(device)?, call, self.holds).await;
+                return super::buffer::run(self.host, require(device)?, call, self.work).await;
             }
             ToolCall::Network(call) => {
                 return super::network::run(
                     self.host,
                     require(device)?,
                     call,
-                    self.network_since,
-                    self.holds,
+                    self.session_since,
+                    self.remote_work,
+                    self.work,
                 )
                 .await;
             }
             ToolCall::Accessibility(call) => {
-                return super::accessibility::run(self.host, require(device)?, call, holds_turn)
-                    .await;
+                let device = require(device)?;
+                return super::accessibility::run(
+                    self.host,
+                    device,
+                    call,
+                    async || self.before_input(&device.id).await,
+                    async || self.may_show_screen(&device.id, began).await,
+                )
+                .await;
             }
             _ => {}
         }
 
         let device = require(device)?;
-        let native = self.host.registry.session(&device.id).await?;
         if matches!(
             call,
             ToolCall::DescribeUi {
@@ -253,35 +419,69 @@ impl Executor<'_> {
                 ..
             }
         ) {
-            return unless_cancelled(super::navigation::keyboard_geometry(native, device)).await?;
+            let native = self.host.registry.session(&device.id).await?;
+            let read =
+                unless_cancelled(super::navigation::keyboard_geometry(native, device)).await?;
+            return self.screen_result(&device.id, true, read).await;
         }
-        let session = UprightSession::wrap(native).await;
+        // Opening the session can wait for a backend. On a turned display without dimensions,
+        // even a tap by coordinates first reads the UI tree to map its point. Check the holder
+        // after either wait, without adding a round trip for a session ready on the first poll.
+        let mut setup = std::pin::pin!(async {
+            let native = self.host.registry.session(&device.id).await?;
+            Ok::<_, ToolFailure>(UprightSession::wrap(native).await)
+        });
+        let mut waited = false;
+        let session = std::future::poll_fn(|cx| {
+            let result = setup.as_mut().poll(cx);
+            waited |= result.is_pending();
+            result
+        })
+        .await?;
+        if parsed.tool.is_serialized() && (waited || began.elapsed() >= ASK_BEFORE_A_LATE_SCREEN) {
+            self.before_input(&device.id).await?;
+        }
         let session = session.as_ref();
         let mut probe = None;
         let mut after = None;
         let output = match call {
-            ToolCall::Settings(call) => super::settings::run(session, device, call).await,
+            ToolCall::Settings(call) => super::settings::run(session, device, call, self).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
-            ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
+            ToolCall::Navigation(call) => {
+                super::navigation::run(
+                    session,
+                    device,
+                    call,
+                    async || self.before_input(&device.id).await,
+                    |receipt| self.report.sent_once(receipt.into()),
+                )
+                .await
+            }
             ToolCall::SimulatorControls(call) => call.run(session).await,
             ToolCall::Clipboard(call) => call.run(session).await,
             ToolCall::Utility(call) => call.run(session, device).await,
             ToolCall::EmulatorEvents(call) => call.run(session).await,
             ToolCall::Camera(call) => super::camera::run(session, device, call).await,
-            ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
-            ToolCall::Language(call) => super::language::run(session, device, call).await,
+            ToolCall::UserDefaults(call) => {
+                super::user_defaults::run(session, device, call, self).await
+            }
+            ToolCall::Language(call) => super::language::run(session, device, call, self).await,
             ToolCall::Screenshot { resolution, jpeg } => {
                 let format = if *jpeg {
                     ImageFormat::Jpeg { quality: 0.8 }
                 } else {
                     ImageFormat::Png
                 };
-                screenshot(session, format, *resolution).await
+                let read = screenshot(session, format, *resolution).await;
+                self.screen_result(&device.id, false, read).await
             }
             ToolCall::SaveScreenshot { path } => {
                 self.save_screenshot(session, device, path.as_deref()).await
             }
-            ToolCall::WatchFrame(call) => super::watch::run(session, call).await,
+            ToolCall::WatchFrame(call) => {
+                let read = super::watch::run(session, call).await;
+                self.screen_result(&device.id, true, read).await
+            }
             ToolCall::DescribeUi {
                 reach,
                 keyboard_only: _,
@@ -291,12 +491,19 @@ impl Executor<'_> {
                 reading_order,
                 json,
             } => {
-                let tree = unless_cancelled(session.ui_tree()).await??;
+                let read = unless_cancelled(session.ui_tree()).await?;
+                if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
+                    return Ok(withheld(*json, None, Withheld::Screen, &sentence));
+                }
+                let tree = read?;
                 if let Some(targets) = reach {
                     let limit = Duration::from_millis(15_000 + 300 * targets.len() as u64);
-                    return tokio::time::timeout(limit, reach::inspect(session, &tree, targets))
+                    let read = tokio::time::timeout(limit, reach::inspect(session, &tree, targets))
                         .await
-                        .map_err(|_| ToolFailure::Failed("Touch inspection timed out.".into()))?;
+                        .unwrap_or_else(|_| {
+                            Err(ToolFailure::Failed("Touch inspection timed out.".into()))
+                        });
+                    return self.screen_result(&device.id, *json, read).await;
                 }
                 let text = if *reading_order {
                     let reader = if device.platform == DevicePlatform::Android {
@@ -310,16 +517,14 @@ impl Executor<'_> {
                         voiceover::describe(&tree, reader)
                     }
                 } else if *refs {
-                    let snapshot = ax_refs::lock(&self.host.ax_refs)
-                        .entry(device.id.clone())
-                        .or_default()
-                        .snapshot(
-                            tree,
-                            SnapshotFilter {
-                                include_offscreen: *include_offscreen,
-                                interactive_only: *interactive_only,
-                            },
-                        );
+                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs).snapshot(
+                        &device.id,
+                        tree,
+                        SnapshotFilter {
+                            include_offscreen: *include_offscreen,
+                            interactive_only: *interactive_only,
+                        },
+                    );
                     if *json {
                         serde_json::json!(snapshot).to_string()
                     } else {
@@ -335,28 +540,36 @@ impl Executor<'_> {
             ToolCall::Settle(options) => {
                 let result = settle::run(
                     self.host,
+                    self.refs,
                     &device.id,
                     session,
                     options.timeout_ms,
                     options.allow_changing_text,
                 )
                 .await?;
+                if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
+                    return Ok(withheld(options.json, None, Withheld::Screen, &sentence));
+                }
                 Ok(ToolOutput::text(result.render(options.json, None)))
             }
             ToolCall::Tap { target, settle } => {
                 let (point, at, note, check) = match target {
                     super::call::TapRequest::Direct(t) => {
                         if let Some(request) = observation {
-                            probe = super::tap::Probe::prepare(self.host, session, request).await?;
+                            probe =
+                                super::tap::Probe::prepare(self.host, self.refs, session, request)
+                                    .await?;
                         }
-                        let proof = super::tap::known_button(self.host, session, t).await?;
+                        let proof =
+                            super::tap::known_button(self.host, self.refs, session, t).await?;
                         self.resolve(session, &device.id, t, proof).await?
                     }
                     super::call::TapRequest::Intent(intent) => {
                         let (point, at, note, verified) =
                             super::routing::resolve(session, intent, self.virtual_lease.is_none())
                                 .await?;
-                        let check = self.check_touch(&device.id, point, verified).await?;
+                        self.before_input(&device.id).await?;
+                        let check = Self::receipt(point, verified);
                         (point, at, note, check)
                     }
                 };
@@ -365,6 +578,7 @@ impl Executor<'_> {
                 self.gesture_result(
                     session,
                     &device.id,
+                    began,
                     *settle,
                     settled_screen(observation),
                     format!("{check}Tapped {at}.{note}"),
@@ -380,6 +594,7 @@ impl Executor<'_> {
                 self.gesture_result(
                     session,
                     &device.id,
+                    began,
                     *settle,
                     settled_screen(observation),
                     format!("{check}Double-tapped {at}.{note}"),
@@ -394,16 +609,28 @@ impl Executor<'_> {
             } => {
                 let (point, at, note, check) =
                     self.resolve(session, &device.id, target, None).await?;
-                session
-                    .long_press(point, Duration::from_millis(*duration_ms))
+                let length = Duration::from_millis(*duration_ms);
+                let output = self
+                    .run_gesture(
+                        parsed,
+                        &device.id,
+                        length,
+                        session.long_press(point, length),
+                        format!("{check}Long-pressed {at} for {duration_ms} ms.{note}"),
+                        || format!("Started a long press on {at}"),
+                    )
                     .await?;
+                if output.is_error {
+                    return Ok(output);
+                }
                 delivered(point, None);
                 self.gesture_result(
                     session,
                     &device.id,
+                    began,
                     *settle,
                     settled_screen(observation),
-                    format!("{check}Long-pressed {at} for {duration_ms} ms.{note}"),
+                    output.joined_text(),
                     format!("Long press {at}"),
                 )
                 .await
@@ -415,26 +642,45 @@ impl Executor<'_> {
                 let duration = Duration::from_millis(*duration_ms);
                 match motion {
                     Motion::Line(from, to) => {
-                        session.swipe(*from, *to, duration).await?;
-                        delivered(*from, Some(*to));
-                        Ok(ToolOutput::text(format!(
-                            "Swiped from {} to {} in {duration_ms} ms.",
-                            format::point(*from),
-                            format::point(*to)
-                        )))
+                        let route =
+                            format!("from {} to {}", format::point(*from), format::point(*to));
+                        let output = self
+                            .run_gesture(
+                                parsed,
+                                &device.id,
+                                duration,
+                                session.swipe(*from, *to, duration),
+                                format!("Swiped {route} in {duration_ms} ms."),
+                                || format!("Started a swipe {route} over {duration_ms} ms"),
+                            )
+                            .await?;
+                        if !output.is_error {
+                            delivered(*from, Some(*to));
+                        }
+                        Ok(output)
                     }
                     Motion::Path(points) => {
                         // A path with corners needs time: a device follows the finger once a
                         // frame, and a corner passed between two frames is cut.
                         let duration = duration.max(crate::device::stroke_min_duration(points));
                         let duration_ms = duration.as_millis();
-                        session.stroke(points, duration).await?;
-                        Ok(ToolOutput::text(format!(
-                            "Swiped along a {}-point path from {} to {} in {duration_ms} ms.",
+                        let route = format!(
+                            "along a {}-point path from {}",
                             points.len(),
-                            format::point(motion.start()),
-                            format::point(motion.end())
-                        )))
+                            format::point(motion.start())
+                        );
+                        self.run_gesture(
+                            parsed,
+                            &device.id,
+                            duration,
+                            session.stroke(points, duration),
+                            format!(
+                                "Swiped {route} to {} in {duration_ms} ms.",
+                                format::point(motion.end())
+                            ),
+                            || format!("Started a swipe {route} over {duration_ms} ms"),
+                        )
+                        .await
                     }
                 }
             }
@@ -444,11 +690,19 @@ impl Executor<'_> {
                 hold_ms,
                 duration_ms,
             } => {
-                self.drag_elements(session, &device.id, [from, to], *hold_ms, *duration_ms)
-                    .await
+                self.drag_elements(
+                    session,
+                    &device.id,
+                    [from, to],
+                    *hold_ms,
+                    *duration_ms,
+                    parsed,
+                )
+                .await
             }
             ToolCall::AssertUi { query, predicate } => {
-                super::targeting::assert_ui(session, query, predicate).await
+                let read = super::targeting::assert_ui(session, query, predicate).await;
+                self.screen_result(&device.id, false, read).await
             }
             ToolCall::SetPickerValue {
                 target,
@@ -467,13 +721,14 @@ impl Executor<'_> {
                     ));
                 }
                 let (result, tree) = self
-                    .set_picker_value(session, &device.id, target, value, *next, *max_steps)
+                    .set_picker_value(session, parsed, target, value, *next, *max_steps)
                     .await?;
-                after = Some(tree);
+                after = tree;
                 Ok(result)
             }
             ToolCall::SetSlider { target, value } => {
-                self.set_slider(session, &device.id, target, *value).await
+                self.set_slider(session, &device.id, target, *value, parsed)
+                    .await
             }
             ToolCall::Drag {
                 motion,
@@ -484,13 +739,8 @@ impl Executor<'_> {
                     Motion::Line(from, to) => vec![*from, *to],
                     Motion::Path(points) => points.clone(),
                 };
-                session
-                    .drag(
-                        &path,
-                        Duration::from_millis(*hold_ms),
-                        Duration::from_millis(*duration_ms),
-                    )
-                    .await?;
+                let hold = Duration::from_millis(*hold_ms);
+                let duration = Duration::from_millis(*duration_ms);
                 let route = match motion {
                     Motion::Line(..) => format!(
                         "from {} to {}",
@@ -504,14 +754,20 @@ impl Executor<'_> {
                         format::point(motion.end())
                     ),
                 };
-                let hold = if *hold_ms == 0 {
+                let pause = if *hold_ms == 0 {
                     String::new()
                 } else {
                     format!(" after holding {hold_ms} ms")
                 };
-                Ok(ToolOutput::text(format!(
-                    "Dragged {route} in {duration_ms} ms{hold}."
-                )))
+                self.run_gesture(
+                    parsed,
+                    &device.id,
+                    hold + duration,
+                    session.drag(&path, hold, duration),
+                    format!("Dragged {route} in {duration_ms} ms{pause}."),
+                    || format!("Started a drag from {}", format::point(motion.start())),
+                )
+                .await
             }
             ToolCall::Pinch {
                 center,
@@ -526,30 +782,54 @@ impl Executor<'_> {
                     }
                     None => {
                         let size = screen_size(session).await?;
+                        self.before_input(&device.id).await?;
                         (
                             Point::new(size.width / 2.0, size.height / 2.0),
                             String::new(),
                         )
                     }
                 };
-                session
-                    .pinch(center, *scale, Duration::from_millis(*duration_ms))
-                    .await?;
-                delivered(center, None);
+                let length = Duration::from_millis(*duration_ms);
                 let direction = if *scale >= 1.0 { "zoom in" } else { "zoom out" };
-                Ok(ToolOutput::text(format!(
-                    "{check}Pinched at {} to {direction} ×{} in {duration_ms} ms.",
-                    format::point(center),
-                    format::number(*scale)
-                ))
-                .with_summary(format!(
+                let output = self
+                    .run_gesture(
+                        parsed,
+                        &device.id,
+                        length,
+                        session.pinch(center, *scale, length),
+                        format!(
+                            "{check}Pinched at {} to {direction} ×{} in {duration_ms} ms.",
+                            format::point(center),
+                            format::number(*scale)
+                        ),
+                        || format!("Started a pinch at {}", format::point(center)),
+                    )
+                    .await?;
+                if output.is_error {
+                    return Ok(output);
+                }
+                delivered(center, None);
+                Ok(output.with_summary(format!(
                     "Pinch ×{} at {}",
                     format::number(*scale),
                     format::point(center)
                 )))
             }
-            ToolCall::Gesture(call) => call.run(session).await,
-            ToolCall::FoldTimeline(call) => call.run(session).await,
+            ToolCall::Gesture(call) => {
+                let samples = call.prepare(session).await?;
+                let length = samples.last().expect("validated samples").at;
+                self.before_input(&device.id).await?;
+                self.run_gesture(
+                    parsed,
+                    &device.id,
+                    length,
+                    super::gesture::play(session, &samples),
+                    format!("{} completed ({} ms).", call.summary(), length.as_millis()),
+                    || format!("Started a gesture ({})", call.summary()),
+                )
+                .await
+            }
+            ToolCall::FoldTimeline(call) => call.run(session, self, parsed).await,
             ToolCall::Scroll {
                 direction,
                 distance,
@@ -557,18 +837,36 @@ impl Executor<'_> {
                 search,
             } => match search {
                 Some(search) => {
-                    self.scroll_to(
-                        session,
-                        &device.id,
-                        *direction,
-                        *distance,
-                        search,
-                        *stop_before_lift,
-                        &mut after,
-                    )
-                    .await
+                    let searched = self
+                        .scroll_to(
+                            session,
+                            &device.id,
+                            *direction,
+                            *distance,
+                            search,
+                            *stop_before_lift,
+                            &mut after,
+                        )
+                        .await;
+                    // Whether the element turned up is how a search of seconds ended. An
+                    // observation after a search that found it asks for itself.
+                    if self.report.before_input.get().is_none()
+                        && (observation.is_none() || searched.is_err())
+                        && !matches!(
+                            searched,
+                            Err(ToolFailure::Cancelled | ToolFailure::Denied(_))
+                        )
+                        && let Err(sentence) = self.may_show_screen(&device.id, began).await?
+                    {
+                        return Ok(self.withheld_call(parsed, &sentence));
+                    }
+                    searched
                 }
-                None => scroll(session, *direction, *distance, *stop_before_lift).await,
+                None => {
+                    let size = screen_size(session).await?;
+                    self.before_input(&device.id).await?;
+                    scroll(session, size, *direction, *distance, *stop_before_lift).await
+                }
             },
             ToolCall::TypeText {
                 text,
@@ -579,8 +877,12 @@ impl Executor<'_> {
                 && device.platform == DevicePlatform::Android =>
             {
                 session.replace_text(text).await?;
+                let sent = typed_receipt(true, text);
+                self.report.sent_so_far(sent.to_owned());
                 if *submit {
-                    session.press(Keystroke::plain(HidKey::RETURN)).await?;
+                    self.before_input(&device.id).await?;
+                    press_return(session, "Replaced the focused field.").await?;
+                    self.report.sent_so_far(format!("{sent} Pressed Return."));
                 }
                 Ok(ToolOutput::text(if *submit {
                     "Replaced the focused field and pressed Return."
@@ -594,20 +896,29 @@ impl Executor<'_> {
                 submit,
                 clear,
             } => {
+                let before = session.ui_tree().await.ok();
+                self.before_input(&device.id).await?;
                 type_text(
                     session,
+                    before,
                     text,
                     hardware.as_ref(),
                     *submit,
                     *clear,
                     &mut after,
+                    self,
                 )
                 .await
             }
             ToolCall::Fill { fields, submit } => {
                 self.fill(session, &device.id, fields, *submit).await
             }
-            ToolCall::ImeAction => super::navigation::ime_action(session, device).await,
+            ToolCall::ImeAction => {
+                super::navigation::ime_action(session, device, async || {
+                    self.before_input(&device.id).await
+                })
+                .await
+            }
             ToolCall::PressKey {
                 stroke,
                 name,
@@ -619,15 +930,18 @@ impl Executor<'_> {
                 Ok(ToolOutput::text(format!("Pressed {}.", keys.join("+"))))
             }
             ToolCall::KeySequence { strokes } => {
-                for &stroke in strokes {
+                let receipt = |count| {
+                    let noun = if count == 1 { "key" } else { "keys" };
+                    format!("Pressed {count} {noun}.")
+                };
+                for (index, &stroke) in strokes.iter().enumerate() {
                     if current_cancellation().is_some_and(|token| token.is_cancelled()) {
                         return Err(ToolFailure::Cancelled);
                     }
                     session.press(stroke).await?;
+                    self.report.sent_so_far(receipt(index + 1));
                 }
-                let count = strokes.len();
-                let noun = if count == 1 { "key" } else { "keys" };
-                Ok(ToolOutput::text(format!("Pressed {count} {noun}.")))
+                Ok(ToolOutput::text(receipt(strokes.len())))
             }
             ToolCall::PressButton {
                 button,
@@ -689,26 +1003,44 @@ impl Executor<'_> {
                 gone,
                 screen,
             } => {
-                let waited = wait_for(session, query, *timeout_ms, *gone, None).await?;
-                let Some(screen) = screen else {
-                    return match waited {
-                        Waited::Met(message, _) => Ok(ToolOutput::text(message)),
-                        Waited::TimedOut { message, .. } => Err(ToolFailure::Failed(message)),
+                let read = async {
+                    let (message, tree, timed_out) =
+                        match wait_for(session, query, *timeout_ms, *gone, None).await? {
+                            Waited::Met(message, tree) => (message, tree, false),
+                            Waited::TimedOut { message, tree } => (message, tree, true),
+                        };
+                    if screen.is_none() {
+                        return Ok((message, None, timed_out));
+                    }
+                    match look::at_rest(session, tree).await {
+                        Ok(tree) => Ok((message, Some(tree), timed_out)),
+                        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+                        // The wait did run out: say so even when the screen cannot be read again.
+                        Err(_) if timed_out => Err(ToolFailure::Failed(message)),
+                        Err(error) => Err(error),
+                    }
+                }
+                .await;
+                if let Err(ToolFailure::Cancelled) = read {
+                    return Err(ToolFailure::Cancelled);
+                }
+                // How the wait ended is a read of the device as much as the screen is.
+                if let Err(sentence) = self.may_show_screen(&device.id, began).await? {
+                    return Ok(match screen {
+                        Some(screen) => withheld(screen.json, None, Withheld::Screen, &sentence),
+                        None => withheld(false, None, Withheld::Outcome, &sentence),
+                    });
+                }
+                let (mut message, tree, timed_out) = read?;
+                let (Some(screen), Some(tree)) = (screen, tree) else {
+                    return if timed_out {
+                        Err(ToolFailure::Failed(message))
+                    } else {
+                        Ok(ToolOutput::text(message))
                     };
                 };
-                let (mut message, tree, timed_out) = match waited {
-                    Waited::Met(message, tree) => (message, tree, false),
-                    Waited::TimedOut { message, tree } => (message, tree, true),
-                };
-                let tree = match look::at_rest(session, tree).await {
-                    Ok(tree) => tree,
-                    // The wait did run out: say so even when the screen cannot be read again.
-                    Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
-                    Err(_) if timed_out => return Err(ToolFailure::Failed(message)),
-                    Err(error) => return Err(error),
-                };
                 if timed_out {
-                    message.push_str(" The latest screen is included.");
+                    message.push_str(SCREEN_INCLUDED);
                 }
                 let shown = Shown {
                     snapshot: true,
@@ -775,23 +1107,38 @@ impl Executor<'_> {
                 if options.terminate_running {
                     last_touch_answered(session).await?;
                 }
+                if name.is_some() || options.terminate_running {
+                    self.before_input(&device.id).await?;
+                }
                 let pid =
                     crate::trace::during("app_launch", session.launch_app(&bundle_id, &options))
                         .await?;
-                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await?;
+                let drawn = wait_until_drawn(session, &bundle_id, pid, &mut after).await;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
                     1 => " with 1 environment variable".to_owned(),
                     n => format!(" with {n} environment variables"),
                 };
-                Ok(ToolOutput::text(format!(
-                    "Launched {shown}{pid}{variables}.{}",
-                    drawn.note()
-                )))
+                let launched = format!("Launched {shown}{pid}{variables}.");
+                self.report.sent_once(launched.clone());
+                // Whether the app drew is how a wait ended. An observation asks for itself.
+                if (observation.is_none() || drawn.is_err())
+                    && !matches!(drawn, Err(ToolFailure::Cancelled))
+                    && let Err(sentence) = self.may_show_screen(&device.id, began).await?
+                {
+                    return Ok(withheld(
+                        false,
+                        Some(&launched),
+                        Withheld::Outcome,
+                        &sentence,
+                    ));
+                }
+                Ok(ToolOutput::text(format!("{launched}{}", drawn?.note())))
             }
             ToolCall::TerminateApp { bundle_id } => {
                 last_touch_answered(session).await?;
+                self.before_input(&device.id).await?;
                 session.terminate_app(bundle_id).await?;
                 Ok(ToolOutput::text(format!("Terminated {bundle_id}.")))
             }
@@ -858,14 +1205,25 @@ impl Executor<'_> {
             ToolCall::StartRecording { path, write_index } => {
                 let service = self.recording()?;
                 let (path, index) = (path.clone(), *write_index);
-                let (started, runs_on) = super::left_running::start_recording(
-                    self.host, service, self.holds, &device.id, path, index,
-                )
-                .await?;
+                let start = super::left_running::start_recording(
+                    self.host, service, self.work, &device.id, path, index,
+                );
+                let (started, runs_on) = match self.remote_work {
+                    Some(work) => work.dispatch(start).await??,
+                    None => start.await?,
+                };
                 let recording = started.map_err(ToolFailure::Failed)?;
+                if let Some(work) = self.remote_work {
+                    let _ = work.recording.set(recording.path.clone());
+                    if crate::device::current_cancellation()
+                        .is_some_and(|token| token.is_cancelled())
+                    {
+                        return Err(ToolFailure::Cancelled);
+                    }
+                }
                 if !runs_on {
                     // Its movie is offered to no one: it may hold the next holder's first frames.
-                    return Ok(ToolOutput::text(super::left_running::stopped_at_once(
+                    return Ok(ToolOutput::text(super::left_running::cleanup_pending(
                         "The recording",
                         &device.name,
                     )));
@@ -878,8 +1236,18 @@ impl Executor<'_> {
             ToolCall::StopRecording => {
                 let service = self.recording()?;
                 let stopped =
-                    super::left_running::stop_recording(self.host, service, self.holds, &device.id);
-                let (path, index_path) = stopped.await?.map_err(ToolFailure::Failed)?;
+                    super::left_running::stop_recording(self.host, service, self.work, &device.id);
+                let (path, index_path) = match self.remote_work {
+                    Some(work) => work.dispatch(stopped).await??,
+                    None => stopped.await?,
+                }
+                .map_err(ToolFailure::Failed)?;
+                if self.remote_work.is_some()
+                    && crate::device::current_cancellation()
+                        .is_some_and(|token| token.is_cancelled())
+                {
+                    return Err(ToolFailure::Cancelled);
+                }
                 if let Some(index_path) = index_path {
                     return Ok(ToolOutput::text(
                         serde_json::json!({"path": path, "index_path": index_path}).to_string(),
@@ -911,6 +1279,7 @@ impl Executor<'_> {
                 list_reports(
                     session,
                     ReportFilter {
+                        since: self.session_since,
                         kind: *kind,
                         app: app.as_deref(),
                         limit: *limit,
@@ -921,10 +1290,13 @@ impl Executor<'_> {
                 .await
             }
             ToolCall::ReadCrashReport { report, raw, json } => match report {
-                ReportChoice::Id(id) => read_report(session, id, *raw, *json).await,
+                ReportChoice::Id(id) => {
+                    read_report(session, id, *raw, *json, self.session_since).await
+                }
                 ReportChoice::Latest { app, wait_seconds } => {
                     read_latest_report(
                         session,
+                        self.session_since,
                         app.as_deref(),
                         Duration::from_secs(*wait_seconds),
                         *raw,
@@ -939,13 +1311,35 @@ impl Executor<'_> {
                 limit,
                 json,
             } => {
-                let entries = session
-                    .recent_logs(filter, Duration::from_secs(*last_seconds), *limit)
-                    .await?;
+                let requested = Duration::from_secs(*last_seconds);
+                let now = SystemTime::now();
+                let window = self
+                    .session_since
+                    .map(|since| now.duration_since(since).unwrap_or_default());
+                let interval = window.map_or(requested, |age| age.min(requested));
+                let mut entries = if interval.is_zero() {
+                    Vec::new()
+                } else {
+                    session.recent_logs(filter, interval, *limit).await?
+                };
+                // Some backends round the query up to a whole second. Filter
+                // the actual events before computing counts or text limits.
+                if let Some(since) = self.session_since {
+                    let until = SystemTime::now();
+                    entries.retain(|entry| {
+                        !entry.date_is_estimated
+                            && entry.date > since
+                            && entry.date <= until
+                            && now.duration_since(entry.date).unwrap_or_default() <= requested
+                    });
+                }
                 if *json {
                     return Ok(ToolOutput::text(capped_log_json(&entries, *limit as usize)));
                 }
                 if entries.is_empty() {
+                    if window.is_some_and(|age| age <= requested) {
+                        return Ok(ToolOutput::text("No log lines match in this session."));
+                    }
                     return Ok(ToolOutput::text(format!(
                         "No log lines match in the last {last_seconds} seconds."
                     )));
@@ -980,27 +1374,53 @@ impl Executor<'_> {
                 } else {
                     Some(self.host.locks.lock(&device.id).await)
                 };
+                // The build may have taken minutes, and a person may have taken the device
+                // meanwhile: ask its holder again, under the turn, before anything reaches it.
+                if let Err(sentence) = self.holder.ask_again(&device.id).await? {
+                    let sentence = self.report.refuse(sentence);
+                    return Err(ToolFailure::Failed(format!(
+                        "Built {}, but did not install or launch it: {}",
+                        product.scheme,
+                        super::session::no_longer_held(&sentence)
+                    )));
+                }
+                let installing = tokio::time::Instant::now();
+                let _ = self.report.dispatched.set(installing);
+                self.report.sent_so_far(format!(
+                    "Built {} and began installing it on {}.",
+                    product.scheme, device.name
+                ));
                 let pid = install_and_launch(session, &product, &observer)
                     .await
                     .map_err(failed)?;
                 drop(turn);
-                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
-                let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
-                Ok(ToolOutput::text(format!(
-                    "Built {} and launched {}{pid} on {} in {:.1} s.{}",
+                let process = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
+                let launched = format!(
+                    "Built {} and launched {}{process} on {} in {:.1} s.",
                     product.scheme,
                     product.bundle_id,
                     device.name,
                     started.elapsed().as_secs_f64(),
-                    drawn.note()
-                ))
-                .with_summary(format!("Build and run {}", product.scheme)))
+                );
+                self.report.sent_so_far(launched.clone());
+                let drawn = wait_until_drawn(session, &product.bundle_id, pid, &mut None).await?;
+                // Whether the app drew is how a wait ended, as for `launch_app`.
+                if let Err(sentence) = self.may_show_screen(&device.id, installing).await? {
+                    return Ok(withheld(
+                        false,
+                        Some(&launched),
+                        Withheld::Outcome,
+                        &sentence,
+                    ));
+                }
+                Ok(ToolOutput::text(format!("{launched}{}", drawn.note()))
+                    .with_summary(format!("Build and run {}", product.scheme)))
             }
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
             | ToolCall::BootDevice { .. }
             | ToolCall::ShutdownDevice
-            | ToolCall::RestartDevice
+            | ToolCall::RestartDevice { .. }
             | ToolCall::EraseDevice
             | ToolCall::ReleaseDevice
             | ToolCall::RequestUser { .. }
@@ -1024,19 +1444,47 @@ impl Executor<'_> {
             | ToolCall::ManageBrowser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }?;
-        // Keep the same device turn through the observation. An action that
-        // failed cannot be turned into a success by an unrelated screen change.
+        if output.is_error {
+            return Ok(output);
+        }
+        // A long input can finish after takeover even without a screen request. Keep only
+        // receipts that describe the input itself. A scroll search also reports what it found.
+        if matches!(
+            call,
+            ToolCall::Swipe { .. }
+                | ToolCall::Drag { .. }
+                | ToolCall::DragElements { .. }
+                | ToolCall::Pinch { .. }
+                | ToolCall::PressKey { .. }
+                | ToolCall::PressButton { .. }
+                | ToolCall::KeySequence { .. }
+                | ToolCall::ImeAction
+                | ToolCall::InstallApp { .. }
+                | ToolCall::UninstallApp { .. }
+                | ToolCall::TerminateApp { .. }
+                | ToolCall::ClearAppData { .. }
+                | ToolCall::RotateCrown { .. }
+                | ToolCall::SystemAction { .. }
+                | ToolCall::Gesture(_)
+                | ToolCall::Scroll { search: None, .. }
+        ) {
+            self.report.sent_once(output.joined_text());
+        }
         // A gesture that settled with return_ui has already returned the quiet screen.
-        let Some(request) = observation.filter(|r| !output.is_error && !r.settle) else {
+        let Some(request) = observation.filter(|r| !r.settle) else {
             return Ok(output);
         };
         let action = output.joined_text();
-        let mut observed = self.observe_action(session, &device.id, request, &action, probe, after).await
+        let (mut observed, withheld) = self
+            .observe_action(session, &device.id, began, request, &action, probe, after)
+            .await
             .map_err(|e| match e {
                 ToolFailure::Cancelled => e,
-                _ => ToolFailure::Failed(format!("{action} Post-{} observation failed: {e} Inspect the current UI before retrying.", parsed.tool.name())),
+                _ => ToolFailure::Failed(observation_failed(&action, parsed.tool.name(), &e)),
             })?;
-        observed.summary = output.summary;
+        if !withheld {
+            observed.summary = output.summary;
+        }
         Ok(observed)
     }
 
@@ -1049,20 +1497,74 @@ impl Executor<'_> {
     }
 
     fn retire_refs(&self, device_id: &str) {
-        if let Some(state) = ax_refs::lock(&self.host.ax_refs).get_mut(device_id) {
-            state.retire();
-        }
+        self.host.ax_refs.retire(device_id);
     }
 
+    /// The action's result with what its observation asked for. The `bool` is true when that is
+    /// withheld: the device's holder refused the agents once the wait and the reads were over
+    /// (see [`Executor::may_show_screen`]). Nothing read after the action, how its wait ended
+    /// included, is returned then.
+    #[allow(clippy::too_many_arguments)]
     async fn observe_action(
         &self,
         session: &dyn DeviceSession,
         device_id: &str,
+        began: tokio::time::Instant,
         request: &ActionObservation,
         action: &str,
         probe: Option<super::tap::Probe>,
         after: Option<UiElement>,
-    ) -> Result<ToolOutput, ToolFailure> {
+    ) -> Result<(ToolOutput, bool), ToolFailure> {
+        let read = self
+            .read_observation(session, request, action, probe, after)
+            .await;
+        if let Err(ToolFailure::Cancelled) = read {
+            return Err(ToolFailure::Cancelled);
+        }
+        if let Err(sentence) = self.may_show_screen(device_id, began).await? {
+            let asked = Shown::of(request);
+            let kind = if asked.snapshot || asked.diff {
+                Withheld::Screen
+            } else {
+                Withheld::Outcome
+            };
+            return Ok((
+                withheld(
+                    request.json,
+                    self.report.action().as_deref(),
+                    kind,
+                    &sentence,
+                ),
+                true,
+            ));
+        }
+        let (message, tree, shown, timed_out) = match read? {
+            Observation::Said(output) => return Ok((output, false)),
+            Observation::Read {
+                message,
+                tree,
+                shown,
+                timed_out,
+            } => (message, tree, shown, timed_out),
+        };
+        let wait = request.wait.is_some().then_some(message.as_str());
+        let mut output = self.observed(device_id, Some(action), wait, tree, shown, timed_out);
+        if timed_out {
+            output.summary = Some("Timed out waiting for the element".into());
+        }
+        Ok((output, false))
+    }
+
+    /// Everything [`Executor::observe_action`] reads from the device, before it asks whether
+    /// any of it may go back.
+    async fn read_observation(
+        &self,
+        session: &dyn DeviceSession,
+        request: &ActionObservation,
+        action: &str,
+        probe: Option<super::tap::Probe>,
+        after: Option<UiElement>,
+    ) -> Result<Observation, ToolFailure> {
         let mut shown = Shown::of(request);
         let mut timed_out = false;
         let (mut message, mut tree) = if let Some(condition) = &request.wait {
@@ -1075,11 +1577,11 @@ impl Executor<'_> {
                     condition.query.description(),
                     start.elapsed().as_millis()
                 );
-                return Ok(ToolOutput::text(if request.json {
+                return Ok(Observation::Said(ToolOutput::text(if request.json {
                     serde_json::json!({"action": action, "wait_for": message}).to_string()
                 } else {
                     format!("{action}\n{message}")
-                }));
+                })));
             }
             let waited = wait_for(
                 session,
@@ -1122,22 +1624,54 @@ impl Executor<'_> {
             if let Some(condition) = &request.wait {
                 let holds = ui::matches(&condition.query, &tree).is_empty() == condition.gone;
                 if timed_out {
+                    message.push_str(" The action was delivered: do not repeat it blindly.");
                     message.push_str(if holds {
-                        " The action was delivered: do not repeat it blindly. The condition holds on the latest screen, which is included."
+                        HOLDS_ON_THE_SCREEN_INCLUDED
                     } else {
-                        " The action was delivered: do not repeat it blindly. The latest screen is included."
+                        SCREEN_INCLUDED
                     });
                 } else if !holds {
                     message.push_str(" That changed again before the screen came to rest.");
                 }
             }
         }
-        let wait = request.wait.is_some().then_some(message.as_str());
-        let mut output = self.observed(device_id, Some(action), wait, tree, shown, timed_out);
-        if timed_out {
-            output.summary = Some("Timed out waiting for the element".into());
+        Ok(Observation::Read {
+            message,
+            tree,
+            shown,
+            timed_out,
+        })
+    }
+
+    /// Check before changing the diff baseline or writing a file, even inside a run. The run
+    /// still checks at its own boundaries, including for commands that return quickly.
+    async fn may_show_screen(
+        &self,
+        device_id: &str,
+        began: tokio::time::Instant,
+    ) -> Result<Result<(), String>, ToolFailure> {
+        if began.elapsed() >= ASK_BEFORE_A_LATE_SCREEN {
+            let answer = self.holder.ask_again(device_id).await?;
+            if let Err(sentence) = &answer {
+                let _ = self.report.withheld.set(sentence.clone());
+            }
+            return Ok(answer);
         }
-        Ok(output)
+        Ok(Ok(()))
+    }
+
+    async fn screen_result(
+        &self,
+        device_id: &str,
+        json: bool,
+        read: Result<ToolOutput, ToolFailure>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        if !matches!(read, Err(ToolFailure::Cancelled))
+            && let Err(sentence) = self.may_show_screen(device_id, self.began).await?
+        {
+            return Ok(withheld(json, None, Withheld::Screen, &sentence));
+        }
+        read
     }
 
     /// The result of an observation: the action and the wait's outcome when there are any, and
@@ -1162,26 +1696,21 @@ impl Executor<'_> {
             lines.push(wait.to_owned());
         }
         if shown.snapshot {
-            let snapshot = ax_refs::lock(&self.host.ax_refs)
-                .entry(device_id.to_owned())
-                .or_default()
-                .snapshot(
-                    tree,
-                    SnapshotFilter {
-                        interactive_only: shown.interactive_only,
-                        include_offscreen: false,
-                    },
-                );
+            let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs).snapshot(
+                device_id,
+                tree,
+                SnapshotFilter {
+                    interactive_only: shown.interactive_only,
+                    include_offscreen: false,
+                },
+            );
             if shown.json {
                 result["ui"] = serde_json::json!(snapshot);
             } else {
                 lines.push(snapshot.text());
             }
         } else if shown.diff {
-            let diff = ax_refs::lock(&self.host.ax_refs)
-                .entry(device_id.to_owned())
-                .or_default()
-                .diff(tree);
+            let diff = ax_refs::lock(&self.host.ax_refs, self.refs).diff(device_id, tree);
             if shown.json {
                 result["diff"] = serde_json::json!(diff);
             } else {
@@ -1197,22 +1726,40 @@ impl Executor<'_> {
         output
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn gesture_result(
         &self,
         session: &dyn DeviceSession,
         device_id: &str,
+        began: tokio::time::Instant,
         options: Option<SettleOptions>,
         screen: Option<ScreenRequest>,
         text: String,
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
+        self.report.sent_once(text.clone());
         let text = if let Some(options) = options {
-            let mut result = settle::run(self.host, device_id, session, options.timeout_ms, false)
-                .await
-                .map_err(|error| match error {
-                    ToolFailure::Cancelled => error,
-                    other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
-                })?;
+            let mut result = settle::run(
+                self.host,
+                self.refs,
+                device_id,
+                session,
+                options.timeout_ms,
+                false,
+            )
+            .await
+            .map_err(|error| match error {
+                ToolFailure::Cancelled => error,
+                other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
+            })?;
+            if let Err(sentence) = self.may_show_screen(device_id, began).await? {
+                return Ok(withheld(
+                    options.json,
+                    Some(&text),
+                    Withheld::Screen,
+                    &sentence,
+                ));
+            }
             match screen {
                 // The settled screen with fresh refs, where the diff would have been.
                 Some(screen) => {
@@ -1220,16 +1767,14 @@ impl Executor<'_> {
                         Some(tree) => tree,
                         None => unless_cancelled(session.ui_tree()).await??,
                     };
-                    let snapshot = ax_refs::lock(&self.host.ax_refs)
-                        .entry(device_id.to_owned())
-                        .or_default()
-                        .snapshot(
-                            tree,
-                            SnapshotFilter {
-                                interactive_only: screen.interactive_only,
-                                include_offscreen: false,
-                            },
-                        );
+                    let snapshot = ax_refs::lock(&self.host.ax_refs, self.refs).snapshot(
+                        device_id,
+                        tree,
+                        SnapshotFilter {
+                            interactive_only: screen.interactive_only,
+                            include_offscreen: false,
+                        },
+                    );
                     result.render_with_ui(options.json, &text, &snapshot)
                 }
                 None => result.render(options.json, Some(&text)),
@@ -1288,8 +1833,7 @@ impl Executor<'_> {
                 } else {
                     reach::Rest::confirmed(at_rest)
                 };
-                let wanted = element.tap_point();
-                super::targeting::check_bar(&tree, element, wanted)?;
+                let (clip, wanted) = super::targeting::clear_of_bar(&tree, element, clip)?;
                 let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
                 super::targeting::check_point(session, &tree, element, point).await?;
                 note.push_str(&super::targeting::bar_note(&tree, element, point));
@@ -1301,8 +1845,9 @@ impl Executor<'_> {
                 (point, at, note, verified)
             }
         };
-        let check = self.check_touch(device_id, point, verified).await?;
-        Ok((point, at, note, check))
+        // Even a first-pass match can have suspended while checking the target.
+        self.before_input(device_id).await?;
+        Ok((point, at, note, Self::receipt(point, verified)))
     }
 
     /// Where to touch the element a ref names, after the same live checks a tap by ref makes.
@@ -1319,7 +1864,7 @@ impl Executor<'_> {
         reference: &str,
     ) -> Result<RefTouch, ToolFailure> {
         let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
-        let id = ax_refs::lock(&self.host.ax_refs)
+        let id = ax_refs::lock(&self.host.ax_refs, self.refs)
             .get(device_id)
             .ok_or_else(|| failure(RefError::NoSnapshot))?
             .check(reference)
@@ -1329,7 +1874,7 @@ impl Executor<'_> {
         let known = if self.virtual_lease.is_some() {
             None
         } else {
-            super::tap::known_ref(self.host, session, id).await?
+            super::tap::known_ref(self.host, self.refs, session, id).await?
         };
         if let Some((element, clip)) = known {
             let rest = reach::Rest::Proven;
@@ -1344,7 +1889,7 @@ impl Executor<'_> {
             });
         }
         let resolve = |tree: &UiElement| -> Result<(Rect, Option<Rect>), ToolFailure> {
-            let target = ax_refs::lock(&self.host.ax_refs)
+            let target = ax_refs::lock(&self.host.ax_refs, self.refs)
                 .get_mut(device_id)
                 .ok_or_else(|| failure(RefError::NoSnapshot))?
                 .resolve(id, tree)
@@ -1366,7 +1911,7 @@ impl Executor<'_> {
             frame = now;
         }
         let keyboard = navigation::keyboard_top(&tree);
-        let target = ax_refs::lock(&self.host.ax_refs)
+        let target = ax_refs::lock(&self.host.ax_refs, self.refs)
             .get_mut(device_id)
             .ok_or_else(|| failure(RefError::NoSnapshot))?
             .resolve(id, &tree)
@@ -1374,7 +1919,7 @@ impl Executor<'_> {
         let element = target.element;
         // Where a selector for the same element would touch it: a switch row is
         // touched on its switch, not in the middle of its label.
-        let wanted = element.tap_point();
+        let (clip, wanted) = super::targeting::clear_of_bar(&tree, element, target.clip)?;
         if keyboard.is_some_and(|top| element.frame.y < top && wanted.y >= top) {
             return Err(ToolFailure::Failed(format!(
                 "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
@@ -1383,9 +1928,8 @@ impl Executor<'_> {
         if !element.is_enabled {
             return Err(ToolFailure::Failed(reach::DISABLED.into()));
         }
-        super::targeting::check_bar(&tree, element, wanted)?;
         let rest = reach::Rest::confirmed(unmoved);
-        let (point, verified) = reach::touch(session, element, target.clip, wanted, rest).await?;
+        let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
         super::targeting::check_point(session, &tree, element, point).await?;
         Ok(RefTouch {
             point,
@@ -1410,7 +1954,6 @@ impl Executor<'_> {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
                         let found = self.resolve_ref(session, device_id, reference).await?;
-                        self.check_touch(device_id, found.point, false).await?;
                         let name =
                             format!("{reference} {}", ui::display_name_with_role(&found.element));
                         (found.point, name, needs_clearing(&found.element))
@@ -1434,7 +1977,10 @@ impl Executor<'_> {
                         ));
                     }
                 };
+                self.before_input(device_id).await?;
                 session.tap(point).await?;
+                self.report
+                    .sent_so_far(fill_receipt(index + 1, fields.len()));
                 // Give the field a moment to take keyboard focus. A Compose text field on Android
                 // moves the cursor to the touch only once Android's double-tap time (300 ms) is
                 // over, which would undo a selection made before then by the clear.
@@ -1444,8 +1990,9 @@ impl Executor<'_> {
                     Duration::from_millis(250)
                 };
                 pause(focus).await?;
+                self.before_input(device_id).await?;
                 if field.clear && needs_clear {
-                    clear_focused_field(session).await?;
+                    clear_with_layout(session, KeyboardLayout::Us, self, device_id).await?;
                 }
                 session.type_text(&field.text).await?;
                 Ok(format!(
@@ -1471,44 +2018,134 @@ impl Executor<'_> {
             }
         }
         if submit {
-            session.press(Keystroke::plain(HidKey::RETURN)).await?;
+            self.before_input(device_id).await?;
+            press_return(session, &lines.join("\n")).await?;
+            let sent = fill_receipt(fields.len(), fields.len());
+            self.report.sent_so_far(format!("{sent} Pressed Return."));
             lines.push("Pressed Return.".into());
         }
         Ok(ToolOutput::text(lines.join("\n")))
     }
 
-    // A target lookup can outlive the holder. Renew the exact virtual
-    // device after the last asynchronous verification and before input.
-    async fn check_touch(
+    /// Watch the holder while touches are in flight. Cancellation is local to this gesture.
+    /// Always wait for the fingers to lift, including when the host plays one atomic request.
+    /// Once refused, never settle, observe or retry even if the device is already free again.
+    pub(super) async fn run_gesture<E: Into<ToolFailure>>(
         &self,
+        parsed: &super::call::ParsedCall,
         device_id: &str,
-        point: Point,
-        verified: bool,
-    ) -> Result<String, ToolFailure> {
-        if let Some(lease) = self.virtual_lease {
-            unless_cancelled(lease.agent_call(device_id))
-                .await?
-                .map_err(ToolFailure::Denied)?;
+        length: Duration,
+        gesture: impl Future<Output = Result<(), E>>,
+        completed: String,
+        started: impl FnOnce() -> String,
+    ) -> Result<ToolOutput, ToolFailure> {
+        if length < ASK_BEFORE_A_LATE_SCREEN {
+            gesture.await.map_err(Into::into)?;
+            return Ok(ToolOutput::text(completed));
+        }
+        let call = current_cancellation();
+        let stop = call
+            .as_ref()
+            .map_or_else(CancellationToken::new, CancellationToken::child_token);
+        let gesture = crate::device::with_cancellation(stop.clone(), gesture);
+        tokio::pin!(gesture);
+        let watch = async {
+            loop {
+                tokio::time::sleep(GESTURE_ASK_INTERVAL).await;
+                if let Err(sentence) = self.holder.ask_again(device_id).await? {
+                    return Ok::<_, ToolFailure>(sentence);
+                }
+            }
+        };
+        let taken = tokio::select! {
+            result = &mut gesture => {
+                result.map_err(Into::into)?;
+                return Ok(ToolOutput::text(completed));
+            }
+            taken = watch => taken,
+        };
+        stop.cancel();
+        let result = gesture.await.map_err(Into::into);
+        let sentence = taken?;
+        if call.is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        match result {
+            Ok(()) => self.report.sent_once(completed),
+            Err(ToolFailure::Cancelled) => self.report.sent_once(format!(
+                "{}, stopped partway when the device was taken.",
+                started()
+            )),
+            // The backend did not confirm delivery. Keep its diagnostic private.
+            Err(_) => self.report.sent_once(
+                "The device may have received part or all of the gesture. Do not repeat it without checking the device.".into(),
+            ),
+        }
+        let _ = self.report.withheld.set(sentence.clone());
+        Ok(self.withheld_call(parsed, &sentence))
+    }
+
+    /// Ask after targeting and before each separate input. A refusal at this point
+    /// stops a run before the command, even if the device is given back immediately.
+    pub(super) async fn before_input(&self, device_id: &str) -> Result<(), ToolFailure> {
+        if let Err(sentence) = self.holder.ask_again(device_id).await? {
+            if self.report.action().is_some() {
+                // A compound action can lose its grant between two inputs.
+                // Keep the prior receipt, even if this check would pass later.
+                let _ = self.report.withheld.set(sentence.clone());
+            } else {
+                let _ = self.report.before_input.set(sentence.clone());
+            }
+            return Err(ToolFailure::Failed(self.report.refuse(sentence)));
         }
         if current_cancellation().is_some_and(|token| token.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
-        Ok(if verified {
+        Ok(())
+    }
+
+    /// A later input can be refused even though the first one reached the device.
+    /// Keep its receipt and withhold what the call read between inputs.
+    pub(super) async fn before_more_input(
+        &self,
+        device_id: &str,
+        parsed: &super::call::ParsedCall,
+    ) -> Result<Option<ToolOutput>, ToolFailure> {
+        if let Err(sentence) = self.holder.ask_again(device_id).await? {
+            let _ = self.report.withheld.set(sentence.clone());
+            return Ok(Some(self.withheld_call(parsed, &sentence)));
+        }
+        if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        Ok(None)
+    }
+
+    fn withheld_call(&self, parsed: &super::call::ParsedCall, sentence: &str) -> ToolOutput {
+        let (kind, json) = super::session::withholds_call(parsed);
+        withheld(json, self.report.action().as_deref(), kind, sentence)
+    }
+
+    fn receipt(point: Point, verified: bool) -> String {
+        if verified {
             format!(
                 "{}\n",
                 serde_json::json!({"reach":"verified", "point":[point.x, point.y]})
             )
         } else {
             String::new()
-        })
+        }
     }
 
-    async fn list_devices(&self, booted_only: bool) -> ToolOutput {
+    async fn list_devices(&self, booted_only: bool, json: bool) -> ToolOutput {
         let all = self.host.registry.devices(true).await;
         let devices: Vec<&DeviceDescriptor> = all
             .iter()
             .filter(|d| !booted_only || d.is_booted())
             .collect();
+        if json {
+            return ToolOutput::text(super::device_list::devices_json(&devices).to_string());
+        }
         if devices.is_empty() {
             return ToolOutput::text(if booted_only {
                 "No device is booted."
@@ -1517,7 +2154,7 @@ impl Executor<'_> {
             });
         }
         let mut lines = vec!["id | name | kind | platform | os | state".to_owned()];
-        for device in devices {
+        for device in &devices {
             let mut state = device.state.as_str().to_owned();
             if let Some(reason) = &device.unavailability_reason {
                 state.push_str(&format!(" ({reason})"));
@@ -1531,6 +2168,7 @@ impl Executor<'_> {
                 device.os_version
             ));
         }
+        lines.extend(super::device_list::shared_cache_notes(&devices));
         ToolOutput::text(lines.join("\n"))
     }
 
@@ -1564,7 +2202,11 @@ impl Executor<'_> {
         };
         let shot = session
             .screenshot(ScreenshotRequest::new(format, ImageResolution::Native))
-            .await?;
+            .await;
+        if let Err(sentence) = self.may_show_screen(&device.id, self.began).await? {
+            return Ok(withheld(false, None, Withheld::Screen, &sentence));
+        }
+        let shot = shot?;
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 ToolFailure::Failed(format!("Could not create {}: {e}.", parent.display()))
@@ -1716,6 +2358,92 @@ pub(crate) fn resolve_clear_of_keyboard<'a>(
 
 /// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen.
 const DRAW_WAIT: Duration = Duration::from_secs(5);
+
+/// The sentence that ends the message of a wait that ran out when the screen it last read
+/// follows the message.
+pub(super) const SCREEN_INCLUDED: &str = " The latest screen is included.";
+
+/// [`SCREEN_INCLUDED`] when the condition holds on that screen after all.
+pub(super) const HOLDS_ON_THE_SCREEN_INCLUDED: &str =
+    " The condition holds on the latest screen, which is included.";
+
+/// What a call or a run's step keeps back once the device's holder refused the agents after it
+/// read the device (see [`Executor::may_show_screen`]). Whatever it sent was delivered; nothing
+/// it read is returned, not even how a wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Withheld {
+    /// It asked for the screen (and may have waited first).
+    Screen,
+    /// It asked for no screen, but waited or read the device in some other way.
+    Outcome,
+}
+
+impl Withheld {
+    /// The key of the sentence in a JSON result.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Screen => "screen_withheld",
+            Self::Outcome => "outcome_withheld",
+        }
+    }
+
+    /// "The screen is not shown: the device is no longer the agents' to use. …", with the
+    /// holder's own sentence at the end.
+    pub(super) fn sentence(self, holder: &str) -> String {
+        let what = match self {
+            Self::Screen => "The screen is not shown",
+            Self::Outcome => "How it ended is not shown",
+        };
+        format!("{what}: {}", super::session::no_longer_held(holder))
+    }
+
+    /// The activity list's line.
+    pub(super) fn summary(self) -> String {
+        let what = match self {
+            Self::Screen => "Screen not shown",
+            Self::Outcome => "Outcome not shown",
+        };
+        format!("{what}: {}", super::session::NO_LONGER_HELD)
+    }
+}
+
+/// What a call returns in place of what it read once the device's holder refused it: the
+/// action it performed, if any (under `action` in JSON), and why nothing more follows.
+pub(super) fn withheld(
+    json: bool,
+    action: Option<&str>,
+    kind: Withheld,
+    holder: &str,
+) -> ToolOutput {
+    let why = kind.sentence(holder);
+    let text = if json {
+        let mut result = serde_json::Map::new();
+        if let Some(action) = action {
+            result.insert("action".into(), serde_json::json!(action));
+        }
+        result.insert(kind.key().into(), serde_json::json!(why));
+        serde_json::Value::Object(result).to_string()
+    } else {
+        action
+            .into_iter()
+            .chain([why.as_str()])
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    ToolOutput {
+        content: vec![Content::Text(text)],
+        summary: Some(kind.summary()),
+        is_error: true,
+    }
+}
+
+/// The message of an action whose observation failed: the action's own words, then why.
+fn observation_failed(action: &str, tool: &str, error: &ToolFailure) -> String {
+    format!(
+        "{action} Post-{tool} observation failed: {error} Inspect the current UI before retrying."
+    )
+}
+
 /// How long an app that is about to be ended may take to act on the touch before.
 const TOUCH_ANSWER: Duration = Duration::from_millis(800);
 
@@ -1996,11 +2724,11 @@ pub(super) fn scroll_points(
 
 async fn scroll(
     session: &dyn DeviceSession,
+    screen: Size,
     direction: ScrollDirection,
     distance: f64,
     stop_before_lift: bool,
 ) -> Result<ToolOutput, ToolFailure> {
-    let screen = screen_size(session).await?;
     let (from, to) = direction.stroke(screen.width, screen.height, distance);
     let duration = Duration::from_millis(400);
     if stop_before_lift {
@@ -2055,43 +2783,97 @@ fn field_around<'a>(element: &'a UiElement, tree: &'a UiElement) -> &'a UiElemen
 }
 
 /// Empties the focused field: select all (Command-A, on Android Control-A), then delete.
-async fn clear_focused_field(session: &dyn DeviceSession) -> DeviceResult<()> {
-    clear_with_layout(session, KeyboardLayout::Us).await
-}
-
 async fn clear_with_layout(
     session: &dyn DeviceSession,
     layout: KeyboardLayout,
-) -> DeviceResult<()> {
+    executor: &Executor<'_>,
+    device: &str,
+) -> Result<(), ToolFailure> {
+    let filling = executor.report.action().is_some();
     session
         .press(layout.select_all(session.device().platform))
         .await?;
+    executor.report.sent_once("Sent Select All.".into());
+    executor.before_input(device).await?;
     session
         .press(Keystroke::plain(HidKey::DELETE_BACKWARD))
+        .await?;
+    if !filling {
+        executor
+            .report
+            .sent_so_far("Sent a request to clear the field.".into());
+    }
+    executor.before_input(device).await
+}
+
+/// The receipt of typing `text` (see [`CallReport`]): what was sent, never the text itself.
+fn typed_receipt(clear: bool, text: &str) -> &'static str {
+    match (clear, text.is_empty()) {
+        (true, true) => "Sent a request to clear the field.",
+        (true, false) => "Sent replacement text.",
+        (false, true) => "No text was requested.",
+        (false, false) => "Sent text input.",
+    }
+}
+
+/// The receipt of a fill that has tapped `done` of its `total` fields.
+fn fill_receipt(done: usize, total: usize) -> String {
+    match done {
+        _ if done == total => "Sent input to the requested fields.".to_owned(),
+        1 => format!("Sent input to field 1 of {total}."),
+        _ => format!("Sent input to fields 1–{done} of {total}."),
+    }
+}
+
+/// Presses Return after an edit. A failure keeps `done`, what the edit said before it, so what
+/// was typed is not lost with it.
+async fn press_return(session: &dyn DeviceSession, done: &str) -> Result<(), ToolFailure> {
+    session
+        .press(Keystroke::plain(HidKey::RETURN))
         .await
+        .map_err(|error| match error {
+            DeviceError::Cancelled => ToolFailure::Cancelled,
+            error => ToolFailure::Failed(format!("{done}\nReturn could not be pressed: {error}")),
+        })
 }
 
 /// Types into the focused field and says what the device could tell about where it went.
+#[allow(clippy::too_many_arguments)]
 async fn type_text(
     session: &dyn DeviceSession,
+    before: Option<UiElement>,
     text: &str,
     hardware: Option<&HardwareText>,
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
+    executor: &Executor<'_>,
 ) -> Result<ToolOutput, ToolFailure> {
-    let before = session.ui_tree().await.ok();
+    let report = executor.report;
+    let device = session.device().id;
+    let sent = typed_receipt(clear, text);
     if let Some(hardware) = hardware {
         if clear {
-            clear_with_layout(session, hardware.layout).await?;
+            clear_with_layout(session, hardware.layout, executor, &device).await?;
         }
-        hardware.send(session, submit).await?;
+        hardware
+            .send_checked(session, submit, |index| {
+                let device = &device;
+                async move {
+                    if index > 0 {
+                        report.sent_so_far("Sent part of the requested text.".into());
+                    }
+                    executor.before_input(device).await
+                }
+            })
+            .await?;
     } else {
         if clear {
-            clear_focused_field(session).await?;
+            clear_with_layout(session, KeyboardLayout::Us, executor, &device).await?;
         }
         session.type_text(text).await?;
     }
+    report.sent_so_far(sent.to_owned());
     let shown = format::quoted(text, 60);
     let after = match (&before, text.is_empty()) {
         (Some(_), false) => session.ui_tree().await.ok(),
@@ -2132,7 +2914,9 @@ async fn type_text(
         sentence
     };
     if submit {
-        session.press(Keystroke::plain(HidKey::RETURN)).await?;
+        executor.before_input(&device).await?;
+        press_return(session, &sentence).await?;
+        report.sent_so_far(format!("{sent} Pressed Return."));
         return Ok(ToolOutput::text(format!("{sentence} Pressed Return.")));
     }
     // The field check is already a fresh read. A subsequent Return can
@@ -2145,6 +2929,20 @@ async fn type_text(
 enum Waited {
     Met(String, UiElement),
     TimedOut { message: String, tree: UiElement },
+}
+
+/// What [`Executor::read_observation`] read, before anything of it goes back.
+enum Observation {
+    /// A result complete in itself.
+    Said(ToolOutput),
+    /// The wait's message (empty without a wait) and the screen it ended on, to show as `shown`
+    /// says.
+    Read {
+        message: String,
+        tree: UiElement,
+        shown: Shown,
+        timed_out: bool,
+    },
 }
 
 /// What an observation shows of the screen it read.
@@ -2346,9 +3144,16 @@ pub fn utc(date: SystemTime) -> String {
 /// Which reports `list_crash_reports` is asked for.
 #[derive(Clone, Copy)]
 struct ReportFilter<'a> {
+    since: Option<SystemTime>,
     kind: Option<ReportKind>,
     app: Option<&'a str>,
     limit: usize,
+}
+
+fn visible_report(report: &DiagnosticReport, since: Option<SystemTime>) -> bool {
+    since.is_none_or(|start| {
+        !report.date_is_estimated && report.date > start && report.date <= SystemTime::now()
+    })
 }
 
 impl ReportFilter<'_> {
@@ -2356,6 +3161,7 @@ impl ReportFilter<'_> {
     fn matching<'r>(&self, reports: &'r [DiagnosticReport]) -> Vec<&'r DiagnosticReport> {
         let mut found: Vec<&DiagnosticReport> = reports
             .iter()
+            .filter(|r| visible_report(r, self.since))
             .filter(|r| self.kind.is_none_or(|k| r.kind == k))
             .filter(|r| {
                 self.app.is_none_or(|app| {
@@ -2450,7 +3256,12 @@ async fn list_reports(
             .map(|k| format!("{} reports", k.as_str()))
             .unwrap_or_else(|| "reports".into());
         let of = filter.app.map(|a| format!(" for {a}")).unwrap_or_default();
-        let mut text = format!("No {what}{of} on this device.");
+        let scope = if filter.since.is_some() {
+            "in this session"
+        } else {
+            "on this device"
+        };
+        let mut text = format!("No {what}{of} {scope}.");
         if wait.is_zero() {
             text.push_str(" A report can take up to a minute to be written after a crash; call list_crash_reports with wait_seconds to keep looking for one.");
         } else {
@@ -2488,12 +3299,14 @@ async fn list_reports(
 /// newer than the call. The text starts with which report it is.
 async fn read_latest_report(
     session: &dyn DeviceSession,
+    since: Option<SystemTime>,
     app: Option<&str>,
     wait: Duration,
     raw: bool,
     json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let filter = ReportFilter {
+        since,
         kind: Some(ReportKind::Crash),
         app,
         limit: 1,
@@ -2501,7 +3314,12 @@ async fn read_latest_report(
     let (reports, came) = reports_after_waiting(session, filter, wait).await?;
     let of = app.map(|a| format!(" of {a}")).unwrap_or_default();
     let Some(newest) = filter.matching(&reports).into_iter().next() else {
-        let mut text = format!("No crash report{of} on this device.");
+        let scope = if since.is_some() {
+            "in this session"
+        } else {
+            "on this device"
+        };
+        let mut text = format!("No crash report{of} {scope}.");
         if wait.is_zero() {
             text.push_str(" A report can take up to a minute to be written after a crash; call read_crash_report with wait_seconds to keep looking for one.");
         } else {
@@ -2521,7 +3339,7 @@ async fn read_latest_report(
             wait.as_secs()
         );
     }
-    let mut output = read_report(session, &newest.id, raw, json).await?;
+    let mut output = read_report(session, &newest.id, raw, json, since).await?;
     if !json && let Some(Content::Text(text)) = output.content.first_mut() {
         *text = format!("{heading}\n{text}");
     }
@@ -2533,19 +3351,29 @@ async fn read_report(
     id: &str,
     raw: bool,
     json: bool,
+    since: Option<SystemTime>,
 ) -> Result<ToolOutput, ToolFailure> {
     // Report IDs come from the device's list. Some backends use paths or diagnostic tags as IDs.
-    if !session
-        .diagnostic_reports()
-        .await?
-        .iter()
-        .any(|report| report.id == id)
-    {
-        return Err(ToolFailure::Failed(
-            "This report is no longer on the device.".to_owned(),
-        ));
+    let missing = || ToolFailure::Failed("This report is no longer on the device.".to_owned());
+    let reports = session.diagnostic_reports().await?;
+    let mut matches = reports.iter().filter(|report| report.id == id);
+    let report = matches
+        .next()
+        .filter(|r| visible_report(r, since))
+        .ok_or_else(missing)?;
+    if since.is_some() && matches.any(|other| !visible_report(other, since)) {
+        return Err(missing());
     }
     let data = session.read_diagnostic_report(id).await?;
+    if since.is_some() {
+        // The backend can replace a report under a reusable path while
+        // fetching it. Withhold the body unless the same event remains.
+        let current = session.diagnostic_reports().await?;
+        let mut found = current.iter().filter(|item| item.id == id);
+        if found.next() != Some(report) || found.any(|item| item != report) {
+            return Err(missing());
+        }
+    }
     let summary = crash::summarize(&data).map(|summary| summary.text());
     let original = raw.then(|| {
         let full = String::from_utf8_lossy(&data);

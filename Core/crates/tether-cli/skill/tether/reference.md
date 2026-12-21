@@ -1,34 +1,54 @@
 # Tether tool reference
 
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
-exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models` and
-`create_simulator` take none, and `boot_device`, `shutdown_device`, `restart_device` and
-`erase_device` require it. Arguments marked * are required. An argument spelled like one of the
-tool's in other case or punctuation, such as deviceId or bundleId, is refused before anything is
-done, and the error names the right one. Ask `tools/list` (or
+exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models`,
+`list_simulator_runtimes` and `create_simulator` take none, and `boot_device`, `shutdown_device`,
+`restart_device` and `erase_device` require it. Arguments marked * are required. An argument
+spelled like one of the tool's in other case or punctuation, such as deviceId or bundleId, is
+refused before anything is done, and the error names the right one. Ask `tools/list` (or
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
 
 ## Devices
 
-- `list_devices`: `state` (`booted` | `all`).
+- `list_devices`: `state` (`booted` | `all`), `format` (`text` | `json`). Under the table, a
+  note names the simulators whose runtime has no shared cache and those that need a restart to
+  use one just built. In JSON, a simulator's entry adds slim and slim_offered (when true),
+  runtime, service_tier (a fleet run's) and shared_cache (present, missing or restart_needed;
+  left out when Tether can't tell).
 - `boot_device`: `device`*, `cold_boot` (Android emulators only: start without the state saved
   when it last shut down; refused while it runs).
 - `shutdown_device`: `device`*.
-- `restart_device`: `device`*. A running simulator or Android emulator, off and on again; an
+- `restart_device`: `device`*, `slim` (Apple simulators: true starts it slim, false full, for
+  this start only: the person's saved choice stays; left out, it starts as it ran). A running simulator or Android emulator, off and on again; an
   emulator starts from cold. Apps and data stay. Returns when it is running again.
 - `erase_device`: `device`*. Erases every app and all the data on a simulator or Android emulator,
   never a real device, and asks the person. A running one is running again afterwards, a stopped
   one stays stopped.
 - `release_device`: `device`*. Offered only on a Mac that keeps one person per device: the agents
-  are done with the device, so a person can use it at once. A simulator the agents' calls started
+  end their session. The next session waits for cleanup. A simulator the agents' calls started
   is shut down. A recording, network capture or rolling frame buffer the agents left running on it
   stops (the movie stays on the Mac), as it does when a person takes the device over or the agents
   leave it alone for the grace period. So does one whose start you cancelled, and a network capture
-  your `network_start` found already on, unless you stopped capture after it. One that comes up
-  after the agents' session on the device ended is stopped at once.
+  your `network_start` found already on, unless you stopped capture after it. A capture someone
+  started after yours stopped goes on. One that comes up after the session ends is scheduled to
+  stop. The Mac waits for any stop still in progress and retries failed stops. A device stays
+  unavailable until cleanup finishes. If a stop never returns, ask the operator to check that
+  device. You can keep working on other devices.
 - `clone_simulator`: `device`* and `name`* to copy a shut-down Apple simulator with its apps and data.
 - `erase_simulator`: `device`* to reset a shut-down Apple simulator after approval.
+- `describe_simulator`: `device`, `format` (`text` | `json`). Whether an Apple simulator runs
+  slim, whether a slim start is offered for its runtime, and its runtime's shared cache. JSON:
+  slim, slim_offered, runtime, service_tier and kept_features (a fleet run's), shared_cache
+  (left out when Tether can't tell) and building (true while a build of its runtime's cache runs).
+- `list_simulator_runtimes`: `format`. Every installed simulator runtime with whether it has a
+  shared cache on this Mac.
+- `build_shared_cache`: `runtime` (an id, a name such as `iOS 26.3`, or a version) or `device`
+  (its runtime): one of the two, never both, and never neither. Builds the runtime's shared cache, after approval: without one every
+  process of the simulator loads its own copy of the system libraries, so it uses several times
+  the memory and starts more slowly. Takes a few minutes and about 4 GB, once per runtime for
+  this macOS version. A second request for the same runtime waits for the first. Running
+  simulators use the cache after `restart_device`.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
   such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
   (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other
@@ -130,8 +150,11 @@ Tether may offer more tools than this file lists.
   `have`. A run of these calls on a device is one "Watching the screen" entry in the activity list.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
-  with their refs, roles, frames and centers, and sets the baseline for the device's next diff.
-  For taps, prefer a ref from the most recent snapshot or diff.
+  with their refs, roles, frames and centers, and sets the baseline for your next diff on the
+  device. Local agents share one set of refs and a baseline. Each fleet agent has its own.
+  A person's browser reads, flow replays and draft reviews stay separate. A ref issued to
+  another holder fails with stale_ref. For taps, prefer a ref from the most recent snapshot
+  or diff.
   `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
@@ -189,10 +212,20 @@ Tether may offer more tools than this file lists.
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
   read (the keyboard came up, say) is touched at its new place once it holds still there; when that
-  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs. `settle=true` adds the settle status and diff
+  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs.
+  Refs also name repeated elements, such as an "Edit" button on each card. A ref holds while the
+  screen is unchanged. After a change, the surrounding elements, such as the card’s title, must
+  still tell it apart. If you get a stale_ref error, read the screen again and use the new ref
+  at once, or tap at `x` and `y`. A `label` that matches several elements is refused with the list
+  of matches.
+  An element partly under a navigation bar is touched on the part below the bar; one that shows
+  too little below it is refused with "under the bar at the top of the screen", and nothing is
+  sent: scroll it into view first. `settle=true` adds the settle status and diff
   after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
   and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
   `ref`, is refused and nothing is sent.
+  On Android emulators, Tether can refuse a tap when a target has only one pixel visible. Scroll
+  more of the target into view and read fresh refs.
   A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
   exactly that text (on a simulator a field with no label is named by its placeholder instead,
   and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
@@ -248,6 +281,9 @@ Tether may offer more tools than this file lists.
   snapshot in the first JSON content block, always in JSON even when the last step says
   `format` text (an explicit `return_ui` false on that step is refused). End on an action that supports it.
   A failed step stops the sequence. Nested batches and `request_user` are unavailable.
+  If any step starts or stops a recording, network capture or rolling buffer, or sets
+  network conditions, the whole batch belongs to the original device session. Even an earlier
+  tap that is still waiting cannot run in a new session.
   A step's `when` (the `wait_for` fields and `gone`, plus `timeout_ms`, default 0 to judge once)
   runs it only if the condition holds on a live read right before it; otherwise it is reported
   as skipped and the batch goes on. A step's `repeat_until` (the same fields, plus a required
@@ -279,7 +315,57 @@ Tether may offer more tools than this file lists.
   result has one line per command that ran, the line it stopped at, and the screen with refs as
   text, static text included. When the run came to a page and left it again, the result also
   tells what that page showed then, without refs, before the screen it ends on. Use gone only for something known to disappear (a spinner, a
-  sheet).
+  sheet). On a Mac that keeps one person per device, a person may take the device from the agents
+  while the run goes on: the run stops before its next command with an error that gives the Mac's
+  sentence, lists what ran and what did not, and shows no screen; a command that read the device
+  (a wait, or one that returns the screen) says what it did but not how its wait ended. `batch`
+  stops the same way before its next step, the next run of a `repeat_until`, or the step a `when`
+  waited for, and after a step that took a second or more or asked for the screen, keeping what
+  that step did but not its screen or how its wait ended, as JSON when the step asked for JSON;
+  it gives no screen for `return_ui` once the device is taken. `run_goal` stops before its next
+  command or before it shows the model another screen, with status taken, even during the
+  final read after a reply with no command. A takeover during model startup keeps the opening
+  screen out of the first request. A failed model request after takeover also returns no
+  screen. Use another device. A single call is refused
+  when the device was taken while it waited for its turn, an approval, or the read that decides
+  what it touches (its target, the back button, a keyboard key, an alert's buttons, or the text
+  size for an accessibility check at the largest size). During a gesture lasting at least a
+  second, Tether checks control every quarter second. A `swipe` along a `path`, a `drag`,
+  a `pinch` or a scripted `gesture` can stop partway. A straight swipe or long press sent
+  to the Mac as one request can last up to 60 seconds. A string sent in one request
+  can finish. Tether checks the original session before each search drag and each new
+  form tap, clear, text entry, hardware keystroke or separate Return. An interrupted
+  `repeat_until` can report the last input without the count or the condition.
+  If a gesture has no delivery confirmation, inspect the device for partial delivery
+  once you regain access. Never repeat input already sent.
+  Tether checks control after measuring the display for `gesture`, reading the orientation for
+  `rotate` or waiting for the last touch in `terminate_app`. It also checks before a corrective
+  drag in `set_slider`, each tap in `set_picker_value` and each hinge angle in `fold_timeline`.
+  A receipt can confirm a picker tap, scroll, alert answer, slider drag, setting change or
+  rotation request without saying what appeared. A search reports only that it scrolled.
+  A late `rotate` with `timeout_ms` uses JSON with outcome_withheld.
+  Tether checks again after reading a setting, language or preference before changing it
+  and after preparing a file replacement. A declined approval still reports the refusal.
+  An interrupted key sequence reports how many keys it sent. An alert tap counts even
+  if the alert stayed open. A file write or a snapshot request can report the tool name
+  without returning a path or contents. A refusal before any input gives no receipt.
+  `build_and_run` skips installation if the device was taken during the build. Compiler
+  errors still reach you. If the app already launched, the result keeps that receipt,
+  including in a batch. Check for a completed swipe, button hold or keyboard action even
+  when you did not request the screen. If a
+  `repeat_until` step loses control during its final check, the receipt can show its last input.
+  The count and condition are withheld. A tap, double tap or long press with `settle=true`
+  defaults to JSON with a screen_withheld field, both alone and in a batch. Any call that
+  took a second or more, whether it succeeded or failed, fails once the device is taken with
+  what it sent (`Sent input to field 1 of 2.`), under screen_withheld or outcome_withheld in
+  JSON, but not the screen, its changes, anything else it read (an audit, an alert, a web page,
+  the elements a target matched) or how its wait ended. A takeover during the check at the
+  largest text size leaves only the audit from before the switch. If the size did not need to
+  change or could not change, a withheld result has no audit. A withheld screenshot or new
+  review is never saved. When the holder refuses a call or withholds its result, your earlier
+  refs for that device fail with
+  stale_ref. Call `describe_ui` again when the device is back. If no call was refused or
+  withheld, earlier refs can still work.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
@@ -292,12 +378,16 @@ Tether may offer more tools than this file lists.
   model of the same agent, run through the agent's own command-line program and the subscription
   it is signed in with, to write `run_steps` commands toward the goal; it runs each reply as
   `run_steps` does, with the same page guard, shows the model the result and the screen, and
-  repeats. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
+  repeats. The goal has ten minutes from taking its device turn. Timeout
+  stops new work and waits for in-flight input to settle. It returns
+  `Status: timeout` without a screen or script. Check what ran before
+  continuing. Never repeat uncertain input. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
   result begins `Status:` with done, handoff, step_limit (out of replies), failed (a command
   failed or the model wrote nothing that could run twice), declined (the person declined an
-  action) or model_error (the model's program failed or went quiet; nothing is sent again),
-  then the answer, every command that ran by reply, and the screen with refs. Only done and handoff
-  are successes. After done the result ends its log with the commands that ran as one text for
+  action), taken (a person took the device from the agents; see `run_steps`) or model_error (the
+  model's program failed or went quiet; nothing is sent again), then the answer, every command
+  that ran by reply, and the screen with refs (none after taken). Only done and handoff are
+  successes. After done the result ends its log with the commands that ran as one text for
   `run_steps`: the launch first, refs written as identifiers or labels, and a wait for the new
   page wherever the model went on from a page a command had just opened. Give that text to
   `run_steps` to do the same steps again without the model (it stops where a screen differs;
@@ -421,6 +511,10 @@ tether buffer stop
   Marks a note resolved (or needing the person) and captures a fresh after-crop by default.
 - `save_review`: `device`, `request_id`, `outcome` (`submitted` | `approved` | `declined`),
   `prompt`, `title`, `notes`, `context`, `format` (`text` | `json`).
+  When a person submits a review with elements from the Mac or a browser, the local agents
+  get refs for its latest screen and that screen becomes their next diff baseline. Use the refs
+  on the saved notes. If a note no longer matches a unique element, look again with `describe_ui`.
+  A discarded draft or a review saved without elements leaves your baseline alone.
 
 ## Network capture (offered when Tether can record traffic)
 
@@ -435,7 +529,8 @@ The standalone daemon records the same way, with a certificate of its own in its
 folder; its browser page is offered capture only with `tether serve --browser-network-capture`.
 
 - `network_start`, `network_stop`, `network_clear`.
-- `network_status`: `format` (`text` | `json`).
+- `network_status`: `format` (`text` | `json`). Both this tool and `network_requests` return
+  `routeResetPending` in JSON. If true, retry `network_stop` even when capture is off.
 - `network_requests`: `url_contains`, `method`, `status`, `after_id`, `before_id` (older than
   that id, to page back), `changed_after` (an RFC 3339 time: only requests that started or
   changed since), `limit`, `format` (`text` | `json`; JSON gives each request's fields and the
@@ -443,6 +538,10 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 - `network_request`: `id`*, `body` (`none` | `request` | `response` | `both`),
   `max_body_bytes`, `curl`, `format` (`text` | `json`).
 - `network_export_har`: `path` (a file ending .har, or a folder).
+- `network_set_conditions`: a `preset`, or `latency_ms`, `download_kbps`, `upload_kbps`,
+  `failure_percent`, `hosts`. On a Mac that keeps one person per device it works only on a
+  capture your `network_start` started or found running. That capture stops when your
+  session ends. The Mac app also requires `network_start` for devices outside Fleet.
 
 ## View inspection (offered when Tether has LookinServer access)
 
@@ -469,6 +568,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
   takes). Folding waits for the display to change and answers with the posture, the angle and
   the display now in use. Works on foldable Android emulators and iPhone Duo simulators (Xcode 27+).
+  For Android emulators without a hinge sensor, use a `posture` preset.
   If Xcode reports the Clear and Tinted presets for a simulator, `liquid_glass` values below 0.5
   select Clear and values from 0.5 select Tinted. An iPhone or iPad simulator's `volume` is its
   own level, applied on top of the Mac's volume and moved in sixteenths with its volume buttons:
@@ -586,6 +686,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether tap @eN`, `tether double-tap @eN`, `tether long-press @eN` (each accepts `--settle [--timeout <ms>]`) | `tap`, `double_tap`, `long_press` |
 | `tether picker @e2 --value 9 --return-ui` | `set_picker_value` |
 | `tether assert`, `tether slider`, `tether gesture`, `tether fold --keyframes`, `tether key-sequence` | `assert_ui`, `set_slider`, `gesture`, `fold_timeline`, `press_key` |
+| `tether sim-info [device] [--json]`, `tether sim-cache [--json]`, `tether sim-cache build <runtime or device>`, `tether restart <device> [--slim \| --full]` | `describe_simulator`, `list_simulator_runtimes`, `build_shared_cache`, `restart_device` |
 | `tether sim-clone`, `tether sim-erase`, `tether biometric`, `tether radio`, `tether timezone`, `tether split-view` | `clone_simulator`, `erase_simulator`, `simulate_biometric`, `set_radio`, `set_time_zone`, `split_view` |
 | `tether contacts`, `tether photos clear`, `tether notifications`, `tether media-feed` | `list_contacts`, `import_contacts`, `clear_contacts`, `clear_photos`, `list_notifications`, `clear_notifications`, `simulate_media` |
 | `tether replay - --stream` | Stream trusted newline-terminated tool calls on stdin. Each executes immediately after validation. Read one JSON result per line. Earlier calls can already have run if a later line fails. |
@@ -922,7 +1023,7 @@ links, invitations and tokens as secrets. Never put them in a committed file or 
 
 The standalone host has two of Tether's settings, kept in `Settings.json` in its state folder:
 `slim_simulators` (on by default: the simulators it boots start without optional background
-services) and `recording_format` (MP4 or MOV). `tether settings` lists them and `tether settings
+services, on iOS and iPadOS 18.5 or later) and `recording_format` (MP4 or MOV). `tether settings` lists them and `tether settings
 set` changes one, asking in the daemon's terminal like any change. `tether diagnostics` needs
 Tether.app.
 

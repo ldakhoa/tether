@@ -244,9 +244,12 @@ public enum AndroidParsing {
             var date = calendar.date(from: components) ?? now
             // A December line read in January belongs to last year.
             if date > now.addingTimeInterval(86_400), let earlier = calendar.date(byAdding: .year, value: -1, to: date) { date = earlier }
-            return LogEntry(
+            var entry = LogEntry(
                 date: date, level: logLevel(match.9), process: String(match.10), processID: Int32(match.7),
                 category: String(match.10), message: String(match.11))
+            // The legacy form has no year or device time zone.
+            entry.dateIsEstimated = true
+            return entry
         }
         return nil
     }
@@ -277,9 +280,10 @@ public enum AndroidParsing {
 
     /// Entries of `dumpsys dropbox` that are crashes or hangs:
     /// "2026-12-04 10:15:00 data_app_crash (text, 1234 bytes)".
-    public static func dropboxEntries(_ text: String) -> [(date: Date, tag: String)] {
+    public static func dropboxEntries(_ text: String, timeZone: TimeZone = .current) -> [(date: Date, tag: String)] {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         var result: [(Date, String)] = []
         for line in text.split(whereSeparator: \.isNewline) {

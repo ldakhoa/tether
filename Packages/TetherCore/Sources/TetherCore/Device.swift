@@ -74,6 +74,17 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// True while the device runs without its optional background services (`BootOptions.slim`).
     public var isSlim: Bool
     public var serviceTier: SimulatorServiceTier?
+    /// True for an Apple simulator whose runtime supports a slim start
+    /// (`SimulatorSlimBoot.supports`), so that nothing else repeats that rule.
+    public var slimOffered: Bool
+    /// Whether an Apple simulator's runtime has a shared cache on this Mac; nil when that cannot
+    /// be told, and for every other device.
+    public var sharedCache: SharedCacheStatus?
+    /// An Apple simulator's runtime identifier, such as `com.apple.CoreSimulator.SimRuntime.iOS-26-3`.
+    public var runtimeID: String?
+    /// True while a build of an Apple simulator's runtime shared cache runs on this Mac, whoever
+    /// started it.
+    public var sharedCacheBuilding: Bool
     /// True for a simulator an agent made for its own session (`create_simulator` with
     /// `temporary`), which Tether deletes when that agent disconnects or Tether quits.
     public var isTemporary: Bool
@@ -102,6 +113,10 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         connection: DeviceConnection? = nil,
         isSlim: Bool = false,
         serviceTier: SimulatorServiceTier? = nil,
+        slimOffered: Bool = false,
+        sharedCache: SharedCacheStatus? = nil,
+        runtimeID: String? = nil,
+        sharedCacheBuilding: Bool = false,
         isTemporary: Bool = false,
         serialNumber: String? = nil,
         formFactor: DeviceFormFactor? = nil,
@@ -120,6 +135,10 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.connection = connection
         self.isSlim = isSlim
         self.serviceTier = serviceTier
+        self.slimOffered = slimOffered
+        self.sharedCache = sharedCache
+        self.runtimeID = runtimeID
+        self.sharedCacheBuilding = sharedCacheBuilding
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
         self.formFactor = formFactor

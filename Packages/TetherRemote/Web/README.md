@@ -1426,7 +1426,7 @@ the stream is still active and the picture has not been replaced.
 The modules' tests run under Node on the sources, from the repository root:
 
 ```sh
-node --test Packages/TetherRemote/Tests/Web/
+node --test 'Packages/TetherRemote/Tests/Web/*.test.ts'
 ```
 
 The Swift package's `BundledWebClientTests` check the built page.

@@ -67,10 +67,10 @@ export function lastWorkerCheck(stderr) {
         const stage = match[1]
         if (checks.has(stage)
             || /^ios (?:seed|resume|reinstall) (?:container|status)$/.test(stage)
-            || /^ios (?:cookie|pasteboard|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
+            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|cache|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
             || /^ios pasteboard sync (?:unsafe|deadline)$/.test(stage)
             || /^ios (?:private )?inventory (?:timeout|failed)$/.test(stage)
-            || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {
+            || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate|spawn) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {
             last = 'worker check: ' + stage
         } else if (/^(?:(?:write|state)(?: -?\d+){1,3}|state(?: -?\d+){5})$/.test(stage)) {
             last = 'worker check: probe state failure'

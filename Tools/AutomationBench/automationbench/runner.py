@@ -117,7 +117,7 @@ class Run:
     # -- backends and contexts ----------------------------------------------------------------
     def backend(self, server, selectors):
         if server == "driver":
-            return DriverBackend(self.driver, selectors)
+            return DriverBackend(self.driver, selectors, platform=self.device.platform)
         return McpBackend(server.client, selectors)
 
     def app_log(self, app):
@@ -230,7 +230,7 @@ class Run:
                 return None
         mark = ctx.log.mark()
         outcome = backend.run(timed, ctx)
-        failures = verify_sample(workload, outcome, ctx, mark)
+        failures = verify_sample(workload, outcome, ctx, mark, refs=mode != "driver")
         evidence = None
         if failures:
             evidence = {

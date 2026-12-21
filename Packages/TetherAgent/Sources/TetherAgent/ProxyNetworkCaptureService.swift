@@ -24,6 +24,9 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
 
     /// The Swift side of a device's capture: what the engine does not know.
     private struct Capture {
+        /// Which capture this is (`NetworkCaptureStatus.captureID`): random, so an id never
+        /// names a capture started after it, in this run of Tether or the next.
+        let id = UInt64.random(in: 1...UInt64.max)
         var routing: NetworkCaptureStatus.Routing
         /// This Mac as the device reaches it.
         var proxyHost: String
@@ -97,17 +100,19 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
     // MARK: Capture
 
     @discardableResult
-    public func startCapture(on session: any DeviceSession) async throws -> NetworkCaptureStatus {
+    public func startCaptureReporting(on session: any DeviceSession) async throws -> (status: NetworkCaptureStatus, started: Bool) {
         let deviceID = session.device.id
         return try await operations.run(deviceID) {
             let current = self.engine.status(deviceId: deviceID.rawValue)
-            if current.isCapturing { return self.compose(current, capture: self.capture(deviceID)) }
+            if current.isCapturing { return (self.compose(current, capture: self.capture(deviceID)), false) }
+            // A failed reset still belongs to the original session, even if this start has a new one.
+            try await self.resetRoute(deviceID)
             if let routing = session as? any NetworkRoutingSession {
                 try await self.startAutomatic(deviceID, routing: routing)
             } else {
                 try await self.startManual(deviceID)
             }
-            return await self.status(for: deviceID)
+            return (await self.status(for: deviceID), true)
         }
     }
 
@@ -125,20 +130,20 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
             publish(deviceID)
             throw Self.deviceError(error)
         }
+        // The device can apply the route and then fail to acknowledge it.
+        updateCapture(deviceID) { $0.routedSession = session }
         do {
             try await session.setNetworkRoute(
                 NetworkRoute(proxyHost: host, proxyPort: Int(port), certificateURL: URL(filePath: certificate))
             )
         } catch {
+            try? await resetRoute(deviceID)
             await engine.stop(deviceId: deviceID.rawValue)
             publish(deviceID)
             throw error
         }
         let step = session.networkCertificateStep
-        updateCapture(deviceID) {
-            $0.routedSession = session
-            $0.certificateStep = step
-        }
+        updateCapture(deviceID) { $0.certificateStep = step }
         publish(deviceID)
     }
 
@@ -160,23 +165,50 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
     }
 
     public func stopCapture(deviceID: DeviceID) async throws {
+        try await operations.run(deviceID) { try await self.stopNow(deviceID) }
+    }
+
+    /// Within the device's operation.
+    private func stopNow(_ deviceID: DeviceID) async throws {
+        var routeError: (any Error)?
+        do {
+            try await resetRoute(deviceID)
+        } catch {
+            routeError = error
+        }
+        await engine.stop(deviceId: deviceID.rawValue)
+        publish(deviceID)
+        if let routeError { throw routeError }
+    }
+
+    public func retryPendingRouteReset(deviceID: DeviceID) async throws {
         try await operations.run(deviceID) {
-            let session = self.capture(deviceID)?.routedSession
-            var routeError: (any Error)?
-            if let session {
-                do {
-                    try await session.setNetworkRoute(nil)
-                } catch {
-                    routeError = error
-                }
-            }
-            await self.engine.stop(deviceId: deviceID.rawValue)
-            self.updateCapture(deviceID) {
-                $0.routedSession = nil
-                $0.certificateStep = nil
-            }
+            guard !self.engine.status(deviceId: deviceID.rawValue).isCapturing else { return }
+            try await self.resetRoute(deviceID)
             self.publish(deviceID)
-            if let routeError { throw routeError }
+        }
+    }
+
+    public func stopCapture(deviceID: DeviceID, captureID: UInt64) async throws {
+        try await operations.run(deviceID) {
+            if self.engine.status(deviceId: deviceID.rawValue).isCapturing {
+                // Another capture started since this one stopped, with its route reset first.
+                guard self.capture(deviceID)?.id == captureID else { return }
+                try await self.stopNow(deviceID)
+            } else {
+                try await self.resetRoute(deviceID)
+                self.publish(deviceID)
+            }
+        }
+    }
+
+    /// Forget the session only after the automatic route is known to be off.
+    private func resetRoute(_ deviceID: DeviceID) async throws {
+        guard let session = capture(deviceID)?.routedSession else { return }
+        try await session.setNetworkRoute(nil)
+        updateCapture(deviceID) {
+            $0.routedSession = nil
+            $0.certificateStep = nil
         }
     }
 
@@ -205,6 +237,25 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
         -> NetworkCaptureStatus
     {
         try await operations.run(deviceID) {
+            do {
+                try await self.engine.setConditions(
+                    deviceId: deviceID.rawValue, conditions: conditions.map(FfiNetworkConditions.init))
+            } catch let error as FfiNetworkEngineError {
+                throw Self.deviceError(error)
+            }
+            self.publish(deviceID)
+            return await self.status(for: deviceID)
+        }
+    }
+
+    @discardableResult
+    public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID, captureID: UInt64) async throws
+        -> NetworkCaptureStatus
+    {
+        try await operations.run(deviceID) {
+            guard self.engine.status(deviceId: deviceID.rawValue).isCapturing, self.capture(deviceID)?.id == captureID else {
+                throw DeviceError.operationFailed(networkCaptureChanged)
+            }
             do {
                 try await self.engine.setConditions(
                     deviceId: deviceID.rawValue, conditions: conditions.map(FfiNetworkConditions.init))
@@ -308,6 +359,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
         return NetworkCaptureStatus(
             deviceID: DeviceID(engine.deviceId),
             isCapturing: capturing,
+            routeResetPending: !capturing && capture?.routedSession != nil,
+            captureID: capturing ? capture?.id : nil,
             routing: routing,
             proxyHost: host,
             proxyPort: port,

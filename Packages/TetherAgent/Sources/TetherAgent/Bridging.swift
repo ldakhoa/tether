@@ -133,8 +133,31 @@ extension FfiDevice {
         self.init(
             id: device.id.rawValue, name: device.name, kind: kind, platform: platform, osVersion: device.osVersion,
             modelName: device.modelName, modelIdentifier: device.modelIdentifier, state: state,
-            backendId: device.backendID, unavailabilityReason: device.unavailabilityReason
+            backendId: device.backendID, unavailabilityReason: device.unavailabilityReason,
+            isSlim: device.isSlim, canStartSlim: device.slimOffered, serviceTier: device.serviceTier?.name.rawValue,
+            keptFeatures: device.serviceTier?.keep.map(\.rawValue).sorted() ?? [],
+            sharedCache: device.sharedCache.map(FfiSharedCacheStatus.init), runtimeId: device.runtimeID,
+            sharedCacheBuilding: device.sharedCacheBuilding
         )
+    }
+}
+
+extension FfiSharedCacheStatus {
+    init(_ status: SharedCacheStatus) {
+        self =
+            switch status {
+            case .present: .present
+            case .missing: .missing
+            case .restartNeeded: .restartNeeded
+            }
+    }
+}
+
+extension FfiSimulatorRuntimeCache {
+    init(_ runtime: SimulatorRuntimeCache) {
+        self.init(
+            id: runtime.runtimeID, name: runtime.name, platform: FfiDevicePlatform(runtime.platform), version: runtime.version,
+            build: runtime.build, status: runtime.status.map(FfiSharedCacheStatus.init), building: runtime.isBuilding)
     }
 }
 
@@ -320,7 +343,7 @@ extension FfiReport {
             }
         self.init(
             id: report.id, kind: kind, name: report.name, processName: report.processName, bundleId: report.bundleID,
-            date: report.date
+            dateIsEstimated: report.dateIsEstimated == true, date: report.date
         )
     }
 }
@@ -354,7 +377,7 @@ extension FfiLogLevel {
 extension FfiLogEntry {
     init(_ entry: LogEntry) {
         self.init(
-            date: entry.date, level: FfiLogLevel(entry.level), process: entry.process, processId: entry.processID,
+            dateIsEstimated: entry.dateIsEstimated == true, date: entry.date, level: FfiLogLevel(entry.level), process: entry.process, processId: entry.processID,
             subsystem: entry.subsystem, category: entry.category, message: entry.message
         )
     }

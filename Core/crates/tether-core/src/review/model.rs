@@ -172,6 +172,24 @@ pub struct ElementAnchor {
     pub frame: Rect,
 }
 
+impl ElementAnchor {
+    /// Match across a JSON round trip, which can change the last digit of a coordinate.
+    pub(crate) fn same_element(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let same = |a: &Option<String>, b: &Option<String>| {
+            a.as_deref().unwrap_or_default() == b.as_deref().unwrap_or_default()
+        };
+        self.role == other.role
+            && same(&self.label, &other.label)
+            && same(&self.identifier, &other.identifier)
+            && same(&self.value, &other.value)
+            && near(self.frame.x, other.frame.x)
+            && near(self.frame.y, other.frame.y)
+            && near(self.frame.width, other.frame.width)
+            && near(self.frame.height, other.frame.height)
+    }
+}
+
 fn default_true() -> bool {
     true
 }

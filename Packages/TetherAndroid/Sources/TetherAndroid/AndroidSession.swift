@@ -297,12 +297,12 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         var initialFoldedOrigin = CGPoint.zero
 
         if let spec = effectiveFoldable {
-            if let controller, let angle = try? await controller.hingeAngle() {
-                initialAngle = angle
-                initialPosture = spec.posture(forAngle: angle)
-            } else if let controller, let posture = try? await controller.posture() {
-                initialPosture = posture
-                initialAngle = posture.presetAngle
+            if spec.usesDisplaySizeForPosture {
+                initialPosture = spec.isCoverSize(shownSize, scale: scale) ? .closed : .open
+                initialAngle = initialPosture.presetAngle
+            } else if let controller, let read = await Self.readFold(controller, spec: spec) {
+                initialPosture = read.posture
+                initialAngle = read.angle
             } else if let statePosture = AndroidFoldableSpec.parseCurrentDeviceState(probe.output, supported: spec.deviceStateIDs) {
                 initialPosture = statePosture
                 initialAngle = statePosture.presetAngle
@@ -373,7 +373,10 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             initialFoldedOrigin = .zero
             if let spec = effectiveFoldable, spec.regionCoverSize != nil {
                 initialIsCover = spec.isCoverSize(pixelSize, scale: scale)
-                if controller == nil && spec.deviceStateIDs.isEmpty && initialIsCover {
+                if spec.usesDisplaySizeForPosture {
+                    initialPosture = initialIsCover ? .closed : .open
+                    initialAngle = initialPosture.presetAngle
+                } else if controller == nil && spec.deviceStateIDs.isEmpty && initialIsCover {
                     initialPosture = .closed
                     initialAngle = 0
                 }
@@ -660,6 +663,32 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     // MARK: Foldables (posture & displays)
 
+    /// Reads the emulator's hinge or posture. Single-display profiles that Tether folds by
+    /// resizing the screen keep their posture in the session instead.
+    static func readFold(
+        _ controller: EmulatorController, spec: AndroidFoldableSpec
+    ) async -> (posture: DevicePosture, angle: Double?)? {
+        await readFold(
+            spec: spec,
+            hingeAngle: { try? await controller.hingeAngle() },
+            posture: { try? await controller.posture() })
+    }
+
+    static func readFold(
+        spec: AndroidFoldableSpec,
+        hingeAngle: () async -> Double?,
+        posture: () async -> DevicePosture?
+    ) async -> (posture: DevicePosture, angle: Double?)? {
+        guard !spec.usesDisplaySizeForPosture else { return nil }
+        if spec.hasHingeSensor, let angle = await hingeAngle() {
+            return (spec.posture(forAngle: angle), angle)
+        }
+        if let posture = await posture() {
+            return (posture, posture.presetAngle)
+        }
+        return nil
+    }
+
     public func postureState() async throws -> PostureState {
         guard let spec = foldableSpec else {
             throw DeviceError.unsupported("folding")
@@ -667,12 +696,21 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         var currentPosture = state.withLock { $0.posture }
         var currentAngle = state.withLock { $0.hingeAngle }
 
+        if spec.usesDisplaySizeForPosture {
+            let canResize = state.withLock { $0.regionSize != nil }
+            return PostureState(
+                posture: currentPosture,
+                settable: canResize ? Set(DevicePosture.presets) : [],
+                unsupportedReason: canResize ? nil : "The current Android display backend cannot resize the emulator's screen.",
+                hingeAngle: currentAngle,
+                angleSettable: false
+            )
+        }
+
         if let controller {
-            if let angle = try? await controller.hingeAngle() {
-                currentAngle = angle
-                currentPosture = spec.posture(forAngle: angle)
-            } else if let posture = try? await controller.posture() {
-                currentPosture = posture
+            if let read = await Self.readFold(controller, spec: spec) {
+                currentPosture = read.posture
+                currentAngle = read.angle ?? currentAngle
             }
         } else if !spec.deviceStateIDs.isEmpty {
             // Throttle ADB posture polling to avoid hammering physical foldables when remote
@@ -696,20 +734,12 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             state.hingeAngle = currentAngle
         }
 
-        if controller != nil {
+        if controller != nil || console != nil {
             return PostureState(
                 posture: currentPosture,
                 settable: Set(DevicePosture.presets),
                 hingeAngle: currentAngle,
-                angleSettable: true
-            )
-        }
-        if console != nil {
-            return PostureState(
-                posture: currentPosture,
-                settable: Set(DevicePosture.presets),
-                hingeAngle: currentAngle,
-                angleSettable: true
+                angleSettable: spec.hasHingeSensor
             )
         }
         if supportsDeviceStateOverride && !spec.deviceStateIDs.isEmpty {
@@ -739,22 +769,33 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         let targetPosture: DevicePosture
         switch request {
         case .posture(let p): targetPosture = p
-        case .hingeAngle(let degrees): targetPosture = spec.posture(forAngle: degrees)
+        case .hingeAngle(let degrees):
+            guard spec.hasHingeSensor else { throw DeviceError.unsupported("setting a hinge angle on this emulator") }
+            targetPosture = spec.posture(forAngle: degrees)
         }
 
-        if let controller {
+        if spec.usesDisplaySizeForPosture {
+            guard state.withLock({ $0.regionSize != nil }) else {
+                throw DeviceError.unsupported("resizing the emulator's screen with the current Android display backend")
+            }
+        } else if let controller {
             // Set hinge angle directly for smooth continuous angles, and also notify posture when
             // jumping to a preset so both displayRegion and dual-display AVDs transition reliably.
-            try await controller.setHingeAngle(targetAngle)
-            if case .posture(let preset) = request, preset != .unknown {
-                try? await controller.setPosture(preset)
+            if spec.hasHingeSensor {
+                try await controller.setHingeAngle(targetAngle)
+                if case .posture(let preset) = request, preset != .unknown {
+                    try? await controller.setPosture(preset)
+                }
+            } else {
+                try await controller.setPosture(targetPosture)
             }
         } else if let console {
-            _ = try await console.commandAsync("sensor set hinge-angle0 \(Int(targetAngle.rounded()))")
-            if targetPosture == .closed {
-                _ = try? await console.commandAsync("fold")
+            let postureCommand = targetPosture == .closed ? "fold" : "unfold"
+            if spec.hasHingeSensor {
+                _ = try await console.commandAsync("sensor set hinge-angle0 \(Int(targetAngle.rounded()))")
+                _ = try? await console.commandAsync(postureCommand)
             } else {
-                _ = try? await console.commandAsync("unfold")
+                _ = try await console.commandAsync(postureCommand)
             }
         } else if supportsDeviceStateOverride, let stateID = spec.deviceStateIDs[targetPosture] {
             try await adb.check("cmd device_state state \(stateID)", timeout: .seconds(10), operation: "changing device posture")
@@ -763,11 +804,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         }
 
         let wantCover = spec.showsCover(atAngle: targetAngle)
+        try await syncRegionSize(showCover: wantCover)
         state.withLock { state in
             state.posture = targetPosture
             state.hingeAngle = targetAngle
         }
-        try await syncRegionSize(showCover: wantCover)
 
         // Dual-display foldable emulator (Pixel Fold / Pixel 9 Pro Fold): switch gRPC stream
         // between display 0 (inner) and display 1 (cover).
@@ -953,6 +994,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
                 state.isShowingCover = cover
                 state.activeDisplayName = cover ? "Cover" : "Inner"
                 state.posture = cover ? .closed : (state.posture == .closed ? .open : state.posture)
+                if spec.usesDisplaySizeForPosture { state.hingeAngle = state.posture.presetAngle }
                 isCover = cover
                 name = state.activeDisplayName
             } else {
@@ -1003,7 +1045,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     }
 
     private func startWatchingEmulatorNotifications() {
-        guard let controller, let spec = foldableSpec else { return }
+        guard let controller, let spec = foldableSpec, !spec.usesDisplaySizeForPosture else { return }
         guard let streamID = try? controller.streamNotifications(onPosture: { [weak self] newPosture in
             guard let self else { return }
             Task {
@@ -1018,7 +1060,12 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         spec: AndroidFoldableSpec,
         controller: EmulatorController
     ) async {
-        let angle = try? await controller.hingeAngle()
+        let angle: Double?
+        if spec.hasHingeSensor {
+            angle = try? await controller.hingeAngle()
+        } else {
+            angle = newPosture.presetAngle
+        }
         state.withLock { state in
             state.posture = newPosture
             if let angle { state.hingeAngle = angle }
@@ -1549,9 +1596,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         if let cached, cached.geometry == space, ContinuousClock.now - cached.sampled < .milliseconds(500) {
             return cached.hit(at: point)
         }
-        let map = try await hierarchyReader.withUiAutomation {
-            try await AndroidAgentClient.touchMap(dexURL: dexURL, geometry: space, over: adb)
-        }
+        // The warm reader answers from its own UiAutomation connection when it serves this
+        // emulator; otherwise a one-shot TouchMap process does, with the reader released.
+        let map = try await hierarchyReader.touchMap(
+            over: adb, decode: { try AndroidTouchMap(data: $0, geometry: space) },
+            fallback: { try await AndroidAgentClient.touchMap(dexURL: dexURL, geometry: space, over: self.adb) })
         try Task.checkCancellation()
         try state.withLock { current in
             guard current.touchRevision == revision, try Self.mainGeometry(current) == space else { throw changed }
@@ -1723,16 +1772,25 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     // MARK: Crash reports
 
+    // DropBox dates are wall-clock times in the guest, which may be in a
+    // different time zone from the Mac. Unknown dates remain useful locally.
+    private func reportTimeZone() async -> TimeZone? {
+        guard let zone = try? await adb.shell("getprop persist.sys.timezone", timeout: .seconds(5)).output else { return nil }
+        return TimeZone(identifier: zone.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     public func diagnosticReports() async throws -> [DiagnosticReport] {
+        let timeZone = await reportTimeZone()
         let output = try await adb.check("dumpsys dropbox", timeout: .seconds(30), operation: "listing crash reports")
         var reports: [DiagnosticReport] = []
-        for entry in AndroidParsing.dropboxEntries(output) {
+        for entry in AndroidParsing.dropboxEntries(output, timeZone: timeZone ?? .current) {
             guard let kind = AndroidParsing.reportKind(dropboxTag: entry.tag) else { continue }
             let seconds = Int(entry.date.timeIntervalSince1970)
-            reports.append(
-                DiagnosticReport(
-                    id: "\(entry.tag)@\(seconds)", kind: kind, name: "\(entry.tag)-\(seconds).txt", processName: entry.tag,
-                    date: entry.date))
+            var report = DiagnosticReport(
+                id: "\(entry.tag)@\(seconds)", kind: kind, name: "\(entry.tag)-\(seconds).txt", processName: entry.tag,
+                date: entry.date)
+            if timeZone == nil { report.dateIsEstimated = true }
+            reports.append(report)
         }
         return reports.sorted { $0.date > $1.date }
     }
@@ -1742,10 +1800,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             throw DeviceError.operationFailed("No crash report \(id).")
         }
         let tag = String(id[..<at])
+        let timeZone = await reportTimeZone()
         let output = try await adb.check(
             "dumpsys dropbox --print \(AndroidParsing.shellQuoted(tag))", timeout: .seconds(30), operation: "reading a crash report")
         for section in output.components(separatedBy: "========================================") {
-            if let entry = AndroidParsing.dropboxEntries(section).first,
+            if let entry = AndroidParsing.dropboxEntries(section, timeZone: timeZone ?? .current).first, entry.tag == tag,
                 Int(entry.date.timeIntervalSince1970) == Int(seconds)
             {
                 return Data(section.trimmingCharacters(in: .whitespacesAndNewlines).utf8)

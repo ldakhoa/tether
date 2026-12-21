@@ -88,7 +88,7 @@ final class Model: ObservableObject {
     }
 }
 
-enum Route: Hashable { case details, list, dups, reorder }
+enum Route: Hashable { case details, list, dups, reorder, tabs, bottomBar }
 
 struct RootView: View {
     @StateObject private var model = Model()
@@ -125,6 +125,8 @@ struct RootView: View {
                             NavButton("Open list", id: "nav_list") { go(.list, "list") }
                             NavButton("Duplicates", id: "nav_dups") { go(.dups, "dups") }
                             NavButton("Reorder", id: "nav_reorder") { go(.reorder, "reorder") }
+                            NavButton("Tab bar", id: "nav_tabs") { go(.tabs, "tabs") }
+                            NavButton("Bottom toolbar", id: "nav_bottom_bar") { go(.bottomBar, "bottom_bar") }
                             NavButton("Open sheet", id: "btn_sheet") {
                                 BenchLog.tap("btn_sheet")
                                 model.note = ""
@@ -143,6 +145,8 @@ struct RootView: View {
                 case .list: ListView(model: model)
                 case .dups: DupsView(model: model)
                 case .reorder: ReorderView(model: model)
+                case .tabs: TabsView()
+                case .bottomBar: BottomBarView()
                 }
             }
         }
@@ -274,5 +278,40 @@ struct SheetView: View {
         }
         .padding()
         .presentationDetents([.medium])
+    }
+}
+
+/// Rows that scroll under a tab bar. Not part of the timed contract: it shows what a read of the
+/// screen finds in a bar drawn over content.
+struct TabsView: View {
+    var body: some View {
+        TabView {
+            Tab("Rows", systemImage: "list.bullet") {
+                List(0..<60, id: \.self) { i in
+                    Button("Tab row \(i)") {}.accessibilityIdentifier("tab_row_\(i)")
+                }
+            }
+            Tab("Other", systemImage: "square") {
+                Text("Other tab")
+            }
+        }
+        .navigationTitle("Tab bar")
+    }
+}
+
+/// Rows that scroll under a bottom toolbar, as `TabsView` does under a tab bar.
+struct BottomBarView: View {
+    var body: some View {
+        List(0..<60, id: \.self) { i in
+            Button("Bar row \(i)") {}.accessibilityIdentifier("bar_row_\(i)")
+        }
+        .navigationTitle("Bottom toolbar")
+        .toolbar {
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button("Archive") {}.accessibilityIdentifier("bar_archive")
+                Spacer()
+                Button("Share") {}.accessibilityIdentifier("bar_share")
+            }
+        }
     }
 }

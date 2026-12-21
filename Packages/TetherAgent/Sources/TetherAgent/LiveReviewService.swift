@@ -62,7 +62,7 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
         store.observe(observer: ReviewObserverAdapter { changes.send(()) })
     }
 
-    /// Attaches the live agent server so `snapshotElements` registers live `@e…` refs in `ax_refs`.
+    /// Attaches the agent server so saved reviews can share their element refs with agents.
     public func attach(server: TetherAgentServer) {
         self.server = server
     }

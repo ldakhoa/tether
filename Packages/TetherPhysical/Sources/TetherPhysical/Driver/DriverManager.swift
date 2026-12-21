@@ -124,12 +124,22 @@ public struct DriverConfiguration: Hashable, Sendable {
     /// `Packages/TetherPhysical/Driver/TetherDriver.xcodeproj`, found from this file's path: for
     /// the package's own tests and tools. The app builds from a copy it carries.
     public static var defaultProjectURL: URL {
+        #if DEBUG
         URL(filePath: #filePath)
             .deletingLastPathComponent()  // Driver
             .deletingLastPathComponent()  // TetherPhysical
             .deletingLastPathComponent()  // Sources
             .deletingLastPathComponent()  // package root
             .appending(path: "Driver/TetherDriver.xcodeproj", directoryHint: .isDirectory)
+        #else
+        // Release builds carry the project and must not embed the build machine's path.
+        let bundle = Bundle.main
+        let root = bundle.bundleURL.pathExtension == "app"
+            ? (bundle.resourceURL ?? bundle.bundleURL).appending(path: "DriverProject")
+            : (bundle.executableURL ?? bundle.bundleURL).deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: "driver")
+        return root.appending(path: "Driver/TetherDriver.xcodeproj", directoryHint: .isDirectory)
+        #endif
     }
 
     /// Build settings for `xcodebuild`. Throws when a device build has no team.

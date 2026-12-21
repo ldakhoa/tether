@@ -104,11 +104,11 @@ impl Client {
 
     /// What every request of a client of the 2026-07-28 protocol carries in `_meta`. Such a
     /// client sends no `initialize`.
-    fn inline_meta(software: &str) -> Value {
+    fn inline_meta(software: &str, title: &str) -> Value {
         json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientInfo":
-                {"name": software, "title": "Test Agent", "version": "9.9"},
+                {"name": software, "title": title, "version": "9.9"},
             "io.modelcontextprotocol/clientCapabilities": {}
         })
     }
@@ -352,7 +352,7 @@ async fn an_agent_that_never_sends_initialize_is_known_by_what_its_requests_carr
         ("test-agent", false, false),
     ] {
         // It opens with server/discover, which is where it gets the instructions.
-        let meta = Client::inline_meta(software);
+        let meta = Client::inline_meta(software, "Test Agent");
         let mut client = Client::connect(&s.path).await;
         let discovered = client
             .request("server/discover", json!({"_meta": meta}))
@@ -386,7 +386,7 @@ async fn an_agent_that_never_sends_initialize_is_known_by_what_its_requests_carr
 
     // Its name reaches the activity feed, as a name from initialize does.
     let mut client = Client::connect(&s.path).await;
-    let meta = Client::inline_meta("claude-code");
+    let meta = Client::inline_meta("claude-code", "Test Agent");
     let response = client
         .request(
             "tools/call",
@@ -398,6 +398,80 @@ async fn an_agent_that_never_sends_initialize_is_known_by_what_its_requests_carr
     let last = feed.last().expect("the call is in the feed");
     assert_eq!(last.client.name, "Test Agent");
     assert_eq!(last.client.version.as_deref(), Some("9.9"));
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_client_is_named_in_activity_and_approval_without_initialize() {
+    let s = setup(vec![Some(ApprovalDecision::Deny)]);
+    s.server.start().await.unwrap();
+    let mut client = Client::connect(&s.path).await;
+    let meta = Client::inline_meta("claude-code", "Claude Code");
+    for method in ["server/discover", "tools/list"] {
+        let response = client.request(method, json!({"_meta": meta})).await;
+        assert!(response["error"].is_null(), "{response}");
+    }
+    let denied = client
+        .request(
+            "tools/call",
+            json!({
+                "_meta": meta, "name": "open_url", "arguments": {"url": "https://example.com"}
+            }),
+        )
+        .await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    let feed = s.feed.finished();
+    assert_eq!(feed[0].client.name, "Claude Code");
+    assert_eq!(feed[0].client.version.as_deref(), Some("9.9"));
+    assert_eq!(s.approvals.asked.lock().unwrap()[0].client, feed[0].client);
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unnamed_inline_client_stays_unidentified_and_needs_metadata_on_every_call() {
+    let s = setup(vec![]);
+    s.server.start().await.unwrap();
+    let mut client = Client::connect(&s.path).await;
+    let listed = client
+        .request(
+            "tools/call",
+            json!({
+                "_meta": Client::inline_meta(" ", ""), "name": "list_devices", "arguments": {}
+            }),
+        )
+        .await;
+    assert!(text_of(&listed).starts_with("id | name"));
+    assert_eq!(s.feed.finished()[0].client.name, "Unknown agent");
+    let missing = client.call("list_devices", json!({})).await;
+    assert_eq!(missing["error"]["code"], -32602, "{missing}");
+    assert_eq!(s.feed.finished().len(), 1);
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_inline_call_cannot_share_a_session_grant_with_another_agent() {
+    let s = setup(vec![Some(ApprovalDecision::AllowForSession)]);
+    s.server.start().await.unwrap();
+    let mut client = Client::connect(&s.path).await;
+    let params = |name, title| {
+        json!({
+            "_meta": Client::inline_meta(name, title),
+            "name": "open_url", "arguments": {"url": "https://example.com"}
+        })
+    };
+    let opened = client
+        .request("tools/call", params("test-agent", " "))
+        .await;
+    assert_eq!(text_of(&opened), "Opened https://example.com.");
+    assert_eq!(s.feed.finished()[0].client.name, "test-agent");
+    for changed in [params("other", "test-agent"), params("test-agent", "Other")] {
+        let refused = client.request("tools/call", changed).await;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    let again = client.request("tools/call", params("test-agent", "")).await;
+    assert_eq!(text_of(&again), "Opened https://example.com.");
+    assert_eq!(s.feed.finished().len(), 2);
+    assert_eq!(s.approvals.asked.lock().unwrap().len(), 1);
     s.server.stop().await;
 }
 
@@ -535,17 +609,18 @@ async fn stop_start_restart_and_the_state_file() {
         other.feed.clone(),
         Arc::new(FakeBackend::new()),
     );
+    let owner = read_state(&s.path).unwrap();
     let rival = AgentServer::new(host2, s.path.clone(), "0");
-    let _ = tether_core::statefile::write_state(
-        &s.path,
-        &tether_core::statefile::ServerState::current(ServerSwitch::On),
-    );
+    assert_eq!(read_state(&s.path).unwrap(), owner);
     assert!(matches!(
         rival.start().await,
         Err(SocketError::AlreadyRunning(_))
     ));
     assert!(matches!(rival.status(), ServerStatus::Failed(_)));
-    assert_eq!(read_state(&s.path).unwrap().server, ServerSwitch::On);
+    rival.stop().await;
+    assert_eq!(rival.status(), ServerStatus::Stopped);
+    assert_eq!(read_state(&s.path).unwrap(), owner);
+    assert!(s.path.exists());
 
     s.server.stop().await;
     assert!(!s.path.exists());
@@ -720,6 +795,10 @@ async fn a_host_with_nobody_asks_the_callers_terminal_over_the_wire() {
                 json!({"name": "open_url", "arguments": {"url": "https://example.com"}}),
             )
             .await;
+        // The caller is told a question went out, then the host's "nobody here" sends it on.
+        let notice = cli.next_message().await;
+        assert_eq!(notice["method"], tether_core::terminal::ASKING);
+        assert!(notice.get("id").is_none());
         let question = cli.next_message().await;
         assert_eq!(question["method"], tether_core::terminal::METHOD);
         assert_eq!(question["params"]["kind"], "approve");
@@ -735,7 +814,7 @@ async fn a_host_with_nobody_asks_the_callers_terminal_over_the_wire() {
         assert_eq!(text_of(&cli.response(id).await), expected);
     }
 
-    // An agent's client, even one that shows MCP forms, did not declare a terminal: nothing is
+    // An agent's client, even one that shows MCP forms, did not declare a terminal: no question is
     // sent to it, and it is told nobody was there.
     let mut agent = Client::handshake_with(&s.path, json!({"elicitation": {}})).await;
     let refused = agent

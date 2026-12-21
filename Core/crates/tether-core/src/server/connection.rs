@@ -1,8 +1,7 @@
 //! One MCP session over one accepted socket connection.
 
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -31,6 +30,8 @@ const MAX_LINE: usize = 32 * 1024 * 1024;
 
 /// How long a cancelled call may take to lift its fingers before its future is dropped.
 const CANCEL_GRACE: Duration = Duration::from_secs(1);
+
+const UNKNOWN_AGENT: &str = "Unknown agent";
 
 pub const SERVER_NAME: &str = "tether";
 
@@ -65,8 +66,8 @@ struct Connection {
     headless: bool,
     /// The host keeps one person per device ([`crate::tools::ToolHost::holds`]).
     sessions: bool,
-    /// The client has said who it is, in `initialize` or in a request's `_meta`.
-    met: AtomicBool,
+    /// The client's software name and the name shown in approval prompts.
+    client_names: OnceLock<(String, String)>,
 }
 
 impl Connection {
@@ -75,10 +76,38 @@ impl Connection {
     fn meet(
         &self,
         info: &Implementation,
+        capabilities: impl FnOnce() -> ClientCapabilities,
+        peer: &rmcp::service::Peer<RoleServer>,
+    ) -> Result<(), McpError> {
+        let name = [info.title.as_deref(), Some(info.name.as_str())]
+            .into_iter()
+            .flatten()
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or(UNKNOWN_AGENT);
+
+        // Calls can arrive concurrently. Finish identifying the client before any call uses
+        // the session, and keep its approvals with the agent the user saw.
+        let (software, displayed) = self.client_names.get_or_init(|| {
+            let version = (!info.version.is_empty()).then_some(info.version.as_str());
+            self.session.identify(name, version);
+            self.configure(&info.name, &capabilities(), peer);
+            (info.name.clone(), name.to_owned())
+        });
+        if software != &info.name || displayed != name {
+            return Err(McpError::invalid_params(
+                "The MCP client changed. Open a new connection for each agent.",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    fn configure(
+        &self,
+        software: &str,
         capabilities: &ClientCapabilities,
         peer: &rmcp::service::Peer<RoleServer>,
     ) {
-        self.met.store(true, Ordering::Relaxed);
         if capabilities
             .experimental
             .as_ref()
@@ -94,19 +123,10 @@ impl Connection {
             Some(source) => self
                 .session
                 .identify_software(source.defaults().client_name),
-            None => self.session.identify_software(&info.name),
+            None => self.session.identify_software(software),
         }
-        let name = info
-            .title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&info.name);
-        self.session.identify(
-            name,
-            Some(&info.version)
-                .filter(|v| !v.is_empty())
-                .map(String::as_str),
-        );
+        self.session
+            .attach_notice(crate::terminal::PeerNotice::new(peer.clone()));
         // The `tether` command declares this only when a person is at its terminal; the server
         // then asks there when the host has nobody to ask (see `crate::terminal`).
         if crate::terminal::declared(capabilities) {
@@ -118,15 +138,15 @@ impl Connection {
     /// A client of the 2026-07-28 protocol sends no `initialize`: it opens with
     /// `server/discover`, and every request names it in `_meta`. The first request that does is
     /// where Tether learns who it is.
-    fn meet_in_request(&self, context: &RequestContext<RoleServer>) {
-        if self.met.load(Ordering::Relaxed) {
-            return;
-        }
+    fn meet_in_request(&self, context: &RequestContext<RoleServer>) -> Result<(), McpError> {
         let Some(info) = context.meta.client_info() else {
-            return;
+            return Ok(());
         };
-        let capabilities = context.meta.client_capabilities().unwrap_or_default();
-        self.meet(&info, &capabilities, &context.peer);
+        self.meet(
+            &info,
+            || context.meta.client_capabilities().unwrap_or_default(),
+            &context.peer,
+        )
     }
 
     /// The instructions for the agent that connected: it is pointed at run_goal when that is
@@ -221,9 +241,13 @@ impl ServerHandler for Connection {
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
-        context.peer.set_peer_info(request.clone());
-        self.meet(&request.client_info, &request.capabilities, &context.peer);
         let mut result = self.negotiate_initialize(&request)?;
+        self.meet(
+            &request.client_info,
+            || request.capabilities.clone(),
+            &context.peer,
+        )?;
+        context.peer.set_peer_info(request);
         result.instructions = Some(self.instructions());
         Ok(result)
     }
@@ -232,7 +256,7 @@ impl ServerHandler for Connection {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, McpError> {
-        self.meet_in_request(&context);
+        self.meet_in_request(&context)?;
         let mut info = self.get_info();
         info.instructions = Some(self.instructions());
         Ok(DiscoverResult::from_server_info(
@@ -246,7 +270,7 @@ impl ServerHandler for Connection {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        self.meet_in_request(&context);
+        self.meet_in_request(&context)?;
         let goals = self.prefers_goals();
         Ok(ListToolsResult::with_all_items(
             self.session
@@ -273,7 +297,7 @@ impl ServerHandler for Connection {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        self.meet_in_request(&context);
+        self.meet_in_request(&context)?;
         let token = context.ct.clone();
         let session = self.session.clone();
         let name = request.name.to_string();
@@ -318,7 +342,7 @@ pub async fn serve(
     };
     let headless = host.headless;
     let sessions = host.holds.is_some();
-    let session = Arc::new(ToolSession::new(host, AgentClient::new("Unknown agent")));
+    let session = Arc::new(ToolSession::new(host, AgentClient::new(UNKNOWN_AGENT)));
     // Every agent is one holder in the remote control's device sessions, when it keeps them.
     session.keep_to_device_holds();
     let handler = Connection {
@@ -326,7 +350,7 @@ pub async fn serve(
         version,
         headless,
         sessions,
-        met: AtomicBool::new(false),
+        client_names: OnceLock::new(),
     };
     let transport = AsyncRwTransport::<RoleServer, _, _>::new_server(read, write)
         .with_max_line_length(MAX_LINE);

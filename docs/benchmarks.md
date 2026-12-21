@@ -1,8 +1,8 @@
 # Benchmarks
 
-Two kinds of timing, both on an iPhone simulator: [one confirmed tap](#one-confirmed-tap), with
-no model, against other ways of driving a simulator, and [whole tasks done by an
-agent](#agent-task-timings), with the model's thinking included.
+Two kinds of timing: [one confirmed tap](#one-confirmed-tap), with no model, against other ways
+of driving an iPhone simulator and an Android emulator, and [whole tasks done by an
+agent](#agent-task-timings) on an iPhone simulator, with the model's thinking included.
 
 ## One confirmed tap
 
@@ -97,30 +97,45 @@ tapped refs from the screen its previous `tap` returned, the others tapped ident
 
 ### Android 15 emulator
 
-Tether MCP at revision `4cd62a4d` (nothing these tests use changed by `3018d1d3`) against Appium
-4.1.0 with UiAutomator2 driver 10.8.8, on an Android 15 (API 35) emulator with the Pixel 5 profile,
-timed with [`Tools/AutomationBench`](../Tools/AutomationBench/README.md). Appium ran with zero waits
-(`waitForIdleTimeout` 0, `actionAcknowledgmentTimeout` 0) and with its defaults (10 s and 3 s).
-Tether and Appium cannot both hold Android's UiAutomation, so each ran alone, block by block, in
-opposite orders.
+Tether MCP at revision `d833feda` against Appium 4.1.0 with UiAutomator2 driver 10.8.8, on an
+Android 15 (API 35) emulator with the Pixel 5 profile, timed with
+[`Tools/AutomationBench`](../Tools/AutomationBench/README.md). Appium ran with zero waits
+(`waitForIdleTimeout` 0, `actionAcknowledgmentTimeout` 0) and with its defaults (10 s and 3 s), and
+each session reported its settings back. Tether and Appium cannot both hold Android's UiAutomation,
+so each ran alone, in two blocks of ten with the clients in opposite orders. Every answer was
+checked against the fixture's own event log or the controls the screen must show.
+
+A ref tap with the updated screen, in the instrument's fixture app with classic views. Appium
+clicked an element it had found before the timing started, waited until the status label showed
+the new text, and read the page source. Tether made one `tap` call with `return_ui`, on a ref
+from a `describe_ui` read before the timing started:
+
+| Client | Median | p95 | Confirmed |
+| --- | ---: | ---: | ---: |
+| Appium, zero waits | 57.5 | 115.9 | 20 of 20 |
+| Tether MCP | 402.4 | 414.3 | 20 of 20 |
+| Appium, default waits | 546.8 | 629.6 | 20 of 20 |
+
+In a separate run with Tether's trace turned on, about 150 ms of the median tap came before the
+touch: Tether read the screen, looked up which element Android's accessibility service had under
+the point, waited 80 ms, read the whole screen again and looked once more, to make sure the element
+had not moved. About 250 ms came after the touch, reading the screen until it settled.
 
 Reading the whole screen of the Settings app, 20 reads each:
 
 | Client | Median | p95 |
 | --- | ---: | ---: |
-| Appium, default waits | 19.2 | 24.2 |
-| Appium, zero waits | 19.8 | 22.0 |
-| Tether MCP | 22.7 | 24.5 |
-
-A ref tap with the updated screen, in the instrument's fixture app with classic views, took
-798.0 ms in Tether MCP (p95 856.6 ms, 20 of 20 confirmed). Appium has no time for it: after the
-instrument relaunched the fixture, UiAutomator2 no longer found the app's status label, so each of
-its runs stopped before the first tap.
+| Appium, zero waits | 19.5 | 176.5 |
+| Appium, default waits | 19.8 | 65.7 |
+| Tether MCP | 22.9 | 24.7 |
 
 ### Limits
 
 - One iOS run and one Android run, on one Mac. Other work on the Mac kept running; the one-minute
-  load before each block was at most 5.5.
+  load before each client's run was at most 5.5 for iOS and 7.5 for Android.
+- Medians changed little between runs, p95 more: in three earlier Android runs on the same
+  emulator, every median was within 21 ms of the ones above, while a few slow samples moved some
+  p95 values by up to 220 ms, for Tether and for Appium.
 - XcodeBuildMCP's times changed a lot from one run to the next: in trial runs on the same
   simulator, one of its taps took between 1.5 and 3.9 s.
 - Tether at `3018d1d3` keeps the simulator's input connection open from its first command until

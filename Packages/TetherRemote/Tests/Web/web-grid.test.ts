@@ -538,6 +538,14 @@ test('a mirror says which stream ended and which started again, and a mirror mad
   assert.equal(again.mirror.status, 'starting', 'choosing it again starts it');
   assert.deepEqual(told.at(-1), [device(0).id, null]);
 
+  // A layout switch must keep the previous session's end until a deliberate choice.
+  const leaving = f.tile(true, '', () => true, (deviceId, reason) => told.push([deviceId, reason]));
+  leaving.mirror.restoreEnded(device(1).id, 'ended');
+  leaving.mirror.setCodecPreference('mjpeg');
+  assert.equal(leaving.mirror.status, 'ended');
+  leaving.mirror.stop(true);
+  assert.deepEqual(told.at(-1), [device(1).id, 'ended']);
+
   // Stopping an ended stream is also the person's: it no longer counts as ended.
   const stopped = f.tile(true, '', () => true, (deviceId, reason) => told.push([deviceId, reason]));
   stopped.mirror.restoreEnded(device(1).id, 'ended');

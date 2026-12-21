@@ -136,22 +136,21 @@ pub(super) async fn after_run(
 /// snapshot of `tree`, the live read that decided it.
 pub(super) fn final_screen(
     host: &ToolHost,
+    refs: &ax_refs::RefOwner,
     device_id: &str,
     tree: UiElement,
     interactive_only: bool,
     action: &str,
     skipped: bool,
 ) -> String {
-    let snapshot = ax_refs::lock(&host.ax_refs)
-        .entry(device_id.to_owned())
-        .or_default()
-        .snapshot(
-            tree,
-            SnapshotFilter {
-                interactive_only,
-                include_offscreen: false,
-            },
-        );
+    let snapshot = ax_refs::lock(&host.ax_refs, refs).snapshot(
+        device_id,
+        tree,
+        SnapshotFilter {
+            interactive_only,
+            include_offscreen: false,
+        },
+    );
     let mut result = json!({"action": action, "ui": snapshot});
     if skipped {
         result["skipped"] = json!(true);

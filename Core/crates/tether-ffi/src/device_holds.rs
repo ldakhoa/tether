@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tether_core::device_holds::{DeviceHolds, LeftRunning};
+use tether_core::device_holds::{AgentWork, DeviceHolds, LeftRunning, WorkChange, WorkPermit};
 
 /// The device sessions of a remote control that keeps one person per device, implemented in
 /// Swift over `DeviceSessions`. Every agent connection is one holder, "an agent".
@@ -26,15 +26,72 @@ pub trait FfiDeviceHolds: Send + Sync {
     /// The agent's start of the device is over, done or failed.
     async fn end_start(&self, device_id: String);
 
-    /// The agents' call left `work` running on the device after it (it started it, or for a
-    /// network capture, found it on): stop it when the agents' session on the device ends, before
-    /// anyone else gets the device, or at once when that session already ended. Returns whether
-    /// the work runs on: `false` when it is stopped at once.
-    async fn left_running(&self, device_id: String, work: FfiLeftRunning) -> bool;
+    /// Remember the original grant before the agent waits for approval or its turn.
+    async fn claim_work(&self, device_id: String) -> FfiWorkAdmission;
+}
 
-    /// The agents stopped what they had left running of `work`'s kind on the device themselves:
-    /// the end of their session stops nothing of that kind.
-    async fn stopped_running(&self, device_id: String, work: FfiLeftRunning);
+#[derive(uniffi::Enum)]
+pub enum FfiWorkAdmission {
+    Allowed { permit: Arc<dyn FfiWorkPermit> },
+    Refused { sentence: String },
+}
+
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiWorkPermit: Send + Sync {
+    /// Returns a refusal if the original hold ended. Never claims a free device.
+    async fn renew(&self) -> Option<String>;
+    async fn begin(&self) -> FfiWorkReservation;
+}
+
+#[derive(uniffi::Record)]
+pub struct FfiWorkReservation {
+    pub ticket: Option<Arc<dyn FfiAgentWork>>,
+}
+
+struct PermitAdapter(Arc<dyn FfiWorkPermit>);
+
+#[async_trait]
+impl WorkPermit for PermitAdapter {
+    async fn renew(&self) -> Result<(), String> {
+        match self.0.renew().await {
+            None => Ok(()),
+            Some(sentence) => Err(sentence),
+        }
+    }
+
+    async fn begin(&self) -> Option<Box<dyn AgentWork>> {
+        Some(Box::new(WorkAdapter(self.0.begin().await.ticket?)))
+    }
+}
+
+/// The Mac retains the original session, including when its fleet connection is replaced.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiAgentWork: Send + Sync {
+    async fn finish(&self, change: FfiWorkChange) -> bool;
+}
+
+#[derive(uniffi::Enum)]
+pub enum FfiWorkChange {
+    Started { work: FfiLeftRunning },
+    Stopped { work: FfiLeftRunning },
+    Unchanged,
+}
+
+struct WorkAdapter(Arc<dyn FfiAgentWork>);
+
+#[async_trait]
+impl AgentWork for WorkAdapter {
+    async fn finish(self: Box<Self>, change: WorkChange) -> bool {
+        self.0
+            .finish(match change {
+                WorkChange::Started(work) => FfiWorkChange::Started { work: work.into() },
+                WorkChange::Stopped(work) => FfiWorkChange::Stopped { work: work.into() },
+                WorkChange::Unchanged => FfiWorkChange::Unchanged,
+            })
+            .await
+    }
 }
 
 /// Something an agent's call left running on a device after it returned.
@@ -42,8 +99,11 @@ pub trait FfiDeviceHolds: Send + Sync {
 pub enum FfiLeftRunning {
     /// A screen recording, writing the movie at `path`.
     Recording { path: String },
-    /// A network capture the call's `network_start` left on, whoever had started it.
-    NetworkCapture,
+    /// A network capture the call's `network_start` left on, whoever had started it. `capture`
+    /// names it, so its cleanup leaves alone a capture started after it ended.
+    NetworkCapture { capture: Option<u64> },
+    /// The proxy stopped but the guest still needs its original network settings.
+    NetworkRouteReset,
     /// A rolling frame buffer.
     RollingBuffer,
 }
@@ -52,7 +112,8 @@ impl From<LeftRunning> for FfiLeftRunning {
     fn from(work: LeftRunning) -> Self {
         match work {
             LeftRunning::Recording { path } => Self::Recording { path },
-            LeftRunning::NetworkCapture => Self::NetworkCapture,
+            LeftRunning::NetworkCapture { capture } => Self::NetworkCapture { capture },
+            LeftRunning::NetworkRouteReset => Self::NetworkRouteReset,
             LeftRunning::RollingBuffer => Self::RollingBuffer,
         }
     }
@@ -93,13 +154,10 @@ impl DeviceHolds for DeviceHoldsAdapter {
         self.0.end_start(device_id.to_owned()).await;
     }
 
-    async fn left_running(&self, device_id: &str, work: LeftRunning) -> bool {
-        self.0.left_running(device_id.to_owned(), work.into()).await
-    }
-
-    async fn stopped_running(&self, device_id: &str, work: LeftRunning) {
-        self.0
-            .stopped_running(device_id.to_owned(), work.into())
-            .await;
+    async fn claim_work(self: Arc<Self>, device_id: &str) -> Result<Arc<dyn WorkPermit>, String> {
+        match self.0.claim_work(device_id.to_owned()).await {
+            FfiWorkAdmission::Allowed { permit } => Ok(Arc::new(PermitAdapter(permit))),
+            FfiWorkAdmission::Refused { sentence } => Err(sentence),
+        }
     }
 }

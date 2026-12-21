@@ -158,7 +158,8 @@
 //! the client's name and wait for the device's turn like any other call.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
@@ -243,7 +244,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 88] = [
+pub const REMOTE_TOOLS: [RemoteTool; 90] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &[
@@ -290,9 +291,21 @@ pub const REMOTE_TOOLS: [RemoteTool; 88] = [
         tool: Tool::BootDevice,
         arguments: &["cold_boot"],
     },
-    // Off and on again, as one call the host finishes even when the page goes away.
+    // Off and on again, as one call the host finishes even when the page goes away; `slim`
+    // is the Info tab's Restart as Slim / Full Simulator.
     RemoteTool {
         tool: Tool::RestartDevice,
+        arguments: &["slim"],
+    },
+    // The Info tab's Slim and Shared Cache rows, and its Build Cache button, which sits under
+    // the text saying what a build costs. A build erases nothing; it takes minutes and about
+    // 4 GB of disk.
+    RemoteTool {
+        tool: Tool::DescribeSimulator,
+        arguments: &["format"],
+    },
+    RemoteTool {
+        tool: Tool::BuildSharedCache,
         arguments: &[],
     },
     // Erase All Content and Settings, after the page's own confirmation (see "Deleting, wiping
@@ -707,8 +720,8 @@ pub const REMOTE_TOOLS: [RemoteTool; 88] = [
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
 // `network_start` is answered by the host's network-capture setting, `open_url` and
-// `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data` and
-// `erase_device` by the page's own confirmation (see `RemoteTools::call`). App removal and data resets still ask.
+// `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data`, `erase_device`
+// and `build_shared_cache` by the page's own confirmation (see `RemoteTools::call`). App removal and data resets still ask.
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
         || asks_the_person(tool.name())
@@ -726,6 +739,7 @@ fn may_offer(tool: Tool) -> bool {
                 | Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
                 | Tool::EraseDevice
+                | Tool::BuildSharedCache
                 | Tool::PasteText
                 | Tool::GetPasteboard
         )
@@ -806,6 +820,13 @@ fn check_browser_name(name: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+impl Tool {
+    /// The browser tracks ownership and cleanup of these resources by the device ID it sent.
+    pub(super) fn requires_exact_browser_id(self) -> bool {
+        self.is_network() || matches!(self, Self::StartRecording | Self::StopRecording)
+    }
+}
+
 /// Checks a remote call against the list and returns the tool and the arguments to run it with:
 /// the client's own, after checking each is allowed, and `device`.
 pub fn remote_arguments(
@@ -824,6 +845,13 @@ pub fn remote_arguments(
             "{name}: the arguments are larger than {} KB.",
             MAX_ARGUMENTS_BYTES / 1024
         )));
+    }
+    // Automatic cleanup uses the exact browser key. Do not let trimming or
+    // name resolution start a capture that its matching cleanup cannot find.
+    if spec.tool.requires_exact_browser_id() && device_id != device_id.trim() {
+        return Err(ToolFailure::Invalid(
+            "Select the exact device ID for recording or network capture.".into(),
+        ));
     }
     let device_id = device_id.trim();
     if spec.takes_device() {
@@ -953,14 +981,56 @@ pub fn remote_arguments(
 /// What a remote client is told when it calls a network tool the host does not allow.
 pub const NETWORK_CAPTURE_OFF: &str = "Network capture in the browser is turned off on the Mac (Settings > Remote > Allow Network Capture in the Browser).";
 
+/// One browser call's host-side record. Its result may arrive too late to answer the
+/// browser, but the session still needs to know exactly what it has to stop.
+#[derive(Default)]
+pub struct RemoteWork {
+    dispatched: AtomicBool,
+    dispatching: AtomicBool,
+    pub(super) recording: OnceLock<String>,
+    pub(super) capture: OnceLock<u64>,
+}
+
+impl RemoteWork {
+    /// Whether this call reached the recorder or proxy. A failed setup can
+    /// leave a route to restore without returning a capture ID.
+    pub fn dispatched(&self) -> bool {
+        self.dispatched.load(Ordering::Acquire)
+    }
+
+    pub fn recording(&self) -> Option<String> {
+        self.recording.get().cloned()
+    }
+
+    pub fn capture_id(&self) -> Option<u64> {
+        self.capture.get().copied()
+    }
+
+    /// Dropping the future that waits for a Swift callback does not stop the host operation.
+    /// Keep the browser's work ticket until a dispatched start or stop has actually returned.
+    pub(super) async fn dispatch<T>(
+        &self,
+        operation: impl std::future::Future<Output = T>,
+    ) -> Result<T, ToolFailure> {
+        if crate::device::current_cancellation().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        self.dispatched.store(true, Ordering::Release);
+        self.dispatching.store(true, Ordering::Release);
+        let result = operation.await;
+        self.dispatching.store(false, Ordering::Release);
+        Ok(result)
+    }
+}
+
 /// Runs remote clients' calls on one tool host.
 pub struct RemoteTools {
     host: Arc<ToolHost>,
     /// Whether the `network_*` tools are offered: the person's second consent, off unless the host turns it on.
     network_capture: bool,
-    /// The network tools see only requests that started after this: see
-    /// [`RemoteTools::with_network_since`].
-    network_since: Option<SystemTime>,
+    /// Network requests, log entries and crash reports are limited to this session: see
+    /// [`RemoteTools::with_session_since`].
+    session_since: Option<SystemTime>,
 }
 
 impl RemoteTools {
@@ -969,7 +1039,7 @@ impl RemoteTools {
         Self {
             host,
             network_capture: false,
-            network_since: None,
+            session_since: None,
         }
     }
 
@@ -979,11 +1049,11 @@ impl RemoteTools {
         self
     }
 
-    /// Shows the caller only the network requests that started after `since`, and counts only
-    /// those: on a Mac that keeps device sessions, the start of the browser's session on the
+    /// Shows and counts only network requests, logs and reports from this session. Set
+    /// `since` to the start of the browser's session on the
     /// device, so a person never reads what the session before theirs recorded.
-    pub fn with_network_since(mut self, since: Option<SystemTime>) -> Self {
-        self.network_since = since;
+    pub fn with_session_since(mut self, since: Option<SystemTime>) -> Self {
+        self.session_since = since;
         self
     }
 
@@ -998,6 +1068,14 @@ impl RemoteTools {
             .collect()
     }
 
+    /// A session for a browser's call. What it reads (`describe_ui` with refs keeps it as refs)
+    /// is its person's: none of it reaches an agent as a ref, a tap hint or a diff's baseline.
+    fn persons_session(&self, client: AgentClient) -> ToolSession {
+        let mut session = ToolSession::new(Arc::clone(&self.host), client);
+        session.reads_for_person();
+        session
+    }
+
     /// Runs one call for `client`. It is cancelled, and fails, when `cancel` fires or after
     /// `timeout`.
     pub async fn call(
@@ -1008,6 +1086,50 @@ impl RemoteTools {
         arguments_json: &str,
         timeout: Duration,
         cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        self.call_with_capture_id(client, device_id, name, arguments_json, timeout, cancel)
+            .await
+            .map(|(output, _)| output)
+    }
+
+    /// Like [`Self::call`], with a host-only receipt for a capture started or observed
+    /// by this call. Only the tool output is for the browser.
+    pub async fn call_with_capture_id(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        name: &str,
+        arguments_json: &str,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<(ToolOutput, Option<u64>), ToolFailure> {
+        let work = Arc::new(RemoteWork::default());
+        let output = self
+            .call_tracking(
+                client,
+                device_id,
+                name,
+                arguments_json,
+                timeout,
+                cancel,
+                work.clone(),
+            )
+            .await?;
+        Ok((output, work.capture_id()))
+    }
+
+    /// As above, retaining the host receipt even if the response was withdrawn.
+    /// The caller supplies a fresh receipt for this call only.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_tracking(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        name: &str,
+        arguments_json: &str,
+        timeout: Duration,
+        cancel: CancellationToken,
+        work: Arc<RemoteWork>,
     ) -> Result<ToolOutput, ToolFailure> {
         let (spec, arguments) = remote_arguments(name, device_id, arguments_json)?;
         if spec.tool.is_network() && !self.network_capture {
@@ -1040,7 +1162,17 @@ impl RemoteTools {
         } else {
             None
         };
-        let mut session = ToolSession::new(Arc::clone(&self.host), client);
+        let mut session = self.persons_session(client);
+        if matches!(
+            spec.tool,
+            Tool::StartRecording
+                | Tool::StopRecording
+                | Tool::NetworkStart
+                | Tool::NetworkStop
+                | Tool::NetworkStatus
+        ) {
+            session.remote_work = Some(work.clone());
+        }
         // Use the descriptor the session actually resolves. Checking a name here and
         // resolving it again later could select a different device after a rename.
         if matches!(
@@ -1055,10 +1187,20 @@ impl RemoteTools {
         ) {
             session.confirmed_by_caller(spec.tool);
         }
+        // The page reads a simulator's Slim and Shared Cache rows by itself while its Info tab
+        // is open, every few seconds while a build runs: not something to list as activity.
+        if spec.tool == Tool::DescribeSimulator {
+            session.leave_out_of_activity();
+        }
+        // The page's Restart as Slim (or Full) Simulator is the person's choice, kept as the Mac
+        // keeps it.
+        if spec.tool == Tool::RestartDevice {
+            session.remember_slim_choice();
+        }
         // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
         session.return_app_files();
-        if let Some(since) = self.network_since {
-            session.show_network_since(since);
+        if let Some(since) = self.session_since {
+            session.show_session_since(since);
         }
         if spec.tool == Tool::NetworkStart {
             // The device must be one Tether routes itself; a phone is set up from the Mac.
@@ -1096,7 +1238,7 @@ impl RemoteTools {
             session.allow_without_asking(Tool::SetTetherSetting);
         }
         // The page asked its person with the Mac's own words, so the person at the Mac is not
-        // asked again. Only this call's session is allowed, so an agent's call still asks; the
+        // asked again (a shared-cache build erases nothing, but is confirmed the same way). Only this call's session is allowed, so an agent's call still asks; the
         // tool still refuses a real device and a running emulator before anything is erased.
         let erasing = matches!(
             spec.tool,
@@ -1105,6 +1247,7 @@ impl RemoteTools {
                 | Tool::EraseDevice
                 | Tool::EraseSimulator
                 | Tool::ClearNotifications
+                | Tool::BuildSharedCache
         );
         if erasing {
             session.confirmed_by_caller(spec.tool);
@@ -1120,13 +1263,19 @@ impl RemoteTools {
         } else {
             None
         };
-        let call = with_cancellation(cancel.clone(), session.call(spec.name(), &arguments));
-        let result = tokio::select! {
-            result = call => result,
-            _ = tokio::time::sleep(timeout) => {
-                cancel.cancel();
-                let after = super::session::describe_duration(timeout);
-                Err(ToolFailure::Failed(timed_out(spec.tool, name, &after)))
+        let result = {
+            let call = with_cancellation(cancel.clone(), session.call(spec.name(), &arguments));
+            tokio::pin!(call);
+            tokio::select! {
+                result = &mut call => result,
+                _ = tokio::time::sleep(timeout) => {
+                    cancel.cancel();
+                    if work.dispatching.load(Ordering::Acquire) {
+                        let _ = call.await;
+                    }
+                    let after = super::session::describe_duration(timeout);
+                    Err(ToolFailure::Failed(timed_out(spec.tool, name, &after)))
+                }
             }
         };
         if let (Some(reservation), Ok(output)) = (creating, &result)
@@ -1148,7 +1297,7 @@ impl RemoteTools {
         {
             reservation.record(id);
         }
-        match (spec.tool, result) {
+        let output = match (spec.tool, result) {
             (Tool::TypeText, Ok(output))
                 if !output.is_error && arguments.contains_key("layout") =>
             {
@@ -1168,7 +1317,8 @@ impl RemoteTools {
                 "The uninstall was declined on the host Mac.".into(),
             )),
             (_, result) => result,
-        }
+        }?;
+        Ok(output)
     }
 
     /// Installs an app file a paired browser uploaded, which the host keeps at `staged_path`
@@ -1184,7 +1334,7 @@ impl RemoteTools {
         timeout: Duration,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolFailure> {
-        let session = ToolSession::new(Arc::clone(&self.host), client);
+        let session = self.persons_session(client);
         Self::install_staged(session, device_id, staged_path, timeout, cancel).await
     }
 
@@ -1621,6 +1771,8 @@ mod tests {
                 "shutdown_device",
                 "boot_device",
                 "restart_device",
+                "describe_simulator",
+                "build_shared_cache",
                 "erase_device",
                 "edit_emulator",
                 "clone_simulator",

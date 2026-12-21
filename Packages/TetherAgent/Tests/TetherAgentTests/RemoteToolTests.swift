@@ -87,7 +87,7 @@ import TetherCore
         let names = fixture.server.remoteTools().filter(\.takesDevice).map(\.name)
         #expect(names == [
             "describe_ui", "accessibility_audit", "assert_ui", "set_slider", "scroll", "drag", "press_key", "type_text",
-            "shutdown_device", "boot_device", "restart_device", "erase_device", "edit_emulator",
+            "shutdown_device", "boot_device", "restart_device", "describe_simulator", "build_shared_cache", "erase_device", "edit_emulator",
             "clone_simulator", "erase_simulator", "simulate_biometric", "set_radio", "set_time_zone", "split_view",
             "clear_app_data", "list_notifications", "clear_notifications", "gesture", "fold_timeline", "duplicate_emulator",
             "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "press_button", "system_action", "rotate_crown",
@@ -129,6 +129,45 @@ import TetherCore
         _ = try await execute(id, .keys("cmd+a tab"))
         #expect(session.events.contains { if case .key = $0 { true } else { false } })
         #expect(fixture.approvals.requests.isEmpty)
+    }
+
+    @Test func historyHonorsTheSessionThroughTheBridge() async throws {
+        let fixture = Fixture()
+        let phone = try await fixture.phone()
+        let since = Date().addingTimeInterval(-10)
+        let date = since.addingTimeInterval(5)
+        var unknown = LogEntry(date: date, process: "Notes", message: "undated")
+        unknown.dateIsEstimated = true
+        phone.setLogs([
+            LogEntry(date: since.addingTimeInterval(-5), process: "Notes", message: "earlier"),
+            LogEntry(date: date, process: "Notes", message: "current"), unknown,
+        ])
+        var report = DiagnosticReport(id: "unknown", kind: .crash, name: "unknown.ips", processName: "Notes", date: date)
+        report.dateIsEstimated = true
+        phone.setReports([
+            DiagnosticReport(id: "old", kind: .crash, name: "old.ips", processName: "Notes", date: since.addingTimeInterval(-5)),
+            DiagnosticReport(id: "new", kind: .crash, name: "new.ips", processName: "Notes", date: date), report,
+        ])
+        func read(_ tool: String, _ args: String, after start: Date?) async throws -> String {
+            try await fixture.server.callRemoteTool(
+                clientID: "browser-1", clientName: "Test Browser", deviceID: "FAKE-IPHONE",
+                tool: tool, argumentsJSON: args, timeout: .seconds(10), sessionSince: start
+            ).text
+        }
+        let logs = try await read("read_logs", #"{"last_seconds":86400}"#, after: since)
+        #expect(logs.contains("current"))
+        #expect(!logs.contains("earlier"))
+        #expect(!logs.contains("undated"))
+        let reports = try await read("list_crash_reports", #"{"format":"json"}"#, after: since)
+        #expect(reports.contains("new.ips"))
+        #expect(!reports.contains("old.ips"))
+        #expect(!reports.contains("unknown.ips"))
+        await #expect(throws: AgentRemoteToolError.self) {
+            try await read("read_crash_report", #"{"id":"old"}"#, after: since)
+        }
+        let all = try await read("read_logs", "{}", after: nil)
+        #expect(all.contains("earlier"))
+        #expect(all.contains("undated"))
     }
 
     @Test func anAllowedToolRunsWithoutAskingOrTheSocket() async throws {

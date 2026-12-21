@@ -39,6 +39,7 @@ fn device(
         },
         backend_id: "fake".into(),
         unavailability_reason: reason.map(Into::into),
+        simulator: Default::default(),
     }
 }
 
@@ -297,4 +298,50 @@ async fn the_tools_cannot_run_inside_a_batch() {
         "{result:?}"
     );
     assert!(app.control_calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn approval_for_a_control_or_web_request_does_not_follow_an_alias_into_a_new_hold() {
+    use tether_core::device_holds::{DeviceHolds, fake::FakeDeviceHolds};
+    use tether_core::host::{ApprovalProvider, ApprovalRequest};
+    use tether_core::webinspector::fake::FakeWebInspectorHost;
+    struct Reclaim(Arc<FakeDeviceHolds>, &'static str);
+    #[async_trait::async_trait]
+    impl ApprovalProvider for Reclaim {
+        async fn decide(&self, _: ApprovalRequest) -> ApprovalDecision {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            assert!(self.0.release(self.1).await);
+            self.0.agent_call(self.1).await.unwrap();
+            ApprovalDecision::AllowOnce
+        }
+    }
+    for (id, tool, args) in [
+        (
+            "PHONE",
+            "set_up_device_control",
+            json!({"device":"Test iPhone","team":"ABCDE12345"}),
+        ),
+        (
+            "SIM",
+            "evaluate_webview_js",
+            json!({"device":"Test Simulator","expression":"document.title"}),
+        ),
+    ] {
+        let holds = Arc::new(FakeDeviceHolds::default());
+        let app = Arc::new(FakeAppHost::default().controlling());
+        let web = Arc::new(FakeWebInspectorHost::default());
+        let h = Harness::with(vec![], |host| {
+            host.registry =
+                DeviceRegistry::new(vec![Arc::new(FakeBackend::with_devices("fake", devices()))]);
+            host.holds = Some(holds.clone());
+            host.approvals = Arc::new(Reclaim(holds.clone(), id));
+            host.app = Some(app.clone());
+            host.webinspector = Some(web.clone());
+        });
+        h.session.keep_to_device_holds();
+        let result = h.call(tool, args).await;
+        assert!(app.control_calls().is_empty() && web.calls().is_empty());
+        assert!(failure(result).contains("ended"));
+        assert!(holds.held_by_agents.lock().unwrap().contains(id));
+    }
 }

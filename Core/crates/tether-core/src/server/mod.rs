@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::host::ServerStatus;
-use crate::statefile::{ServerState, ServerSwitch, write_state};
+use crate::statefile::{HostState, ServerState, ServerSwitch, host_state, write_state};
 use crate::tools::ToolHost;
 
 pub use connection::{SERVER_NAME, mcp_tool};
@@ -22,6 +22,7 @@ pub use socket::{MAX_SOCKET_PATH, SocketError};
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 struct Running {
+    ownership: socket::SocketLock,
     shutdown: CancellationToken,
     /// The token the connections accepted now are children of. Cancelling it closes them all and
     /// leaves the listener alone; the next connections get a fresh one.
@@ -46,7 +47,10 @@ fn set_status(host: &ToolHost, slot: &Mutex<ServerStatus>, status: ServerStatus)
 impl AgentServer {
     /// Records "off" in the state file so the helper knows the app is up with its server off.
     pub fn new(host: ToolHost, socket_path: PathBuf, server_version: impl Into<String>) -> Self {
-        if socket::check_length(&socket_path).is_ok() {
+        // A listener from an older build does not yet take the lock.
+        if let Ok(_ownership) = socket::claim(&socket_path)
+            && (!socket_path.exists() || host_state(&socket_path) != HostState::Starting)
+        {
             let _ = write_state(&socket_path, &ServerState::current(ServerSwitch::Off));
         }
         Self {
@@ -80,8 +84,8 @@ impl AgentServer {
         if running.is_some() {
             return Ok(());
         }
-        let listener = match socket::listen(&self.socket_path) {
-            Ok(listener) => listener,
+        let (ownership, listener) = match socket::claim_and_listen(&self.socket_path) {
+            Ok(pair) => pair,
             Err(error) => {
                 set_status(
                     &self.host,
@@ -109,6 +113,7 @@ impl AgentServer {
             connections.clone(),
         ));
         *running = Some(Running {
+            ownership,
             shutdown,
             connections,
             accept,
@@ -138,9 +143,17 @@ impl AgentServer {
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
         let Some(Running {
-            shutdown, accept, ..
+            ownership,
+            shutdown,
+            accept,
+            ..
         }) = running.take()
         else {
+            // Turning off after a failed start clears this host's error. The socket
+            // and state may still belong to another process.
+            if matches!(self.status(), ServerStatus::Failed(_)) {
+                set_status(&self.host, &self.status, ServerStatus::Stopped);
+            }
             return;
         };
         shutdown.cancel();
@@ -154,6 +167,7 @@ impl AgentServer {
         {
             let _ = write_state(&self.socket_path, &ServerState::current(ServerSwitch::Off));
         }
+        drop(ownership);
         set_status(&self.host, &self.status, ServerStatus::Stopped);
     }
 }

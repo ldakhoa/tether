@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import {
   SessionBook,
   ShownDevicesSender,
+  deviceControlState,
   heldCover,
   heldReason,
   endedStays,
+  mayPreview,
   mayShow,
   minutesLeft,
   sessionAccess,
@@ -15,6 +18,7 @@ import {
   sessionLabel,
   shownDevices,
   streamStep,
+  takeControlStreamStep,
   takeOverQuestion,
   tickInterval,
 } from '../../Web/src/lib/sessions.ts';
@@ -157,7 +161,7 @@ test('a device whose stream ended is not shown to the host, whatever the view, u
   assert.deepEqual(shownDevices({ ...view, view: 'single' }, snapshot, new Map()), [B], 'started again: shown');
 });
 
-test('what the page shows is sent once per change, again after a reconnection, and never to an older host', () => {
+test('the page sends a fresh view once per change, never replaying a list from another connection', () => {
   const sent: string[][] = [];
   let version = 9;
   let connected = true;
@@ -170,6 +174,8 @@ test('what the page shows is sent once per change, again after a reconnection, a
   assert.deepEqual(sent, [], 'a host before version 10 cannot read it');
   version = 10;
   sender.established();
+  assert.deepEqual(sent, [], 'wait for this connection to say what is visible');
+  sender.set([A]);
   assert.deepEqual(sent, [[A]]);
   sender.set([A]);
   assert.deepEqual(sent, [[A]], 'the same devices again say nothing');
@@ -182,7 +188,117 @@ test('what the page shows is sent once per change, again after a reconnection, a
   // resumes the session.
   connected = true;
   sender.established();
+  assert.deepEqual(sent, [[A], [A, B]], 'neither the old list nor the disconnected update can take a device');
+  sender.set([B]);
   assert.deepEqual(sent, [[A], [A, B], [B]]);
+});
+
+test('a passive declaration stays passive, including a version change and promotion of one visible device', () => {
+  const sent: object[] = [];
+  let version = 15;
+  const sender = new ShownDevicesSender(message => { sent.push(message); return true; }, () => version);
+  sender.set([A, D], [A, D]);
+  sender.set([A, D], [A, D]);
+  sender.set([A, D], [D]);
+  version = 14;
+  sender.established();
+  sender.set([A, D], [D]);
+  assert.deepEqual(sent, [
+    { type: 'showDevices', deviceIds: [A, D], previewIds: [A, D] },
+    { type: 'showDevices', deviceIds: [A, D], previewIds: [D] },
+    { type: 'showDevices', deviceIds: [A] },
+  ]);
+});
+
+test('a saved layout waits for fresh devices and holds, then omits a released agent and an ended picture', () => {
+  const { page, link, report, emit } = control(15);
+  const sent: object[] = [];
+  Object.assign(link, { config: { fleetHub: true }, send(message: object) { sent.push(message); return true; } });
+  const devices = [A, B, C, D].map(id => ({ id }));
+  const show = () => page.show([A, B, C, D]);
+  emit('devices', { devices });
+  report(...fromHost);
+  show();
+  assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [A, C, D], previewIds: [A, C, D] }]);
+  assert.equal(page.view(C), 'idle', 'only the waiting cover can be shown');
+  page.open('free');
+  emit('disconnected');
+  emit('established');
+  show();
+  assert.equal(sent.length, 1);
+  emit('devices', { devices });
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [] });
+  report(fromHost[0]);
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [A], previewIds: [A] });
+  assert.equal(page.view(D), 'idle');
+  page.open(D);
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [A, D], previewIds: [A] });
+  report(fromHost[0], { ...fromHost[0], deviceId: D });
+  assert.equal(page.view(D), 'preview');
+  page.streamEnded(D, 'Ended');
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [A], previewIds: [A] });
+  report(fromHost[0]);
+  assert.equal(page.view(D), 'idle');
+  page.open(D);
+  assert.equal(page.endedStreams.getSnapshot().has(D), false);
+  emit('devices', { devices: [{ id: A }] });
+  emit('devices', { devices });
+  assert.equal(page.view(D), 'idle', 'returning device needs another choice');
+});
+
+test('an explicit legacy Add lasts through its own hold only', () => {
+  const { page, link, report, emit } = control(14);
+  const sent: object[] = [];
+  Object.assign(link, { send(message: object) { sent.push(message); return true; } });
+  emit('devices', { devices: [{ id: A }, { id: D }] });
+  const show = () => page.show([A, D]);
+  report(fromHost[3]);
+  show();
+  page.open(A);
+  report(fromHost[0], fromHost[3]);
+  show();
+  report(...fromHost);
+  show();
+  assert.equal(page.view(A), 'open');
+  assert.deepEqual(sent, [
+    { type: 'showDevices', deviceIds: [] },
+    { type: 'showDevices', deviceIds: [A] },
+  ]);
+  report(fromHost[3]);
+  show();
+  assert.equal(page.view(A), 'idle');
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [] });
+  report({ ...fromHost[0], sinceMs: NOW });
+  assert.equal(page.view(A), 'idle');
+  page.open(A);
+  assert.equal(page.view(A), 'open');
+  report({ ...fromHost[0], sinceMs: NOW + 1 });
+  assert.equal(page.view(A), 'idle');
+  page.open(A);
+  page.leave(A);
+  assert.equal(page.view(A), 'idle');
+  page.open(A);
+  page.streamEnded(A, 'Ended');
+  assert.equal(page.view(A), 'idle');
+});
+
+test('a waiting cover is visible to the host without starting a picture or claiming the device', () => {
+  const { page, link, report, emit } = control(15);
+  const sent: object[] = [];
+  Object.assign(link, { send(message: object) { sent.push(message); return true; } });
+  emit('devices', { devices: [{ id: C }] });
+  report(fromHost[2]);
+  page.show([C]);
+  assert.equal(page.view(C), 'idle');
+  assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [C], previewIds: [C] }]);
+  report();
+  page.show([C]);
+  assert.equal(page.view(C), 'idle');
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [] });
 });
 
 test('the book changes only when the sessions do, and redraws minutes only while something waits', () => {
@@ -216,7 +332,7 @@ test('the reason controls that act are off names who has the device, and is none
   );
 });
 
-function control(protocolVersion = 14) {
+function control(protocolVersion = 14, refusal = '') {
   const listeners = new Map<string, (event: unknown) => void>();
   const requests: object[] = [];
   const page = new PageSessions();
@@ -229,10 +345,11 @@ function control(protocolVersion = 14) {
     send() { return true; },
     async request(build: (requestId: number) => object) {
       requests.push(build(requests.length + 1));
+      if (refusal) return { type: 'failed' as const, code: 'busy', message: refusal };
       return { type: 'done' as const };
     },
   };
-  const detach = page.attach(link, assert.fail);
+  const detach = page.attach(link, refusal ? message => assert.equal(message, refusal) : assert.fail);
   const emit = (type: string, event: unknown = {}) => listeners.get(type)?.(event);
   const report = (...sessions: DeviceSessionMessage[]) => emit('deviceSessions', { sessions });
   const ask = (id: string) => {
@@ -242,6 +359,887 @@ function control(protocolVersion = 14) {
   emit('established');
   return { page, link, requests, detach, emit, report, ask };
 }
+
+test('Take Control requests a fresh picture only after the host confirms the new holder', async () => {
+  const { page, report, ask } = control();
+  const starts: string[] = [];
+  report(fromHost[3]);
+  const question = ask(D);
+  assert.ok(question);
+  const taken = page.takeOver(question, id => starts.push(id));
+  page.streamEnded(D, 'The spectator stream ended.');
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  assert.deepEqual(starts, [], 'the holder update alone does not start a stream');
+  await taken;
+  assert.deepEqual(starts, [D]);
+  await page.takeOver(question, id => starts.push(id));
+  assert.deepEqual(starts, [D], 'a second submit cannot restart the picture');
+});
+
+function deferredControl(protocolVersion = 14) {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const requests: Array<{ message: object; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  const toasts: string[] = [];
+  const sent: object[] = [];
+  const page = new PageSessions();
+  const link = {
+    isConnected: true,
+    protocolVersion,
+    on(type: string, handler: (event: unknown) => void) {
+      listeners.set(type, handler);
+      return () => { listeners.delete(type); };
+    },
+    send(message: object) {
+      sent.push(message);
+      return true;
+    },
+    request(build: (requestId: number) => object) {
+      const message = build(requests.length + 1);
+      return new Promise((resolve, reject) => {
+        requests.push({ message, resolve, reject });
+      });
+    },
+  };
+  const detach = page.attach(link, message => toasts.push(message));
+  const emit = (type: string, event: unknown = {}) => listeners.get(type)?.(event);
+  const report = (...sessions: DeviceSessionMessage[]) => emit('deviceSessions', { sessions });
+  const ask = (id: string) => {
+    page.askTakeOver({ id, name: 'Phone' }, page.book.session(id));
+    return page.question.getSnapshot();
+  };
+  emit('established');
+  return { page, link, requests, toasts, sent, detach, emit, report, ask };
+}
+
+test('returning to my waiting device keeps only the same active legacy hold', () => {
+  const { page, emit, report, sent } = deferredControl(14);
+  emit('devices', { devices: [{ id: A }] });
+  const mine: DeviceSessionMessage = { deviceId: A, holder: { kind: 'you' }, sinceMs: NOW };
+  const waiting = { ...mine, waitingMsLeft: 30_000 };
+  report(waiting);
+  page.open(A);
+  page.show([A]);
+  report(mine);
+  page.show([A]);
+  assert.equal(page.view(A), 'open');
+  assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [A] }]);
+  report(waiting);
+  assert.equal(page.view(A), 'idle', 'a new waiting period needs another choice');
+  page.open(A);
+  report({ ...mine, sinceMs: NOW + 1 });
+  assert.equal(page.view(A), 'idle', 'a different hold cannot inherit the choice');
+  page.open(A);
+  report();
+  assert.equal(page.view(A), 'idle');
+});
+
+test('confirmed Take Control from a continuously visible saved Single cover opens its v14 picture', async () => {
+  for (const left of [false, true]) {
+    const { page, emit, report, requests, ask, sent } = deferredControl(14);
+    emit('devices', { devices: [{ id: D }] });
+    report(fromHost[3]);
+    page.show([D], D);
+    assert.equal(page.view(D), 'idle');
+    const question = ask(D);
+    assert.ok(question);
+    const pending = page.takeOver(question);
+    if (left) {
+      page.show([]);
+      page.show([D], D);
+    }
+    report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+    page.show([D], D);
+    assert.equal(page.view(D), 'idle');
+    assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [] }]);
+    requests[0].resolve({ type: 'done' });
+    await pending;
+    assert.equal(page.view(D), left ? 'idle' : 'open');
+  }
+});
+
+for (const version of [14, 15]) {
+  for (const offer of [fromHost[2], fromHost[3]]) {
+    test(`a new ${offer.holder.kind} offer in Single after End on v${version} needs one visible transfer`, async () => {
+      for (const outcome of ['success', 'refused', 'left', 'replaced']) {
+        const { page, requests, report, ask, emit, sent } = deferredControl(version);
+        const id = offer.deviceId;
+        emit('devices', { devices: [{ id, name: 'Phone' }] });
+        const mine: DeviceSessionMessage = { deviceId: id, holder: { kind: 'you' }, sinceMs: NOW - 100 };
+        report(mine);
+        page.open(id);
+        const show = () => page.show(shownDevices({
+          view: 'single', selectedId: id, gridIds: [], canvasIds: [],
+        }, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()), id);
+        show();
+        const ending = page.endSession(id);
+        page.streamEnded(id, 'You ended your session.');
+        report();
+        requests[0].resolve({ type: 'done' });
+        await ending;
+        show();
+        report(offer);
+        show();
+        assert.deepEqual((sent.at(-1) as { deviceIds: string[] }).deviceIds, []);
+        const question = ask(id);
+        assert.ok(question);
+        const restarted: string[] = [];
+        const transfer = page.takeOver(question, target => {
+          restarted.push(target);
+          page.streamEnded(target, null);
+        });
+        show();
+        if (outcome === 'left') {
+          page.leave(id);
+          page.show([]);
+          show();
+        }
+        report({ ...mine, sinceMs: NOW + 1 });
+        show();
+        assert.deepEqual(restarted, []);
+        if (outcome === 'replaced') report({ ...mine, sinceMs: NOW + 2 });
+        requests[1].resolve(outcome === 'refused' ? { type: 'failed', message: 'Refused' } : { type: 'done' });
+        await transfer;
+        show();
+        assert.deepEqual(restarted, outcome === 'success' ? [id] : [], outcome);
+        assert.equal(page.endedStreams.getSnapshot().has(id), outcome !== 'success', outcome);
+        if (outcome === 'success') {
+          assert.equal(page.view(id), version === 14 ? 'open' : 'preview');
+          assert.deepEqual((sent.at(-1) as { deviceIds: string[] }).deviceIds, [id]);
+        }
+      }
+    });
+  }
+}
+
+test('a legacy waiting cover opens only its confirmed hold while still visible', async () => {
+  for (const result of ['success', 'refusal', 'replacement', 'left', 'never shown', 'reconnect', 'no report']) {
+    const { page, requests, report, ask, emit, sent } = deferredControl(14);
+    const list = () => emit('devices', { devices: [{ id: C }] });
+    list();
+    report(fromHost[2]);
+    page.open(C);
+    const ids = result === 'never shown' ? [] : [C];
+    page.show(ids);
+    const empty = { type: 'showDevices', deviceIds: [] };
+    assert.deepEqual(sent, [empty], 'a waiting cover must not claim a device');
+    const question = ask(C);
+    assert.ok(question);
+    const pending = page.takeOver(question, () => assert.fail('no spectator stream to restart'));
+    if (result === 'left') {
+      page.leave(C);
+      page.show([]);
+    }
+    if (result === 'reconnect') {
+      emit('disconnected');
+      emit('established');
+      list();
+    }
+    const mine: DeviceSessionMessage = { deviceId: C, holder: { kind: 'you' }, sinceMs: NOW };
+    if (result !== 'no report') report(mine);
+    page.show([C]);
+    assert.deepEqual(sent.at(-1), empty);
+    assert.equal(page.view(C), 'idle', 'wait for the final host reply');
+    if (result === 'replacement') report({ ...mine, sinceMs: NOW + 1 });
+    requests[0].resolve(result === 'refusal' ? { type: 'failed', message: 'Refused.' } : { type: 'done' });
+    await pending;
+    if (result === 'no report') report(mine);
+    page.show([C]);
+    assert.equal(page.view(C), result === 'success' ? 'open' : 'idle', result);
+    assert.deepEqual(sent.at(-1), result === 'success' ? { type: 'showDevices', deviceIds: [C] } : empty);
+    assert.equal(requests.length, 1);
+    report();
+    assert.equal(page.view(C), 'idle', 'a later release does not invite a new claim');
+  }
+});
+
+test('an explicitly shown legacy tile stays declared through the exact transfer only', async () => {
+  for (const result of ['success', 'refusal', 'replacement', 'leave', 'never shown']) {
+    const { page, requests, report, ask, emit, sent } = deferredControl(14);
+    const show = (ids = [D]) => page.show(ids);
+    emit('devices', { devices: [{ id: D }] });
+    report(fromHost[3]);
+    const shown = { type: 'showDevices', deviceIds: [D] };
+    const empty = { type: 'showDevices', deviceIds: [] };
+    const initial = result === 'never shown' ? empty : shown;
+    if (result !== 'never shown') page.open(D);
+    show();
+    assert.deepEqual(sent, [initial]);
+    const question = ask(D);
+    assert.ok(question);
+    const starts: string[] = [];
+    const pending = page.takeOver(question, id => starts.push(id));
+    page.streamEnded(D, 'The spectator stream ended.');
+    show();
+    const claimed: DeviceSessionMessage = { deviceId: D, holder: { kind: 'you' }, sinceMs: NOW };
+    report(claimed);
+    show();
+    assert.deepEqual(sent, [initial], 'changing holder before confirmation must not change the view');
+    if (result === 'replacement') report({ ...claimed, sinceMs: NOW + 1 });
+    if (result === 'leave') {
+      page.leave(D);
+      show([]);
+      show();
+      assert.deepEqual(sent.at(-1), empty, 'a tile that left must not be opened again');
+    }
+    requests[0].resolve(result === 'refusal' ? { type: 'failed', message: 'Refused.' } : { type: 'done' });
+    await pending;
+    show();
+    if (result === 'success') {
+      assert.deepEqual(starts, [D]);
+    } else if (result === 'replacement' || result === 'refusal') {
+      assert.deepEqual(starts, []);
+      assert.deepEqual(sent.at(-1), empty);
+    } else {
+      assert.deepEqual(sent.at(-1), empty);
+    }
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('cancelling Take Control sends nothing and keeps the cancelled prompt inert even after reopening', async () => {
+  const { page, requests, toasts, report, ask } = deferredControl();
+  const starts: string[] = [];
+  report(fromHost[3]);
+  const cancelled = ask(D);
+  assert.ok(cancelled);
+  page.question.set(null);
+  await page.takeOver(cancelled, id => starts.push(id));
+  assert.deepEqual(requests, []);
+  assert.deepEqual(starts, []);
+  assert.deepEqual(toasts, []);
+
+  const reopened = ask(D);
+  assert.ok(reopened);
+  assert.notEqual(reopened, cancelled);
+  await page.takeOver(cancelled, id => starts.push(id));
+  assert.equal(page.question.getSnapshot(), reopened);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(starts, []);
+});
+
+test('refused, rejected, or non-done Take Control replies never restart the picture and detached rejections stay silent', async () => {
+  const { page, requests, toasts, report, ask } = deferredControl();
+  const starts: string[] = [];
+  report(fromHost[3]);
+
+  const first = ask(D);
+  assert.ok(first);
+  const failed = page.takeOver(first, id => starts.push(id));
+  requests[0].resolve({ type: 'failed', code: 'busy', message: 'The session changed.' });
+  await failed;
+  assert.deepEqual(starts, []);
+  assert.deepEqual(toasts, ['The session changed.']);
+
+  const second = ask(D);
+  assert.ok(second);
+  const rejected = page.takeOver(second, id => starts.push(id));
+  requests[1].reject(new Error('Connection lost.'));
+  await rejected;
+  assert.deepEqual(starts, []);
+  assert.deepEqual(toasts, ['The session changed.', 'Connection lost.']);
+
+  const third = ask(D);
+  assert.ok(third);
+  const unexpected = page.takeOver(third, id => starts.push(id));
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  requests[2].resolve({ type: 'tool', text: 'unexpected' });
+  await unexpected;
+  assert.deepEqual(starts, [], 'only an explicit done reply may restart the picture');
+
+  const detached = deferredControl();
+  detached.report(fromHost[3]);
+  const fourth = detached.ask(D);
+  assert.ok(fourth);
+  const pending = detached.page.takeOver(fourth, id => starts.push(id));
+  detached.detach();
+  detached.requests[0].reject(new Error('Late failure after detach'));
+  await pending;
+  assert.deepEqual(detached.toasts, []);
+  assert.deepEqual(starts, []);
+});
+
+test('repeated Take Control or Take Over confirmation while in flight sends only one request and restarts once', async () => {
+  for (const row of [fromHost[2], fromHost[3]]) {
+    const { page, requests, report, ask } = deferredControl();
+    const starts: string[] = [];
+    report(row);
+    const first = ask(row.deviceId);
+    assert.ok(first);
+    const pending = page.takeOver(first, id => starts.push(id));
+    assert.equal(requests.length, 1);
+    assert.equal(ask(row.deviceId), null, 'cannot reopen confirmation while takeover is already in flight');
+    report({ deviceId: row.deviceId, holder: { kind: 'you' }, sinceMs: NOW });
+    requests[0].resolve({ type: 'done' });
+    await pending;
+    assert.equal(requests.length, 1);
+    assert.deepEqual(starts, row.holder.kind === 'agent' ? [row.deviceId] : []);
+  }
+});
+
+test('late Take Control completion after any intermediate holder or device change never restarts a newer session', async () => {
+  const mine = { deviceId: D, holder: { kind: 'you' as const }, sinceMs: NOW };
+  const newerMine = { deviceId: D, holder: { kind: 'you' as const }, sinceMs: NOW + 5_000 };
+  const cases = [
+    'other-then-you',
+    'free-then-you',
+    'replacement-agent-then-you',
+    'you-waiting-then-you',
+    'you-replaced-by-newer-you',
+    'removed-then-relisted',
+    'sessionEnded-then-you',
+    'endSession-then-you',
+  ] as const;
+  for (const scenario of cases) {
+    const { page, requests, emit, report, ask } = deferredControl();
+    const starts: string[] = [];
+    emit('devices', { devices: [{ id: D, name: 'Phone' }] });
+    report(fromHost[3]);
+    const question = ask(D);
+    assert.ok(question);
+    const pending = page.takeOver(question, id => starts.push(id));
+    switch (scenario) {
+      case 'other-then-you':
+        report({ ...fromHost[1], deviceId: D });
+        report(mine);
+        break;
+      case 'free-then-you':
+        report();
+        report(mine);
+        break;
+      case 'replacement-agent-then-you':
+        report({ ...fromHost[3], takeoverId: 'agent-2' });
+        report(mine);
+        break;
+      case 'you-waiting-then-you':
+        report(mine);
+        report({ ...mine, waitingMsLeft: 30_000 });
+        report(mine);
+        break;
+      case 'you-replaced-by-newer-you':
+        report(mine);
+        report(newerMine);
+        break;
+      case 'removed-then-relisted':
+        emit('devices', { devices: [] });
+        emit('devices', { devices: [{ id: D, name: 'Phone' }] });
+        report(mine);
+        break;
+      case 'sessionEnded-then-you':
+        report(mine);
+        emit('sessionEnded', { deviceId: D, deviceName: 'Phone', reason: { kind: 'expired' }, atMs: NOW + 1_000 });
+        report(newerMine);
+        break;
+      case 'endSession-then-you': {
+        report(mine);
+        const ended = page.endSession(D);
+        requests[1].resolve({ type: 'done' });
+        await ended;
+        report(newerMine);
+        break;
+      }
+    }
+    requests[0].resolve({ type: 'done' });
+    await pending;
+    assert.deepEqual(starts, [], scenario);
+  }
+});
+
+test('a superseded Take Control finishing late after a newer Take Control never restarts twice', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const starts: string[] = [];
+  report(fromHost[3]);
+  const first = ask(D);
+  assert.ok(first);
+  const firstPending = page.takeOver(first, id => starts.push(id));
+
+  // A new agent hold replaces the first while the first request is still on the wire.
+  report({ ...fromHost[3], takeoverId: 'agent-2', sinceMs: NOW + 1_000 });
+  const second = ask(D);
+  assert.ok(second, 'a replacement agent hold can be taken over once the first attempt is outdated');
+  const secondPending = page.takeOver(second, id => starts.push(id));
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW + 2_000 });
+  requests[1].resolve({ type: 'done' });
+  await secondPending;
+  assert.deepEqual(starts, [D]);
+
+  requests[0].resolve({ type: 'done' });
+  await firstPending;
+  assert.deepEqual(starts, [D], 'the late first completion must not restart the stream again');
+});
+
+test('a spectator stream ending during Take Control does not drop the device from shownDevices until takeover finishes', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const starts: string[] = [];
+  const shownHistory: string[][] = [];
+  const view = { view: 'single' as const, selectedId: D, canvasIds: [], gridIds: [D] };
+  const recordShown = () => shownHistory.push(
+    shownDevices(view, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+  );
+  page.endedStreams.subscribe(recordShown);
+  page.takingOver.subscribe(recordShown);
+
+  report(fromHost[3]);
+  const question = ask(D);
+  assert.ok(question);
+  const pending = page.takeOver(question, id => {
+    starts.push(id);
+    assert.equal(page.isTakingOver(id), false, 'syncMirror sees takeover finished before restarting');
+    page.streamEnded(id, null);
+  });
+  assert.equal(page.takingOver.getSnapshot().has(D), true);
+  page.streamEnded(D, 'You no longer have access to Phone.');
+  assert.deepEqual(
+    shownDevices(view, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [D],
+    'the device stays shown while Take Control is in flight so the host does not mark it waiting',
+  );
+  // Switching to another device while Take Control is in flight still stops showing D.
+  assert.deepEqual(
+    shownDevices({ ...view, selectedId: A }, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [A],
+  );
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  requests[0].resolve({ type: 'done' });
+  await pending;
+  assert.deepEqual(starts, [D]);
+  assert.equal(page.takingOver.getSnapshot().has(D), false);
+  assert.ok(shownHistory.every(ids => ids.length === 1 && ids[0] === D), 'D never flickers out of shownDevices');
+
+  // If Take Control is refused after a stream ended, D drops from shownDevices once the refusal settles.
+  const refused = deferredControl();
+  refused.report(fromHost[3]);
+  const second = refused.ask(D);
+  assert.ok(second);
+  const refusedPending = refused.page.takeOver(second, id => starts.push(id));
+  refused.page.streamEnded(D, 'The stream ended.');
+  assert.deepEqual(
+    shownDevices(view, refused.page.book.getSnapshot(), refused.page.endedStreams.getSnapshot(), refused.page.takingOver.getSnapshot()),
+    [D],
+  );
+  refused.requests[0].resolve({ type: 'failed', code: 'busy', message: 'Refused.' });
+  await refusedPending;
+  assert.deepEqual(
+    shownDevices(view, refused.page.book.getSnapshot(), refused.page.endedStreams.getSnapshot(), refused.page.takingOver.getSnapshot()),
+    [],
+  );
+});
+
+test('Take Control restarts only the stream that still shows that device across single, canvas and grid views', () => {
+  const base = {
+    deviceId: D,
+    deviceState: 'booted' as const,
+    gridActive: false,
+    canvasActive: false,
+    selectedId: D,
+    stoppedMirrorId: null as string | null,
+    cycling: false,
+    mainMirror: { deviceId: D, status: 'ended' as const },
+    hasCanvasEngine: false,
+  };
+
+  // Single view: restart only when D is still selected and not stopped or cycling.
+  assert.deepEqual(takeControlStreamStep(base), { main: 'restart', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, mainMirror: { deviceId: null, status: 'idle' } }), { main: 'restart', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, selectedId: B, mainMirror: { deviceId: B, status: 'live' } }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, stoppedMirrorId: D }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, cycling: true }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, deviceState: 'shutdown' }), { main: 'leave', canvasId: null, clearEndedStream: false });
+
+  // Canvas view: restart D's canvas engine even when another device is selected, never the selected device.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: true, mainMirror: { deviceId: null, status: 'idle' } }),
+    { main: 'leave', canvasId: D, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: true, mainMirror: { deviceId: D, status: 'ended' } }),
+    { main: 'clearEnded', canvasId: D, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: false, mainMirror: { deviceId: null, status: 'idle' } }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  // A device removed from Canvas never clears an ended stream or main mirror.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: false, mainMirror: { deviceId: D, status: 'ended' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+
+  // Grid view: clear an ended hidden single-view mirror for D without starting a hidden main stream,
+  // or clear only D's orphaned endedStreams entry when the ended spectator was Canvas.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: D, status: 'ended' }, endedStream: true }),
+    { main: 'clearEnded', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: true },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: false }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: B, status: 'ended' }, endedStream: false }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: B, status: 'ended' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: true },
+  );
+  // Expressly stopped, cycling, or non-booted devices never clear endedStreams in Grid.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, stoppedMirrorId: D, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, cycling: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, deviceState: 'shutdown', mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  // Leaving Grid for another Single device never clears D's endedStreams.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: false, selectedId: B, mainMirror: { deviceId: B, status: 'live' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+});
+
+test('Canvas spectator stream ending then moving to Grid before confirmed Take Control retains the device without touching other ended streams', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const shownHistory: string[][] = [];
+  const mainActions: string[] = [];
+  const gridView = { view: 'grid' as const, selectedId: D, canvasIds: [], gridIds: [A, B, D] };
+  const recordShown = () => shownHistory.push(
+    shownDevices(gridView, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+  );
+  page.endedStreams.subscribe(recordShown);
+  page.takingOver.subscribe(recordShown);
+
+  // B is an unrelated ended device; A is free; D is agent-held on Canvas.
+  report({ deviceId: B, holder: { kind: 'you' }, sinceMs: NOW - 5_000 }, fromHost[3]);
+  page.streamEnded(B, 'Unrelated session ended.');
+  const question = ask(D);
+  assert.ok(question);
+  const pending = page.takeOver(question, (id) => {
+    const step = takeControlStreamStep({
+      deviceId: id,
+      deviceState: 'booted',
+      gridActive: true,
+      canvasActive: false,
+      selectedId: D,
+      stoppedMirrorId: null,
+      cycling: false,
+      mainMirror: { deviceId: null, status: 'idle' },
+      hasCanvasEngine: false,
+      endedStream: page.endedStreams.getSnapshot().has(id),
+    });
+    mainActions.push(step.main);
+    if (step.clearEndedStream) page.streamEnded(id, null);
+  });
+
+  // Canvas spectator stream ends during Take Control, then user switches Canvas -> Grid before done.
+  page.streamEnded(D, 'You no longer have access to Phone.');
+  assert.deepEqual(
+    shownDevices(gridView, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [D],
+    'D stays shown in Grid while Take Control is in flight; free A and unrelated ended B stay out',
+  );
+  report({ deviceId: B, holder: { kind: 'you' }, sinceMs: NOW - 5_000 }, { deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  requests[0].resolve({ type: 'done' });
+  await pending;
+
+  assert.deepEqual(mainActions, ['leave'], 'idle hidden single mirror is neither stopped nor restarted');
+  assert.equal(page.endedStreams.getSnapshot().has(D), false, 'confirmed Take Control clears D from endedStreams');
+  assert.equal(page.endedStreams.getSnapshot().has(B), true, 'unrelated ended device B stays ended');
+  assert.deepEqual(
+    shownDevices(gridView, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [D],
+    'D remains shown in Grid after takingOver clears',
+  );
+  assert.ok(
+    shownHistory.slice(-2).every((ids) => ids.length === 1 && ids[0] === D),
+    'D never flickers out of shownDevices during handoff settlement',
+  );
+});
+
+test('refused, stale, late, removed, or expressly ended Canvas->Grid takeovers never clear endedStreams or reclaim the device', async () => {
+  const scenarios = ['refused', 'other-then-you', 'removed', 'endSession', 'reconnected'] as const;
+  for (const kind of scenarios) {
+    const { page, requests, emit, report, ask } = deferredControl();
+    let callbacks = 0;
+    emit('devices', { devices: [{ id: D, name: 'Phone' }] });
+    report(fromHost[3]);
+    const question = ask(D);
+    assert.ok(question);
+    const pending = page.takeOver(question, (id) => {
+      callbacks += 1;
+      const step = takeControlStreamStep({
+        deviceId: id,
+        deviceState: 'booted',
+        gridActive: true,
+        canvasActive: false,
+        selectedId: D,
+        stoppedMirrorId: null,
+        cycling: false,
+        mainMirror: { deviceId: null, status: 'idle' },
+        hasCanvasEngine: false,
+        endedStream: page.endedStreams.getSnapshot().has(id),
+      });
+      if (step.clearEndedStream) page.streamEnded(id, null);
+    });
+    page.streamEnded(D, 'You no longer have access to Phone.');
+    if (kind === 'refused') {
+      requests[0].resolve({ type: 'failed', code: 'busy', message: 'Refused.' });
+    } else if (kind === 'other-then-you') {
+      report({ ...fromHost[1], deviceId: D });
+      report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+      requests[0].resolve({ type: 'done' });
+    } else if (kind === 'removed') {
+      emit('devices', { devices: [] });
+      requests[0].resolve({ type: 'done' });
+    } else if (kind === 'endSession') {
+      report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+      const ended = page.endSession(D);
+      requests[1].resolve({ type: 'done' });
+      await ended;
+      requests[0].resolve({ type: 'done' });
+    } else if (kind === 'reconnected') {
+      emit('disconnected');
+      emit('established');
+      report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+      requests[0].resolve({ type: 'done' });
+    }
+    await pending;
+    assert.equal(callbacks, 0, `${kind}: onTakeControl must not run`);
+    assert.equal(page.endedStreams.getSnapshot().has(D), true, `${kind}: endedStreams must keep D`);
+    assert.deepEqual(
+      shownDevices(
+        { view: 'grid', selectedId: D, canvasIds: [], gridIds: [D] },
+        page.book.getSnapshot(),
+        page.endedStreams.getSnapshot(),
+        page.takingOver.getSnapshot(),
+      ),
+      [],
+      `${kind}: D must stay excluded from Grid shownDevices`,
+    );
+  }
+});
+
+test('Automatic previews take no free device on a sessions host, even before the first report', () => {
+  const snapshot = book(fromHost);
+  const free = snapshot.session('unlisted');
+  assert.equal(mayPreview(free, false), true, 'a direct host keeps the running devices visible');
+  assert.equal(mayPreview(free, true), false, 'an empty or pending report grants no preview');
+  assert.equal(mayPreview(snapshot.session(A), true), true, 'your device');
+  assert.equal(mayPreview(snapshot.session(B), true), false, 'another person');
+  assert.equal(mayPreview(snapshot.session(C), true), false, 'waiting for someone else');
+  assert.equal(mayPreview(snapshot.session(D), true), true, 'watch an agent');
+});
+
+test('GridPanel and App wire endedStreams and stoppedMirrorId guards alongside targeted clearEndedStream', () => {
+  const gridSource = readFileSync(new URL('../../Web/src/components/GridPanel.tsx', import.meta.url), 'utf8');
+  assert.match(gridSource, /useEndedStreams/, 'GridPanel reads endedStreams so ended devices do not resume in Grid');
+  assert.match(gridSource, /stoppedMirrorId/, 'GridPanel respects stoppedMirrorId so expressly stopped devices do not resume in Grid');
+  assert.match(gridSource, /keepsEnded:\s*\(\)\s*=>\s*pageSessions\.keepsSessions/, 'GridTile Mirror preserves host-ended streams on a sessions host');
+  assert.match(gridSource, /onEnded:\s*\(deviceId,\s*reason\)\s*=>\s*pageSessions\.streamEnded\(deviceId,\s*reason\)/, 'GridTile Mirror reports stream ends to pageSessions');
+
+  const appSource = readFileSync(new URL('../../Web/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /endedStream:\s*pageSessions\.endedStreams\.getSnapshot\(\)\.has\(id\)/, 'App passes endedStream for targeted Canvas->Grid cleanup');
+  assert.match(appSource, /if\s*\(step\.clearEndedStream\)\s*pageSessions\.streamEnded\(id,\s*null\)/, 'App clears only the confirmed device endedStreams entry');
+  assert.match(appSource, /<GridPanel[^>]*waiting=\{!connected \|\| !devicesReady \|\| canvas\.waitingForSessions\}/, 'Grid waits for the same session report as Canvas');
+  assert.match(appSource, /<GridPanel[\s\S]*stoppedMirrorId=\{stoppedMirrorId\}/, 'App passes stoppedMirrorId to GridPanel');
+});
+
+test('streamStep waits for in-flight Take Over cleanup before starting a previously unshown mirror', () => {
+  const mine = book([{ deviceId: C, holder: { kind: 'you' }, sinceMs: NOW }]).session(C);
+  const agent = book([fromHost[3]]).session(D);
+  assert.equal(
+    streamStep({ wanted: C, streamable: true, session: mine, shown: null, status: 'idle', lost: false, kept: true, takingOver: true }),
+    'leave',
+    'do not call startStream while Take Over cleanup is still running on the host',
+  );
+  assert.equal(
+    streamStep({ wanted: C, streamable: true, session: mine, shown: null, status: 'idle', lost: false, kept: true, takingOver: false }),
+    'start',
+    'start once Take Over confirms',
+  );
+  assert.equal(
+    streamStep({ wanted: D, streamable: true, session: agent, shown: D, status: 'live', lost: false, kept: true, takingOver: true }),
+    'leave',
+    'keep watching the spectator stream until the host answers Take Control',
+  );
+  assert.equal(
+    streamStep({ wanted: A, streamable: true, session: undefined, shown: D, status: 'live', lost: false, kept: true, takingOver: false }),
+    'start',
+    'switching to another device is unaffected',
+  );
+});
+
+test('Settings waits for Take Control cleanup and reloads under each current holder', () => {
+  const phone = { name: 'Test iPhone' };
+  const agent = book([fromHost[3]]).session(D);
+  const other = book([fromHost[1]]).session(B);
+  const waitingOther = book([fromHost[2]]).session(C);
+  const mine1 = book([{ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW }]).session(D);
+  const mine2 = book([{ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW + 10_000 }]).session(D);
+  const waitingMine = book([{ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW, waitingMsLeft: 30_000 }]).session(D);
+  const base = { connected: true, devicesReady: true, fleet: true, keepsSessions: true, device: phone, selectedHeld: null, takingOver: false };
+
+  // Agent or another person holds the device: Settings stays off with who holds it.
+  assert.deepEqual(deviceControlState({ ...base, session: agent }), {
+    ready: false,
+    settingsUnavailable: 'An agent is driving Test iPhone. Take control to use it.',
+    settingsKey: null,
+  });
+  assert.deepEqual(deviceControlState({ ...base, session: other }), {
+    ready: false,
+    settingsUnavailable: 'Test team is using Test iPhone.',
+    settingsKey: null,
+  });
+  assert.deepEqual(deviceControlState({ ...base, session: waitingOther }), {
+    ready: false,
+    settingsUnavailable: 'Test iPhone is kept for Other team, who is away.',
+    settingsKey: null,
+  });
+
+  // During Take Control, even after deviceSessions reports holder: you, Settings waits for cleanup (.done).
+  assert.deepEqual(deviceControlState({ ...base, session: mine1, takingOver: true }), {
+    ready: false,
+    settingsUnavailable: 'Taking control of Test iPhone…',
+    settingsKey: null,
+  });
+
+  // Once Take Control confirms, Settings mounts under this holder's key and remounts if a new hold begins.
+  assert.deepEqual(deviceControlState({ ...base, session: mine1, takingOver: false }), {
+    ready: true,
+    settingsUnavailable: null,
+    settingsKey: `you:${NOW}`,
+  });
+  assert.deepEqual(deviceControlState({ ...base, session: mine2, takingOver: false }), {
+    ready: true,
+    settingsUnavailable: null,
+    settingsKey: `you:${NOW + 10_000}`,
+  });
+
+  // Free, waiting-mine, or reconnecting to a sessions host waits for an active hold.
+  for (const session of [undefined, waitingMine]) {
+    assert.deepEqual(deviceControlState({ ...base, fleet: false, keepsSessions: true, session }), {
+      ready: false,
+      settingsUnavailable: 'Hold this device to read its settings.',
+      settingsKey: null,
+    });
+  }
+
+  // A standalone host without device sessions loads Settings directly.
+  assert.deepEqual(deviceControlState({ ...base, fleet: false, keepsSessions: false, session: undefined }), {
+    ready: true,
+    settingsUnavailable: null,
+    settingsKey: 'direct',
+  });
+});
+
+test('end-to-end Take Control flow coordinates confirmation, stream restart and Settings under the current holder', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const canvasRestarts: string[] = [];
+  const settingsFetches: string[] = [];
+  let mountedSettingsKey: string | null = null;
+  const syncSettings = () => {
+    const state = deviceControlState({
+      connected: true,
+      devicesReady: true,
+      fleet: true,
+      keepsSessions: page.keepsSessions,
+      device: { name: 'Phone' },
+      selectedHeld: heldReason('Phone', page.book.session(D)),
+      session: page.book.session(D),
+      takingOver: page.takingOver.getSnapshot().has(D),
+    });
+    const nextKey = state.settingsUnavailable ? null : state.settingsKey;
+    if (nextKey !== mountedSettingsKey) {
+      mountedSettingsKey = nextKey;
+      if (nextKey) settingsFetches.push(nextKey);
+    }
+  };
+  page.book.subscribe(syncSettings);
+  page.takingOver.subscribe(syncSettings);
+
+  report(fromHost[3]);
+  assert.equal(mountedSettingsKey, null);
+  assert.deepEqual(settingsFetches, []);
+
+  // User confirms Take Control on D while on a multi-device Canvas, then selects A before completion.
+  const question = ask(D);
+  assert.ok(question);
+  const pending = page.takeOver(question, id => {
+    const step = takeControlStreamStep({
+      deviceId: id,
+      deviceState: 'booted',
+      gridActive: false,
+      canvasActive: true,
+      selectedId: A,
+      stoppedMirrorId: null,
+      cycling: false,
+      mainMirror: { deviceId: null, status: 'idle' },
+      hasCanvasEngine: true,
+    });
+    if (step.canvasId) {
+      canvasRestarts.push(step.canvasId);
+      page.streamEnded(step.canvasId, null);
+    }
+  });
+  assert.equal(ask(D), null, 'repeated click cannot open a second prompt');
+  page.streamEnded(D, 'You no longer have access to Phone.');
+  report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  assert.equal(mountedSettingsKey, null, 'Settings does not fetch while host cleanup is still running');
+  assert.deepEqual(settingsFetches, []);
+  assert.deepEqual(canvasRestarts, []);
+
+  requests[0].resolve({ type: 'done' });
+  await pending;
+  assert.deepEqual(canvasRestarts, [D], 'Canvas restarts D specifically even though A is selected');
+  assert.equal(mountedSettingsKey, `you:${NOW}`);
+  assert.deepEqual(settingsFetches, [`you:${NOW}`]);
+
+  // If another person takes the device later, Settings unmounts immediately.
+  report({ ...fromHost[1], deviceId: D });
+  assert.equal(mountedSettingsKey, null);
+});
+
+test('SessionBar, SessionLayer and ToolsPanel wire repeat-confirmation guards and holder-keyed Settings', () => {
+  const sessionsSource = readFileSync(new URL('../../Web/src/components/Sessions.tsx', import.meta.url), 'utf8');
+  assert.match(sessionsSource, /key=\{bar\.action\.kind\}/, 'SessionBar keys its button by action kind so focus never morphs into End Session');
+  assert.match(sessionsSource, /disabled=\{takingOver \|\| ending\}/, 'SessionBar disables the action button during Take Control and End Session');
+  assert.match(sessionsSource, /onClose=\{\(\) => \{[\s\S]*pageSessions\.question\.set\(null\)/, 'SessionLayer clears stale questions when the dialog closes');
+
+  const toolsSource = readFileSync(new URL('../../Web/src/components/ToolsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(toolsSource, /key=\{settingsKey \? `\$\{deviceId\}:\$\{settingsKey\}` : deviceId\}/, 'ToolsPanel keys DeviceSettings by the active holder');
+});
+
+test('a refused or outdated Take Control never restarts the picture', async () => {
+  for (const change of ['refused', 'agent', 'free', 'other', 'waiting', 'removed', 'reconnected', 'detached']) {
+    const { page, report, ask, emit, detach } = control(14, change === 'refused' ? 'Session changed.' : '');
+    report(fromHost[3]);
+    const question = ask(D);
+    assert.ok(question);
+    const starts: string[] = [];
+    const taken = page.takeOver(question, id => starts.push(id));
+    const mine = { ...fromHost[0], deviceId: D, sinceMs: NOW };
+    if (change === 'reconnected') {
+      emit('disconnected');
+      emit('established');
+    }
+    if (change === 'free') report();
+    else if (change === 'other') report({ ...fromHost[1], deviceId: D });
+    else if (change === 'waiting') report({ ...mine, waitingMsLeft: 30_000 });
+    else if (change !== 'agent') report(mine);
+    if (change === 'removed') emit('devices', { devices: [] });
+    if (change === 'detached') detach();
+    await taken;
+    assert.deepEqual(starts, [], change);
+  }
+});
 
 test('only an eligible v14 hold with an exact marker offers a takeover', () => {
   for (const version of [10, 13, 14]) {

@@ -2,8 +2,9 @@ import Darwin
 import Foundation
 import Synchronization
 import Testing
-import TetherAgent
+@testable import TetherAgent
 import TetherCore
+import TetherCoreFFI
 
 /// The suites that start real proxies. They run one test at a time, across all of them: each test
 /// has its own engine, engines in one process do not coordinate ports, and every engine takes the
@@ -45,8 +46,69 @@ extension ProxySuites {
             #expect(session.routes.last == .some(nil))
             let stopped = await service.status(for: session.device.id)
             #expect(!stopped.isCapturing)
+            #expect(!stopped.routeResetPending)
             #expect(stopped.proxyHost == nil && stopped.proxyPort == nil)
             #expect(await portGoesQuiet(port))
+        }
+
+        /// Each start is a new capture with its own id. Stopping by id stops only that capture:
+        /// once it has stopped and another has started (at the Mac, say), the other goes on.
+        @Test func stoppingACaptureByIDLeavesALaterCaptureRunning() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-identity")
+            let device = session.device.id
+            let first = try #require(try await service.startCapture(on: session).captureID)
+            #expect(await service.status(for: device).captureID == first)
+            try await service.stopCapture(deviceID: device)
+            #expect(await service.status(for: device).captureID == nil)
+            let second = try #require(try await service.startCapture(on: session).captureID)
+            #expect(second != first)
+
+            try await service.stopCapture(deviceID: device, captureID: first)
+            let after = await service.status(for: device)
+            #expect(after.isCapturing)
+            #expect(after.captureID == second)
+            #expect(session.routes.count == 3, "the later capture keeps its route")
+
+            try await service.stopCapture(deviceID: device, captureID: second)
+            #expect(!(await service.status(for: device).isCapturing))
+            #expect(session.routes.last == .some(nil))
+        }
+
+        /// Stopping a capture that already stopped still retries a proxy reset that failed.
+        @Test func stoppingAStoppedCaptureByIDRetriesAPendingReset() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-identity-reset")
+            let device = session.device.id
+            let capture = try #require(try await service.startCapture(on: session).captureID)
+            session.failure.withLock { $0 = "The simulator did not answer." }
+            await #expect(throws: DeviceError.self) { try await service.stopCapture(deviceID: device) }
+            #expect(await service.status(for: device).routeResetPending)
+            session.failure.withLock { $0 = nil }
+            try await service.stopCapture(deviceID: device, captureID: capture)
+            let after = await service.status(for: device)
+            #expect(!after.isCapturing && !after.routeResetPending)
+        }
+
+        /// Conditions set by capture id land only on that capture.
+        @Test func conditionsByIDNeedTheSameCapture() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-identity-conditions")
+            let device = session.device.id
+            let first = try #require(try await service.startCapture(on: session).captureID)
+            let slow = NetworkConditions(label: "Custom", latencyMs: 300)
+            let status = try await service.setConditions(slow, for: device, captureID: first)
+            #expect(status.conditions?.latencyMs == 300)
+            try await service.stopCapture(deviceID: device)
+            _ = try await service.startCapture(on: session)
+            await #expect(throws: DeviceError.operationFailed(networkCaptureChanged)) {
+                try await service.setConditions(slow, for: device, captureID: first)
+            }
+            #expect(await service.status(for: device).conditions == nil)
+            try await service.stopCapture(deviceID: device)
+            await #expect(throws: DeviceError.operationFailed(networkCaptureChanged)) {
+                try await service.setConditions(slow, for: device, captureID: first)
+            }
         }
 
         @Test func aFailedRoutingCallLeavesNothingCapturing() async throws {
@@ -59,14 +121,21 @@ extension ProxySuites {
             let port = try #require(session.routes.first??.proxyPort)
             let status = await service.status(for: session.device.id)
             #expect(!status.isCapturing)
+            #expect(status.routeResetPending)
             #expect(status.proxyPort == nil)
             #expect(await portGoesQuiet(port))
-            // Nothing was routed, so stopping does not touch the session.
-            try await service.stopCapture(deviceID: session.device.id)
-            #expect(session.routes.count == 1)
+            // Setting a route can fail after changing it. Roll back immediately, and if the
+            // device is unreachable, keep the original session for another attempt.
+            #expect(session.routes.count == 2)
+            #expect(session.routes.last == .some(nil))
+            await #expect(throws: DeviceError.self) { try await service.stopCapture(deviceID: session.device.id) }
+            #expect(session.routes.count == 3)
 
             // And it works once the session does.
             session.failure.withLock { $0 = nil }
+            try await service.stopCapture(deviceID: session.device.id)
+            #expect(session.routes.count == 4)
+            #expect(!(await service.status(for: session.device.id)).routeResetPending)
             #expect(try await service.startCapture(on: session).isCapturing)
             try await service.stopCapture(deviceID: session.device.id)
         }
@@ -74,13 +143,62 @@ extension ProxySuites {
         @Test func aFailedUnroutingStillStopsTheProxy() async throws {
             let service = try makeService()
             let session = RoutingSession(id: "net-unroute-fails")
+            let adapter = NetworkAdapter(service, registry: DeviceRegistry(backends: []))
+            let statuses = StreamRecorder(service.statusUpdates(for: session.device.id))
             let port = try #require(try await service.startCapture(on: session).proxyPort)
             session.failure.withLock { $0 = "Couldn't reach the simulator." }
             await #expect(throws: DeviceError.operationFailed("Couldn't reach the simulator.")) {
                 try await service.stopCapture(deviceID: session.device.id)
             }
             #expect(!(await service.status(for: session.device.id)).isCapturing)
+            #expect(try await adapter.status(deviceId: session.device.id.rawValue).routeResetPending)
+            try await statuses.wait { $0.last?.routeResetPending == true }
             #expect(await portGoesQuiet(port))
+
+            // A retry still has to take the guest off the old proxy, even with the engine off.
+            let failures = await service.stopAllCaptures()
+            #expect(failures[session.device.id] != nil)
+            #expect(session.routes.count == 3)
+            session.failure.withLock { $0 = nil }
+            try await service.stopCapture(deviceID: session.device.id)
+            #expect(try await !adapter.status(deviceId: session.device.id.rawValue).routeResetPending)
+            try await statuses.wait { $0.last?.routeResetPending == false }
+            #expect(session.routes.count == 4)
+            try await service.stopCapture(deviceID: session.device.id)
+            #expect(session.routes.count == 4)
+        }
+
+        @Test func aFailedStartThatRolledBackNeedsNoFurtherCleanup() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-rolled-back")
+            session.failSetup.withLock { $0 = true }
+            await #expect(throws: DeviceError.self) { try await service.startCapture(on: session) }
+            let status = await service.status(for: session.device.id)
+            #expect(!status.isCapturing && !status.routeResetPending)
+            try await service.stopCapture(deviceID: session.device.id)
+            #expect(session.routes.count == 2)
+            #expect(session.routes.last == .some(nil))
+        }
+
+        @Test func aNewSessionCannotReplaceAnUnrestoredRoute() async throws {
+            let service = try makeService()
+            let original = RoutingSession(id: "net-restart")
+            let replacement = RoutingSession(device: original.device)
+            try await service.startCapture(on: original)
+            original.failure.withLock { $0 = "The emulator is unreachable." }
+            await #expect(throws: DeviceError.self) { try await service.stopCapture(deviceID: original.device.id) }
+            await #expect(throws: DeviceError.self) { try await service.startCapture(on: replacement) }
+            #expect(original.routes.count == 3)
+            #expect(replacement.routes.isEmpty)
+            #expect(await service.status(for: original.device.id).routeResetPending)
+
+            original.failure.withLock { $0 = nil }
+            let started = try await service.startCapture(on: replacement)
+            #expect(started.isCapturing && !started.routeResetPending)
+            #expect(original.routes.count == 4)
+            #expect(original.routes.last == .some(nil))
+            #expect(replacement.routes.count == 1)
+            try await service.stopCapture(deviceID: replacement.device.id)
         }
 
         @Test func stopAllCapturesTakesEveryDeviceOffItsProxy() async throws {
@@ -284,6 +402,7 @@ final class RoutingSession: NetworkRoutingSession {
     var capabilities: DeviceCapabilities { [] }
     private let recorded = Mutex<[NetworkRoute?]>([])
     let failure = Mutex<String?>(nil)
+    let failSetup = Mutex(false)
     private let proxyHost: String?
     /// Reported after a route is set, cleared when it is taken off.
     private let step: String?
@@ -308,6 +427,7 @@ final class RoutingSession: NetworkRoutingSession {
 
     func setNetworkRoute(_ route: NetworkRoute?) async throws {
         recorded.withLock { $0.append(route) }
+        if route != nil, failSetup.withLock({ $0 }) { throw DeviceError.operationFailed("No reply.") }
         if let message = failure.withLock({ $0 }) { throw DeviceError.operationFailed(message) }
         currentStep.withLock { $0 = route == nil ? nil : step }
     }

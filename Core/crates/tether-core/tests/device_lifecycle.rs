@@ -33,6 +33,7 @@ fn device(
         state,
         backend_id: "fake".into(),
         unavailability_reason: None,
+        simulator: Default::default(),
     }
 }
 
@@ -242,10 +243,10 @@ async fn a_wipe_that_fails_does_not_leave_the_device_off() {
 
 #[tokio::test]
 async fn a_paired_browser_restarts_and_erases_without_the_macs_question() {
-    for name in ["restart_device", "erase_device"] {
-        let spec = remote_tool(name).unwrap();
-        assert!(spec.arguments.is_empty() && spec.takes_device(), "{name}");
-    }
+    let restart = remote_tool("restart_device").unwrap();
+    assert!(restart.arguments == ["slim"] && restart.takes_device());
+    let erase = remote_tool("erase_device").unwrap();
+    assert!(erase.arguments.is_empty() && erase.takes_device());
     let h = setup(vec![]);
     let remote = RemoteTools::new(h.host.clone());
     for name in ["restart_device", "erase_device"] {

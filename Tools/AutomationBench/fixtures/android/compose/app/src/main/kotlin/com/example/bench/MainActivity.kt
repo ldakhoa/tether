@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,7 +54,14 @@ class MainActivity : ComponentActivity() {
         BenchLog.launch()
         setContent {
             MaterialTheme {
-                Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) { Bench() }
+                // Android 15 draws an app that targets it edge to edge. Keep every screen clear
+                // of the system bars: a label under a tall status bar (one with a display
+                // cutout) is hidden from accessibility clients, and drivers that skip hidden
+                // views then cannot find it.
+                Box(
+                    Modifier.fillMaxSize().safeDrawingPadding()
+                        .semantics { testTagsAsResourceId = true },
+                ) { Bench() }
             }
         }
     }

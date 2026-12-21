@@ -33,7 +33,12 @@
   <a href="README.md#building-from-source">从源码构建</a>
 </p>
 
-https://github.com/user-attachments/assets/583e48a0-7f84-4399-a98e-eb5404d8bdbd
+<p align="center">
+  <a href="https://tethercli.space/media/tether_landing.mp4">
+    <img src="https://tethercli.space/assets/tether-three-nights-finale.webp" width="100%" alt="观看 Tether 演示（1 分 11 秒）"><br>
+    <b>▶ 观看 Tether 演示（1 分 11 秒）</b>
+  </a>
+</p>
 
 <p align="center">
   <a href="https://tethercli.space/#film">观看带字幕的视频</a> ·
@@ -139,9 +144,9 @@ tether serve
 `touch`，它也不支持按坐标点击。计时不包括会话启动和模型推理。
 
 Tether 的每次点击会按住 60 毫秒（开关需要这样才能响应），点击元素前还会向设备确认该点位上是哪个
-元素。为获取新的元素引用而先读取界面，会让一次点击多花约 80 毫秒。Tether 在一处较慢：在 Android 15
-模拟器上读取“设置”应用的界面需要 22.7 毫秒，Appium 为 19.8 毫秒。在 Android 上，通过元素引用点击并
-读取新界面需要 798.0 毫秒，没有其他客户端测得这一项。
+元素。为获取新的元素引用而先读取界面，会让一次点击多花约 80 毫秒。Tether 在 Android 15 模拟器上
+比等待时间设为零的 Appium 慢：通过元素引用点击并读取新界面需要 402.4 毫秒，Appium 为 57.5 毫秒
+（使用默认等待设置时为 546.8 毫秒）；读取“设置”应用的界面需要 22.9 毫秒，Appium 为 19.5 毫秒。
 
 连续点击六次，每次都确认，最后读取完整界面，每种方式各测六轮：Tether 一次批处理为 **1.24 秒**，
 CLI 流式回放为 **1.23 秒**，WebDriverAgent 为 **2.26 秒**，Appium 为 **2.30 秒**，XcodeBuildMCP
@@ -240,7 +245,8 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 - 真实的 iPhone、iPad 和 Android 设备（USB 和无线调试），iOS、iPadOS 和 watchOS 模拟器，以及 Android
   模拟器（手机、平板、书本式折叠屏和翻盖式折叠屏），都在同一个边栏里，支持排序、筛选和可折叠的分组。
 - 不用打开 Xcode 或 Android Studio 就能创建、重命名、启动、关闭和删除模拟器和 Android 模拟器。Android 模拟器
-  还可以编辑、复制、抹掉和冷启动，运行中的可以保存和载入快照。智能体在删除或抹掉之前必须征得你的同意。
+  还可以编辑、复制、抹掉和冷启动，运行中的可以保存和载入快照。缺少共享缓存的模拟器运行时会被标出，Tether
+  可以构建该缓存。智能体在删除、抹掉或构建缓存之前必须征得你的同意。
 - 无法使用的设备会说明原因和解决办法（未配对、未打开开发者模式、USB 调试未授权、重启后尚未解锁、不在连接
   范围内）。
 

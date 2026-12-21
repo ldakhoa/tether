@@ -118,7 +118,7 @@ struct RemoteToolTests {
         fake.setApps([AppInfo(bundleID: "org.notes", name: "Notes", processID: 820)])
         let args = #"{"watch":"\#(UUID().uuidString)","level":"info","seconds":60,"process":"Notes","bundleID":"org.notes"}"#
         async let pending = browser.callTool(BrowserLogWatch.tool, on: phone, argumentsJSON: args)
-        try await Task.sleep(for: .milliseconds(100))
+        try await eventually("live log subscription") { fake.hasOpenedLogStream }
         fake.appendLog(LogEntry(date: Date(), process: "Notes", message: "live event"))
         let batch = try await pending
         #expect(batch.text.contains("live event"))
@@ -142,7 +142,7 @@ struct RemoteToolTests {
         defer { browser.stopStream(stream) }
         let fake = try #require(try await loop.registry.session(for: DeviceID(phone)) as? FakeSession)
         async let first = browser.callTool(tool, on: phone, argumentsJSON: args)
-        try await Task.sleep(for: .milliseconds(100))
+        try await eventually("live log subscription") { fake.hasOpenedLogStream }
         fake.appendLog(LogEntry(date: Date(), process: "Notes", processID: 800, message: "live event"))
         let batch = try await first
         #expect(batch.text.contains("live event"))

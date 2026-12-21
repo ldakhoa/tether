@@ -181,7 +181,9 @@ struct ClientTests {
         defer { folder.remove() }
         let probe = try ScriptedProbe(folder: folder.socketFolder) { request in
             switch request.method {
-            case "hello": [.split(ScriptedProbe.helloResult(request.id), chunk: 1)]
+            // Exercise byte boundaries without a scheduler delay per byte during the handshake.
+            // The screenshot below still pauses between writes.
+            case "hello": [.split(ScriptedProbe.helloResult(request.id), chunk: 1, pauseMilliseconds: 0)]
             case "hierarchy": [.split(ScriptedProbe.result(request.id, Self.hierarchyJSON), chunk: 7, pauseMilliseconds: 0)]
             case "screenshot":
                 [.split(ScriptedProbe.result(request.id, #"{"width":2,"height":2,"scale":1}"#), attachment: Data(repeating: 1, count: 5000), chunk: 333)]

@@ -6,7 +6,7 @@ use super::exec::{resolve_clear_of_keyboard, same_place};
 use super::look::{Look, SETTLED};
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolHost, settings};
-use crate::ax_refs;
+use crate::ax_refs::{self, RefOwner};
 use crate::device::{DeviceSession, pause};
 use crate::model::{Point, Rect, UiElement};
 use crate::ui::{self, ElementQuery};
@@ -21,8 +21,15 @@ fn enabled(session: &dyn DeviceSession) -> bool {
         && std::env::var_os("TETHER_SIM_FAST_TAPS").is_none_or(|value| value != "0")
 }
 
-fn hint(host: &ToolHost, device_id: &str, query: &ElementQuery) -> Option<(Point, String)> {
-    ax_refs::lock(&host.ax_refs).get(device_id)?.tap_hint(query)
+fn hint(
+    host: &ToolHost,
+    refs: &RefOwner,
+    device_id: &str,
+    query: &ElementQuery,
+) -> Option<(Point, String)> {
+    ax_refs::lock(&host.ax_refs, refs)
+        .get(device_id)?
+        .tap_hint(query)
 }
 
 /// Only an identifier can use the native-only walk. For an exact button label
@@ -30,6 +37,7 @@ fn hint(host: &ToolHost, device_id: &str, query: &ElementQuery) -> Option<(Point
 /// and live hit test can replace the second walk on that screen.
 pub(super) async fn known_button(
     host: &ToolHost,
+    refs: &RefOwner,
     session: &dyn DeviceSession,
     target: &TapTarget,
 ) -> Result<Option<(UiElement, bool)>, ToolFailure> {
@@ -40,7 +48,7 @@ pub(super) async fn known_button(
     if !enabled(session) {
         return Ok(None);
     }
-    let Some((point, role)) = hint(host, &session.device().id, query) else {
+    let Some((point, role)) = hint(host, refs, &session.device().id, query) else {
         return Ok(None);
     };
     if ui::role_key(&role) != "button" {
@@ -102,6 +110,7 @@ pub(super) async fn known_button(
 /// then reads the whole screen.
 pub(super) async fn known_ref(
     host: &ToolHost,
+    refs: &RefOwner,
     session: &dyn DeviceSession,
     id: u64,
 ) -> Result<Option<(UiElement, Rect)>, ToolFailure> {
@@ -111,7 +120,7 @@ pub(super) async fn known_ref(
     let Ok(Some(tree)) = unless_cancelled(session.native_tap_tree()).await? else {
         return Ok(None);
     };
-    let target = ax_refs::lock(&host.ax_refs)
+    let target = ax_refs::lock(&host.ax_refs, refs)
         .get(&session.device().id)
         .and_then(|refs| refs.locate(id, &tree));
     let Some(target) = target else {
@@ -169,6 +178,7 @@ impl Probe {
     /// confirmed locally. Snapshots and diffs must come from the full tree.
     pub(super) async fn prepare(
         host: &ToolHost,
+        refs: &RefOwner,
         session: &dyn DeviceSession,
         request: &ActionObservation,
     ) -> Result<Option<Self>, ToolFailure> {
@@ -192,6 +202,7 @@ impl Probe {
         }
         let Some((point, role)) = hint(
             host,
+            refs,
             &session.device().id,
             &ElementQuery::Identifier(id.to_owned()),
         ) else {
@@ -255,5 +266,32 @@ impl Probe {
             pause(delay.min(deadline.saturating_duration_since(Instant::now()))).await?;
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::DeviceRegistry;
+    use crate::host::{ApprovalDecision, FixedApprovals, NoObserver};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_tap_hint_belongs_only_to_its_reader_until_a_refusal() {
+        let host = ToolHost::new(
+            DeviceRegistry::new(Vec::new()),
+            Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+            Arc::new(NoObserver),
+        );
+        let owner = RefOwner::Lease("lease".into());
+        let query = ElementQuery::Label("Continue".into());
+        let tree = UiElement::new("Application", Rect::new(0., 0., 300., 600.)).children(vec![
+            UiElement::new("Button", Rect::new(20., 50., 120., 40.)).label("Continue"),
+        ]);
+        ax_refs::lock(&host.ax_refs, &owner).snapshot("phone", tree, Default::default());
+        assert!(hint(&host, &owner, "phone", &query).is_some());
+        assert!(hint(&host, &RefOwner::Agents, "phone", &query).is_none());
+        host.ax_refs.forget("phone", &owner);
+        assert!(hint(&host, &owner, "phone", &query).is_none());
     }
 }

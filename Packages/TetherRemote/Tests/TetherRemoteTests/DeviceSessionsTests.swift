@@ -580,6 +580,79 @@ struct DeviceSessionsTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func reconnectingWithAnAgentPreviewDoesNotClaimTheReleasedDevice(releaseBeforeShowing: Bool) async throws {
+        let fixture = Fixture()
+        await fixture.devices(tabletRunning: true)
+        let sessions = fixture.sessions
+        let original = await fixture.connect(Self.ana)
+        try #require(await sessions.open(original, Self.phone, for: .control) == nil)
+        let retained = try #require(await sessions.state(of: Self.phone))
+        try #require(retained.holder == .person(Self.ana))
+        try #require(await sessions.agentCall(Self.tablet) == nil)
+        let originalView = try #require(await sessions.admit(original, Self.tablet, for: .view, previewOnly: true).grant)
+        #expect(originalView.isValid)
+
+        await sessions.disconnect(original)
+        #expect(!originalView.isValid)
+        try #require(await sessions.state(of: Self.phone)?.isWaiting == true)
+        let tab = await fixture.connect(Self.ana)
+        try #require(await sessions.resume(tab, Self.phone, sessionID: retained.sessionID.uuidString) == nil)
+
+        if releaseBeforeShowing {
+            try #require(await sessions.agentDone(Self.tablet))
+            try #require(await sessions.state(of: Self.tablet) == nil)
+            await sessions.show(tab, devices: [Self.phone, Self.tablet], previewing: [Self.tablet])
+        } else {
+            await sessions.show(tab, devices: [Self.phone, Self.tablet], previewing: [Self.tablet])
+            try #require(await sessions.state(of: Self.tablet)?.holder == .anAgent)
+            try #require(await sessions.agentDone(Self.tablet))
+            try #require(await sessions.state(of: Self.tablet) == nil)
+            let preview = await sessions.admit(tab, Self.tablet, for: .view, previewOnly: true)
+            #expect(preview.grant == nil)
+        }
+
+        #expect(await sessions.state(of: Self.phone) == retained)
+        #expect(await sessions.currentAccess(tab, Self.phone)?.isValid == true)
+        try #require(await sessions.state(of: Self.tablet) == nil)
+
+        // Choosing the tablet explicitly still opens a member session.
+        let selected = await sessions.admit(tab, Self.tablet, for: .view)
+        #expect(selected.grant?.isValid == true)
+        #expect(await sessions.state(of: Self.tablet)?.holder == .person(Self.ana))
+    }
+
+    @Test func watchingAnAgentStillAllowsOnlyAnExactTakeControlOffer() async throws {
+        let fixture = Fixture()
+        await fixture.devices(tabletRunning: true)
+        let sessions = fixture.sessions
+        let tab = await fixture.connect(Self.ana)
+        try #require(await sessions.agentCall(Self.tablet) == nil)
+        let original = try #require(await sessions.state(of: Self.tablet))
+        let staleOffer = try #require(original.takeoverID).uuidString
+        try #require(await sessions.agentDone(Self.tablet))
+        try #require(await sessions.agentCall(Self.tablet) == nil)
+        let driving = try #require(await sessions.state(of: Self.tablet))
+        let offer = try #require(driving.takeoverID).uuidString
+
+        await sessions.show(tab, devices: [Self.tablet], previewing: [Self.tablet])
+        let view = try #require(await sessions.admit(tab, Self.tablet, for: .view, previewOnly: true).grant)
+        #expect(view.isValid)
+        let control = await sessions.admit(tab, Self.tablet, for: .control)
+        #expect(control.refusal == .agentDriving(driving))
+        #expect(control.grant == nil)
+        #expect(await sessions.currentAccess(tab, Self.tablet) == nil)
+
+        #expect(await sessions.takeOver(tab, Self.tablet, matching: staleOffer) == .notHeld)
+        #expect(await sessions.state(of: Self.tablet) == driving)
+        #expect(view.isValid)
+        try #require(await sessions.takeOver(tab, Self.tablet, matching: offer) == nil)
+        #expect(await sessions.handedOver(tab, Self.tablet) == nil)
+        #expect(!view.isValid)
+        #expect(await sessions.state(of: Self.tablet)?.holder == .person(Self.ana))
+        #expect(await sessions.currentAccess(tab, Self.tablet)?.isValid == true)
+    }
+
     @Test func anAgentsCallStartsItsSessionAndAPersonsDeviceRefusesIt() async throws {
         let f = Fixture()
         let ana = await f.connect(Self.ana)

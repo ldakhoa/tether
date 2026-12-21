@@ -10,6 +10,7 @@ use common::*;
 use serde_json::json;
 use tether_core::build::{BuildEvent, BuildRequest, BuildStep, XcodeBuilder};
 use tether_core::device::with_cancellation;
+use tether_core::device_holds::DeviceHolds;
 use tether_core::host::ApprovalDecision;
 use tether_core::testing::{FakeEvent, sample_devices};
 use tether_core::tools::ToolFailure;
@@ -22,11 +23,13 @@ struct Stub {
     calls: PathBuf,
     fail: PathBuf,
     slow: PathBuf,
+    pause: PathBuf,
     pid: PathBuf,
 }
 
 /// A fake `xcodebuild` that answers `-list`, `build` and `-showBuildSettings` for a project
-/// named Notes, records its arguments, and fails or hangs when asked to by marker files.
+/// named Notes, records its arguments, and fails, hangs or builds for over a second when asked to
+/// by marker files.
 fn stub() -> Stub {
     let folder = scratch_dir("build");
     let project = folder.join("Notes");
@@ -46,6 +49,7 @@ fn stub() -> Stub {
         calls: folder.join("calls.txt"),
         fail: folder.join("fail"),
         slow: folder.join("slow"),
+        pause: folder.join("pause"),
         pid: folder.join("pid"),
         project,
         folder,
@@ -62,6 +66,7 @@ case " $* " in
   *" build "*)
     echo "CompileSwift normal arm64 ContentView.swift"
     if [ -f '{slow}' ]; then sleep 30 & echo $! > '{pid}'; wait; fi
+    if [ -f '{pause}' ]; then sleep 1.2; fi
     if [ -f '{fail}' ]; then
       echo "/src/Notes/ContentView.swift:12:5: error: cannot find 'titel' in scope" >&2
       echo "/src/Notes/ContentView.swift:12:5: error: cannot find 'titel' in scope"
@@ -75,6 +80,7 @@ esac
         calls = s.calls.display(),
         products = products.display(),
         slow = s.slow.display(),
+        pause = s.pause.display(),
         pid = s.pid.display(),
         fail = s.fail.display(),
     );
@@ -258,6 +264,90 @@ async fn a_failed_build_reports_the_step_and_the_errors() {
         matches!(unknown, ToolFailure::Failed(ref m) if m.starts_with("Build and run failed while opening the project.")),
         "{unknown:?}"
     );
+}
+
+/// Admit all checks through approval. The fake builder creates its call log when it
+/// starts, after which the person holds the device.
+struct TakenDuringTheBuild(PathBuf);
+
+#[async_trait::async_trait]
+impl DeviceHolds for TakenDuringTheBuild {
+    async fn agent_call(&self, _: &str) -> Result<(), String> {
+        if self.0.exists() {
+            Err("Fake iPhone is in use by Someone.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn claim_work(
+        self: Arc<Self>,
+        id: &str,
+    ) -> Result<Arc<dyn tether_core::device_holds::WorkPermit>, String> {
+        self.agent_call(id).await?;
+        Ok(Arc::new(common::ScriptedHold(self, id.to_owned())))
+    }
+
+    async fn release(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// A build that failed read nothing from the device, so its errors still reach the agent when a
+/// person took the device during a build of over a second.
+#[tokio::test]
+async fn a_failed_build_still_reports_its_errors_after_a_takeover() {
+    for batch in [false, true] {
+        let stub = stub();
+        std::fs::write(&stub.fail, b"").unwrap();
+        std::fs::write(&stub.pause, b"").unwrap();
+        let holds = Arc::new(TakenDuringTheBuild(stub.calls.clone()));
+        let xcodebuild = stub.xcodebuild.clone();
+        let derived = stub.folder.join("Derived");
+        let h = Harness::with(vec![Some(ApprovalDecision::AllowForSession)], move |host| {
+            host.builder = XcodeBuilder {
+                xcodebuild,
+                derived_data_root: derived,
+            };
+            host.holds = Some(holds);
+        });
+        h.session.keep_to_device_holds();
+        let args = json!({"project":stub.project,"scheme":"Notes"});
+        let expected =
+            "Build and run failed while building. The build of Notes failed with 1 error:";
+        if batch {
+            let output = h
+                .call(
+                    "batch",
+                    json!({"steps":[{"tool":"build_and_run","arguments":args}]}),
+                )
+                .await
+                .unwrap();
+            let text = output.joined_text();
+            assert!(output.is_error, "{text}");
+            assert!(
+                text.starts_with(&format!(
+                    "Stopped at step 1 of 1 (build_and_run): {expected}"
+                )),
+                "{text}"
+            );
+        } else {
+            let failure = h.call("build_and_run", args).await.unwrap_err();
+            let ToolFailure::Failed(text) = failure else {
+                panic!("{failure:?}")
+            };
+            assert!(text.starts_with(expected), "{text}");
+        }
+        let calls = std::fs::read_to_string(&stub.calls).unwrap();
+        assert_eq!(
+            calls
+                .split_whitespace()
+                .filter(|arg| *arg == "build")
+                .count(),
+            1
+        );
+        assert!(h.phone().events().is_empty());
+    }
 }
 
 #[tokio::test]

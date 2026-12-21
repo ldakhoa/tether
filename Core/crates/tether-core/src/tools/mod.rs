@@ -14,6 +14,7 @@ pub mod camera;
 pub mod catalog;
 pub mod clipboard;
 pub mod device_control;
+pub mod device_list;
 pub mod emulator_events;
 pub mod exec;
 mod gesture;
@@ -220,12 +221,15 @@ pub struct ToolHost {
     /// calls on a device ask here first. `None` (sessions off) disables `release_device`.
     pub holds: Option<Arc<dyn crate::device_holds::DeviceHolds>>,
     agent_owners: session::AgentOwners,
+    /// The network captures the agents started, whose conditions they may set.
+    pub(crate) agent_captures: Arc<left_running::AgentCaptures>,
     pub builder: XcodeBuilder,
     /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
     pub observer: Arc<dyn ServerObserver>,
     pub locks: locks::DeviceLocks,
-    pub(crate) ax_refs: crate::ax_refs::RefStore,
+    /// Every device's refs, diff baselines and tap hints, each its reader's own.
+    pub(crate) ax_refs: Arc<crate::ax_refs::RefStore>,
     /// The temporary simulators agents made, and which connection made each.
     pub temporary: crate::temporary::TemporarySimulators,
     /// The simulators each paired browser made, which bound how many it may make.
@@ -299,6 +303,7 @@ impl ToolHost {
             browser: None,
             holds: None,
             agent_owners: Default::default(),
+            agent_captures: Default::default(),
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,
             observer,
@@ -314,29 +319,18 @@ impl ToolHost {
         }
     }
 
-    /// Snapshots `tree` into this host's `ax_refs` store for `device_id` and returns the visible
-    /// elements as [`crate::review::ElementAnchor`] records with live `@e…` refs.
+    /// Gives a Mac review draft anchors for the frozen screen. Only the screen the person
+    /// submits with elements becomes the local agents' next diff baseline.
     pub fn snapshot_review_elements(
         &self,
         device_id: &str,
         tree: crate::model::UiElement,
     ) -> Vec<crate::review::ElementAnchor> {
-        let snapshot = crate::ax_refs::lock(&self.ax_refs)
-            .entry(device_id.to_owned())
-            .or_default()
-            .snapshot(tree, crate::ax_refs::SnapshotFilter::default());
-        snapshot
-            .elements
-            .into_iter()
-            .map(|e| crate::review::ElementAnchor {
-                reference: Some(e.reference),
-                role: e.role,
-                label: e.label,
-                value: e.value,
-                identifier: e.identifier,
-                enabled: e.enabled,
-                frame: e.frame,
-            })
-            .collect()
+        let (draft, snapshot) =
+            self.ax_refs
+                .review(device_id, &crate::ax_refs::RefOwner::Agents, tree);
+        let elements = review::anchors(snapshot);
+        self.reviews.stage_screen(device_id, draft, &elements);
+        elements
     }
 }

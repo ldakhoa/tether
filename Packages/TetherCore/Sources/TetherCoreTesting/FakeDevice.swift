@@ -25,6 +25,11 @@ public final class FakeBackend: DeviceBackend {
         var animationFramesPerSecond: Double?
         /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
         var animationJitterMilliseconds: Double = 0
+        /// What `simulatorRuntimes` lists; nil answers that this backend has none.
+        var runtimes: [SimulatorRuntimeCache]?
+        /// The runtimes `buildSharedCache` built, in order.
+        var builtRuntimes: [String] = []
+        var buildFailure: DeviceError?
 
         func stoppedSimulator(_ id: DeviceID) throws -> DeviceDescriptor {
             guard let device = devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
@@ -126,7 +131,9 @@ public final class FakeBackend: DeviceBackend {
             device.state = .booted
             device.unavailabilityReason = nil
             device.serviceTier = options.serviceTier
-            device.isSlim = options.serviceTier.map { $0.name != .stock } ?? options.slim
+            device.isSlim = options.serviceTier.map { $0.name != .stock } ?? options.slimChoice ?? options.slim
+            // A cache built while the simulator was stopped, or before this boot, is in use now.
+            if device.sharedCache == .restartNeeded { device.sharedCache = .present }
         }
     }
 
@@ -403,6 +410,46 @@ public final class FakeBackend: DeviceBackend {
         changes.send(devices)
     }
 
+    // MARK: Shared caches
+
+    /// Makes `simulatorRuntimes` list these from now on.
+    public func setRuntimes(_ runtimes: [SimulatorRuntimeCache]) {
+        state.withLock { $0.runtimes = runtimes }
+    }
+
+    /// Makes every `buildSharedCache` from now on fail with `failure`; nil lets them succeed.
+    public func failBuilds(with failure: DeviceError?) {
+        state.withLock { $0.buildFailure = failure }
+    }
+
+    /// The runtimes `buildSharedCache` built, in order.
+    public var builtRuntimes: [String] { state.withLock { $0.builtRuntimes } }
+
+    public func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        guard let runtimes = state.withLock({ $0.runtimes }) else { throw DeviceError.unsupported("simulator runtimes") }
+        return runtimes
+    }
+
+    /// Marks the runtime's images present at once, and its running simulators restart-needed.
+    public func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
+        let (built, devices) = try state.withLock { state -> (SimulatorRuntimeCache?, [DeviceDescriptor]) in
+            if let failure = state.buildFailure { throw failure }
+            state.builtRuntimes.append(runtimeID)
+            var built: SimulatorRuntimeCache?
+            for index in (state.runtimes ?? []).indices where state.runtimes?[index].runtimeID == runtimeID {
+                state.runtimes?[index].status = .present
+                built = state.runtimes?[index]
+            }
+            for index in state.devices.indices where state.devices[index].runtimeID == runtimeID {
+                state.devices[index].sharedCache = state.devices[index].isBooted ? .restartNeeded : .present
+            }
+            return (built, state.devices)
+        }
+        changes.send(devices)
+        guard let built else { throw DeviceError.operationFailed("No installed simulator runtime is called \(runtimeID).") }
+        return built
+    }
+
     private func update(_ id: DeviceID, _ change: (inout DeviceDescriptor) -> Void) throws {
         let devices = try state.withLock { state -> [DeviceDescriptor] in
             guard let index = state.devices.firstIndex(where: { $0.id == id }) else {
@@ -502,6 +549,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         /// What `readDiagnosticReport` returns for a report; `sampleCrashReport` for the others.
         var reportContents: [DiagnosticReport.ID: Data] = [:]
         var logs: [LogEntry] = FakeSession.sampleLogs
+        var openedLogStream = false
         var orientation: DeviceOrientation = .portrait
         /// Whether the keyboard is up, for `hideKeyboard`.
         var keyboardShown = false
@@ -539,6 +587,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         var isShown = false
         /// How long a fold takes to finish after the screen changed, as a simulator's hinge eases.
         var foldDuration: Duration
+        var beforeFoldDelay: (@Sendable (FoldRequest) async -> Void)? = nil
     }
 
     public let device: DeviceDescriptor
@@ -663,10 +712,16 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     /// `coverDisplayClosing`, reports it through `activeDisplayUpdates()`, and turns the picture's
     /// orientation a quarter turn clockwise while the inner screen is shown, as the inner panel
     /// draws sideways. The fold then takes `foldDuration` to return, as a simulator's hinge eases.
-    public func makeTwoScreenFoldable(inner: FakeDisplay, foldDuration: Duration = .milliseconds(600)) {
+    /// Tests can suspend a fold after it starts by supplying `beforeFoldDelay`.
+    public func makeTwoScreenFoldable(
+        inner: FakeDisplay, foldDuration: Duration = .milliseconds(600),
+        beforeFoldDelay: (@Sendable (FoldRequest) async -> Void)? = nil
+    ) {
         let cover = ActiveDisplay(id: 1, name: "Cover", info: fakeDisplay.info)
-        let screen = InnerScreen(display: inner, cover: cover, inner: ActiveDisplay(id: 3, name: "Inner", info: inner.info),
-                                 foldDuration: foldDuration)
+        let screen = InnerScreen(
+            display: inner, cover: cover, inner: ActiveDisplay(id: 3, name: "Inner", info: inner.info),
+            foldDuration: foldDuration, beforeFoldDelay: beforeFoldDelay
+        )
         state.withLock { state in
             state.fold = (PostureState(posture: .closed, settable: Set(DevicePosture.presets), hingeAngle: 0, angleSettable: true), cover)
             state.innerScreen = screen
@@ -727,6 +782,9 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         state.withLock { $0.settings.appearance = appearance }
         refreshPictureScenes()
     }
+    /// A live log subscription has been registered and can receive its first entry.
+    public var hasOpenedLogStream: Bool { state.withLock { $0.openedLogStream } }
+
     /// Adds a line to the log; open `logStream`s deliver it.
     public func appendLog(_ entry: LogEntry) {
         state.withLock { $0.logs.append(entry) }
@@ -1028,7 +1086,10 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     /// does, and fails with the state's reason otherwise. A two-screen foldable also changes the
     /// screen it shows (see `makeTwoScreenFoldable`).
     public func fold(_ request: FoldRequest) async throws {
-        let change = try state.withLock { state -> (display: ActiveDisplay, orientation: DeviceOrientation, duration: Duration)? in
+        let change = try state.withLock { state -> (
+            display: ActiveDisplay, orientation: DeviceOrientation, duration: Duration,
+            beforeFoldDelay: (@Sendable (FoldRequest) async -> Void)?
+        )? in
             guard var fold = state.fold else { throw DeviceError.unsupported("folding") }
             let allowed = switch request {
             case .posture(let posture): fold.state.settable.contains(posture)
@@ -1049,11 +1110,12 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
             fold.display = inner.isShown ? inner.inner : inner.cover
             state.fold = fold
             state.innerScreen = inner
-            return (fold.display, Self.pictureOrientation(state), inner.foldDuration)
+            return (fold.display, Self.pictureOrientation(state), inner.foldDuration, inner.beforeFoldDelay)
         }
         guard let change else { return }
         activeDisplays.send(change.display)
         orientations.send(change.orientation)
+        await change.beforeFoldDelay?(request)
         if change.duration > .zero {
             try await Task.sleep(for: change.duration)
         }
@@ -1209,6 +1271,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
 
     public func logStream(matching filter: LogFilter) -> AsyncThrowingStream<LogEntry, any Error> {
         let entries = liveLogs.stream()
+        state.withLock { $0.openedLogStream = true }
         return AsyncThrowingStream { continuation in
             let task = Task {
                 for await entry in entries where filter.matches(entry) {

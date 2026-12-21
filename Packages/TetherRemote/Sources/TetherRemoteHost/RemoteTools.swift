@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Synchronization
 import TetherRemoteKit
 
 /// A tool call a paired client made, as the host passes it to a `RemoteToolRunner`.
@@ -16,14 +17,28 @@ public struct RemoteToolCall: Sendable, Hashable {
     /// Whether the person allows network capture in the browser now. The host refuses the
     /// `network_*` tools itself while it is off; a runner refuses them too unless this is set.
     public var allowsNetworkCapture: Bool
+    /// Only the host sets this on an automatic stop. Check the capture under the same
+    /// lock as the stop, so a capture started after the last status check goes on.
+    public enum NetworkCleanup: Sendable, Hashable {
+        /// Older runners and the demo cannot tell captures apart.
+        case capture(UInt64?)
+        case routeReset
+    }
+    public internal(set) var networkCleanup: NetworkCleanup?
+    /// A failed Start or Stop is ambiguous unless the runner can rule out a
+    /// proxy change. This receipt belongs only to the original request.
+    public internal(set) var networkChange: RemoteNetworkChange?
+    /// A host-only automatic stop. The browser cannot supply a filename.
+    public internal(set) var recordingCleanup: URL?
+    /// Filled by the host even when the browser gives up before the recorder or proxy answers.
+    public internal(set) var startReceipt: RemoteStartReceipt?
     /// On a Mac that keeps device sessions, when the caller's session on the device began: the
-    /// `network_*` tools then show and count only the requests that started after it, so a
-    /// person never reads what the session before theirs recorded. Nil shows everything.
-    public var networkSince: Date?
+    /// lower bound for network requests, log lines and crash reports. Nil shows all history.
+    public var sessionSince: Date?
 
     public init(
         clientID: String, clientName: String, deviceID: String, tool: String, argumentsJSON: String,
-        allowsNetworkCapture: Bool = false, networkSince: Date? = nil
+        allowsNetworkCapture: Bool = false, sessionSince: Date? = nil
     ) {
         self.clientID = clientID
         self.clientName = clientName
@@ -31,8 +46,37 @@ public struct RemoteToolCall: Sendable, Hashable {
         self.tool = tool
         self.argumentsJSON = argumentsJSON
         self.allowsNetworkCapture = allowsNetworkCapture
-        self.networkSince = networkSince
+        self.sessionSince = sessionSince
     }
+}
+
+public final class RemoteNetworkChange: Hashable, Sendable {
+    private let skipped = Mutex(false)
+    var wasSkipped: Bool { skipped.withLock { $0 } }
+
+    public func confirmNotDispatched() { skipped.withLock { $0 = true } }
+
+    public static func == (lhs: RemoteNetworkChange, rhs: RemoteNetworkChange) -> Bool { lhs === rhs }
+    public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+/// Identity of work started by one host operation. A later lookup could see a new
+/// recording or capture at the Mac. This never goes into the browser's reply.
+public final class RemoteStartReceipt: Hashable, Sendable {
+    struct Result: Sendable {
+        let movie: URL?
+        let captureID: UInt64?
+    }
+
+    private let result = Mutex<Result?>(nil)
+    var confirmed: Result? { result.withLock { $0 } }
+
+    public func confirm(movie: URL?, captureID: UInt64?) {
+        result.withLock { $0 = Result(movie: movie, captureID: captureID) }
+    }
+
+    public static func == (lhs: RemoteStartReceipt, rhs: RemoteStartReceipt) -> Bool { lhs === rhs }
+    public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 /// What a `RemoteToolRunner` produced. `isError`: the tool ran and reports a failure in `text`.
@@ -40,11 +84,15 @@ public struct RemoteToolOutput: Sendable, Hashable {
     public var text: String
     public var images: [RemoteToolImage]
     public var isError: Bool
+    /// The capture created by network_start or seen by network_status. Only the host uses this
+    /// for cleanup. It stays out of the reply sent to the browser.
+    public var captureID: UInt64?
 
-    public init(text: String, images: [RemoteToolImage] = [], isError: Bool = false) {
+    public init(text: String, images: [RemoteToolImage] = [], isError: Bool = false, captureID: UInt64? = nil) {
         self.text = text
         self.images = images
         self.isError = isError
+        self.captureID = captureID
     }
 }
 
@@ -151,10 +199,16 @@ public enum RemoteToolLimits {
     public static let installTimeout: Duration = .seconds(15 * 60)
     /// The tools that start a device and answer once it is ready.
     public static let bootingTools: Set<String> = ["boot_device", "restart_device", "erase_device"]
+    /// How long building a simulator runtime's shared cache may take: minutes on a busy Mac. It
+    /// covers the question to the person and the simulator backend's own limits (20 minutes for
+    /// `simctl`, 5 for the files to appear). The build goes on when the call is stopped, and the
+    /// page reads whether it still runs from `describe_simulator`.
+    public static let sharedCacheTimeout: Duration = .seconds(30 * 60)
 
     /// How long the call to `tool` may run, `asks` being whether the person is asked about it.
     public static func limit(for tool: String, asks: Bool) -> Duration {
         if bootingTools.contains(tool) { return bootTimeout }
+        if tool == "build_shared_cache" { return sharedCacheTimeout }
         return asks ? askingTimeout : timeout
     }
 

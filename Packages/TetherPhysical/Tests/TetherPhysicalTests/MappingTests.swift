@@ -414,6 +414,7 @@ struct SettingsMappingTests {
 struct ReportMappingTests {
     @Test func reportsFromListing() throws {
         let reports = PhysicalMapping.diagnosticReports(try Fixture.result("crash-logs", as: FilesResult.self))
+        #expect(reports.allSatisfy { $0.dateIsEstimated == true })
         // The directory and notes.txt are left out; newest first.
         #expect(reports.map(\.name) == [
             "JetsamEvent-2026-11-21-080000.ips",

@@ -16,6 +16,8 @@ final class RegistryDeviceHost: FfiDeviceHost {
     /// The simulators agents made as temporary, so a Tether that crashed deletes them at its next
     /// launch.
     private let temporary: TemporarySimulatorRecord
+    /// How each simulator an agent shut down was running, so a restart starts it the same way.
+    private let stoppedAs = Mutex<[String: BootOptions]>([:])
 
     init(
         registry: DeviceRegistry, gate: (any ScreenGate)? = nil,
@@ -61,7 +63,28 @@ final class RegistryDeviceHost: FfiDeviceHost {
     }
 
     func shutdown(deviceId: String) async throws {
-        try await bridging { try await registry.shutdown(DeviceID(deviceId)) }
+        let id = DeviceID(deviceId)
+        if let device = await registry.devices().first(where: { $0.id == id }), device.kind == .simulator, device.isBooted {
+            let options = BootOptions(serviceTier: device.serviceTier, slimChoice: device.serviceTier == nil ? device.isSlim : nil)
+            stoppedAs.withLock { $0[deviceId] = options }
+        }
+        try await bridging { try await registry.shutdown(id) }
+    }
+
+    /// `remember` keeps `slim` as the person's choice for this simulator (`SimulatorSlimChoices`),
+    /// as the Mac app's Restart as Slim does; an agent's restart never sets it.
+    func bootAs(deviceId: String, slim: Bool?, remember: Bool) async throws {
+        let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
+        let options = slim.map { BootOptions(slimChoice: $0, remembersSlimChoice: remember) } ?? before ?? BootOptions()
+        try await bridging { try await registry.boot(DeviceID(deviceId), options: options) }
+    }
+
+    func simulatorRuntimes() async throws -> [FfiSimulatorRuntimeCache] {
+        try await bridging { try await registry.simulatorRuntimes() }.map(FfiSimulatorRuntimeCache.init)
+    }
+
+    func buildSharedCache(runtimeId: String) async throws -> FfiSimulatorRuntimeCache {
+        FfiSimulatorRuntimeCache(try await bridging { try await registry.buildSharedCache(runtimeID: runtimeId) })
     }
 
     func openSession(deviceId: String) async throws {

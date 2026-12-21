@@ -68,6 +68,13 @@ if [[ "$mode" != --web-only ]]; then
             exit 1
         }
     done
+    if [[ "$configuration" == release ]]; then
+        # The linker records full object paths in the debug map, even with remapped sources.
+        for helper in tether tether-mcp tether-fleet tether-daemon tether-recording-inspect; do
+            strip -S "$staging/bin/$helper"
+            codesign --force --sign - "$staging/bin/$helper"
+        done
+    fi
     android_agent=Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
     if [[ -f "$android_agent" ]]; then
         cp "$android_agent" "$staging/bin/"

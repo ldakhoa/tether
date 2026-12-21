@@ -16,9 +16,9 @@
 //! devices started than the Mac allows them. The Mac may make an agent's start wait, or refuse it
 //! with a sentence; a [`StartTurn`] ends the turn when it is dropped.
 //!
-//! What an agent's call starts and leaves running on a device (a recording, a network capture, a
-//! rolling frame buffer) is reported to the Mac as well ([`DeviceHolds::left_running`]), so that
-//! it stops when the agents' session there ends, before anyone else gets the device.
+//! Each start or stop of work that can outlive a call takes a ticket before it reaches the
+//! device. The Mac waits for that ticket and the cleanup it leaves before admitting the next
+//! holder, even if the MCP connection has already gone away.
 
 use std::sync::Arc;
 
@@ -32,9 +32,49 @@ pub enum LeftRunning {
     /// A screen recording (`start_recording`), writing the movie at `path`.
     Recording { path: String },
     /// A network capture that the call's `network_start` left on, whoever had started it.
-    NetworkCapture,
+    /// `capture` names that capture ([`crate::network::NetworkCaptureStatus::capture_id`]), so
+    /// its cleanup never stops a capture someone started after it ended; `None` in a stop's
+    /// report, or from a host that cannot tell captures apart.
+    NetworkCapture { capture: Option<u64> },
+    /// The proxy stopped but the guest still needs its original network settings.
+    NetworkRouteReset,
     /// A rolling frame buffer (`buffer_start`).
     RollingBuffer,
+}
+
+/// How the call changed what the agents leave running. A failed operation that changed nothing
+/// still has to return its ticket.
+pub enum WorkChange {
+    Started(LeftRunning),
+    Stopped(LeftRunning),
+    Unchanged,
+}
+
+/// A reservation on one device in one session. Finishing it registers the result with that
+/// session and lets the Mac finish handing the device over. A start returns false if the
+/// session has already ended and the Mac must stop the work.
+#[async_trait]
+pub trait AgentWork: Send {
+    async fn finish(self: Box<Self>, change: WorkChange) -> bool;
+}
+
+/// The session that admitted a call, before an approval, a device turn or an earlier
+/// operation could make it wait. Each operation in a batch needs its own reservation.
+#[async_trait]
+pub trait WorkPermit: Send + Sync {
+    /// Recheck this grant without joining a replacement session. A host that
+    /// renews idle deadlines implements this in the same turn as its grant check.
+    async fn renew(&self) -> Result<(), String> {
+        if let Some(ticket) = self.begin().await
+            && ticket.finish(WorkChange::Unchanged).await
+        {
+            return Ok(());
+        }
+        Err("Your session on the device ended.".into())
+    }
+
+    /// Reserve only that session, without acquiring a free device or joining a new session.
+    async fn begin(&self) -> Option<Box<dyn AgentWork>>;
 }
 
 #[async_trait]
@@ -59,22 +99,11 @@ pub trait DeviceHolds: Send + Sync {
     /// The start of the device is over, done or failed: the next one may go.
     async fn end_start(&self, _device_id: &str) {}
 
-    /// The agents' call left `work` running on the device after it: it started it, or for a
-    /// network capture, found it on. The Mac stops it when the agents' session on the device ends
-    /// (they let the device go, stop calling, or a person takes it over), before anyone else gets
-    /// the device, and at once when that session already ended while the call ran. Reported once
-    /// the start is over, even when the call that asked for it was cancelled meanwhile.
-    ///
-    /// Returns whether the work runs on: `false` when the Mac stopped it at once.
-    async fn left_running(&self, _device_id: &str, _work: LeftRunning) -> bool {
-        true
+    /// Claim the local device and remember precisely which session admitted the call.
+    /// A pinned connection uses its existing lease instead.
+    async fn claim_work(self: Arc<Self>, _device_id: &str) -> Result<Arc<dyn WorkPermit>, String> {
+        Err("This connection cannot start or stop work on the device.".into())
     }
-
-    /// The agents stopped what they had left running of `work`'s kind on the device themselves,
-    /// so the end of their session stops nothing of that kind: not even something of the kind
-    /// that someone else started since. Reported once the stop is over, even when the call that
-    /// asked for it was cancelled meanwhile.
-    async fn stopped_running(&self, _device_id: &str, _work: LeftRunning) {}
 }
 
 /// An agent's turn to start a device, ended when dropped.
@@ -114,13 +143,13 @@ pub mod fake {
     //! A [`DeviceHolds`] that refuses the devices it is told a person holds, and records what
     //! the agents did.
 
-    use std::collections::HashSet;
-    use std::sync::Mutex;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
 
-    use super::{DeviceHolds, LeftRunning};
+    use super::{AgentWork, DeviceHolds, LeftRunning, WorkChange, WorkPermit};
 
     #[derive(Default)]
     pub struct FakeDeviceHolds {
@@ -128,6 +157,7 @@ pub mod fake {
         pub held_by_person: Mutex<HashSet<String>>,
         /// Devices the agents hold.
         pub held_by_agents: Mutex<HashSet<String>>,
+        pub generations: Mutex<HashMap<String, u64>>,
         /// Every device an agent's call asked about, in order.
         pub calls: Mutex<Vec<String>>,
         /// Starts to refuse, with the sentence.
@@ -170,7 +200,16 @@ pub mod fake {
         }
 
         async fn release(&self, device_id: &str) -> bool {
-            self.held_by_agents.lock().unwrap().remove(device_id)
+            let released = self.held_by_agents.lock().unwrap().remove(device_id);
+            if released {
+                *self
+                    .generations
+                    .lock()
+                    .unwrap()
+                    .entry(device_id.into())
+                    .or_default() += 1;
+            }
+            released
         }
 
         async fn begin_start(&self, device_id: &str) -> Result<Option<String>, String> {
@@ -191,19 +230,65 @@ pub mod fake {
                 .push(("end", device_id.to_owned()));
         }
 
-        async fn left_running(&self, device_id: &str, work: LeftRunning) -> bool {
-            self.running
+        async fn claim_work(
+            self: Arc<Self>,
+            device_id: &str,
+        ) -> Result<Arc<dyn WorkPermit>, String> {
+            self.agent_call(device_id).await?;
+            let generation = *self
+                .generations
                 .lock()
                 .unwrap()
-                .push(("left", device_id.to_owned(), work));
-            !self.stops_at_once.load(Ordering::Relaxed)
+                .entry(device_id.into())
+                .or_default();
+            Ok(Arc::new(FakePermit(self, device_id.into(), generation)))
+        }
+    }
+
+    struct FakePermit(Arc<FakeDeviceHolds>, String, u64);
+
+    #[async_trait]
+    impl WorkPermit for FakePermit {
+        async fn renew(&self) -> Result<(), String> {
+            let Self(holds, id, generation) = self;
+            holds.calls.lock().unwrap().push(id.clone());
+            if holds.held_by_person.lock().unwrap().contains(id) {
+                return Err(format!(
+                    "{id} is in use by Someone. Try again later, or use another device."
+                ));
+            }
+            if holds.generations.lock().unwrap().get(id) != Some(generation)
+                || !holds.held_by_agents.lock().unwrap().contains(id)
+            {
+                return Err("Your session on the device ended.".into());
+            }
+            Ok(())
         }
 
-        async fn stopped_running(&self, device_id: &str, work: LeftRunning) {
-            self.running
-                .lock()
-                .unwrap()
-                .push(("stopped", device_id.to_owned(), work));
+        async fn begin(&self) -> Option<Box<dyn AgentWork>> {
+            let Self(holds, id, generation) = self;
+            if holds.held_by_person.lock().unwrap().contains(id)
+                || holds.generations.lock().unwrap().get(id) != Some(generation)
+            {
+                return None;
+            }
+            Some(Box::new(FakeWork(holds.clone(), id.clone())))
+        }
+    }
+
+    struct FakeWork(Arc<FakeDeviceHolds>, String);
+
+    #[async_trait]
+    impl AgentWork for FakeWork {
+        async fn finish(self: Box<Self>, change: WorkChange) -> bool {
+            let Self(holds, device) = *self;
+            let (name, work) = match change {
+                WorkChange::Started(work) => ("left", work),
+                WorkChange::Stopped(work) => ("stopped", work),
+                WorkChange::Unchanged => return true,
+            };
+            holds.running.lock().unwrap().push((name, device, work));
+            !holds.stops_at_once.load(Ordering::Relaxed)
         }
     }
 }

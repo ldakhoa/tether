@@ -9,7 +9,7 @@ use super::{
     Content, Tool, ToolFailure, ToolHost, ToolOutput,
     args::{Args, expand_tilde},
 };
-use crate::device_holds::{DeviceHolds, LeftRunning};
+use crate::device_holds::{LeftRunning, WorkPermit};
 use crate::model::DeviceDescriptor;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,7 +102,7 @@ pub(super) async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &BufferCall,
-    holds: Option<&Arc<dyn DeviceHolds>>,
+    holds: Option<&Arc<dyn WorkPermit>>,
 ) -> Result<ToolOutput, ToolFailure> {
     let service = host
         .rolling_buffer
@@ -120,10 +120,9 @@ pub(super) async fn run(
                 left_running::start(host, holds, &device.id, ROLLING_BUFFER, buffer).await?;
             let started = started.map_err(ToolFailure::Failed)?;
             if !runs_on {
-                let stopped =
-                    left_running::stopped_at_once("The rolling frame buffer", &device.name);
-                return Ok(ToolOutput::text(format!(
-                    "{stopped} Its frames were dropped."
+                return Ok(ToolOutput::text(left_running::cleanup_pending(
+                    "The rolling frame buffer",
+                    &device.name,
                 )));
             }
             started

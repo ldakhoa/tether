@@ -25,7 +25,7 @@ extension SimulatorSlimBoot {
         .health: ["activityawardsd", "activitysharingd", "fitcore", "fitcore.session", "fitnesscoachingd", "fitnessintelligenced", "healthappd", "healthcontentd", "healthd", "healtheventsd", "healthrecordsd"],
         .homekit: ["homed", "homeeventsd", "rapportd"],
         .imessage: ["identityservicesd", "ids_simd", "imautomatichistorydeletionagent", "imcore.imtransferagent", "imdpersistence.IMDPersistenceAgent", "facetimemessagestored", "stickersd", "telephonyutilities.callservicesd"],
-        .widgets: ["chronod", "liveactivitiesd", "navd"],
+        .widgets: ["chronod", "liveactivitiesd", "navd", "linkd"],
         .wallet: ["passd", "financed", "merchantd", "finhealthd", "coreidvd"],
         .maps: ["MapKit.SnapshotService", "Maps.geocorrectiond", "Maps.mapspushd", "Maps.mapssyncd", "maps.destinationd", "navd", "geoanalyticsd"],
         .weather: ["weatherd"],
@@ -44,9 +44,9 @@ extension SimulatorSlimBoot {
     private static let lean: Set<String> = {
         let off: [Feature] = [.siri, .keychainSync, .homekit, .imessage, .news, .findMy, .screenTime]
         return Set(off.flatMap { groups[$0] ?? [] }).subtracting([
-            "corespeechd", "telephonyutilities.callservicesd", "mobileassetd", "managedassetsd",
+            "corespeechd", "telephonyutilities.callservicesd", "mobileassetd", "managedassetsd", "linkd",
         ]).union([
-            "triald", "carkitd", "sharingd", "companiond", "healthappd", "fitnesscoachingd", "photoanalysisd", "mediaanalysisd",
+            "triald", "carkitd", "companiond", "healthappd", "fitnesscoachingd", "photoanalysisd", "mediaanalysisd",
             "mediaanalysisd.service", "Maps.mapssyncd", "Maps.mapspushd", "SafariBookmarksSyncAgent", "WebBookmarks.webbookmarksd",
             "diagnosticextensionsd", "geoanalyticsd", "rtcreportingd", "feedbackd", "ap.promotedcontentd",
         ])
@@ -67,6 +67,6 @@ extension SimulatorSlimBoot {
                 remaining.append(dependency)
             }
         }
-        return off.map { "com.apple.\($0)" }.sorted()
+        return off.map { "com.apple.\($0)" }.filter { !neverDisabled.contains($0) }.sorted()
     }
 }

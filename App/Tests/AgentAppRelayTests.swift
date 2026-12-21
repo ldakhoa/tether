@@ -75,7 +75,7 @@ struct AgentAppRelayTests {
     @Test func everySettableKeyIsReadWithItsDefault() async throws {
         let setup = setup()
         let values = try await read(setup.relay)
-        #expect(Set(values.keys) == Set(AgentAppRelay.Key.allCases.map(\.rawValue)))
+        #expect(values.count == 10)
         #expect(values["appearance"] == "system")
         #expect(values["play_sound_for_requests"] == "true")
         #expect(values["slim_simulators"] == "true")

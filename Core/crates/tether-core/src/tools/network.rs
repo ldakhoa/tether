@@ -22,7 +22,7 @@ use super::exec::unused_name;
 use super::left_running::NETWORK_CAPTURE;
 use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::device::current_cancellation;
-use crate::device_holds::{DeviceHolds, LeftRunning};
+use crate::device_holds::{LeftRunning, WorkChange, WorkPermit};
 use crate::model::{DeviceDescriptor, DevicePlatform};
 use crate::network::*;
 
@@ -195,7 +195,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Start recording the device's HTTP and HTTPS traffic through a proxy on this Mac, after the user approves; simulators and Android emulators are routed automatically (an emulator's HTTPS is read when Tether can trust its certificate in the system store, otherwise a person installs it), phones need a person to set the Wi-Fi proxy and trust a certificate (network_status says what is missing). Recorded traffic is shown as the app sent it and can contain credentials, such as Authorization headers, cookies and tokens."
         }
         Tool::NetworkStop => {
-            "Stop recording the device's traffic and take a simulator or Android emulator off the proxy; the requests already recorded are kept until network_clear."
+            "Stop recording the device's traffic and take a simulator or Android emulator off the proxy; the requests already recorded are kept until network_clear. Retry network_stop if network_status reports a pending proxy reset."
         }
         Tool::NetworkStatus => {
             "Report whether network capture is on for the device, how many requests are recorded, which network conditions (slow network, offline) are applied, and what is still needed before traffic shows up, including the steps a person must do on a phone or, when Tether cannot trust its certificate there, on an Android emulator."
@@ -656,7 +656,11 @@ pub fn status_text(
     if !status.is_capturing {
         let mut parts = vec![format!("Network capture on {device} is off.")];
         parts.push(recorded_sentence(false));
-        parts.push("Call network_start to begin.".into());
+        if status.route_reset_pending {
+            parts.push("The device may still use the proxy. Retry network_stop to restore its network settings.".into());
+        } else {
+            parts.push("Call network_start to begin.".into());
+        }
         parts.retain(|part| !part.is_empty());
         return parts.join(" ");
     }
@@ -1029,6 +1033,7 @@ pub fn status_json(
 ) -> Value {
     json!({
         "capturing": status.is_capturing,
+        "routeResetPending": status.route_reset_pending,
         "routing": match status.routing {
             NetworkRouting::Automatic => "automatic",
             NetworkRouting::Manual => "manual",
@@ -1107,7 +1112,7 @@ pub fn request_list_json(
     filter: &RequestFilter,
     limit: usize,
     now: SystemTime,
-    capturing: Option<bool>,
+    status: Option<&NetworkCaptureStatus>,
 ) -> Value {
     let matching: Vec<&NetworkRequest> = requests.iter().filter(|r| filter.matches(r)).collect();
     let shown = &matching[matching.len().saturating_sub(limit)..];
@@ -1117,7 +1122,8 @@ pub fn request_list_json(
         "oldestId": requests.iter().map(|r| r.id).min(),
         "newestId": requests.iter().map(|r| r.id).max(),
         "matching": matching.len(),
-        "capturing": capturing,
+        "capturing": status.map(|s| s.is_capturing),
+        "routeResetPending": status.map(|s| s.route_reset_pending),
         "requests": shown
             .iter()
             .map(|r| request_json(r, Some(URL_JSON_LIST_LIMIT)))
@@ -1205,10 +1211,14 @@ async fn guarded<T>(future: impl Future<Output = NetworkResult<T>>) -> Result<T,
         },
         None => future.await,
     };
-    result.map_err(|error| match error {
+    result.map_err(network_failure)
+}
+
+fn network_failure(error: NetworkError) -> ToolFailure {
+    match error {
         NetworkError::Cancelled => ToolFailure::Cancelled,
         other => ToolFailure::Failed(other.to_string()),
-    })
+    }
 }
 
 /// Awaits a host call whose failure does not matter to the answer (a count, a hint): `None`
@@ -1225,50 +1235,131 @@ async fn best_effort<T>(
 
 /// Starts capture for an agent's call that keeps to `holds`, and leaves to the agents' session
 /// a capture the start leaves on, whoever had started it (see [`super::left_running::start`]):
-/// whether capture was already on cannot be told apart from a stop at the Mac under way. Returns
+/// whether capture was already on cannot be told apart from a stop at the Mac under way. The
+/// session's cleanup names that capture, so it never stops one started after it ended. Returns
 /// the start's outcome and whether the capture runs on.
 async fn start_for_agents(
     host: &ToolHost,
     network: &Arc<dyn NetworkHost>,
-    holds: &Arc<dyn DeviceHolds>,
+    holds: &Arc<dyn WorkPermit>,
     id: &str,
 ) -> Result<(Result<NetworkCaptureStatus, ToolFailure>, bool), ToolFailure> {
     let (starter, starting) = (network.clone(), id.to_owned());
+    let captures = host.agent_captures.clone();
     let capture = async move {
         // Outside the call's cancellation, so the start is seen through.
-        let started = guarded(starter.start_capture(&starting)).await;
-        // A start that failed may still have turned capture on.
-        let on = match &started {
-            Ok(status) => status.is_capturing,
+        let started = starter.start_capture(&starting).await;
+        let left = match &started {
+            Ok(status) if status.is_capturing => Some(LeftRunning::NetworkCapture {
+                capture: status.capture_id,
+            }),
+            Ok(status) => status
+                .route_reset_pending
+                .then_some(LeftRunning::NetworkRouteReset),
+            Err(NetworkError::CaptureLeftRunning { capture_id, .. }) => {
+                Some(LeftRunning::NetworkCapture {
+                    capture: Some(*capture_id),
+                })
+            }
+            // The Mac may have started its own capture since the operation
+            // released the proxy. Only an idle route can still need a reset.
             Err(_) => starter
                 .status(&starting)
                 .await
-                .is_ok_and(|status| status.is_capturing),
+                .is_ok_and(|s| !s.is_capturing && s.route_reset_pending)
+                .then_some(LeftRunning::NetworkRouteReset),
         };
-        (started, on.then_some(LeftRunning::NetworkCapture))
+        let started = started.map_err(network_failure);
+        // Still under the network turn, so a later call of the agents sees it.
+        if let Some(LeftRunning::NetworkCapture { capture }) = &left {
+            captures.started(&starting, *capture);
+        }
+        (started, left)
     };
     super::left_running::start(host, holds, id, NETWORK_CAPTURE, capture).await
 }
 
-/// Stops capture for an agent's call that keeps to `holds`, and takes the agents' capture off
-/// their session once it is stopped (see [`super::left_running::stop`]).
+/// Stop only removes the cleanup after a successful reset. A failed reset belongs
+/// to this session even if the agent stopped a capture started at the Mac.
 async fn stop_for_agents(
     host: &ToolHost,
     network: &Arc<dyn NetworkHost>,
-    holds: &Arc<dyn DeviceHolds>,
+    holds: &Arc<dyn WorkPermit>,
     id: &str,
 ) -> Result<(), ToolFailure> {
     let (stopper, stopping) = (network.clone(), id.to_owned());
+    let captures = host.agent_captures.clone();
     let capture = async move {
         let stopped = guarded(stopper.stop_capture(&stopping)).await;
-        let work = stopped.is_ok().then_some(LeftRunning::NetworkCapture);
-        (stopped, work)
+        let change = if stopped.is_ok() {
+            WorkChange::Stopped(LeftRunning::NetworkCapture { capture: None })
+        } else if stopper
+            .status(&stopping)
+            .await
+            .is_ok_and(|s| s.route_reset_pending)
+        {
+            WorkChange::Started(LeftRunning::NetworkRouteReset)
+        } else {
+            WorkChange::Unchanged
+        };
+        if !matches!(change, WorkChange::Unchanged) {
+            captures.stopped(&stopping);
+        }
+        (stopped, change)
     };
-    super::left_running::stop(host, holds, id, NETWORK_CAPTURE, capture).await?
+    let (outcome, _) =
+        super::left_running::seen_through(host, holds, id, NETWORK_CAPTURE, capture).await?;
+    outcome
+}
+
+/// Sets network conditions for an agent's call that keeps to `holds`, only on the capture the
+/// agents started or took over with `network_start`. That capture stops when their session on
+/// the device ends, and its conditions with it. Conditions on any other capture (one started at
+/// the Mac) would outlive the session and reach whoever has the device next, so they are
+/// refused.
+async fn set_conditions_for_agents(
+    host: &ToolHost,
+    network: &Arc<dyn NetworkHost>,
+    holds: &Arc<dyn WorkPermit>,
+    device: &DeviceDescriptor,
+    conditions: Option<NetworkConditions>,
+) -> Result<NetworkCaptureStatus, ToolFailure> {
+    let (network, id, name) = (network.clone(), device.id.clone(), device.name.clone());
+    let captures = host.agent_captures.clone();
+    let unit = async move {
+        let applied = async {
+            let current = guarded(network.status(&id)).await?;
+            if !current.is_capturing {
+                return Err(capture_off(&name));
+            }
+            if !captures.owns(&id, current.capture_id) {
+                return Err(ToolFailure::Failed(format!(
+                    "The network capture on {name} was not started by an agent, so an agent may not set its conditions: they would outlive your session on the device. Conditions can be set on a capture that network_start started or took over, which stops when your session on the device ends."
+                )));
+            }
+            match current.capture_id {
+                Some(capture) => {
+                    guarded(network.set_conditions_on_capture(&id, capture, conditions)).await
+                }
+                None => guarded(network.set_conditions(&id, conditions)).await,
+            }
+        }
+        .await;
+        (applied, WorkChange::Unchanged)
+    };
+    let (outcome, _) =
+        super::left_running::seen_through(host, holds, &device.id, NETWORK_CAPTURE, unit).await?;
+    outcome
+}
+
+fn capture_off(device_name: &str) -> ToolFailure {
+    ToolFailure::Failed(format!(
+        "Network capture is off on {device_name}. Conditions apply to traffic through Tether's proxy, so call network_start first."
+    ))
 }
 
 /// Runs one network call on `device`. With `since`, the call sees, lists and counts only the
-/// requests that started after it (see `ToolSession::show_network_since`). `holds`, for an
+/// requests that started after it (see `ToolSession::show_session_since`). `holds`, for an
 /// agent's call, is told about a capture the call leaves on or stops, so the end of the agents'
 /// session stops a capture they left running.
 pub async fn run(
@@ -1276,7 +1367,8 @@ pub async fn run(
     device: &DeviceDescriptor,
     call: &NetworkCall,
     since: Option<SystemTime>,
-    holds: Option<&Arc<dyn DeviceHolds>>,
+    remote_work: Option<&super::remote::RemoteWork>,
+    holds: Option<&Arc<dyn WorkPermit>>,
 ) -> Result<ToolOutput, ToolFailure> {
     let Some(shared) = host.network.as_ref() else {
         return Err(ToolFailure::Failed(
@@ -1286,6 +1378,15 @@ pub async fn run(
     let network = shared.as_ref();
     let android = device.platform == DevicePlatform::Android;
     let id = device.id.as_str();
+    // Use the exact status returned by this call. A later status query could see a
+    // replacement capture started on the Mac while we were counting requests.
+    let remember_capture = |status: &NetworkCaptureStatus| {
+        if status.is_capturing
+            && let (Some(work), Some(id)) = (remote_work, status.capture_id)
+        {
+            let _ = work.capture.set(id);
+        }
+    };
     // What the device recorded that this caller may see.
     let visible = |requests: Vec<NetworkRequest>| -> Vec<NetworkRequest> {
         match since {
@@ -1306,20 +1407,34 @@ pub async fn run(
     };
     match call {
         NetworkCall::Start => {
-            let status = match holds {
-                None => guarded(network.start_capture(id)).await?,
+            let (status, started) = match holds {
+                None => match remote_work {
+                    Some(work) => work
+                        .dispatch(network.start_capture_reporting(id))
+                        .await?
+                        .map_err(network_failure)?,
+                    None => (guarded(network.start_capture(id)).await?, false),
+                },
                 Some(holds) => {
                     let (started, runs_on) = start_for_agents(host, shared, holds, id).await?;
                     let status = started?;
                     if !runs_on {
-                        return Ok(ToolOutput::text(super::left_running::stopped_at_once(
+                        return Ok(ToolOutput::text(super::left_running::cleanup_pending(
                             "Network capture",
                             &device.name,
                         )));
                     }
-                    status
+                    (status, false)
                 }
             };
+            if started {
+                remember_capture(&status);
+            }
+            if remote_work.is_some()
+                && current_cancellation().is_some_and(|token| token.is_cancelled())
+            {
+                return Err(ToolFailure::Cancelled);
+            }
             let text = status_text(&device.name, android, &status, recorded().await?);
             Ok(ToolOutput::text(format!(
                 "Started network capture on {}.\n{text}",
@@ -1330,8 +1445,19 @@ pub async fn run(
         NetworkCall::Stop => {
             let routing = best_effort(network.status(id)).await?.map(|s| s.routing);
             match holds {
-                None => guarded(network.stop_capture(id)).await?,
+                None => match remote_work {
+                    Some(work) => work
+                        .dispatch(network.stop_capture(id))
+                        .await?
+                        .map_err(network_failure)?,
+                    None => guarded(network.stop_capture(id)).await?,
+                },
                 Some(holds) => stop_for_agents(host, shared, holds, id).await?,
+            }
+            if remote_work.is_some()
+                && current_cancellation().is_some_and(|token| token.is_cancelled())
+            {
+                return Err(ToolFailure::Cancelled);
             }
             let mut text = format!("Stopped network capture on {}.", device.name);
             match recorded().await? {
@@ -1353,6 +1479,7 @@ pub async fn run(
         }
         NetworkCall::Status { json } => {
             let status = guarded(network.status(id)).await?;
+            remember_capture(&status);
             let count = visible(guarded(network.requests(id)).await?).len();
             Ok(ToolOutput::text(if *json {
                 status_json(&device.name, android, &status, count).to_string()
@@ -1367,11 +1494,9 @@ pub async fn run(
         } => {
             let now = SystemTime::now();
             let requests = visible(guarded(network.requests(id)).await?);
-            let capturing = best_effort(network.status(id))
-                .await?
-                .map(|status| status.is_capturing);
+            let status = best_effort(network.status(id)).await?;
             Ok(ToolOutput::text(
-                request_list_json(&requests, filter, *limit, now, capturing).to_string(),
+                request_list_json(&requests, filter, *limit, now, status.as_ref()).to_string(),
             ))
         }
         NetworkCall::Requests { filter, limit, .. } => {
@@ -1477,14 +1602,19 @@ pub async fn run(
             }))
         }
         NetworkCall::SetConditions { conditions } => {
-            let current = guarded(network.status(id)).await?;
-            if !current.is_capturing {
-                return Err(ToolFailure::Failed(format!(
-                    "Network capture is off on {}. Conditions apply to traffic through Tether's proxy, so call network_start first.",
-                    device.name
-                )));
-            }
-            let status = guarded(network.set_conditions(id, conditions.clone())).await?;
+            let status = match holds {
+                None => {
+                    let current = guarded(network.status(id)).await?;
+                    if !current.is_capturing {
+                        return Err(capture_off(&device.name));
+                    }
+                    guarded(network.set_conditions(id, conditions.clone())).await?
+                }
+                Some(holds) => {
+                    set_conditions_for_agents(host, shared, holds, device, conditions.clone())
+                        .await?
+                }
+            };
             let text = match &status.conditions {
                 None if conditions.is_none() => format!(
                     "Lifted network conditions on {}; its traffic runs at full speed.",

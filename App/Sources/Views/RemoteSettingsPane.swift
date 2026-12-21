@@ -150,14 +150,14 @@ private struct FleetSection: View {
     var body: some View {
         Section {
             if let origin = fleet.origin {
-                Toggle(isOn: Binding(get: { fleet.isEnabled }, set: remote.setFleetEnabled)) {
+                Toggle(isOn: Binding(get: { fleet.isEnabled }, set: { remote.setFleetEnabled($0) })) {
                     Text("Allow Fleet Access")
                     Text(origin).textSelection(.enabled)
                 }
                 .tint(ThemeStyle(.accent))
                 .disabled(!remote.canJoinFleet && !fleet.isEnabled)
                 if fleet.isEnabled {
-                    Toggle(isOn: Binding(get: { fleet.allowsAgents }, set: remote.setAllowsFleetAgents)) {
+                    Toggle(isOn: Binding(get: { fleet.allowsAgents }, set: { remote.setAllowsFleetAgents($0) })) {
                         Text("Allow Fleet Agents")
                         if fleet.sharesUSB {
                             Text("Stop sharing USB devices before allowing fleet agents.")
@@ -169,7 +169,7 @@ private struct FleetSection: View {
                     }
                     .tint(ThemeStyle(.accent))
                     .disabled(!remote.canJoinFleet || !remote.allowsBrowserTools || fleet.sharesUSB)
-                    Toggle(isOn: Binding(get: { remote.allowsSimulatorNetwork }, set: remote.setAllowsSimulatorNetwork)) {
+                    Toggle(isOn: Binding(get: { remote.allowsSimulatorNetwork }, set: { remote.setAllowsSimulatorNetwork($0) })) {
                         Text("Allow Offline Tests on Simulators")
                         if remote.allowsBrowserTools {
                             Text("A browser can block new connections on the iPhone or iPad simulator it holds. Requires the signed Tether Network filter. Reload the browser after enabling. Pausing fleet access turns this off.")

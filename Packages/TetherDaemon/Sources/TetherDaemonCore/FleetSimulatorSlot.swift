@@ -132,6 +132,19 @@ actor FleetSimulatorSlot: DeviceBackend {
         try verifyForClaim(warm: false)
     }
 
+    // The runtime's shared cache belongs to the Mac, not to the slot: the slot reports and builds
+    // it through its source, so its simulator's Info tab warns and builds as any other does.
+    // (A slim or full start goes through `boot(_:options:)` above, options and all.)
+    func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        guard !retired else { return [] }
+        return try await source.simulatorRuntimes()
+    }
+
+    func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
+        guard !retired else { throw DeviceError.deviceNotFound(created.id.rawValue) }
+        return try await source.buildSharedCache(runtimeID: runtimeID)
+    }
+
     func shutdown(_ target: DeviceID) async throws {
         try await begin(target)
         defer { operations -= 1 }

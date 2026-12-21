@@ -49,8 +49,11 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   is known by their membership, and a pairing made at the Mac itself is a person of its own. Every
   local agent on the Mac, through its MCP server or the `tether` command, shares one holder, "an
   agent". Each remote fleet agent has its own hold. Nobody is told an agent's name.
-- **A session starts** when a holder opens a free device: a person by showing it (its picture, or
-  one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
+- **A session starts** when a person opens a free device or sends it a command, or when an agent
+  calls a tool on it. The browser canvas and Grid preview only devices you hold or can watch.
+  A saved layout cannot take a free device on reconnect. Choose **Open** on a canvas tile,
+  **Add to Canvas** or **Focus** in the Grid to open one. Automatic previews need protocol 15
+  on both ends. With an older Mac, choose devices individually.
 - **Hub confirmation.** On a shared Mac with a current hub, opening a device reserves it locally
   while the hub confirms the member, device and session on the Mac's control connection. The
   Mac waits for that confirmation before sending the holder a picture or accepting input.
@@ -71,13 +74,97 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   says who has it and since when. A device that waits for its person can be taken over after
   confirming, and the person who lost it is told who took it and when as soon as they come back.
   A person who is still connected cannot lose their device. A device an agent drives can be
-  watched by anyone paired, without sending input, and taken over with Take Control; the agents'
-  calls on it are then refused until that person's session ends.
+  watched by anyone paired, without sending input. When you confirm Take Control, the browser
+  opens a fresh stream for your session. The Settings tab waits for control before reading the
+  device. The Mac refuses agent calls until your session ends. Nothing read from the device
+  after the take goes back to the agents:
+  - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
+    next command or step, or as a step that read the device ends. It says what that step did, but
+    not how its wait ended, and returns no screen and no reason about the screen. This includes
+    the final read of a goal, even when the model gave no command. If the person takes control
+    while the model starts, the goal reports `taken` without sending the opening screen. A model
+    error after takeover also leaves the screen out.
+  - A call that was waiting for the device's turn or for a person's approval is refused, and
+    `build_and_run` skips installation if control changes during the build. Compiler errors
+    before installation still reach the caller. A launch that already happened stays in
+    the result, including in a batch. The same applies to a keyboard
+    action or app installation. If control changes while a repeated step waits, the result
+    can show the last input sent. It leaves out the condition, count and final screen.
+    A tap, double tap or long press with `settle` still defaults to JSON with
+    `screen_withheld`, even without `return_ui`. A call that reads the screen to decide
+    what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
+    again between that read and its first input. The same check follows measuring the display,
+    reading the orientation or hinge position, and waiting for the last touch before closing
+    an app. It also precedes a second slider drag, each picker tap and each later angle in
+    `fold_timeline`. Tether checks again after reading a setting, language or preference
+    it is about to change, and after preparing a file replacement or a device deletion.
+    Tether rechecks the original hold after opening an emulator for a snapshot,
+    before setting up device control or running a web inspector request, and
+    between view inspection requests, including before changing a view.
+    A batch checks again after the initial read for `repeat_until`. A declined approval
+    still reports the refusal.
+  - Any single call that ran for a second or more since the holder last let it through is asked
+    about again when it ends, whether it succeeded or failed. If the device was taken, it fails
+    with what it sent and that the device is no longer the agents' (in JSON, under
+    `screen_withheld` or `outcome_withheld`): no screen, no diff, nothing else it read and not
+    how its wait ended (whether an element appeared, whether the screen settled, how long it
+    waited, whether a launched app drew or a scroll found its target). That covers failures that
+    describe the screen (the elements a target matched, a target that never appeared, what a
+    field holds after typing) as well as audits, alerts, web pages, logs and network traffic. A
+    withheld screenshot or new agent review is never saved. A `settle` did nothing but wait, so
+    it returns only that sentence. An edit cut short says how far it got (`Sent input to field 1
+    of 2.`), never what the screen showed. A receipt for a picker tap, alert answer, slider
+    drag, container scroll or rotation confirms only that the request reached the device.
+    A scroll search confirms the first drag without revealing how many it needed or what
+    it found. A hinge sequence reports how many angles it sent. A setting, boot, shutdown, restart
+    or erase request keeps its receipt without reporting the resulting device state.
+    A file write or snapshot request can report the name of the tool without exposing a
+    path or contents. An interrupted key sequence reports how many keys it sent. An alert
+    tap counts even if the alert stayed open. A refusal before input has no receipt.
+  - With `largest_text`, an `accessibility_audit` checks control after reading the screen and
+    before changing the text size. If refused there, it leaves the size alone and returns no
+    audit. If control changes during the check at the largest size, it restores the size and
+    returns only the audit from before the switch. When the size was already at its largest
+    or cannot change, a withheld result contains no audit.
+  - When the holder refuses a call or withholds its result, the caller loses its refs and
+    diff baseline for that device. A call already in progress cannot put them back. Old refs
+    fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as
+    added. If no call is refused or withheld, refs from before the takeover can still work.
+  - Local agents share one set of refs. Each fleet agent keeps its own. A refusal affects only
+    the caller's set. A person's browser reads, flow replays and review drafts stay separate.
+    When the person submits a review with elements from the Mac or a browser, the local agents
+    get refs for its latest screen, which becomes their next diff baseline. Discarding a draft
+    or saving without elements leaves their baseline alone.
+
+  - For gestures lasting a second or more, Tether checks control every quarter second.
+    If control changes, Tether lifts any fingers it moves touch by touch and reports that
+    the gesture stopped partway. This covers a swipe along a path, a drag (including the
+    hold), a pinch and the scripted touches in `gesture`. A straight swipe or long press
+    sent to the Mac as one request can finish, up to 60 seconds. Once the holder refuses
+    the gesture, Tether skips any requested screen or wait.
+    If the device fails to confirm delivery, part or all of the gesture may have
+    reached it. Check the device before continuing. Never repeat input already sent.
+
+  A call that ends within about a second of the take can still return a screen
+  read in that second. A button hold or a string sent in one request can finish too.
+  Tether rechecks the original session before each search drag, form tap, clear,
+  text entry, hardware keystroke and separate Return. Giving back the device or
+  reclaiming it under the same name cannot resume the interrupted call.
+
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
-  cannot claim a free device or displace a replacement. Older Macs and pages
+  cannot claim a free device or displace a replacement. While the Mac changes holders,
+  the page disables the confirmation and keeps Settings closed. Canceling the prompt sends
+  nothing. A late confirmation cannot reopen a picture from a different session.
+  Older Macs and pages
   that both predate this check can still accept device-only confirmations.
   Upgrade the Mac and reload the page.
+- **In the browser**, network requests, log lines and crash reports start with your
+  device session. Asking for a longer history or opening an older report by ID
+  cannot reach the previous session. Tether leaves out events without a reliable
+  timestamp. For example, a physical iPhone lists only when a report file
+  changed, so read those reports locally on the Mac. Local agents keep access
+  to device history.
 - **At the end of a session**, a simulator or emulator the session started is shut down; one that
   was already running is left running, and a real device is never turned off. Removing a pairing,
   or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
@@ -89,21 +176,51 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   the Mac stops if it still runs (the movie stays on the Mac, offered to no one), a network capture
   it started stops if it still runs, with the device's network settings put back and its network
   conditions lifted, and a rolling frame buffer the agents started stops and its frames are dropped.
-  A recording or capture that already stopped another way needs nothing, and a recording someone
-  else started since goes on. A capture someone else started since a person's session began goes on
-  too. The agents' session is different: once an agent's `network_start` leaves capture on, whether
-  it turned capture on or found it on, a capture that still runs when the agents' session ends is
-  stopped, whoever started it, unless an agent's `network_stop` came after. What an agent's call
-  starts stays with the agents' session even when the agent cancels the call or its connection goes
-  away, and the agents' starts and stops of a recording, a capture or a buffer on a device each wait
-  for the one asked for before them, so a stop never misses a start still under way. What comes up
-  after the agents' session on the device ended is stopped at once, and the answer, if the call
-  still waits for one, says so. A simulated location the session set is left as is. A person's call
-  that already reached the device is waited for, up to its own time limit and ten seconds more.
-  Until then the device is refused as being cleaned up. A call that outlives that wait keeps the
-  device refused until it returns. If stopping a recording, capture or buffer fails, the Mac keeps
-  refusing the device for the lifetime of its session manager, as after a failed shutdown. When the
-  daemon stops, calls still under way are waited for at most ten seconds.
+  Fleet flow video belongs to the specific session that started it. Ending the hold
+  discards any unfinished transfer before handover. Reconnecting with the same agent
+  name cannot resume it. A completed upload already in Runs follows run retention.
+  A new recording or capture someone started on the Mac after the old one stopped keeps
+  running, even if cleanup has to retry. The next session waits for any stop still in progress.
+  A browser leaves an existing capture alone at the end of its session. An agent that calls
+  `network_start` takes responsibility for that capture even if it was already running. The
+  Mac stops that same capture when the agents' session ends. If setup fails,
+  a later status check cannot transfer a new Mac capture to the agent. The Mac
+  can still retry a pending route reset while the proxy is idle.
+  Agents may set network conditions only on a capture an agent's `network_start` started
+  or found running. The Mac app also applies this rule on devices outside Fleet.
+  If the proxy setting could not be restored, `network_status` says to retry `network_stop`. The
+  Mac retries the reset during cleanup even if capture is already off. A simulator that is shut
+  down needs no reset: its proxy setting does not survive the shutdown.
+
+  After approval, agents start or stop one recording, capture or buffer of each kind at a time
+  on a device. The Mac checks the original session again before the operation begins. In a
+  batch that includes one of these operations or sets network conditions, the check applies
+  to every step. A pending approval
+  cannot reclaim a released device, even if the same agent has started a new session.
+  If the agent cancels or disconnects after dispatch, the Mac still waits for the result. Work that
+  starts after the session ends is scheduled to stop before handover. A reply from a late start
+  confirms only that cleanup is scheduled. A simulated location the session set stays as it was.
+  The Mac waits for a call already sent to a device until its time limit plus ten seconds.
+  After that, it starts cleaning up a browser session. For an agent session, it gives the
+  outstanding calls up to one more minute to finish before stopping what the agents left
+  running. Either way, the device stays unavailable until every call returns and cleanup
+  succeeds. Other devices remain available.
+
+  If a stop takes more than 30 seconds, the Mac keeps waiting for it. It never runs a second
+  copy of the same cleanup alongside it. A late success counts as soon as it arrives. A stop
+  that never returns keeps that device unavailable.
+
+  Each failed stop has its own retry schedule. The first retry is due after 30 seconds.
+  The delay doubles with successive failures up to ten minutes. A device change, such as an
+  emulator booting, or the owner turning Fleet access off and on requests an immediate retry.
+  If a retry comes due while the stop is running, the Mac retries when the stop reports failure.
+  A new capture gets its own first stop, even if an earlier reset is waiting for a retry.
+  An Android emulator must be running to reset its proxy.
+
+  The Mac keeps retrying while Tether runs, even with Fleet access off. While access is off
+  only the timer triggers retries. A device that boots meanwhile can stay unavailable for up
+  to ten minutes or until the owner turns access back on. When the daemon stops, it waits up
+  to ten seconds for calls still in progress.
 - **Captured requests** are read per session: a member's Network tab shows only the requests
   that started after their session began and the cleanup after the last one was done, also from
   a capture started at the Mac. The person at the Mac and agents see every request.

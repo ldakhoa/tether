@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TetherAgent
 import TetherCore
 
 /// The MCP server switch. The choice is persisted, and the server comes back on at launch if it
@@ -13,6 +14,7 @@ final class ServerModel {
     private(set) var isEnabled: Bool
     /// Why the last start failed, when `start()` threw rather than reporting `.failed`.
     private(set) var startError: String?
+    private(set) var socketInUse = false
 
     /// The socket agents connect to, when the server has one.
     let address: URL?
@@ -122,6 +124,14 @@ final class ServerModel {
         return true
     }
 
+    /// The other host may still be serving an agent or a paired browser. Leave it running
+    /// and retry only after the person has decided to finish that session.
+    func retryAfterConflict() {
+        guard isEnabled, socketInUse else { return }
+        socketInUse = false
+        transition(to: true)
+    }
+
     private func transition(to enabled: Bool) {
         // Chain transitions so a quick off-on cannot run stop after start.
         let previous = lastTransition
@@ -132,12 +142,15 @@ final class ServerModel {
                 do {
                     try await server.start()
                     self?.startError = nil
+                    self?.socketInUse = false
                 } catch {
                     self?.startError = error.localizedDescription
+                    self?.socketInUse = (error as? TetherAgentServerError)?.kind == .alreadyRunning
                 }
             } else {
                 await server.stop()
                 self?.startError = nil
+                self?.socketInUse = false
             }
         }
     }

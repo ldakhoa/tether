@@ -163,10 +163,12 @@ async fn an_element_still_moving_is_refused_with_what_to_do_next() {
 
 #[tokio::test]
 async fn a_moved_ref_is_refused_when_its_element_is_ambiguous_gone_or_disabled() {
+    // A second password field right after the first: nothing tells the two apart any more. (One
+    // that appears elsewhere leaves the first between the same neighbours, which still name it.)
     let mut twice = form(LIFT, true);
     twice
         .children
-        .push(field("SecureTextField", "Password", "password", 600.0));
+        .insert(3, field("SecureTextField", "Password", "password", 600.0));
     let mut disabled = form(LIFT, true);
     disabled.children[2].is_enabled = false;
     let other = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))

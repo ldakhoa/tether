@@ -30,7 +30,9 @@ pub fn target_refusal(message: &str, reference: Option<&str>) -> Option<&'static
             .strip_prefix("@e")
             .and_then(|digits| digits.parse::<u64>().ok())
             .is_some_and(|id| id > 0)
-        && message == crate::ax_refs::RefError::Stale.message(reference)
+        && [RefError::Stale, RefError::LookAlike]
+            .iter()
+            .any(|error| message == error.message(reference))
     {
         return Some(UNSTABLE);
     }
@@ -86,7 +88,12 @@ pub fn remote_reason(
         }
     }
     if let Some(reference) = named("ref") {
-        for error in [RefError::NoSnapshot, RefError::Unknown, RefError::Offscreen] {
+        for error in [
+            RefError::NoSnapshot,
+            RefError::Forgotten,
+            RefError::Unknown,
+            RefError::Offscreen,
+        ] {
             if message == error.message(reference) {
                 return Some(
                     match error {
@@ -269,6 +276,7 @@ async fn probe(
 async fn confirm_point(
     session: &dyn DeviceSession,
     element: &UiElement,
+    within: Rect,
     point: [f64; 2],
 ) -> Result<Point, ToolFailure> {
     crate::device::pause(Duration::from_millis(80)).await?;
@@ -285,7 +293,9 @@ async fn confirm_point(
     if !current.is_enabled {
         return Err(ToolFailure::Failed(DISABLED.into()));
     }
-    match probe(session, current, clip, false).await? {
+    // The same part of the element as the first look: it is where it was, and the caller may
+    // have kept the touch clear of something over the rest of it.
+    match probe(session, current, intersection(clip, within), false).await? {
         Some(Outcome::Reachable { point: next, .. })
             if (next[0] - point[0]).abs() < 0.5 && (next[1] - point[1]).abs() < 0.5 =>
         {
@@ -340,7 +350,7 @@ pub(super) async fn touch(
         Some(Outcome::Reachable { point, .. }) if rest == Rest::Unmoved => {
             let checked = unless_cancelled(tokio::time::timeout(
                 Duration::from_secs(6),
-                confirm_point(session, element, point),
+                confirm_point(session, element, clip, point),
             ))
             .await?
             .map_err(timed_out)??;

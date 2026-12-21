@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::args::Args;
+use super::call::ParsedCall;
+use super::exec::Executor;
 use super::session::unless_cancelled;
 use super::settings::posture_lines;
 use super::{ToolFailure, ToolOutput};
@@ -98,7 +100,12 @@ impl FoldTimeline {
         format!("Fold through {} hinge angles", self.0.len())
     }
 
-    pub(super) async fn run(&self, session: &dyn DeviceSession) -> Result<ToolOutput, ToolFailure> {
+    pub(super) async fn run(
+        &self,
+        session: &dyn DeviceSession,
+        executor: &Executor<'_>,
+        parsed: &ParsedCall,
+    ) -> Result<ToolOutput, ToolFailure> {
         if !session.capabilities().contains(Capabilities::FOLDABLE) {
             return Err(ToolFailure::Failed(format!(
                 "{} cannot fold.",
@@ -119,12 +126,25 @@ impl FoldTimeline {
 
         // The backend owns the hinge animation and any display switch. Never overlap two
         // requests, and never add the previous one's latency to the next scheduled offset.
+        let device = session.device();
+        executor.before_input(&device.id).await?;
         let start = Instant::now();
         for (index, frame) in self.0.iter().enumerate() {
             pause_until(start + frame.at).await?;
+            // A hinge angle starts a separate operation. If control changed during the
+            // wait, leave the hinge where the last completed request put it.
+            if index > 0
+                && let Some(output) = executor.before_more_input(&device.id, parsed).await?
+            {
+                return Ok(output);
+            }
             let request = FoldRequest::HingeAngle(frame.value);
             match unless_cancelled(session.fold(request)).await? {
-                Ok(()) => {}
+                Ok(()) => executor.report.sent_so_far(format!(
+                    "Sent {} of {} hinge angles.",
+                    index + 1,
+                    self.0.len()
+                )),
                 Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
                 Err(error) => {
                     return Err(ToolFailure::Failed(format!(

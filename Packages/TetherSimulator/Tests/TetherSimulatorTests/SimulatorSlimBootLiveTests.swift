@@ -17,7 +17,10 @@ struct SimulatorServiceTierLiveTests {
         let simctl = try await backend.simctlOrThrow()
         let registry = DeviceRegistry(backends: [backend])
         await registry.refresh()
-        for tier in [SimulatorServiceTier(.slim, keep: [.push, .photos]), .init(.lean), .init(.stock)] {
+        let tiers = [
+            SimulatorServiceTier(.slim, keep: [.push, .photos]), .init(.slim, keep: [.widgets]), .init(.lean), .init(.stock),
+        ]
+        for tier in tiers {
             try await registry.shutdown(id)
             let original = FileManager.default.contents(atPath: store.path)
             try await registry.boot(id, options: BootOptions(serviceTier: tier))
@@ -29,9 +32,15 @@ struct SimulatorServiceTierLiveTests {
             let output = try await simctl.check(["spawn", id.rawValue, "launchctl", "print-disabled", "system"], operation: "launchctl").standardOutput
             #expect(SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: output) == (tier.name != .stock))
             let disabled = output.split(separator: "\n").filter { $0.contains("=> disabled") || $0.contains("=> true") }
-            for label in ["apsd", "assetsd", "storekitd", "contactsd", "siriactionsd", "triald"] {
+            for label in ["apsd", "assetsd", "storekitd", "contactsd", "siriactionsd", "triald", "linkd"] {
                 let expected = SimulatorSlimBoot.services(for: tier).contains("com.apple.\(label)")
                 #expect(disabled.contains { $0.contains("\"com.apple.\(label)\"") } == expected, "\(tier.name) · \(label)")
+            }
+            for label in SimulatorSlimBoot.neverDisabled {  // share sheets, dictation, UI test launches
+                #expect(!disabled.contains { $0.contains("\"\(label)\"") }, "\(tier.name) · \(label)")
+            }
+            if tier.name == .lean || tier.keep.contains(.widgets) {  // a widget's button runs an App Intent through linkd
+                #expect(!disabled.contains { $0.contains("\"com.apple.linkd\"") }, "\(tier.name) · linkd")
             }
         }
         try await registry.shutdown(id)
@@ -41,8 +50,8 @@ struct SimulatorServiceTierLiveTests {
 
 /// Shuts the device in `TETHER_SIM_UDID` down and boots it slim, then full. The other live suites
 /// use the same device at the same time, so this one only runs with `TETHER_SIM_SLIM_TESTS=1` as
-/// well, on its own (`--filter SimulatorSlimBootLiveTests`). The device must be an iPhone on a
-/// runtime in `SimulatorSlimBoot.measuredRuntimes`.
+/// well, on its own (`--filter SimulatorSlimBootLiveTests`). The device must be an iPhone or iPad
+/// on iOS or iPadOS 18.5 or later (`SimulatorSlimBoot.supports`).
 @Suite(
     .enabled(
         if: LiveSimulator.enabled && LiveSimulator.udid != nil && ProcessInfo.processInfo.environment["TETHER_SIM_SLIM_TESTS"] == "1",
@@ -60,7 +69,22 @@ struct SimulatorSlimBootLiveTests {
         #expect(device.state == .booted)
         #expect(device.isSlim)
         #expect(FileManager.default.contents(atPath: store.path) == before)  // Xcode's next boot is full
-        #expect(try await runningLabels(id).isDisjoint(with: SimulatorSlimBoot.disabledServices))
+        // A disabled job never starts by itself, but an XPC service a running app asks for does
+        // (the Spotlight app on iPads and the iPhone Duo asks for the Siri context service).
+        let running = try await runningLabels(id)
+        var strays: [String] = []
+        for label in running.intersection(SimulatorSlimBoot.disabledServices).sorted() {
+            let service = (try? await launchctl(id, ["print", "user/501/\(label)"])) ?? ""
+            if !service.contains("type = XPCService") { strays.append(label) }
+        }
+        #expect(strays.isEmpty, "still running: \(strays)")
+        // Widget buttons (linkd), share sheets (sharingd), dictation (assistantd) and UI test
+        // launches (gamed) keep working on a slim boot. Some of them start on demand, so what is
+        // checked is that none is disabled.
+        let disabledOutput = try await printDisabled(id)
+        for label in ["com.apple.linkd"] + SimulatorSlimBoot.neverDisabled.sorted() {
+            #expect(!Self.isDisabled(label, in: disabledOutput), "\(label) is disabled")
+        }
         let session = try await backend.openSimulatorSession(for: id)
         #expect(try await session.uiTree().flattened().contains { $0.label != nil })
         await session.invalidate()
@@ -71,6 +95,10 @@ struct SimulatorSlimBootLiveTests {
         #expect(!device.isSlim)
         #expect(!SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: try await printDisabled(id)))
         #expect(try await runningLabels(id).contains(SimulatorSlimBoot.canary))
+    }
+
+    private static func isDisabled(_ label: String, in printDisabledOutput: String) -> Bool {
+        printDisabledOutput.split(separator: "\n").contains { $0.contains("\"\(label)\"") && ($0.contains("=> disabled") || $0.contains("=> true")) }
     }
 
     private func launchctl(_ id: DeviceID, _ arguments: [String]) async throws -> String {

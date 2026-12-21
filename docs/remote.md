@@ -292,7 +292,9 @@ tooltip and to screen readers: off, on, waiting for a click, that the device has
 that the host sends none, that only the person using the device hears it, and that the Mac lacks
 the permission below. One device plays at a time, the selected one, also when the page shows
 several. In a hidden tab the page plays nothing, but keeps listening, so the Mac stays silent while
-you look at another tab.
+you look at another tab. On a host that keeps sessions, listening follows a device you already
+hold. Your sound preference stays on when a session ends. Changing layouts or unlocking audio
+cannot reopen the device.
 
 | Device | Sound in the page |
 | --- | --- |
@@ -366,17 +368,24 @@ context menu chooses between the canvas, which is what the button shows until yo
 Grid of equal tiles, and the browser remembers the choice. The browser also remembers whether the
 canvas shows, which devices are on it and where, separately for each Mac it pairs with.
 
-- The first time it shows, the canvas takes the running devices. The + button beside the toolbar
-  adds a running device, or starts a stopped simulator or emulator and adds it; a device's context
-  menu, in the sidebar or on its name, has Add to Canvas and Remove from Canvas, and the context
-  menu of the empty space adds a device, arranges the devices and zooms to fit. A sidebar row
-  dragged onto the canvas is added where it is dropped. Delete removes the selected device, unless
+- The first time you open the canvas, it shows up to four running devices. On a Mac that keeps
+  [one person per device](#one-person-per-device), the canvas and Grid wait for the session list
+  and preview only your devices and those an agent drives. If all are free, the canvas starts
+  empty. Restoring a saved layout, switching views or reconnecting leaves free devices free.
+  Choose **Open** on an existing tile, **Add to Canvas** or **Focus** in the Grid to open one.
+  Automatic previews on a Mac that keeps sessions need protocol 15 on both ends. With an older
+  Mac, choose devices individually or update the Mac and reload Web Remote.
+- The + button beside the toolbar adds a running device or starts a stopped simulator or emulator
+  and adds it. Open the context menu on a device's name or sidebar row to add it to the canvas
+  or remove it. Use the context menu on the empty space to add a device, arrange the devices
+  or zoom to fit. Drag a sidebar row onto the canvas to place the device where you drop it.
+  Delete removes the selected device, unless
   the device has the keyboard (after a click on the device itself, or with Capture Keyboard on); a
   click on its name or on the empty space takes the keyboard back. A device on the canvas that is
   not running shows a Start button in its place.
-- The canvas holds nine devices, and takes up to four by itself the first time. Neither the Mac
-  app nor `tether serve` limits the streams one browser runs; each device on the canvas costs the
-  Mac a capture and an encoder and the browser a decoder, so the page stops there.
+- The canvas holds nine devices. Each stream needs a capture and an encoder on the Mac and a
+  decoder in the browser. The page sets this limit. Neither the Mac app nor `tether serve`
+  limits the number of streams one browser runs.
 - Arrange lines the devices up in one row at their real proportions. Drag a device's name to move
   it; the handle at the selected device's corner resizes it. A device that turns or folds keeps its
   place and size.
@@ -402,14 +411,17 @@ person at a time. Without either, nothing here shows and every browser can use e
 
 - **Each device says who has it**, in words, under its name in the sidebar: Free, Yours, In use by
   a named person, An agent is driving it, or Waiting for a named person with the minutes left.
-  Opening a free device, running or not, makes it yours.
+  Opening a free device, running or not, makes it yours. The browser remembers the selected
+  row when you reload. If that device is free, choose **Open** to start a session. If the
+  device disappears, the page waits for your choice instead of opening a different one.
 - **Someone else's device** shows who has it and since when instead of its picture. While it
   waits for its person, Take Over… asks first and then gives it to you; its person is told who
   took it and when as soon as they come back. A person who is still connected keeps their
   device.
 - **A device an agent drives** shows its live picture with a line above it saying so; it takes no
   input from the page until you choose Take Control… and confirm, after which the agents' calls
-  on it are refused until your session ends.
+  on it are refused until your session ends. The browser discards keys, taps and scrolls made
+  while watching. After confirmation, repeat only the input you still intend to send.
 - **When a session ends**, however it ends (you end it, someone takes the device over, its time
   runs out or your access is removed), what it started on the device ends with it before anyone
   else gets the device. Its live pictures stop. Calls, flow steps, app installs and media imports
@@ -417,10 +429,11 @@ person at a time. Without either, nothing here shows and every browser can use e
   stays on the Mac, offered to no one. A network capture it started stops if it still runs, and
   the device's network settings are put back. One that already stopped another way (at the Mac,
   by an agent, or with the device) needs nothing, and one someone else started since goes on. A
-  call that already reached the device is waited for, up to its own time limit and ten seconds
-  more; meanwhile the device says it is being cleaned up. A call that takes longer still keeps the
-  device refused until it returns, and what it left running is stopped then. If stopping a
-  recording or capture fails, the Mac refuses the device until remote access restarts.
+  call that has reached the device can still finish. The Mac waits for its time limit plus
+  ten seconds before starting cleanup if the call is still running. It retries each failed
+  stop after 30 seconds, doubling the delay up to ten minutes. It waits for a stop still in
+  progress before trying again. The device becomes available when all the calls have returned
+  and cleanup has succeeded. Other devices remain available.
 - **Captured requests** are read per session: in a session, the Network tab, its details, bodies
   and Export HAR… show only the requests that started after the session began and the cleanup
   after the last one was done, also from a capture started at the Mac, so nobody reads what the
@@ -439,16 +452,20 @@ person at a time. Without either, nothing here shows and every browser can use e
   take control. The separate administrator transfer in Fleet uses session IDs.
 - **On a device someone else has**, an agent or a person, what acts on it is switched off with
   the reason at the top of the menu: in More Actions, in its row's context menu, and the keyboard
-  shortcuts that act (Home, rotating, Open URL, the software keyboard). What only looks, such as
-  Copy Screen, a screenshot or Reconnect, stays.
-- **Your own device** has a line above it with End Session, which frees it at once; a simulator or
-  emulator your session started is then shut down, and one that was already running keeps
-  running. The page then says the session ended and offers Use Again; it does not take the
+  shortcuts that act (Home, rotating, Open URL, the software keyboard). Inspector tools that
+  query the device wait until you have control. You can still watch an agent's picture.
+- **Your own device** has a line above it with End Session. This ends your hold immediately.
+  The next person can use the device once cleanup and any shutdown finish. A simulator or
+  emulator your session started shuts down. One that was already running stays on.
+  The page says the session ended and offers Use Again. It does not take the
   device again by itself, not even after someone else has used it and freed it. The same holds
   for a session the Mac or the hub ended while you were connected (the page says why and offers
   Try Again), and when the network drops and comes back, or the hub restarts, in between: the
-  tab says what it said before. A picture that was running when the connection dropped starts
-  again by itself when it is back.
+  tab says what it said before. Switching layouts or changing the video codec also leaves that
+  picture stopped. When a connection returns, the canvas and Grid check the current sessions
+  before resuming a preview. A frozen review belongs to the session where you started it.
+  Save notes before ending the session. If it ends in another tab, start a new review on the
+  current screen.
 - **Leaving** keeps the device for you for the grace period: closing the tab, reloading, a minute
   of sleep or a dropped network, and on the canvas each of its devices you leave alone, all only
   start the wait. Coming back within it, from any browser you joined with or from the device's
@@ -650,11 +667,23 @@ Allow Debugging Tools in the Browser controls access to the panel.
   browser only.
 - **Network**: starts and stops capture on a simulator or emulator and follows the requests live,
   with headers, bodies, timing, network conditions, Copy URL, Copy as cURL, header copies, Save
-  Body… and Export HAR…, which the page builds and the browser saves. Settings ▸ Remote ▸ Allow
-  Network Capture in the Browser turns it off, and a capture the browser started stops a minute
-  after the last browser leaves. `tether serve` captures too, for the CLI and agents; because
-  captured traffic shows credentials, its page offers capture only when it is started with
-  `--browser-network-capture`, and otherwise says so.
+  Body… and Export HAR…, which the page builds and the browser saves. Under Settings ▸ Remote,
+  turn on **Allow Network Capture in the Browser** as well as browser debugging tools. Turning
+  off either setting or stopping Remote ends captures started by browsers. A capture started
+  on the Mac keeps running.
+
+  When the last tab of the paired browser closes, the Mac waits one minute for it to reconnect
+  before stopping its capture. If this fails, the Mac retries after one second and doubles the
+  delay up to one minute, even if another paired browser keeps the session open. Ending a
+  managed session starts cleanup immediately and takes over any retries for that session.
+
+  On a direct connection, the Mac also retries a failed network reset after you click Stop
+  or a capture fails to start, even while the tab stays open. A retry leaves a newer capture
+  alone. If the Mac refuses the change before it reaches the proxy, there is nothing to reset.
+
+  Captured traffic can include credentials. The page served by `tether serve` offers capture
+  only when you start it with `--browser-network-capture`. The CLI and agents can use capture
+  independently of that option.
 
 ### Recording a test
 
@@ -677,6 +706,10 @@ The page's screenshots can include the device frame. When connected directly to 
 recording is saved on that Mac and downloaded by the browser that made it, and, with [one person
 per device](#one-person-per-device), only in the session that made it. No other files on the Mac
 are reachable that way.
+
+For recording and network capture, the page sends the exact device ID from the Mac.
+The Mac rejects a display name or an ID with different casing or extra spaces so it
+can match each recording or capture to the device that started it.
 
 On a fleet, the browser records the device picture without sound. Use the recording control or
 ⇧⌘Y to start and stop. On iPhone, iPad and Android the page requests the screen's own resolution

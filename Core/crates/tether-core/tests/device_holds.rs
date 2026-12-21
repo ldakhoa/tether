@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::*;
 use serde_json::{Value, json};
-use tether_core::device_holds::LeftRunning;
 use tether_core::device_holds::fake::FakeDeviceHolds;
+use tether_core::device_holds::{DeviceHolds as _, LeftRunning};
 use tether_core::model::{DeviceKind, DevicePlatform, DeviceState};
 use tether_core::network::NetworkHost as _;
 use tether_core::server::AgentServer;
@@ -590,7 +590,10 @@ async fn release_device_gives_the_device_back_without_taking_it_first() {
     let text = h
         .text("release_device", json!({"device": "FAKE-IPHONE"}))
         .await;
-    assert_eq!(text, "Released Fake iPhone: anyone can use it now.");
+    assert_eq!(
+        text,
+        "Released Fake iPhone. The next session must wait for cleanup."
+    );
     assert!(holds.held_by_agents.lock().unwrap().is_empty());
     assert_eq!(holds.calls.lock().unwrap().len(), calls);
 
@@ -681,7 +684,11 @@ async fn what_an_agent_starts_is_left_to_its_session_until_it_stops_it_itself() 
         running(&holds),
         vec![
             ("left", device(), movie.clone()),
-            ("left", device(), LeftRunning::NetworkCapture),
+            (
+                "left",
+                device(),
+                LeftRunning::NetworkCapture { capture: Some(1) }
+            ),
             ("left", device(), LeftRunning::RollingBuffer),
         ]
     );
@@ -693,7 +700,11 @@ async fn what_an_agent_starts_is_left_to_its_session_until_it_stops_it_itself() 
         running(&holds)[3..],
         [
             ("stopped", device(), movie),
-            ("stopped", device(), LeftRunning::NetworkCapture),
+            (
+                "stopped",
+                device(),
+                LeftRunning::NetworkCapture { capture: None }
+            ),
             ("stopped", device(), LeftRunning::RollingBuffer),
         ]
     );
@@ -718,7 +729,7 @@ async fn a_capture_an_agents_start_leaves_on_is_left_to_its_session_whoever_star
     let capture = (
         "left",
         "FAKE-IPHONE".to_owned(),
-        LeftRunning::NetworkCapture,
+        LeftRunning::NetworkCapture { capture: Some(1) },
     );
     assert_eq!(running(&holds), vec![capture]);
     holds.running.lock().unwrap().clear();
@@ -741,6 +752,7 @@ struct OddStarts {
     delay: Duration,
     fails: bool,
     stays_off: bool,
+    mac_waiting: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -749,6 +761,15 @@ impl tether_core::network::NetworkHost for OddStarts {
         &self,
         device_id: &str,
     ) -> tether_core::network::NetworkResult<tether_core::network::NetworkCaptureStatus> {
+        if self
+            .mac_waiting
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            // Setup has rolled back and released the proxy lock. The Mac gets
+            // the next turn before the agent's separate recovery status.
+            assert!(!self.inner.status(device_id).await?.is_capturing);
+            self.inner.start_capture(device_id).await?;
+        }
         self.inner.status(device_id).await
     }
     async fn start_capture(
@@ -766,9 +787,16 @@ impl tether_core::network::NetworkHost for OddStarts {
             status.is_capturing = false;
         }
         if self.fails {
-            return Err(tether_core::network::NetworkError::Failed(
-                "The device stopped answering.".into(),
-            ));
+            use tether_core::network::NetworkError;
+            let message = "The device stopped answering.".into();
+            return Err(if status.is_capturing {
+                NetworkError::CaptureLeftRunning {
+                    message,
+                    capture_id: status.capture_id.unwrap(),
+                }
+            } else {
+                NetworkError::Failed(message)
+            });
         }
         Ok(status)
     }
@@ -804,6 +832,50 @@ impl tether_core::network::NetworkHost for OddStarts {
 }
 
 #[tokio::test]
+async fn failed_start_does_not_adopt_the_mac_capture_seen_at_recovery() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let shared = holds.clone();
+    let network = Arc::new(OddStarts {
+        fails: true,
+        stays_off: true,
+        mac_waiting: true.into(),
+        ..Default::default()
+    });
+    let host = network.clone();
+    let allow = vec![Some(tether_core::host::ApprovalDecision::AllowForSession)];
+    let h = Harness::with(allow, move |t| {
+        t.holds = Some(shared);
+        t.network = Some(host);
+    });
+    h.session.keep_to_device_holds();
+    let id = "FAKE-IPHONE";
+    let failed = h
+        .call("network_start", json!({"device":id}))
+        .await
+        .unwrap_err();
+    assert!(failed.to_string().contains("stopped answering"), "{failed}");
+    let mac = network.inner.status(id).await.unwrap();
+    assert!(mac.is_capturing);
+    assert_eq!(mac.capture_id, Some(2));
+    assert!(running(&holds).is_empty(), "{:?}", running(&holds));
+    let denied = h
+        .call(
+            "network_set_conditions",
+            json!({"device":id, "preset":"3g"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        denied.to_string().contains("not started by an agent"),
+        "{denied}"
+    );
+    assert!(holds.release(id).await);
+    h.text("network_status", json!({"device":id})).await;
+    assert_eq!(network.inner.status(id).await.unwrap(), mac);
+    assert!(running(&holds).is_empty());
+}
+
+#[tokio::test]
 async fn a_capture_that_a_failed_start_still_turned_on_is_left_to_the_agents_session() {
     let holds = Arc::new(FakeDeviceHolds::default());
     let shared = holds.clone();
@@ -825,7 +897,7 @@ async fn a_capture_that_a_failed_start_still_turned_on_is_left_to_the_agents_ses
         vec![(
             "left",
             "FAKE-IPHONE".to_owned(),
-            LeftRunning::NetworkCapture
+            LeftRunning::NetworkCapture { capture: Some(1) }
         )]
     );
 }
@@ -948,13 +1020,21 @@ async fn a_network_start_cancelled_before_capture_is_on_leaves_the_capture_to_th
     // The capture came up after the agent was told the call was cancelled: it runs on with the
     // agents' session, which stops it when it ends, unless the agents stop it first.
     let device = || "FAKE-IPHONE".to_owned();
-    let left = ("left", device(), LeftRunning::NetworkCapture);
+    let left = (
+        "left",
+        device(),
+        LeftRunning::NetworkCapture { capture: Some(1) },
+    );
     assert_eq!(reported(&holds, 1).await, vec![left.clone()]);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(running(&holds).len(), 1);
     assert!(network.status("FAKE-IPHONE").await.unwrap().is_capturing);
     h.text("network_stop", phone).await;
-    let stopped = ("stopped", device(), LeftRunning::NetworkCapture);
+    let stopped = (
+        "stopped",
+        device(),
+        LeftRunning::NetworkCapture { capture: None },
+    );
     assert_eq!(running(&holds), vec![left, stopped]);
     assert!(!network.status("FAKE-IPHONE").await.unwrap().is_capturing);
 }
@@ -1044,7 +1124,7 @@ async fn a_start_the_mac_stops_at_once_is_not_said_to_run() {
         ("buffer_start", "The rolling frame buffer"),
     ] {
         let answer = h.text(tool, phone.clone()).await;
-        let stopped = format!("{what} on Fake iPhone was stopped as soon as it started");
+        let stopped = format!("{what} on Fake iPhone is scheduled to stop");
         assert!(answer.starts_with(&stopped), "{tool}: {answer}");
         assert!(!answer.contains("Call stop_recording"), "{answer}");
         // The movie is offered to no one: it may hold the next holder's first frames.
@@ -1363,4 +1443,124 @@ async fn dropping_a_queued_boot_never_dispatches_after_the_device_unlocks() {
         [("begin", id.into()), ("end", id.into())]
     );
     assert!(host.backend.power().is_empty());
+}
+
+/// The agents' network cleanup names the capture it stops. After the person at the Mac stops
+/// that capture and starts their own, the registration still names the agents' capture, and
+/// the new one has another id, so the cleanup leaves it alone (the Swift side checks the id).
+#[tokio::test]
+async fn the_agents_network_cleanup_names_the_capture_it_stops() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let (h, network) = with_leftovers(&holds);
+    h.session.keep_to_device_holds();
+    let phone = json!({"device": "FAKE-IPHONE"});
+    h.text("network_start", phone).await;
+    let theirs = network.status("FAKE-IPHONE").await.unwrap().capture_id;
+    assert!(theirs.is_some());
+    let left = LeftRunning::NetworkCapture { capture: theirs };
+    assert_eq!(running(&holds), vec![("left", "FAKE-IPHONE".into(), left)]);
+
+    // The Mac user stops the agents' capture and starts their own, outside the agents' holds.
+    network.stop_capture("FAKE-IPHONE").await.unwrap();
+    let mine = network.start_capture("FAKE-IPHONE").await.unwrap();
+    assert!(mine.is_capturing);
+    assert!(mine.capture_id.is_some());
+    assert_ne!(mine.capture_id, theirs);
+    assert_eq!(running(&holds).len(), 1);
+}
+
+/// Conditions an agent sets end with its session: on a capture started at the Mac they are
+/// refused, since that capture outlives the session; on the capture the agents started they
+/// apply, since that capture stops with the session.
+#[tokio::test]
+async fn an_agent_sets_conditions_only_on_the_capture_the_agents_started() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let (h, network) = with_leftovers(&holds);
+    h.session.keep_to_device_holds();
+    let phone = json!({"device": "FAKE-IPHONE", "preset": "3g"});
+    // The Mac user's own capture runs.
+    network.start_capture("FAKE-IPHONE").await.unwrap();
+    let refused = h
+        .call("network_set_conditions", phone.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("not started by an agent"),
+        "{refused}"
+    );
+    assert!(running(&holds).is_empty());
+    assert!(holds.release("FAKE-IPHONE").await);
+    let status = network.status("FAKE-IPHONE").await.unwrap();
+    assert!(status.is_capturing);
+    assert_eq!(status.conditions, None);
+    assert!(
+        !network.calls().iter().any(|c| c.starts_with("conditions")),
+        "{:?}",
+        network.calls()
+    );
+
+    // Taken over with network_start, the capture is the agents' until their session ends.
+    h.text("network_start", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    let applied = h.text("network_set_conditions", phone.clone()).await;
+    assert!(applied.contains("Applied network conditions"), "{applied}");
+    assert!(
+        network
+            .status("FAKE-IPHONE")
+            .await
+            .unwrap()
+            .conditions
+            .is_some()
+    );
+
+    // Once the Mac user has stopped it and started another, that one is refused too.
+    network.stop_capture("FAKE-IPHONE").await.unwrap();
+    network.start_capture("FAKE-IPHONE").await.unwrap();
+    let refused = h.call("network_set_conditions", phone).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("not started by an agent"),
+        "{refused}"
+    );
+    assert_eq!(
+        network.status("FAKE-IPHONE").await.unwrap().conditions,
+        None
+    );
+}
+
+/// network_set_conditions is agent work: one admitted under a session that ended while it
+/// waited for the network turn changes nothing on the device.
+#[tokio::test]
+async fn a_queued_network_set_conditions_cannot_follow_the_agent_into_its_next_hold() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let (h, network) = with_leftovers(&holds);
+    h.session.keep_to_device_holds();
+    h.text("network_start", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    let turn = h
+        .host
+        .locks
+        .work_turn("FAKE-IPHONE", "network capture")
+        .await;
+    let args = json!({"device": "FAKE-IPHONE", "preset": "offline"});
+    let queued = h.call("network_set_conditions", args);
+    tokio::pin!(queued);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), &mut queued)
+            .await
+            .is_err(),
+        "network_set_conditions did not wait for the network turn"
+    );
+    assert!(holds.release("FAKE-IPHONE").await);
+    holds.agent_call("FAKE-IPHONE").await.unwrap();
+    drop(turn);
+    let error = tokio::time::timeout(Duration::from_secs(1), queued)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("session"), "{error}");
+    assert!(
+        !network.calls().iter().any(|c| c.starts_with("conditions")),
+        "{:?}",
+        network.calls()
+    );
 }

@@ -1,8 +1,7 @@
 # Checks the Rust workspace in Core/ and the tools around it. The macOS job runs Scripts/check.sh:
 # nothing private in the tracked files, the workspace's formatting, lints as errors and tests, and
 # the development server middleware's tests. The Linux jobs check the parts that also run on Linux:
-# the fleet client, the hub and its protocol. The Swift packages and the app are checked on a
-# developer's Mac for now (see CLAUDE.md).
+# the fleet client, the hub and its protocol. Swift and Mac app tests run separately in swift.yml.
 #
 # Every pull request runs this workflow, whatever it changes, so that the check for private details
 # covers changes outside Core/ too. A push to main runs it when it changes one of the paths below.

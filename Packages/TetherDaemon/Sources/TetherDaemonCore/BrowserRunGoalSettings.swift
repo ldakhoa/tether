@@ -14,7 +14,7 @@ import TetherRemoteHost
 /// What a call answers, as JSON: `enabled`; `changeable`, false with `reason` under `--demo`;
 /// the core's `title` and `description`; and `sources`, one per agent: `key`, `title`, `ready`,
 /// and `problem` when its program is missing or the overrides file cannot be read.
-struct BrowserRunGoalSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAppInstaller {
+struct BrowserRunGoalSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAppInstaller, RemoteRecordingLookup {
     typealias Runner = RemoteAppLogRunner & RemoteFlowRunner & RemoteAppInstaller
     static let get = "get_run_goal_settings"
     static let set = "set_run_goal_settings"
@@ -64,6 +64,13 @@ struct BrowserRunGoalSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAppIn
 
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {
         try await base.installUploadedApp(clientID: clientID, clientName: clientName, deviceID: deviceID, file: file)
+    }
+
+    func runningRecording(on deviceID: String) async throws -> URL? {
+        guard let lookup = base as? any RemoteRecordingLookup else {
+            throw RemoteToolRefusal("This runner cannot tell which recording runs.")
+        }
+        return try await lookup.runningRecording(on: deviceID)
     }
 
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {

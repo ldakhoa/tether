@@ -145,6 +145,7 @@ struct DeviceInfoPane: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
     @State private var showsSlimDetails = false
+    @State private var showsSharedCacheDetails = false
     @State private var pairedPhone: SimulatorPair?
 
     init(device: DeviceDescriptor, pairedPhone: SimulatorPair? = nil) {
@@ -188,6 +189,23 @@ struct DeviceInfoPane: View {
                                     .popover(isPresented: $showsSlimDetails, arrowEdge: .leading) {
                                         SlimDetails(device: device)
                                     }
+                                }
+                            }
+                        }
+                    }
+                    if let status = SharedCacheDetails.value(device) {
+                        InspectorRow(label: "Shared Cache") {
+                            HStack(spacing: 4) {
+                                Text(status)
+                                Button {
+                                    showsSharedCacheDetails = true
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("About the Shared Cache")
+                                .popover(isPresented: $showsSharedCacheDetails, arrowEdge: .leading) {
+                                    SharedCacheDetails(device: device)
                                 }
                             }
                         }
@@ -386,6 +404,110 @@ struct SlimDetails: View {
     static func restartTitle(_ device: DeviceDescriptor) -> String {
         if device.serviceTier != nil { return "Restart with Saved Settings" }
         return device.isSlim ? "Restart as Full Simulator" : "Restart as Slim Simulator"
+    }
+}
+
+/// What a simulator runtime's shared cache is, why its absence matters, and the way to build it
+/// (or, once built, to restart the simulator so it uses it).
+struct SharedCacheDetails: View {
+    let device: DeviceDescriptor
+    @Environment(AppModel.self) private var model
+    @State private var confirmsBuild = false
+
+    var body: some View {
+        let build = device.runtimeID.flatMap { model.devices.sharedCacheBuilds[$0] }
+        let building = build == .building || device.sharedCacheBuilding
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Self.title)
+                .font(.headline)
+            Text(Self.explanation(device))
+                .font(.callout)
+                .foregroundStyle(.theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            if device.sharedCache == .restartNeeded {
+                Button(Self.restartTitle) {
+                    model.devices.restart(device.id)
+                }
+                .disabled(model.devices.isTransitioning(device.id))
+            } else if building {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(Self.buildingText)
+                        .font(.callout)
+                }
+            } else {
+                Button(Self.buildTitle + "…") {
+                    confirmsBuild = true
+                }
+                .disabled(device.runtimeID == nil)
+            }
+            if case .failed(let message) = build {
+                Text(Self.failure(message))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Text(Self.commands(device))
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .padding(16)
+        .frame(width: 280)
+        .confirmationDialog(Self.confirmation(device), isPresented: $confirmsBuild) {
+            Button(Self.buildTitle) {
+                model.devices.buildSharedCache(for: device)
+            }
+        } message: {
+            Text(Self.confirmationMessage)
+        }
+    }
+
+    /// The question before a build, naming the runtime (an iPad's runtime is the iOS one).
+    static func confirmation(_ device: DeviceDescriptor) -> String {
+        let platform = device.platform == .iPadOS ? DevicePlatform.iOS : device.platform
+        return "Build the shared cache of \(platform.rawValue) \(device.osVersion)?"
+    }
+
+    static let confirmationMessage =
+        "The Mac builds it in the background: it takes a few minutes and about 4 GB of disk space. Simulators of this runtime use it after a restart."
+
+    /// The row's value, or nil when the Info tab shows no Shared Cache row: the cache is there,
+    /// or Tether can't tell.
+    static func value(_ device: DeviceDescriptor) -> String? {
+        switch device.sharedCache {
+        case .missing: "Missing"
+        case .restartNeeded: "Restart Needed"
+        case .present, nil: nil
+        }
+    }
+
+    static let title = "Shared Cache"
+    static let buildTitle = "Build Cache"
+    static let restartTitle = "Restart Simulator"
+    static let buildingText = "Building… This takes a few minutes."
+
+    static func explanation(_ device: DeviceDescriptor) -> String {
+        let what = "The shared cache joins the system libraries into one file that every process of the simulator maps once."
+        if device.sharedCache == .restartNeeded {
+            return what + " It was built after this simulator started, so the simulator uses it once it restarts."
+        }
+        return what + " This runtime has none, so each process loads its own copy of the libraries: the simulator uses several times the memory and starts more slowly. "
+            + "Building it takes a few minutes and about 4 GB, once per runtime for this version of macOS; a macOS update can mean building it again. "
+            + "Running simulators use it after a restart."
+    }
+
+    static func failure(_ message: String) -> String {
+        "The cache wasn’t built: \(message)"
+    }
+
+    /// The Xcode commands that build and remove the cache, for Terminal.
+    static func commands(_ device: DeviceDescriptor) -> String {
+        let runtime = device.runtimeID ?? "<runtime>"
+        return "In Terminal: xcrun simctl runtime dyld_shared_cache update \(runtime) builds it, and the same with remove deletes it."
     }
 }
 

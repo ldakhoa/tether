@@ -23,6 +23,16 @@ impl HardwareText {
         session: &dyn DeviceSession,
         submit_follows: bool,
     ) -> DeviceResult<()> {
+        self.send_checked(session, submit_follows, |_| std::future::ready(Ok(())))
+            .await
+    }
+
+    pub(crate) async fn send_checked<E: From<DeviceError>, F: Future<Output = Result<(), E>>>(
+        &self,
+        session: &dyn DeviceSession,
+        submit_follows: bool,
+        check: impl Fn(usize) -> F,
+    ) -> Result<(), E> {
         let last_text = self
             .strokes
             .iter()
@@ -30,7 +40,7 @@ impl HardwareText {
         let mut run = 0;
         for (index, &stroke) in self.strokes.iter().enumerate() {
             if current_cancellation().is_some_and(|token| token.is_cancelled()) {
-                return Err(DeviceError::Cancelled);
+                return Err(DeviceError::Cancelled.into());
             }
             if matches!(stroke.key, HidKey::TAB | HidKey::RETURN) {
                 if stroke.key == HidKey::TAB || last_text.is_none_or(|last| index > last) {
@@ -40,6 +50,7 @@ impl HardwareText {
             } else {
                 run += 1;
             }
+            check(index).await?;
             session.press(stroke).await?;
         }
         if submit_follows {

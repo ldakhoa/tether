@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://tethercli.space/",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@tether-cli/tether",
-      "version": "0.6.1",
+      "version": "0.7.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

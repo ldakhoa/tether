@@ -105,6 +105,11 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let publish: @Sendable (IOSurface) -> Void
     private let queue = DispatchQueue(label: "dev.tether.fake-display-animation", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
+    // The animation queue tallies the raw tick counts from the timer.
+    private var timerTicks = 0
+    private var deliveries = 0
+    // Only the animation queue reads or replaces this frame.
+    private var pendingFrame: IOSurface?
     private let ring: [IOSurface]
     /// The prepared picture: the rows pattern, `height + period` rows tall, with the surfaces' row stride.
     private let pattern: UnsafeMutableRawPointer
@@ -154,17 +159,37 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     func start() {
         queue.sync { drawNextFrame() }
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
-        // A repeating timer's fire times are `start + n * interval`: it does not accumulate the
-        // handler's own delay, and with no leeway the system does not coalesce it.
+        // A repeating timer's fire times are `start + n * interval`, with no leeway.
+        // A late handler can still receive several elapsed ticks in one delivery.
         timer.schedule(deadline: .now() + .nanoseconds(intervalNanoseconds), repeating: .nanoseconds(intervalNanoseconds), leeway: .nanoseconds(0))
         timer.setEventHandler { [weak self, weak timer] in
             guard let self, let timer else { return }
             let ticks = Int(timer.data)
-            if ticks > 1 { counts.withLock { $0.missedTicks += ticks - 1 } }
-            drawNextFrame()
+            deliver(ticks)
         }
         self.timer = timer
         timer.resume()
+    }
+
+    /// Runs frame 0 and supplied tick deliveries in one queue turn, without starting a timer.
+    /// Returns the frames already published in that turn, before delayed callbacks can run.
+    func start(tickCounts: [Int]) -> Int {
+        queue.sync {
+            drawNextFrame()
+            for ticks in tickCounts { deliver(ticks) }
+            return statistics.frames
+        }
+    }
+
+    private func deliver(_ ticks: Int) {
+        deliveries += 1
+        timerTicks += ticks
+        handleTicks(ticks)
+    }
+
+    private func handleTicks(_ ticks: Int) {
+        if ticks > 1 { counts.withLock { $0.missedTicks += ticks - 1 } }
+        drawNextFrame()
     }
 
     func stop() {
@@ -178,7 +203,21 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     var statistics: FakeDisplayAnimationStatistics { counts.withLock { $0 } }
 
+    /// Captures the timer and publication counts at the same point on the queue.
+    var timerAccounting: (ticks: Int, deliveries: Int, statistics: FakeDisplayAnimationStatistics, pendingFrames: Int) {
+        queue.sync { (timerTicks, deliveries, statistics, pendingFrame == nil ? 0 : 1) }
+    }
+
+    private func publishPendingFrame() {
+        guard let surface = pendingFrame else { return }
+        pendingFrame = nil
+        publish(surface)
+        counts.withLock { $0.frames += 1 }
+    }
+
     private func drawNextFrame() {
+        // If a delayed callback woke late, publish its frame before drawing the next one.
+        publishPendingFrame()
         let started = DispatchTime.now().uptimeNanoseconds
         let number = frameNumber
         frameNumber += 1
@@ -226,17 +265,18 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
         surface.unlock(options: [], seed: nil)
         let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1000)
-        // Uneven delivery: hold the finished frame back on this queue. The next tick waits for
-        // it, which keeps the frames in order; the delay stays below the interval, so the strict
-        // timer does not merge ticks.
-        var delay = 0
-        if jitterMicroseconds > 0, number > 0 {
-            delay = Int(random.next() % UInt64(jitterMicroseconds + 1))
-            if delay > 0 { usleep(useconds_t(delay)) }
+        // Keep the drawing timer free to fire while a finished frame waits for delivery.
+        let delay = jitterMicroseconds > 0 && number > 0 ? Int(random.next() % UInt64(jitterMicroseconds + 1)) : 0
+        pendingFrame = surface
+        if delay == 0 {
+            publishPendingFrame()
+        } else {
+            queue.asyncAfter(deadline: .now() + .microseconds(delay)) { [weak self] in
+                guard let self, frameNumber == number + 1 else { return }
+                publishPendingFrame()
+            }
         }
-        publish(surface)
         counts.withLock { counts in
-            counts.frames += 1
             counts.slowestDrawMicros = max(counts.slowestDrawMicros, spent)
             counts.longestDelayMicros = max(counts.longestDelayMicros, delay)
         }

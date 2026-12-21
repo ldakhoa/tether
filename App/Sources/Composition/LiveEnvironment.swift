@@ -3,15 +3,14 @@ import OSLog
 import TetherAgent
 import TetherAndroid
 import TetherCore
+import TetherHost
 import TetherInspector
-import TetherLookin
 import TetherPhysical
 import TetherPrompts
 import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
 import TetherViewProbe
-import TetherWebInspector
 
 /// Builds the environment the shipping app runs against.
 ///
@@ -32,17 +31,6 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     Task.detached { await TemporarySimulatorRecord.standard.deleteLeftovers(using: registry) }
     let control = LiveDeviceControlService(registry: registry, backend: physical, consent: consent)
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-    // One recorder for the mirror's record button and the agent's start_recording, so either
-    // side sees and can stop what the other started.
-    let recorder = SurfaceRecorder(options: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame)
-    let recording = IndexedRecordingService(recorder)
-    let rollingBuffer = RollingBufferStore(registry: registry)
-    // One capture service for the Network tab and the agent's network tools, so either side
-    // sees what the other captured. Nil when the proxy engine cannot start.
-    let network = try? ProxyNetworkCaptureService()
-    // One Lookin client for the agent's view inspection tools and any inspector in the UI:
-    // LookinServer serves a single client per app.
-    let lookin = LookinClient()
     // Build & Run in the window and the agent's build_and_run build into the same folder, which
     // Settings ▸ Advanced shows and clears.
     let builds = BuildCache.defaultFolder
@@ -64,76 +52,38 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         mode: Preferences.automationMode(), store: secrets.passcodeStore(), person: handoffs,
         unlockers: LiveServices.unlockers(registry: registry)
     )
-    // One inspector client for the agent's web view tools and the Web Inspector window, so they
-    // share a page's one inspector connection.
-    let webInspector = WebInspectorClient()
-    let server = TetherAgentServer(
-        registry: registry,
-        approvals: approvals,
-        // request_user: a banner over the device, a mark in the sidebar and the menu bar, and a
-        // notification when the person is not looking.
-        handoff: automation,
-        recording: recording,
-        rollingBuffer: rollingBuffer,
-        inputObserver: { deviceID, input in
-            let kind = RecordingInputEvent.Kind(rawValue: input.kind.rawValue) ?? .other
-            let event = RecordingInputEvent(
-                timestamp: input.timestamp, kind: kind, action: input.action, summary: input.action,
-                x: input.point.map { Double($0.x) }, y: input.point.map { Double($0.y) },
-                endTimestamp: input.endTimestamp,
-                endX: input.endPoint.map { Double($0.x) }, endY: input.endPoint.map { Double($0.y) }
-            )
-            await recorder.recordEvent(event, deviceID: deviceID)
-            await rollingBuffer.recordEvent(event, deviceID: deviceID)
-        },
-        serverVersion: version ?? "0",
-        options: TetherAgentServer.Options(
-            // Settings ▸ MCP can turn the lookin_* tools off; read once, at launch.
-            derivedDataFolder: builds,
-            cachesFolder: Tether.identity.cachesDirectory(),
-            lookin: Preferences.offersLookinTools() ? lookin : nil,
-            network: network,
-            // get_alert and handle_alert read an iOS device's tree for permission prompts.
-            prompts: PromptRecognizer(),
-            // list_webviews and the tools after it read Safari tabs and inspectable web views
-            // on booted simulators.
-            webInspector: webInspector,
-            window: window,
-            app: appControl,
-            // start_browser_pairing turns remote control in a web browser on for this run.
-            browser: appControl,
-            deviceHolds: fleet,
-            // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
-            headless: LaunchOptions.current.headless != nil,
-            screenGate: automation,
-            jevScope: { Preferences.jevScope() },
-            jevAPIKey: { try await Preferences.jevKeys.apiKey() },
-            buildHistoryStore: buildHistoryStore,
-            reviewsFolder: reviewsFolder,
-            reviews: reviewCenter,
-            // Settings ▸ Agents ▸ Goals; the switch changes it while the server runs. The
-            // overrides file is this build's own (the Debug app's is apart from the release's).
-            runGoal: Preferences.runsGoals(),
-            runGoalConfig: Tether.identity.bundleSupportDirectory().appending(path: "run-goal.json")
-        )
-    )
+    let host = TetherHost(
+        registry: registry, approvals: approvals, handoff: automation,
+        recordingOptions: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame,
+        serverVersion: version ?? "0", helper: AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
+    ) { options in
+        options.derivedDataFolder = builds
+        options.cachesFolder = Tether.identity.cachesDirectory()
+        if !Preferences.offersLookinTools() { options.lookin = nil }
+        options.window = window
+        options.app = appControl
+        options.browser = appControl
+        options.deviceHolds = fleet
+        // Headless runs retain the app's automation and settings without the window tools.
+        options.headless = LaunchOptions.current.headless != nil
+        options.screenGate = automation
+        options.jevScope = { Preferences.jevScope() }
+        options.jevAPIKey = { try await Preferences.jevKeys.apiKey() }
+        options.buildHistoryStore = buildHistoryStore
+        options.reviewsFolder = reviewsFolder
+        options.reviews = reviewCenter
+        options.runGoal = Preferences.runsGoals()
+        options.runGoalConfig = Tether.identity.bundleSupportDirectory().appending(path: "run-goal.json")
+    }
+    let server = host.agentServer
     reviewService.attach(server: server)
-    // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
-    // turns it on; the Keychain is read only then. A paired browser's debugging panel calls the
-    // core's short list of remote tools through the agent server (Settings ▸ Remote can turn it
-    // off).
-    // A paired browser's Agent tab and MCP pill follow the agent server through this feed, made now
-    // so a browser that pairs later still gets the calls agents made before it.
-    let agents = AgentActivityFeed(
-        server: server, address: server.socketURL, helper: AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
-    )
     let browserTools = BrowserJevSettings(
         AgentToolRunner(server: server), keys: Preferences.jevKeys,
         read: { Preferences.jevScope() },
         write: { UserDefaults.standard.set($0, forKey: Preferences.jevEnabled) }
     )
     let remote = LiveRemoteControl(
-        registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: agents
+        registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: host.activity
     )
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
@@ -141,11 +91,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         // The fleet's device sessions end and are cleaned up alongside the rest: that can take
         // longer than quitting waits, and must not hold up taking simulators off the proxy.
         async let fleetStopped: Void = fleet.stop(quitting: true)
-        await rollingBuffer.stopAll()
-        // Takes simulators off the proxy, so none is left pointing at a port that is gone.
-        if let network { _ = await network.stopAllCaptures() }
-        // Frees the apps for the Lookin app or another client.
-        await lookin.disconnectAll()
+        await host.stopCaptures()
         // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
         // seconds for this; what it misses stays on the record and goes at the next launch.
         await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
@@ -176,15 +122,15 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         secretStorage: secrets,
         handoffNotifications: notifications,
         attention: SystemUserAttention(),
-        recording: recording,
+        recording: host.recording,
         buildService: XcodeBuildService(derivedDataFolder: builds),
         buildSettings: UserDefaultsBuildSettingsStore(),
         buildHistory: LiveBuildHistoryService(storeURL: buildHistoryStore, buildsFolder: builds),
         appActions: UserDefaultsAppActionsStore(),
         accessibility: LiveAccessibilityService(server: server),
         reportSummarizer: CrashReportSummarizer(),
-        networkCapture: network,
-        lookin: lookin,
+        networkCapture: host.network,
+        lookin: host.lookin,
         remoteControl: remote,
         fleet: .live(
             host: fleet, backends: backends.filter { $0 is SimulatorBackend || $0 is AndroidBackend },
@@ -198,7 +144,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         loginItems: SystemLoginItemService(),
         buildCacheFolder: builds,
         simulatorPairs: SimulatorPairs.live,
-        webInspector: webInspector,
+        webInspector: host.webInspector,
         // The View Inspector's Relaunch to Inspect: Tether's view probe, inserted only then.
         viewProbe: ViewProbeClient(),
         windowControl: window,
@@ -272,7 +218,7 @@ enum LiveServices {
     @Sendable static func recordingOptions(defaults: UserDefaults = .standard) -> RecordingOptions {
         let format = Preferences.recordingFormat(in: defaults)
         return RecordingOptions(
-            container: format == .mov ? .mov : .mp4,
+            container: format,
             directory: Preferences.recordingFolder(in: defaults),
             includesDeviceFrame: defaults.bool(forKey: Preferences.recordingsIncludeFrame),
             frameBackground: FramedCaptureSettings.background(format: format, in: defaults),

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   ARRANGE_GAP, ARRANGE_SCALE, FirstShapes, CANVAS_LIMIT, CANVAS_SEED_LIMIT, CANVAS_STORAGE_KEY, MAX_LONG_SIDE, MAX_ZOOM, MIN_LONG_SIDE, MIN_ZOOM,
-  addCandidates, addRefusal, arrange, bodyPoints, canvasSubtitle, fitViewport, hitTest,
+  addCandidates, addRefusal, arrange, bodyPoints, canvasSeedPlan, canvasSubtitle, canvasWaitingForSessions, fitViewport, hitTest,
   initialMembers, keepListed, memberBox, parseCanvasState, placeNew, readCanvasState, removeMember,
   resizeFromCorner, revealBox, saveCanvasState, selectionAfterRemoval, selectionOnEntering, sidebarChoice,
   stepSelection, toCanvas, toView, zoomAbout,
 } from '../../Web/src/lib/canvas.ts';
+import { SessionBook } from '../../Web/src/lib/sessions.ts';
 import type { CanvasMember } from '../../Web/src/lib/canvas.ts';
 import type { Device } from '../../Web/src/types.ts';
 
@@ -227,4 +229,126 @@ test('Each Mac keeps its own canvas in storage, and anything malformed is left o
 test('The title bar says how many devices and which is selected', () => {
   assert.equal(canvasSubtitle(1, null), '1 device');
   assert.equal(canvasSubtitle(4, device('Test Watch')), '4 devices · Test Watch');
+});
+
+test('Direct mode preserves automatic first-open Canvas seeding, including legacy hosts without sessions', () => {
+  const devices = [
+    device('Zeta'), device('Alpha'), device('Stopped', 'shutdown'), device('Beta'), device('Gamma'), device('Delta'),
+  ];
+  const emptySessions = new SessionBook().getSnapshot();
+  for (const protocolVersion of [7, 9, 14]) {
+    assert.deepEqual(
+      canvasSeedPlan({ devices, sessions: emptySessions, keepsSessions: false, fleetHub: false, protocolVersion }),
+      { status: 'ready', ids: initialMembers(devices) },
+      `direct mode v${protocolVersion} auto-seeds up to ${CANVAS_SEED_LIMIT} running devices`,
+    );
+    assert.equal(
+      canvasWaitingForSessions({ sessions: emptySessions, keepsSessions: false, fleetHub: false, protocolVersion }),
+      false,
+      `direct mode v${protocolVersion} never waits for deviceSessions`,
+    );
+  }
+});
+
+test('A managed Mac waits for known permissions and first-seeds only owned or watched running devices', () => {
+  const NOW = 1_800_000_000_000;
+  const devices = [
+    device('Alpha Yours'),
+    device('Beta Agent'),
+    device('Gamma Free'),
+    device('Delta Other'),
+    device('Epsilon Waiting Other'),
+    device('Zeta Yours Waiting'),
+    device('Eta Stopped Yours', 'shutdown'),
+  ];
+  const unknown = new SessionBook().getSnapshot();
+
+  // Before deviceSessions arrives on a v10+ Fleet-managed Mac: wait, do not claim free devices.
+  assert.deepEqual(
+    canvasSeedPlan({ devices, sessions: unknown, keepsSessions: false, fleetHub: true, protocolVersion: 14 }),
+    { status: 'wait' },
+  );
+  assert.equal(
+    canvasWaitingForSessions({ sessions: unknown, keepsSessions: false, fleetHub: true, protocolVersion: 14 }),
+    true,
+  );
+
+  // On reconnect to a standalone --device-sessions host (keepsSessions true, book cleared): wait for fresh permissions.
+  assert.deepEqual(
+    canvasSeedPlan({ devices, sessions: unknown, keepsSessions: true, fleetHub: false, protocolVersion: 14 }),
+    { status: 'wait' },
+  );
+  assert.equal(
+    canvasWaitingForSessions({ sessions: unknown, keepsSessions: true, fleetHub: false, protocolVersion: 14 }),
+    true,
+  );
+
+  // Once permissions arrive: include only booted devices that are already yours (active or waiting) or watched (agent).
+  const book = new SessionBook();
+  book.apply([
+    { deviceId: 'test-alpha-yours', holder: { kind: 'you' }, sinceMs: NOW },
+    { deviceId: 'test-beta-agent', holder: { kind: 'agent' }, sinceMs: NOW, takeoverId: 'tok-1' },
+    { deviceId: 'test-delta-other', holder: { kind: 'person', name: 'Other team' }, sinceMs: NOW },
+    { deviceId: 'test-epsilon-waiting-other', holder: { kind: 'person', name: 'Other team' }, sinceMs: NOW, waitingMsLeft: 60_000, takeoverId: 'tok-2' },
+    { deviceId: 'test-zeta-yours-waiting', holder: { kind: 'you' }, sinceMs: NOW, waitingMsLeft: 60_000 },
+    { deviceId: 'test-eta-stopped-yours', holder: { kind: 'you' }, sinceMs: NOW },
+  ], NOW, 14);
+  const known = book.getSnapshot();
+
+  for (const fleetHub of [true, false]) {
+    assert.deepEqual(
+      canvasSeedPlan({ devices, sessions: known, keepsSessions: true, fleetHub, protocolVersion: 14 }),
+      { status: 'ready', ids: [] },
+      'legacy streams could acquire the device after a change of holder',
+    );
+    assert.deepEqual(
+      canvasSeedPlan({ devices, sessions: known, keepsSessions: true, fleetHub, protocolVersion: 15 }),
+      { status: 'ready', ids: ['test-alpha-yours', 'test-beta-agent', 'test-zeta-yours-waiting'] },
+      `managed seed (fleetHub=${fleetHub}) includes only owned/watched running devices`,
+    );
+    assert.equal(
+      canvasWaitingForSessions({ sessions: known, keepsSessions: true, fleetHub, protocolVersion: 14 }),
+      false,
+    );
+  }
+
+  // When all running devices are free or held by others, first seed stays empty so opening Canvas claims nothing.
+  const allFreeOrBlocked = new SessionBook();
+  allFreeOrBlocked.apply([
+    { deviceId: 'test-delta-other', holder: { kind: 'person', name: 'Other team' }, sinceMs: NOW },
+  ], NOW, 14);
+  assert.deepEqual(
+    canvasSeedPlan({ devices, sessions: allFreeOrBlocked.getSnapshot(), keepsSessions: true, fleetHub: true, protocolVersion: 14 }),
+    { status: 'ready', ids: [] },
+  );
+
+  // Managed seed still enforces CANVAS_SEED_LIMIT across owned/watched running devices.
+  const manyOwned = Array.from({ length: 6 }, (_, index) => device(`Owned ${index}`));
+  const manyBook = new SessionBook();
+  manyBook.apply(manyOwned.map((entry) => ({ deviceId: entry.id, holder: { kind: 'you' as const }, sinceMs: NOW })), NOW, 14);
+  const capped = canvasSeedPlan({ devices: manyOwned, sessions: manyBook.getSnapshot(), keepsSessions: true, fleetHub: true, protocolVersion: 15 });
+  assert.equal(capped.status, 'ready');
+  assert.equal(capped.ids.length, CANVAS_SEED_LIMIT);
+
+  // Legacy protocol < 10 Mac behind a fleet hub cannot send deviceSessions: never hang and never auto-claim.
+  assert.deepEqual(
+    canvasSeedPlan({ devices, sessions: unknown, keepsSessions: false, fleetHub: true, protocolVersion: 9 }),
+    { status: 'ready', ids: [] },
+  );
+  assert.equal(
+    canvasWaitingForSessions({ sessions: unknown, keepsSessions: false, fleetHub: true, protocolVersion: 9 }),
+    false,
+  );
+});
+
+test('canvasModel and App wire managed-Mac Canvas seed permissions and loading gate', () => {
+  const modelSource = readFileSync(new URL('../../Web/src/components/canvasModel.ts', import.meta.url), 'utf8');
+  assert.match(modelSource, /canvasSeedPlan/, 'canvasModel computes first seed through canvasSeedPlan');
+  assert.match(modelSource, /canvasWaitingForSessions/, 'canvasModel exposes waitingForSessions while permissions are pending');
+  assert.match(modelSource, /seedPlan\.status === 'ready' \? seedPlan\.ids : null/, 'canvasModel waits before marking an unseeded managed Canvas seeded');
+
+  const appSource = readFileSync(new URL('../../Web/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /useCanvasModel\([\s\S]*sessions:\s*sessionsSnapshot/, 'App passes live sessionsSnapshot into useCanvasModel');
+  assert.match(appSource, /const canvasReady = connected && devicesReady && !canvas\.waitingForSessions;/);
+  assert.match(appSource, /<CanvasPanel[\s\S]*ready=\{canvasReady\}/, 'CanvasPanel waits for known permissions on managed hosts');
 });

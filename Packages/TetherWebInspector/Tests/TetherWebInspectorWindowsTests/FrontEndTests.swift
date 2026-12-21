@@ -166,8 +166,9 @@ func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
         let page = fixturePage()
         let channel = ScriptedBackend.channel(for: page)
         let actions = RecordingHostActions()
+        let target = WebInspectorTarget.iOSSimulator(version: "27.0", build: "24A100")
         let frontEnd = WebInspectorFrontEnd(
-            files: files, channel: channel, target: .iOSSimulator(version: "27.0", build: "24A100"), actions: actions,
+            files: files, channel: channel, target: target, actions: actions,
             preferredLanguages: ["en"], keepsSettings: false)
         var states: [WebInspectorFrontEnd.State] = []
         frontEnd.onStateChange = { states.append($0) }
@@ -181,7 +182,7 @@ func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
         // It took the protocol of the target's iOS version and the English strings. Which protocol
         // folders exist depends on the Mac's macOS, so the expectation is what the files pick for the
         // target (the newest folder not newer than it), and that it is one of the folders.
-        let expectedBackend = files.backendCommandsPath(forIOS: "27.0")
+        let expectedBackend = files.backendCommandsPath(forIOS: target.targetProductVersion ?? "")
         #expect(expectedBackend?.hasPrefix("Protocol/Legacy/iOS/") == true)
         #expect(await evaluate(webView, "return InspectorFrontendHost.backendCommandsURL") as? String == expectedBackend)
         #expect(await evaluate(webView, "return WI.sharedApp.debuggableType") as? String == "web-page")

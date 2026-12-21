@@ -4,11 +4,15 @@ import Foundation
 public final class FoldableAngleWatcher: Sendable {
     private static let fileName = "TetherDuoAngleWatcher"
     private static let pathVariable = "TETHER_DUO_ANGLE_WATCHER"
+    #if DEBUG
     private static let developmentURL = URL(filePath: #filePath)
         .deletingLastPathComponent() // TetherSimulator sources
         .deletingLastPathComponent() // Sources
         .deletingLastPathComponent() // TetherSimulator package
         .appending(path: "DuoAngleWatcher/build/\(fileName)")
+    #else
+    private static let developmentURL: URL? = nil
+    #endif
 
     /// Locates the helper in the environment, app resources, beside the executable, or in the
     /// source checkout's build folder, in that order.
@@ -24,7 +28,7 @@ public final class FoldableAngleWatcher: Sendable {
         environment: [String: String],
         bundle: Bundle,
         executableURL: URL?,
-        developmentURL: URL
+        developmentURL: URL?
     ) -> URL? {
         var candidates: [URL] = []
         if let path = environment[pathVariable], !path.isEmpty { candidates.append(URL(filePath: path)) }
@@ -32,7 +36,7 @@ public final class FoldableAngleWatcher: Sendable {
         if let executable = executableURL ?? bundle.executableURL {
             candidates.append(executable.deletingLastPathComponent().appending(path: fileName))
         }
-        candidates.append(developmentURL)
+        if let developmentURL { candidates.append(developmentURL) }
         return candidates.first { candidate in
             var isDirectory: ObjCBool = false
             return FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory) && !isDirectory.boolValue

@@ -1208,6 +1208,59 @@ fn a_tool_error_exits_1() {
 }
 
 #[test]
+fn the_approval_line_shows_only_when_someone_is_asked() {
+    use tether_core::model::{DevicePlatform, SharedCacheStatus, SimulatorRuntimeCache};
+    let runtime = |id: &str, name: &str, version: &str, status| SimulatorRuntimeCache {
+        id: id.into(),
+        name: name.into(),
+        platform: DevicePlatform::Ios,
+        version: version.into(),
+        build: "23A000".into(),
+        status: Some(status),
+        building: false,
+    };
+    let world = allow();
+    world.backend.set_runtimes(vec![
+        runtime(
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-3",
+            "iOS 26.3",
+            "26.3",
+            SharedCacheStatus::Missing,
+        ),
+        runtime(
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+            "iOS 27.0",
+            "27.0",
+            SharedCacheStatus::Present,
+        ),
+    ]);
+    // Refused, and already built: the answer alone.
+    let ran = world.tether(&["sim-cache", "build", "iOS 12.0"]);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        !ran.stderr.contains("Asking for approval"),
+        "{}",
+        ran.stderr
+    );
+    let ran = world.tether(&["sim-cache", "build", "27.0"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        !ran.stderr.contains("Asking for approval"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stdout.contains("Nothing was built."), "{}", ran.stdout);
+    // A build that is asked about says so first.
+    let ran = world.tether(&["sim-cache", "build", "26.3"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stderr.contains("Asking for approval"), "{}", ran.stderr);
+    assert_eq!(
+        world.backend.built_caches(),
+        ["com.apple.CoreSimulator.SimRuntime.iOS-26-3"]
+    );
+}
+
+#[test]
 fn a_declined_approval_exits_4() {
     let world = World::start(ApprovalDecision::Deny);
     std::fs::create_dir(world.folder().join("Notes.app")).unwrap();

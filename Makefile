@@ -144,11 +144,10 @@ package-fleet-cli: fleet-cli ## Package the Fleet client for this host or FLEET_
 	COPYFILE_DISABLE=1 tar -czf "build/tether-fleet-$(FLEET_TARGET).tar.gz" -C "$(FLEET_OUT)" bin/tether-fleet LICENSE RUST-NOTICES.txt
 
 .PHONY: clean
-clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
+clean: ## Delete local build products and keep Cargo's cache
 	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \
 		Packages/TetherSimulator/SimCamera/build Packages/TetherViewProbe/Probe/build \
 		Packages/TetherAndroid/Agent/build
-	@echo "For the Rust build cache as well: (cd Core && cargo clean)"
 
 ##@ Check
 
@@ -201,13 +200,16 @@ test-android-display: ## Exercise gRPC recovery and H.264 on a disposable emulat
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh display
 
 .PHONY: test-packages
+# Keep frame timers, video encoders and remote sockets from competing within each test run.
 test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
 	@failed=(); \
 	for tests in Packages/$(if $(PACKAGE),$(PACKAGE),*)/Tests; do \
 		[[ -d $$tests ]] || { echo "error: no package with tests at $$(dirname "$$tests")" >&2; exit 1; }; \
 		package="$$(dirname "$$tests")"; \
 		echo "==> $$package"; \
-		(cd "$$package" && ../../$(HEAVY) swift test -j $(JOBS) -Xswiftc -warnings-as-errors \
+		options=(); \
+		case "$$package" in Packages/TetherCore|Packages/TetherRecording|Packages/TetherRemote) options+=(--no-parallel) ;; esac; \
+		(cd "$$package" && $(if $(GITHUB_ACTIONS),../../Scripts/report-stuck.py --after 600) ../../$(HEAVY) swift test -j $(JOBS) "$${options[@]}" -Xswiftc -warnings-as-errors \
 			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
@@ -221,9 +223,9 @@ test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
 	$(FLEET_HEAVY) npm --prefix Fleet/Web test
 
 test-web: remote-core ## Build and test the browser client
-	$(HEAVY) node --test Packages/TetherRemote/Tests/Web/
+	$(HEAVY) node --test 'Packages/TetherRemote/Tests/Web/*.test.ts'
 	$(HEAVY) npm --prefix Fleet/Web test
-	$(HEAVY) node --test Tools/tether-middleware/test/
+	$(HEAVY) node --test 'Tools/tether-middleware/test/*.test.mjs'
 
 .PHONY: bench-web
 bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS="--help" lists options)
@@ -231,7 +233,8 @@ bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS=
 
 .PHONY: test-app
 test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
-	$(XCODEBUILD) SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
+	$(XCODEBUILD) $(if $(TETHER_CI_BINDINGS),TETHER_CI_BINDINGS="$(TETHER_CI_BINDINGS)") \
+		SWIFT_SUPPRESS_WARNINGS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
 .PHONY: lint
 lint: ## Clippy with warnings as errors, the Rust formatting check, and the links in the guides

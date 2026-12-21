@@ -310,6 +310,13 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
 
     public var deviceID: DeviceID
     public var isCapturing: Bool
+    /// The proxy is off but the automatic route may still point to it. Retry `stopCapture`
+    /// before handing the device to another user.
+    public var routeResetPending: Bool
+    /// Which capture runs, while capturing: a new value each time capture starts, so a capture
+    /// stopped and started again (at the Mac, say) is told apart from the one before. Nil while
+    /// capture is off, or from a service that cannot tell captures apart.
+    public var captureID: UInt64?
     public var routing: Routing
     /// This Mac as the device reaches it, while capturing: "127.0.0.1" for a simulator, the
     /// Mac's address on the local network for a phone.
@@ -334,6 +341,8 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
     public init(
         deviceID: DeviceID,
         isCapturing: Bool = false,
+        routeResetPending: Bool = false,
+        captureID: UInt64? = nil,
         routing: Routing = .manual,
         proxyHost: String? = nil,
         proxyPort: Int? = nil,
@@ -346,6 +355,8 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
     ) {
         self.deviceID = deviceID
         self.isCapturing = isCapturing
+        self.routeResetPending = routeResetPending
+        self.captureID = captureID
         self.routing = routing
         self.proxyHost = proxyHost
         self.proxyPort = proxyPort
@@ -373,9 +384,21 @@ public protocol NetworkCaptureService: AnyObject, Sendable {
     /// device on it. Does nothing when the device is already being captured.
     @discardableResult
     func startCapture(on session: any DeviceSession) async throws -> NetworkCaptureStatus
-    /// Stops the device's proxy and, with automatic routing, takes the device off it. What was
-    /// recorded stays until `clear`.
+    /// Start and check whether this call created the capture in one operation.
+    /// Only a newly created capture belongs to the browser asking for it.
+    func startCaptureReporting(on session: any DeviceSession) async throws -> (status: NetworkCaptureStatus, started: Bool)
+    /// Stops the device's proxy and, with automatic routing, takes the device off it. If the
+    /// reset fails, another stop retries it even with the proxy off. What was recorded stays
+    /// until `clear`.
     func stopCapture(deviceID: DeviceID) async throws
+    /// Restore an idle proxy's routing without stopping a new capture. Serialize this
+    /// with starts and stops so a capture that replaces the old one keeps its route.
+    func retryPendingRouteReset(deviceID: DeviceID) async throws
+    /// Stops the capture with `captureID` (`NetworkCaptureStatus.captureID`) as `stopCapture`
+    /// does, if it is the one that runs. Once it has stopped, only retries a pending proxy reset,
+    /// and leaves alone a capture started since: that capture's start already put the route
+    /// back. Serialize this with starts and stops.
+    func stopCapture(deviceID: DeviceID, captureID: UInt64) async throws
 
     /// Everything recorded for the device, oldest first.
     func requests(for deviceID: DeviceID) async -> [NetworkRequest]
@@ -397,9 +420,51 @@ public protocol NetworkCaptureService: AnyObject, Sendable {
     /// stopping capture lifts them. Returns the status afterwards.
     @discardableResult
     func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws -> NetworkCaptureStatus
+    /// `setConditions`, only while the capture with `captureID` runs: throws, changing nothing,
+    /// once it has stopped or another has started. Serialize the check with starts and stops.
+    @discardableResult
+    func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID, captureID: UInt64) async throws
+        -> NetworkCaptureStatus
 }
 
+/// Why `setConditions(_:for:captureID:)` changed nothing.
+public let networkCaptureChanged = "The network capture changed meanwhile, so no conditions were set. Check network_status."
+
 extension NetworkCaptureService {
+    @discardableResult
+    public func startCapture(on session: any DeviceSession) async throws -> NetworkCaptureStatus {
+        try await startCaptureReporting(on: session).status
+    }
+
+    public func retryPendingRouteReset(deviceID: DeviceID) async throws {
+        if await status(for: deviceID).routeResetPending {
+            throw DeviceError.unsupported("retrying a pending proxy reset")
+        }
+    }
+
+    /// Checks, then stops, without serializing the two: a service that can start captures
+    /// itself implements this in one step.
+    public func stopCapture(deviceID: DeviceID, captureID: UInt64) async throws {
+        let current = await status(for: deviceID)
+        if current.isCapturing {
+            guard current.captureID == captureID else { return }
+            try await stopCapture(deviceID: deviceID)
+        } else if current.routeResetPending {
+            try await retryPendingRouteReset(deviceID: deviceID)
+        }
+    }
+
+    @discardableResult
+    public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID, captureID: UInt64) async throws
+        -> NetworkCaptureStatus
+    {
+        let current = await status(for: deviceID)
+        guard current.isCapturing, current.captureID == captureID else {
+            throw DeviceError.operationFailed(networkCaptureChanged)
+        }
+        return try await setConditions(conditions, for: deviceID)
+    }
+
     @discardableResult
     public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws
         -> NetworkCaptureStatus

@@ -2,6 +2,7 @@ import Foundation
 import Network
 import TetherAgent
 import TetherCore
+import TetherHost
 import TetherRemoteHost
 
 @MainActor
@@ -154,7 +155,7 @@ final class DaemonBrowser: AgentBrowserManager {
     private func host() throws -> RemoteControlServer {
         guard !closed, let agent else { throw CancellationError() }
         if let remote { return remote }
-        let runner = AgentToolRunner(server: agent, approvals: approvals)
+        let runner = AgentToolRunner(server: agent, isAttended: { [approvals] in await approvals.interactive })
         // A Fleet pairing must never grant authority over standalone
         // host credentials or the scope of an external choice service.
         let jev: any BrowserJevSettings.Runner = options.androidOnly || options.hub != nil ? runner : BrowserJevSettings(

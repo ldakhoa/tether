@@ -19,7 +19,7 @@ use common::*;
 use serde_json::{Map, Value, json};
 use tether_core::device::with_cancellation;
 use tether_core::device_holds::fake::FakeDeviceHolds;
-use tether_core::device_holds::{DeviceHolds, LeftRunning};
+use tether_core::device_holds::{AgentWork, DeviceHolds, LeftRunning, WorkChange, WorkPermit};
 use tether_core::network::fake::FakeNetworkHost;
 use tether_core::network::*;
 use tether_core::tools::buffer::{BufferCall, BufferResult, RollingBufferHost};
@@ -67,7 +67,10 @@ impl NetworkHost for SerialNetwork {
     async fn status(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus> {
         self.inner.status(device_id).await
     }
-    async fn start_capture(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus> {
+    async fn start_capture_reporting(
+        &self,
+        device_id: &str,
+    ) -> NetworkResult<(NetworkCaptureStatus, bool)> {
         let delay = self
             .start_delays
             .lock()
@@ -78,7 +81,7 @@ impl NetworkHost for SerialNetwork {
         tokio::spawn(async move {
             let _turn = turn.lock().await;
             sleep(delay).await;
-            inner.start_capture(&id).await
+            inner.start_capture_reporting(&id).await
         })
         .await
         .unwrap()
@@ -197,13 +200,32 @@ impl DeviceHolds for SlowReports {
     async fn release(&self, device_id: &str) -> bool {
         self.inner.release(device_id).await
     }
-    async fn left_running(&self, device_id: &str, work: LeftRunning) -> bool {
-        sleep(self.left_delay).await;
-        self.inner.left_running(device_id, work).await
+    async fn claim_work(self: Arc<Self>, device_id: &str) -> Result<Arc<dyn WorkPermit>, String> {
+        let permit = self.inner.clone().claim_work(device_id).await?;
+        Ok(Arc::new(SlowPermit(self, permit)))
     }
-    async fn stopped_running(&self, device_id: &str, work: LeftRunning) {
-        sleep(self.stopped_delay).await;
-        self.inner.stopped_running(device_id, work).await
+}
+
+struct SlowPermit(Arc<SlowReports>, Arc<dyn WorkPermit>);
+
+#[async_trait::async_trait]
+impl WorkPermit for SlowPermit {
+    async fn begin(&self) -> Option<Box<dyn AgentWork>> {
+        Some(Box::new(SlowWork(self.0.clone(), self.1.begin().await?)))
+    }
+}
+
+struct SlowWork(Arc<SlowReports>, Box<dyn AgentWork>);
+
+#[async_trait::async_trait]
+impl AgentWork for SlowWork {
+    async fn finish(self: Box<Self>, change: WorkChange) -> bool {
+        match &change {
+            WorkChange::Started(_) => sleep(self.0.left_delay).await,
+            WorkChange::Stopped(_) => sleep(self.0.stopped_delay).await,
+            WorkChange::Unchanged => {}
+        }
+        self.1.finish(change).await
     }
 }
 
@@ -280,14 +302,17 @@ async fn call_with(h: &Harness, tool: &str, arguments: Value, after: Option<u64>
     }
 }
 
-/// Whether the agents' session keeps `work` after every report so far, in order.
+/// Whether the agents' session keeps work of `work`'s kind after every report so far, in order.
+/// A capture's stop names no capture, so kinds are compared, not ids.
 fn kept(holds: &FakeDeviceHolds, work: &LeftRunning) -> bool {
     holds
         .running
         .lock()
         .unwrap()
         .iter()
-        .filter(|(_, device, reported)| device == PHONE && reported == work)
+        .filter(|(_, device, reported)| {
+            device == PHONE && std::mem::discriminant(reported) == std::mem::discriminant(work)
+        })
         .fold(false, |_, (event, ..)| *event == "left")
 }
 
@@ -299,7 +324,7 @@ fn reports(holds: &FakeDeviceHolds) -> Vec<String> {
         .collect()
 }
 
-const CAPTURE: LeftRunning = LeftRunning::NetworkCapture;
+const CAPTURE: LeftRunning = LeftRunning::NetworkCapture { capture: None };
 const BUFFER: LeftRunning = LeftRunning::RollingBuffer;
 const STARTED: &str = "ok: Started network capture on Fake iPhone.";
 
@@ -428,7 +453,10 @@ async fn a_dropped_network_start_leaves_the_capture_to_the_session() {
     assert!(tokio::time::timeout(ms(50), made).await.is_err());
     sleep(ms(400)).await;
     assert!(network.capturing().await);
-    assert_eq!(reports(&fake), vec!["left NetworkCapture"]);
+    assert_eq!(
+        reports(&fake),
+        vec!["left NetworkCapture { capture: Some(1) }"]
+    );
 }
 
 /// The agent gives up on a slow buffer_start, then sends buffer_stop and buffer_start at once.
@@ -496,4 +524,56 @@ async fn an_agents_recording_stop_waits_for_the_cancelled_start_before_it() {
         path: "/tmp/one.mov".into(),
     };
     assert!(!kept(&fake, &one), "{:?}", reports(&fake));
+}
+
+/// The browser's session must account for work that was already dispatched before
+/// a cancellation or timeout. The proxy can keep changing even if its caller goes away.
+#[tokio::test(start_paused = true)]
+async fn interrupted_browser_network_changes_keep_their_work_ticket_until_the_host_answers() {
+    use tether_core::host::AgentClient;
+    use tether_core::tools::remote::RemoteTools;
+    for starting in [true, false] {
+        for withdraw in [true, false] {
+            let network = SerialNetwork::new(&[250], 250);
+            if !starting {
+                network.inner.start_capture(PHONE).await.unwrap();
+            }
+            let h = Harness::with(vec![], |t| t.network = Some(network.clone()));
+            let tools = RemoteTools::new(h.host.clone()).with_network_capture(true);
+            let cancel = CancellationToken::new();
+            let tool = if starting {
+                "network_start"
+            } else {
+                "network_stop"
+            };
+            let receipt = Arc::new(tether_core::tools::remote::RemoteWork::default());
+            let call = tools.call_tracking(
+                AgentClient::new("Person"),
+                PHONE,
+                tool,
+                "{}",
+                if withdraw { ms(1000) } else { ms(40) },
+                cancel.clone(),
+                receipt.clone(),
+            );
+            tokio::pin!(call);
+            assert!(tokio::time::timeout(ms(10), &mut call).await.is_err());
+            assert!(network.turn.try_lock().is_err(), "not yet dispatched");
+            if withdraw {
+                cancel.cancel();
+            }
+            assert!(
+                tokio::time::timeout(ms(100), &mut call).await.is_err(),
+                "{tool} returned its work ticket while the proxy was still changing, withdraw={withdraw}"
+            );
+            let answer = tokio::time::timeout(ms(500), call).await.unwrap();
+            assert!(answer.is_err());
+            assert_eq!(network.capturing().await, starting);
+            assert_eq!(receipt.capture_id().is_some(), starting);
+            assert_eq!(
+                receipt.capture_id(),
+                network.inner.status(PHONE).await.unwrap().capture_id
+            );
+        }
+    }
 }

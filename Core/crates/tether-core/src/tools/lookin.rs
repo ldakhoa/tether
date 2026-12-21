@@ -10,7 +10,8 @@ use serde_json::{Map, Value, json};
 
 use super::args::Args;
 use super::catalog::Tool;
-use super::{Content, ToolFailure, ToolHost, ToolOutput};
+use super::exec::Executor;
+use super::{Content, ToolFailure, ToolOutput};
 use crate::device::current_cancellation;
 use crate::lookin::*;
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform, Rect};
@@ -709,6 +710,7 @@ fn text_property(node: &LookinNode) -> Option<LookinProperty> {
 /// Reads text, placeholders and accessibility identifiers (and labels when asked) of views.
 /// A secure text field's text is never read.
 async fn read_text(
+    executor: &Executor<'_>,
     lookin: &dyn LookinHost,
     app: &LookinApp,
     nodes: &[&LookinNode],
@@ -753,6 +755,7 @@ async fn read_text(
     if requests.is_empty() {
         return Ok(result);
     }
+    executor.before_input(&app.device_id).await?;
     let values = guarded(lookin.read(app, requests.clone())).await?;
     store(&mut result, &requests, values);
 
@@ -767,6 +770,7 @@ async fn read_text(
         })
         .collect();
     if !fields.is_empty() {
+        executor.before_input(&app.device_id).await?;
         let values = guarded(lookin.read(app, fields.clone())).await?;
         store(&mut result, &fields, values);
     }
@@ -951,11 +955,11 @@ async fn guarded<T>(future: impl Future<Output = LookinResult<T>>) -> Result<T, 
 const SETUP: &str = "To inspect an app, link LookinServer (https://github.com/QMUI/LookinServer) into its Debug build, run it in the foreground, and quit the Lookin app if it is connected (LookinServer serves one client at a time).";
 
 pub async fn run(
-    host: &ToolHost,
+    executor: &Executor<'_>,
     device: &DeviceDescriptor,
     call: &LookinCall,
 ) -> Result<ToolOutput, ToolFailure> {
-    let Some(lookin) = host.lookin.as_deref() else {
+    let Some(lookin) = executor.host.lookin.as_deref() else {
         return Err(ToolFailure::Failed(
             "View inspection through LookinServer is not available in this build of Tether.".into(),
         ));
@@ -967,9 +971,16 @@ pub async fn run(
         )));
     }
     let physical = device.kind == DeviceKind::Physical;
-    let apps = guarded(lookin.apps(&device.id, physical)).await?;
+    executor.before_input(&device.id).await?;
+    let mut apps = guarded(lookin.apps(&device.id, physical)).await?;
+    apps.retain(|app| app.device_id == device.id && app.physical == physical);
     if let LookinCall::Status { json } = call {
-        return Ok(status(host, device, &apps, *json).await);
+        let foreground = if apps.is_empty() {
+            None
+        } else {
+            foreground_bundle(executor, device).await?
+        };
+        return Ok(status(foreground, device, &apps, *json));
     }
     let wanted = match call {
         LookinCall::Hierarchy { app, .. }
@@ -979,7 +990,8 @@ pub async fn run(
         | LookinCall::Modify { app, .. } => app.as_deref(),
         LookinCall::Status { .. } => None,
     };
-    let app = select_app(host, device, apps, wanted).await?;
+    let app = select_app(executor, device, apps, wanted).await?;
+    executor.before_input(&device.id).await?;
     let nodes = guarded(lookin.hierarchy(&app)).await?;
     let placed = place(&nodes);
     let node = |id: u64| {
@@ -1021,7 +1033,7 @@ pub async fn run(
             let shown = &visible[..visible.len().min(*limit)];
             let texts = if *include_text {
                 let nodes: Vec<&LookinNode> = shown.iter().map(|p| p.node).collect();
-                read_text(lookin, &app, &nodes, false).await?
+                read_text(executor, lookin, &app, &nodes, false).await?
             } else {
                 HashMap::new()
             };
@@ -1087,8 +1099,9 @@ pub async fn run(
         }
         LookinCall::Attributes { id, json, .. } => {
             let target = node(*id)?;
+            executor.before_input(&device.id).await?;
             let attributes = guarded(lookin.attributes(&app, target.node.layer_oid)).await?;
-            let texts = read_text(lookin, &app, &[target.node], true).await?;
+            let texts = read_text(executor, lookin, &app, &[target.node], true).await?;
             let text = target.node.view_oid.and_then(|oid| texts.get(&oid));
             let secure = text.is_some_and(|t| t.secure);
             let settable: Vec<&str> = SETTABLE
@@ -1136,7 +1149,18 @@ pub async fn run(
             include_subviews,
             json,
             ..
-        } if !ids.is_empty() => images(lookin, &app, &placed, ids, *include_subviews, *json).await,
+        } if !ids.is_empty() => {
+            images(
+                executor,
+                lookin,
+                &app,
+                &placed,
+                ids,
+                *include_subviews,
+                *json,
+            )
+            .await
+        }
         LookinCall::Image {
             id,
             include_subviews,
@@ -1145,6 +1169,7 @@ pub async fn run(
             let (image, text) = match id {
                 Some(id) => {
                     let target = node(*id)?;
+                    executor.before_input(&device.id).await?;
                     let image =
                         guarded(lookin.image(&app, Some(target.node.layer_oid), *include_subviews))
                             .await?;
@@ -1164,6 +1189,7 @@ pub async fn run(
                     (image, text)
                 }
                 None => {
+                    executor.before_input(&device.id).await?;
                     let image = guarded(lookin.image(&app, None, true)).await?;
                     let text = format!(
                         "The screen of {} as the app draws it, {}×{} pixels.",
@@ -1199,7 +1225,8 @@ pub async fn run(
                 .take(if needs_text { usize::MAX } else { *limit })
                 .map(|p| p.node)
                 .collect();
-            let texts = read_text(lookin, &app, &read, query.accessibility.is_some()).await?;
+            let texts =
+                read_text(executor, lookin, &app, &read, query.accessibility.is_some()).await?;
             let found: Vec<(Placed, Option<&ViewText>)> = candidates
                 .iter()
                 .map(|p| (*p, p.node.view_oid.and_then(|oid| texts.get(&oid))))
@@ -1240,6 +1267,7 @@ pub async fn run(
             ..
         } => {
             let target = node(*id)?;
+            executor.before_input(&device.id).await?;
             let before = guarded(lookin.attributes(&app, target.node.layer_oid)).await?;
             let Some(current) = before
                 .iter()
@@ -1288,8 +1316,11 @@ pub async fn run(
             };
             let identifier = current.identifier.clone();
             let previous = current.value.clone();
+            executor.before_input(&device.id).await?;
             let mut after = guarded(lookin.modify(&app, change)).await?;
+            executor.report.sent_on_success(Tool::LookinModifyView);
             if !after.iter().any(|a| a.identifier == identifier) {
+                executor.before_input(&device.id).await?;
                 after = guarded(lookin.attributes(&app, target.node.layer_oid)).await?;
             }
             let now = after
@@ -1524,6 +1555,7 @@ fn attribute_groups_json(attributes: &[LookinAttribute], secure: bool) -> Value 
 /// `lookin_view_image` with `ids`: each view drawn in turn while the images stay within
 /// `IMAGE_BYTES_PER_CALL`; the rest are listed as `remaining` for another call.
 async fn images(
+    executor: &Executor<'_>,
     lookin: &dyn LookinHost,
     app: &LookinApp,
     placed: &[Placed<'_>],
@@ -1544,6 +1576,7 @@ async fn images(
             failed.push((*id, "LookinServer cannot draw it.".into()));
             continue;
         }
+        executor.before_input(&app.device_id).await?;
         match guarded(lookin.image(app, Some(target.node.layer_oid), include_subviews)).await {
             // Past the budget, the view waits for another call, unless it is the first: one
             // view is always drawn, however large.
@@ -1670,14 +1703,21 @@ fn matches_text(text: Option<&ViewText>, query: &FindQuery) -> bool {
     true
 }
 
-async fn foreground_bundle(host: &ToolHost, device: &DeviceDescriptor) -> Option<String> {
-    let session = host.registry.session(&device.id).await.ok()?;
-    session
+async fn foreground_bundle(
+    executor: &Executor<'_>,
+    device: &DeviceDescriptor,
+) -> Result<Option<String>, ToolFailure> {
+    executor.before_input(&device.id).await?;
+    let Ok(session) = executor.host.registry.session(&device.id).await else {
+        return Ok(None);
+    };
+    executor.before_input(&device.id).await?;
+    Ok(session
         .foreground_app()
         .await
         .ok()
         .flatten()
-        .map(|app| app.bundle_id)
+        .map(|app| app.bundle_id))
 }
 
 fn same_bundle(app: &LookinApp, bundle_id: &str) -> bool {
@@ -1695,7 +1735,7 @@ fn list(apps: &[LookinApp]) -> String {
 
 /// The app a call is about: the one named, else the foreground app, else the only one.
 async fn select_app(
-    host: &ToolHost,
+    executor: &Executor<'_>,
     device: &DeviceDescriptor,
     apps: Vec<LookinApp>,
     wanted: Option<&str>,
@@ -1726,7 +1766,7 @@ async fn select_app(
             }
             1 => apps[0].clone(),
             _ => {
-                let foreground = foreground_bundle(host, device).await;
+                let foreground = foreground_bundle(executor, device).await?;
                 let active: Vec<&LookinApp> = apps.iter().filter(|a| !a.in_background).collect();
                 match foreground
                     .as_deref()
@@ -1764,18 +1804,13 @@ async fn select_app(
     Ok(app)
 }
 
-async fn status(
-    host: &ToolHost,
+fn status(
+    foreground: Option<String>,
     device: &DeviceDescriptor,
     apps: &[LookinApp],
     json_output: bool,
 ) -> ToolOutput {
     if json_output {
-        let foreground = if apps.is_empty() {
-            None
-        } else {
-            foreground_bundle(host, device).await
-        };
         let list: Vec<Value> = apps
             .iter()
             .map(|app| {
@@ -1818,7 +1853,6 @@ async fn status(
         ))
         .with_summary("No app exposes LookinServer");
     }
-    let foreground = foreground_bundle(host, device).await;
     let mut lines = vec![format!(
         "{} {} on {} {} LookinServer:",
         apps.len(),

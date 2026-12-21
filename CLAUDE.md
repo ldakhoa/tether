@@ -28,11 +28,27 @@ a Mac of your own the wrappers cost nothing.
 - Wrap every build and test run in `Scripts/heavy.sh` (one at a time, low priority). Cap jobs at
   8 (`-j 8`, `-jobs 8`) and never use `swift test --parallel`. Do not wrap anything long-running
   (the app, a server, a log stream): it would hold the lock and stop everyone else.
+- When several agents work on one change, assign one agent to run the full checks. Keep a single
+  build or test request in the queue for that change. Share results for the same revision.
+  For an optional local check, use `Scripts/heavy.sh --try <command>`. If the lock is busy it
+  exits with status 75 without running the command. Continue other work instead of retrying in
+  a loop. Required checks use the normal blocking command.
 - Boot simulators only through `Scripts/with-simulator.sh <udid>[,<udid>...] <command>`. It accepts
   only devices named `TetherTest-...`; create your own and delete only the UDIDs you created. Take
   the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run
   side by side, each on its own device, which is right for checks and wrong for measuring time.
   `Scripts/with-emulator.sh` does the same for Android, always alone.
+- On this Mac, `Scripts/heavy.sh` and the Rust binding scripts default `CARGO_TARGET_DIR` to
+  `$HOME/Library/Caches/tether/cargo-target`. Worktrees share dependencies. Use the wrappers
+  so Cargo can distinguish their workspace crates. To isolate a build, set `CARGO_TARGET_DIR`
+  to an absolute directory for that command. GitHub Actions keeps its `Core/target` cache.
+- Run the CLI and MCP helper from this worktree's `Core/build/` after `make core`. The next
+  build can replace executables in the shared target. Keep Swift `.build` and Xcode `Derived`
+  local to each worktree.
+- Never run `cargo clean` on the shared cache or delete it. `make clean` keeps it intact.
+  Once your branch is merged or dropped, remove the worktree you created
+  (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
+  files and folders you wrote. Leave other sessions' worktrees and files alone.
 
 `make` lists the commands that string the scripts together, each already wrapped in `heavy.sh`
 with 8 jobs: `make setup` for a clean checkout, `make build`, `make run`, `make check` for the full

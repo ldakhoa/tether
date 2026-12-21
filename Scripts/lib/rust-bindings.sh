@@ -25,6 +25,19 @@ CORE="$ROOT/Core"
 # Finished helpers and the stamps of generated bindings.
 BUILD_DIR="$CORE/build"
 
+# Xcode's pre-build phase and standalone's native and web steps normally call
+# the build scripts again. Only CI supplies a fingerprint for a prepared tree.
+use_ci_bindings() {
+    if [[ -n "${TETHER_CI_BINDINGS:-}" ]]; then
+        if [[ -n "${1:-}" || "$MAC_ARCH" != arm64 ]]; then
+            echo "Prepared bindings require an arm64 Release build." >&2
+            exit 64
+        fi
+        cd "$ROOT" || exit 1
+        exec python3 -B Scripts/ci/bindings.py verify
+    fi
+}
+
 MAC_ARCH="${TETHER_MAC_ARCH:-$(uname -m)}"
 case "$MAC_ARCH" in
     arm64) MAC_TARGET=aarch64-apple-darwin; SIM_TARGET=aarch64-apple-ios-sim ;;
@@ -34,6 +47,8 @@ esac
 
 # Reads the script's first argument and prepares the environment cargo builds in.
 rust_setup() {
+    # shellcheck source=cargo-target.sh
+    source "$ROOT/Scripts/lib/cargo-target.sh"
     PROFILE="release"
     CARGO_PROFILE_FLAG="--release"
     if [[ "${1:-}" == "--debug" ]]; then
@@ -51,7 +66,7 @@ rust_setup() {
     # Keep this Mac's folders out of the binaries: panic messages and debug information name
     # source files by path, and those would otherwise start with the builder's home folder.
     RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME/.cargo=/cargo"
-    RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$HOME/.rustup=/rustup --remap-path-prefix=$ROOT=."
+    RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$HOME/.rustup=/rustup"
     export RUSTFLAGS
 
     command -v cargo >/dev/null || { echo "error: cargo not found; install Rust with rustup." >&2; exit 1; }
@@ -60,7 +75,7 @@ rust_setup() {
 
 # Where cargo leaves a product (a library or an executable) built for a target.
 rust_product() {  # <target> <file name>
-    echo "$CORE/target/$1/$PROFILE/$2"
+    echo "$CARGO_TARGET_DIR/$1/$PROFILE/$2"
 }
 
 # Builds the packages named by the arguments (`-p <name>`...) for every target, and the
@@ -103,7 +118,7 @@ update_bindings() {
     local xcframework="$PACKAGE/Frameworks/$RUST_MODULE.xcframework"
     local swift_file="$PACKAGE/Sources/$SWIFT_MODULE/$SWIFT_MODULE.swift"
     local stamp="$BUILD_DIR/$STAMP_NAME.$PROFILE.stamp"
-    local bindgen="$CORE/target/debug/uniffi-bindgen-swift"
+    local bindgen="$CARGO_TARGET_DIR/debug/uniffi-bindgen-swift"
     local headers="${HEADERS_SUBDIR:+$HEADERS_SUBDIR/}"
     local target up_to_date=1
 

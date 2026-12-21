@@ -25,6 +25,7 @@ public enum AndroidAgentLibrary {
             let directory = executable.resolvingSymlinksInPath().deletingLastPathComponent()
             candidates.append(directory.appending(path: fileName))
         }
+        #if DEBUG
         // Source checkout relative to this file: Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
         let sourceDir = URL(filePath: #filePath)
             .deletingLastPathComponent()  // Agent/
@@ -32,6 +33,7 @@ public enum AndroidAgentLibrary {
             .deletingLastPathComponent()  // Sources/
             .deletingLastPathComponent()  // TetherAndroid package root
         candidates.append(sourceDir.appending(path: "Agent/build/\(fileName)"))
+        #endif
         return candidates.first {
             let file = $0.resolvingSymlinksInPath()
             return fileManager.isReadableFile(atPath: file.path(percentEncoded: false))

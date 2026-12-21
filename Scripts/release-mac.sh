@@ -190,6 +190,10 @@ ditto "$OUT/DerivedData/Build/Products/Release/Tether.app" "$APP"
 # mirrors real Android devices by screenshots: never ship that by accident.
 [[ -s "$APP/Contents/Resources/TetherAndroidAgent.dex" ]] \
     || fail "the app has no TetherAndroidAgent.dex; install an Android SDK and a JDK, then run Scripts/build-android-agent.sh"
+# Remove local object paths from the app and the helpers copied in after linking.
+strip -S "$APP/Contents/MacOS/Tether" "$APP/Contents/MacOS/tether-mcp" \
+    "$APP/Contents/Helpers/tether" "$APP/Contents/Helpers/tether-recording-inspect"
+node "$ROOT/Tools/tether-distribution/rust-notices.mjs" "$ROOT/Core/Cargo.toml" > "$APP/Contents/Resources/RUST-NOTICES.txt"
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist" 2>/dev/null || true; }
 VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"
@@ -253,7 +257,10 @@ TAG="v$VERSION"
 APPCAST="$OUT/appcast.xml"
 FEED_SUFFIX="/releases/latest/download/appcast.xml"
 
-if [[ -z "$PUBLIC_KEY" ]]; then
+if [[ "$IDENTITY" == "-" ]]; then
+    echo "Ad hoc build: skipping update signing and publication instructions."
+    exit 0
+elif [[ -z "$PUBLIC_KEY" ]]; then
     echo "warning: TETHER_UPDATE_PUBLIC_KEY is empty in Project.swift, so this build never updates;" >&2
     echo "         no appcast.xml was written. The header of this script has the one-time steps." >&2
     rm -f "$APPCAST"

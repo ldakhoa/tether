@@ -2,6 +2,9 @@
 
 This document describes Tether's architecture. It covers the host processes, the device backends, the local and remote video and audio pipelines, the MCP server and YAML flows, Tether Fleet, and the build flow.
 
+For the self-hosted hub, Mac hosts and automation clients, see the [Fleet architecture handbook](fleet-architecture.md).
+The [Device Router](fleet-architecture-runtime.md#device-router) walkthrough traces one job across two Macs from discovery to release.
+
 ## Contents
 
 - [1. Overview and process topology](#1-overview-and-process-topology)
@@ -29,7 +32,9 @@ Tether runs as one of two macOS host processes. Both hosts use the same Swift pa
 - **[`Tether.app`](../App/Sources/Composition/LiveEnvironment.swift)** is a macOS 26 desktop app (SwiftUI, AppKit, Swift 6). It runs without a sandbox so it can load Xcode simulator frameworks, run `xcrun` and `xcodebuild`, and open local sockets.
 - **[`tether-daemon`](../Packages/TetherDaemon/Sources/TetherDaemonCore/Daemon.swift)** is a headless host. `tether serve` or the standalone `tether-mcp` starts it. It runs the same device backends, MCP server, proxy, recorder, and browser server without `Tether.app`.
 
-All clients share the host's live [`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift) and open device sessions.
+Both processes build a [`TetherHost`](../Packages/TetherHost/Sources/TetherHost/TetherHost.swift) in memory. The window, agent server and browser tools use the same [`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift), device sessions, recorder, capture proxy and inspector clients within that process. The Mac window still draws the session’s `IOSurface` directly. `tether headless` starts the app with its window tools disabled.
+
+The app supplies its preferences, automation and window controls. The daemon supplies terminal approvals and its own state directory, and provisions disposable Fleet workers. [`HostSettings`](../Packages/TetherHost/Sources/TetherHost/HostSettings.swift) defines the settings that agents can change on both hosts. Each host persists them in its own store. [`HostSessions`](../Packages/TetherHost/Sources/TetherHost/HostSessions.swift) connects the remote server and hub to the same device holds and Mac load readings.
 
 ```text
      AI Agents (Claude Code, Codex, …)            Shell / CI / tether watch
@@ -90,11 +95,11 @@ The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same c
 | Folder | Contents |
 | --- | --- |
 | [`App/`](../App) | Mac app UI, [`LiveEnvironment.swift`](../App/Sources/Composition/LiveEnvironment.swift), `MirrorNSView`, `DeviceCanvasNSView`, 3D foldable renderer, input pipeline. |
-| [`Packages/`](../Packages) | 19 Swift packages: core types (`TetherCore`), device backends (`TetherSimulator`, `TetherPhysical`, `TetherAndroid`), agent bridge (`TetherAgent`), daemon (`TetherDaemon`), remote host/client and web SPA (`TetherRemote`), shared browser review/flow UI (`TetherWebShared`), optional offline simulator filter (`TetherNetworkFilter`), app metrics (`TetherNetworkMetrics`), recording (`TetherRecording`), inspectors (`TetherInspector`, `TetherViewInspector`, `TetherViewProbe`, `TetherLookin`, `TetherWebInspector`), prompts (`TetherPrompts`), diagnostics (`TetherDiagnostics`), and themes (`TetherTheme`). |
+| [`Packages/`](../Packages) | Swift packages for the shared host (`TetherHost`), core types (`TetherCore`), device backends (`TetherSimulator`, `TetherPhysical`, `TetherAndroid`), agent bridge (`TetherAgent`), daemon (`TetherDaemon`), remote host/client and web SPA (`TetherRemote`), shared browser review/flow UI (`TetherWebShared`), optional offline simulator filter (`TetherNetworkFilter`), app metrics (`TetherNetworkMetrics`), recording (`TetherRecording`), inspectors (`TetherInspector`, `TetherViewInspector`, `TetherViewProbe`, `TetherLookin`, `TetherWebInspector`), prompts (`TetherPrompts`), diagnostics (`TetherDiagnostics`), and themes (`TetherTheme`). |
 | [`Core/`](../Core) | Rust workspace (15 crates): `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-fleet`, `tether-fleet-client`, `tether-hub`, `tether-hub-link`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
 | [`Fleet/`](../Fleet) | Fleet hub React dashboard (`Fleet/Web`) and browser ownership tests. See [`Fleet/README.md`](../Fleet/README.md). |
 | [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
-| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
+| [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), simulator capacity (`SimulatorCapacity`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), panel preview helper (`panel-preview`), and private framework dumper (`objc-probe`). |
 | [`docs/`](./README.md) | User, operator, Fleet, flow and architecture guides, indexed in [`docs/README.md`](./README.md). |
 | [`Scripts/`](../Scripts) | Build scripts for Rust libraries, WASM, browser assets, injected helpers, the network filter app, standalone bundles, CI checks and releases. |
 
@@ -140,7 +145,7 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **Private frameworks ([`TSBPrivate.h`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBPrivate.h))**: Tether loads `CoreSimulator`, `SimulatorKit`, and `AccessibilityPlatformTranslation` at runtime with `dlopen` from the active Xcode path. It does not link private frameworks.
 - **Display capture ([`TSBDisplay.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBDisplay.m), [`SimulatorDisplay.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorDisplay.swift))**: Tether finds class-0 display ports on `SimDevice.io.ioPorts` and registers `SimScreen` callbacks (or legacy damage and surface callbacks on older runtimes). CoreSimulator writes into the same `IOSurface` in place. Tether checks `IOSurfaceGetSeed(surface)` so an idle screen emits zero frames.
 - **iPhone Duo foldables**: CoreSimulator exposes two screens: `"primary"` (screenID 1, cover) and `"primary-1"` (screenID 3, inner). Because backlight flags do not always update on fold, `TSBSurfaceShowsContent` samples a 48×48 pixel grid to find the lit screen.
-- **Input ([`TSBHID.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBHID.m))**: On CoreSimulator ≥ 1155.4 (Xcode 27+), Tether talks over XPC directly to guest `dtuhidd` services (`digitizer`, `scroll`, `vendordefined`). It sends Indigo keys and buttons, Digital Crown scroll, per-screenID touches, and vendor-defined hinge reports (`usagePage 0xFF61`, `usage 0x5B`). On older runtimes, it uses `SimDeviceLegacyHIDClient` (adapted from `idb`).
+- **Input ([`TSBHID.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBHID.m))**: On CoreSimulator ≥ 1155.4 (Xcode 27+), Tether talks over XPC directly to guest `dtuhidd` services (`digitizer`, `scroll`, `vendordefined`). It sends Indigo keys and buttons, Digital Crown scroll, per-screenID touches, and vendor-defined hinge reports (`usagePage 0xFF61`, `usage 0x5B`). On older runtimes, it uses `SimDeviceLegacyHIDClient` (adapted from `idb`). The `dtuhidd` connection is closed after 1 s without input, unless a finger or key is still down or a foldable's hinge or orientation sensor has been set, and is opened again by the next input: while Tether held a session, `dtuhidd` took about 200 ms to start another client's, and a quick tap from another tool that sends touches to the same simulator was dropped in that time.
 - A Simulator tap can use a known button location to guide a new native lookup. The current
   layout and the recipient under the finger have to agree. A label still needs a full read
   to rule out duplicates. For a known identifier with an expected new value or label, Tether
@@ -189,7 +194,8 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **Simulator helpers**:
   - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
   - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.
-  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it. A backup file recovers from interrupted boots.
+  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it, on iOS and iPadOS simulators from 18.5 on. A backup file recovers from interrupted boots.
+  - **[`SimulatorSharedCache.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSharedCache.swift)**: Tells from the file system whether a runtime has a dyld shared cache (inside the runtime, or built on this Mac for the running macOS build), and whether a running simulator started before it was built. [`SimulatorSharedCacheBuilds.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSharedCacheBuilds.swift) runs one `simctl runtime dyld_shared_cache update` per runtime at a time.
   - **[`NetworkRouteHelper.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteHelper.swift)**: Runs inside the simulator through `simctl spawn`, saves and sets its `SCDynamicStore` proxy, checks what CFNetwork sees and restores the previous settings on stop. If the runtime disallows this, [`NetworkRouteLibrary.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteLibrary.swift) routes `NSURLSession` in newly launched apps instead. Both binaries are built on demand and cached by SHA-256.
 
 ### Real iPhones and iPads
@@ -220,7 +226,12 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   gives the app at least 50 ms to respond. If the display is streaming, it also waits for a
   new frame, up to 120 ms total. This adds no delay between consecutive input events. For
   delayed updates use a condition on the expected state. Web views need two complete walks
-  with matching layouts. The reader releases UiAutomation after 1.8 seconds without a read
+  with matching layouts. The same stream answers the touch map behind hit testing (which
+  element holds a point, and which windows lie above the active one), so a tap by ref does not
+  release the reader for a one-shot `TouchMap` process. The reader asks for every interactive
+  window during that request only and reads the next hierarchy as if it had just attached. A
+  touch-map request that fails ends the stream; the host then answers with the one-shot process
+  and reattaches on the next read. The reader releases UiAutomation after 1.8 seconds without a read
   and has its own expiry timer if the host disappears. It also yields to Tether's lock
   screen check, which runs a separate dump. Android allows a single UiAutomation connection.
   If another tool owns it, finish that session and retry. For clients that need
@@ -240,7 +251,8 @@ Inside [`App/`](../App/Sources):
 - **[`MirrorNSView.swift`](../App/Sources/Views/MirrorNSView.swift)**: Assigns `DisplayFrame.surface` directly to `CALayer.contents`. WindowServer composites the GPU `IOSurface` without a CPU pixel copy.
 - **Frames and 3D Duo**: `DeviceFrameLayers` draws standard bezels and buttons. `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
 - **`DeviceCanvasNSView`**: Places multiple live `MirrorNSView` instances on one zoomable, pannable canvas at relative physical sizes.
-- **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)**: One detached consumer task per device serializes input through `InputCoalescer`. Consecutive single-touch moves, matching multi-touch moves, and Digital Crown deltas merge before send so input never lags.
+- **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)** sends one event at a time per device. While a delivery is in progress, a new move replaces the last queued move of the same fingers. Presses, releases and keys keep their order. Consecutive Digital Crown turns add up.
+- **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick.
 
 ---
 
@@ -356,7 +368,8 @@ Platform-independent logic lives in [`Core/`](../Core/README.md) so `Tether.app`
 
 ### MCP server, `tether-mcp`, CLI and `tether watch`
 
-- **[`AgentServer`](../Core/crates/tether-core/src/server/mod.rs)** serves MCP (`rmcp`) on a Unix domain socket with one Tokio task per client and per-call cancellation. An adjacent `<socket>.state` file (mode `0600`) stores PID, start time, and on/off state.
+- **[`AgentServer`](../Core/crates/tether-core/src/server/mod.rs)** serves MCP (`rmcp`) on a Unix domain socket with one Tokio task per client and per-call cancellation. An adjacent `<socket>.state` file (mode `0600`) stores PID, start time, and on/off state. The server holds an advisory lock on `<socket>.lock` until shutdown finishes, so a second host leaves the listener and its state intact.
+- **[`Connection`](../Core/crates/tether-core/src/server/connection.rs)** reads the agent's name for activity and approvals from `initialize` or, with MCP 2026-07-28, from `clientInfo` in the request's `_meta`. Each connection keeps one identity. A different agent needs a new connection and its own session approvals.
 - **[`tether-mcp`](../Core/crates/tether-mcp/src/lib.rs)** relays agent stdio to the Unix socket. If no host runs (unless `TETHER_MCP_NO_LAUNCH=1`), it starts `Tether.app --launched-by-agent` (hidden) or `tether-daemon`.
 - **`tether` CLI and `tether tunnel`** call the same tools over the Unix socket or over HTTP from another machine. Each failure kind returns its own exit code. See [`docs/cli.md`](./cli.md).
 - **[`tether watch`](../Core/crates/tether-cli/src/watch.rs)** is a CLI client that draws a live device mirror in Kitty-protocol terminals. It sends normal MCP tool calls over separate client connections to the same host socket (or `--url`) so slow calls never block video or taps:

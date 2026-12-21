@@ -580,6 +580,16 @@ pub enum ClientMessage {
         device_id: String,
         takeover_id: String,
     },
+    /// The full set on screen, including the subset that may never claim a free device.
+    ShowDeviceViews {
+        device_ids: Vec<String>,
+        preview_ids: Vec<String>,
+    },
+    /// Refuse the stream if the observed hold ended and the device is now free.
+    PreviewStream {
+        request_id: u32,
+        request: StreamRequest,
+    },
 }
 
 #[uniffi::remote(Enum)]

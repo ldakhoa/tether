@@ -33,9 +33,18 @@ import TetherDiagnostics
     }
 
     @Test func cancellingTheTaskStopsTheProcess() async throws {
+        let ready = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: ready) }
+        let command = Command("/bin/sh", ["-c", "echo $$; : > \"$1\"; exec sleep 30", "test", ready.path], timeout: .seconds(60))
+        let task = Task { await runner.run(command) }
+        defer { task.cancel() }
+        // Cancel only after the child has written its PID, even on a busy runner.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !FileManager.default.fileExists(atPath: ready.path) {
+            try #require(ContinuousClock.now < deadline, "Child did not start")
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let started = Date()
-        let task = Task { await runner.run(Command("/bin/sh", ["-c", "echo $$; exec sleep 30"], timeout: .seconds(60))) }
-        try await Task.sleep(for: .milliseconds(400))
         task.cancel()
         let result = await task.value
         #expect(Date().timeIntervalSince(started) < 10)

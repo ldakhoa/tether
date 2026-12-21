@@ -251,7 +251,7 @@ struct CaptureSettingsPane: View {
             }
             Section("Recordings") {
                 Picker("Format", selection: $recordingFormat) {
-                    ForEach(MovieFormat.allCases) { format in
+                    ForEach(MovieFormat.allCases, id: \.self) { format in
                         Text(format.title).tag(format.rawValue)
                     }
                 }
@@ -360,6 +360,16 @@ struct AgentSettingsPane: View {
                         .tint(ThemeStyle(.accent))
                     LabeledContent("Status") {
                         StatusLine(text: server.statusText, color: statusColor(server), healthy: server.isHealthy)
+                    }
+                    if server.socketInUse {
+                        LabeledContent {
+                            Button("Try Again") { server.retryAfterConflict() }
+                        } label: {
+                            Text("Stopping the other host disconnects its agents and browsers. Finish their work first. To stop `tether serve`, press Control-C in its terminal.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     if let address = server.addressText {
                         LabeledContent("Socket") {

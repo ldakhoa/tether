@@ -230,6 +230,53 @@ fn scrolls(node: &UiElement, target: &UiElement) -> bool {
             .is_some_and(|child| scrolls(child, target))
 }
 
+fn centered_heading(element: &UiElement, content: Rect) -> bool {
+    std::iter::once(&element.role)
+        .chain(&element.traits)
+        .any(|role| matches!(role_key(role).as_str(), "heading" | "header"))
+        && (element.frame.center().x - content.center().x).abs() <= content.width * 0.08
+}
+
+/// UIKit can list a scroll view's rows directly beside a group for the navigation bar. The
+/// group has the bar's full frame and an identifier matching its heading.
+fn bar_over_flat_rows<'a>(node: &'a UiElement, target: &UiElement) -> Option<TopBar<'a>> {
+    let content = node.frame;
+    if target.frame.width < content.width * 0.8
+        || target.frame.y >= content.y + TOP_BAR_REACH
+        || !scrolls(node, target)
+    {
+        return None;
+    }
+    node.children.iter().find_map(|group| {
+        let frame = group.frame;
+        if std::ptr::eq(group, target)
+            || role_key(&group.role) != "group"
+            || frame.width < content.width * 0.8
+            || frame.height <= 0.0
+            || frame.height > BAR_ITEM_HEIGHT
+            || bottom_of(frame) > content.y + TOP_BAR_REACH
+            || !inside(frame, content)
+            || intersection(frame, target.frame).height <= 0.0
+        {
+            return None;
+        }
+        let name = group
+            .identifier
+            .as_deref()
+            .filter(|name| !name.is_empty())?;
+        let title = node.children.iter().chain(&group.children).find(|item| {
+            item.label.as_deref() == Some(name)
+                && inside(item.frame, frame)
+                && centered_heading(item, content)
+        })?;
+        Some(TopBar {
+            bottom: bottom_of(frame),
+            beside: title,
+            certain: true,
+        })
+    })
+}
+
 /// The bar over the top of the content that holds `target`, as it bears on a touch at `point`.
 pub(super) fn top_bar<'a>(
     tree: &'a UiElement,
@@ -242,6 +289,11 @@ pub(super) fn top_bar<'a>(
         let Some(on_path) = node.children.iter().find(|child| contains(child, target)) else {
             break;
         };
+        if std::ptr::eq(on_path, target)
+            && let Some(bar) = bar_over_flat_rows(node, target)
+        {
+            return Some(bar);
+        }
         let content = on_path.frame;
         let items: Vec<&UiElement> = if content.width > 0.0 && content.height > TOP_BAR_REACH * 2.0
         {
@@ -265,12 +317,7 @@ pub(super) fn top_bar<'a>(
                 && e.frame.x <= content.x + content.width * 0.15
                 && e.frame.width <= content.width * 0.3
         };
-        let title = |e: &UiElement| {
-            std::iter::once(&e.role)
-                .chain(&e.traits)
-                .any(|t| matches!(role_key(t).as_str(), "heading" | "header"))
-                && (e.frame.center().x - content.center().x).abs() <= content.width * 0.08
-        };
+        let title = |e: &UiElement| centered_heading(e, content);
         // The row of the lowest navigation item: every item level with it.
         let row = items
             .iter()
@@ -383,7 +430,10 @@ fn same_hit(node: &UiElement, hit: &UiElement) -> bool {
         && !a.is_empty()
         && !b.is_empty()
     {
-        return a == b;
+        // Repeated rows share identifiers: one in another place is a look-alike, not this one.
+        let shared = intersection(node.frame, hit.frame);
+        let placed = |frame: Rect| frame.width > 0.0 && frame.height > 0.0;
+        return a == b && (!placed(node.frame) || !placed(hit.frame) || placed(shared));
     }
     role_key(&node.role) == role_key(&hit.role)
         && (node.label == hit.label || node.label.is_none() || hit.label.is_none())
@@ -416,6 +466,41 @@ pub(super) fn check_bar(
         ))),
         _ => Ok(()),
     }
+}
+
+/// The least height of a target a touch beside a navigation bar may use. The bar's items say
+/// where it ends only roughly.
+const CLEAR_OF_BAR: f64 = 20.0;
+
+/// Where a touch on `target` may go when the elements show a navigation bar over the top of the
+/// content: `clip` without the part under the bar, and the target's tap point, or the middle of
+/// what shows of it below the bar when the tap point is under it. Refuses a target that shows too
+/// little below the bar to be touched clear of it.
+pub(super) fn clear_of_bar(
+    tree: &UiElement,
+    target: &UiElement,
+    clip: Rect,
+) -> Result<(Rect, Point), ToolFailure> {
+    let wanted = target.tap_point();
+    let Some(bar) = top_bar(tree, target, wanted).filter(|bar| bar.certain) else {
+        return Ok((clip, wanted));
+    };
+    let top = clip.y.max(bar.bottom);
+    let clip = Rect::new(clip.x, top, clip.width, (bottom_of(clip) - top).max(0.0));
+    let visible = intersection(clip, target.frame);
+    if visible.width <= 0.0 || visible.height < CLEAR_OF_BAR {
+        return Err(ToolFailure::Failed(format!(
+            "{} is under the bar at the top of the screen, beside {}. Scroll it into view first. No touch was sent.",
+            ui::display_name(target),
+            ui::display_name(bar.beside)
+        )));
+    }
+    let point = if visible.contains(wanted) {
+        wanted
+    } else {
+        visible.center()
+    };
+    Ok((clip, point))
 }
 
 pub(super) async fn check_point(
@@ -511,7 +596,7 @@ impl Executor<'_> {
             }
             TapTarget::Ref(reference) => {
                 let fail = |error: RefError| ToolFailure::Failed(error.message(reference));
-                let mut refs = ax_refs::lock(&self.host.ax_refs);
+                let mut refs = ax_refs::lock(&self.host.ax_refs, self.refs);
                 let state = refs
                     .get_mut(device)
                     .ok_or_else(|| fail(RefError::NoSnapshot))?;
@@ -534,6 +619,7 @@ impl Executor<'_> {
         targets: [&TapTarget; 2],
         hold_ms: u64,
         duration_ms: u64,
+        parsed: &super::call::ParsedCall,
     ) -> Result<ToolOutput, ToolFailure> {
         let tree = unless_cancelled(session.ui_tree()).await??;
         let [from, to] = targets;
@@ -542,18 +628,18 @@ impl Executor<'_> {
         let path = [start.tap_point(), end.tap_point()];
         check_point(session, &tree, start, path[0]).await?;
         check_point(session, &tree, end, path[1]).await?;
-        session
-            .drag(
-                &path,
-                Duration::from_millis(hold_ms),
-                Duration::from_millis(duration_ms),
-            )
-            .await?;
-        Ok(ToolOutput::text(format!(
-            "Dragged {} to {}.",
-            from.describe(),
-            to.describe()
-        )))
+        self.before_input(device).await?;
+        let hold = Duration::from_millis(hold_ms);
+        let duration = Duration::from_millis(duration_ms);
+        self.run_gesture(
+            parsed,
+            device,
+            hold + duration,
+            session.drag(&path, hold, duration),
+            format!("Dragged {} to {}.", from.describe(), to.describe()),
+            || format!("Started dragging {}", from.describe()),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -668,8 +754,16 @@ impl Executor<'_> {
                 check_point(session, &tree, scope, from).await?;
             }
             let travel = (to.x - from.x).abs().max((to.y - from.y).abs());
+            self.before_input(device).await?;
             scroll::glide(session, from, to).await?;
+            // The first drag confirms input. The count and any changes of direction
+            // would say something about what the search found.
+            if drags == 0 {
+                self.report
+                    .sent_once("Sent a scroll for the search.".into());
+            }
             drags += 1;
+            self.before_input(device).await?;
             let mut after = unless_cancelled(session.ui_tree()).await??;
             let measure = |after: &UiElement| match self.scope(device, after, search) {
                 Ok(next) => scroll::movement(scope, next, axis, area),
@@ -803,7 +897,7 @@ impl Executor<'_> {
                 Ok(Located::Offscreen(found.iter().map(|e| e.frame).collect()))
             }
             TapTarget::Ref(reference) => {
-                let mut refs = ax_refs::lock(&self.host.ax_refs);
+                let mut refs = ax_refs::lock(&self.host.ax_refs, self.refs);
                 let fail = |e: RefError| ToolFailure::Failed(e.message(reference));
                 let state = refs
                     .get_mut(device)
@@ -849,16 +943,16 @@ impl Executor<'_> {
                 "The scroll container is covered.".into(),
             ));
         }
+        self.before_input(device).await?;
         let duration = Duration::from_millis(400);
         if stop_before_lift {
             crate::device::controlled_swipe(session, from, to, duration).await?;
         } else {
             session.swipe(from, to, duration).await?;
         }
-        Ok(ToolOutput::text(format!(
-            "Scrolled {} inside the container.",
-            direction.as_str()
-        )))
+        let sent = format!("Scrolled {} inside the container.", direction.as_str());
+        self.report.sent_once(sent.clone());
+        Ok(ToolOutput::text(sent))
     }
 
     pub(super) async fn set_slider(
@@ -867,6 +961,7 @@ impl Executor<'_> {
         device: &str,
         target: &TapTarget,
         wanted: f64,
+        parsed: &super::call::ParsedCall,
     ) -> Result<ToolOutput, ToolFailure> {
         let mut identity = None;
         let mut correction = 0.0;
@@ -923,6 +1018,11 @@ impl Executor<'_> {
             let end = point(wanted + correction);
             check_point(session, &tree, slider, start).await?;
             check_point(session, &tree, slider, end).await?;
+            if attempt == 0 {
+                self.before_input(device).await?;
+            } else if let Some(output) = self.before_more_input(device, parsed).await? {
+                return Ok(output);
+            }
             session
                 .drag(
                     &[start, end],
@@ -930,6 +1030,7 @@ impl Executor<'_> {
                     Duration::from_millis(350),
                 )
                 .await?;
+            self.report.sent_once("Dragged the slider.".into());
             before = Some(value);
             pause(Duration::from_millis(200)).await?;
         }

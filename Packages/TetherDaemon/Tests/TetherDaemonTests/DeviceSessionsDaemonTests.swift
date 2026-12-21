@@ -1,9 +1,7 @@
 import Foundation
 import Testing
-import os
 @testable import TetherDaemonCore
 @testable import TetherRemoteClient
-@testable import TetherRemoteHost
 
 /// One person per device in the standalone daemon: on with `--device-sessions` or a hub, with the
 /// grace period from `--session-grace`. A paired browser that shows a device holds it, and an
@@ -130,7 +128,7 @@ struct DeviceSessionsDaemonTests {
 
         let released = try result(agent.call("release_device", arguments: ["device": "FAKE-IPAD"]))
         #expect(!released.isError)
-        #expect(released.text == "Released Fake iPad: anyone can use it now.")
+        #expect(released.text == "Released Fake iPad. The next session must wait for cleanup.")
         _ = try await next(&updates) { !$0.contains { $0.deviceId == "FAKE-IPAD" } }
         // The agents' session started the iPad, so it ended by shutting it down.
         for await devices in browser.deviceUpdates() where devices.first(where: { $0.id == "FAKE-IPAD" })?.state == .shutdown {
@@ -159,7 +157,7 @@ struct DeviceSessionsDaemonTests {
         #expect(!started.isError, "\(started.text)")
         #expect(started.text.contains("Call stop_recording"), "\(started.text)")
         let released = try result(agent.call("release_device", arguments: ["device": phone]))
-        #expect(released.text == "Released Fake iPhone: anyone can use it now.")
+        #expect(released.text == "Released Fake iPhone. The next session must wait for cleanup.")
         // The recording was finished with the agents' session: there is nothing left to stop.
         let stopped = try await afterCleanup { try result(agent.call("stop_recording", arguments: ["device": phone])) }
         #expect(stopped.isError, "\(stopped.text)")
@@ -171,32 +169,11 @@ struct DeviceSessionsDaemonTests {
         let own = try result(agent.call("stop_recording", arguments: ["device": phone]))
         #expect(!own.isError, "\(own.text)")
         let releasedAgain = try result(agent.call("release_device", arguments: ["device": phone]))
-        #expect(releasedAgain.text == "Released Fake iPhone: anyone can use it now.")
+        #expect(releasedAgain.text == "Released Fake iPhone. The next session must wait for cleanup.")
         let next = try await afterCleanup { try result(agent.call("start_recording", arguments: ["device": phone, "path": movie("next.mov")])) }
         #expect(!next.isError, "\(next.text)")
         _ = try agent.call("stop_recording", arguments: ["device": phone])
         try await daemon.stop()
-    }
-
-    /// The daemon hands what the agents leave running to their session on the device, and takes
-    /// off what they stopped themselves.
-    @Test func theDaemonKeepsWhatTheAgentsLeftRunningWithTheirSession() async throws {
-        let sessions = DeviceSessions { _ in }
-        await sessions.update(devices: [SessionDevice(id: "FAKE-IPHONE", name: "Fake iPhone", isRunning: true, isReal: false)])
-        let holds = DaemonDeviceHolds(sessions: sessions)
-        #expect(await holds.agentCall(deviceID: "FAKE-IPHONE") == nil)
-        let stopped = OSAllocatedUnfairLock(initialState: [String]())
-        for kind in ["network", "buffer"] {
-            #expect(await holds.leaveCleanup(deviceID: "FAKE-IPHONE", kind: kind) { stopped.withLock { $0.append(kind) } })
-        }
-        await holds.removeCleanup(deviceID: "FAKE-IPHONE", kind: "network")
-        #expect(await holds.release(deviceID: "FAKE-IPHONE"))
-        await sessions.finishCleanup("FAKE-IPHONE")
-        #expect(stopped.withLock { $0 } == ["buffer"])
-        // A start that comes up after the agents' session ended is stopped at once, and says so.
-        #expect(!(await holds.leaveCleanup(deviceID: "FAKE-IPHONE", kind: "late") { stopped.withLock { $0.append("late") } }))
-        await sessions.finishCleanup("FAKE-IPHONE")
-        #expect(stopped.withLock { $0 } == ["buffer", "late"])
     }
 
     @Test(.timeLimit(.minutes(1))) func withoutSessionsAnAgentAndABrowserShareADevice() async throws {

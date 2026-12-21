@@ -14,9 +14,9 @@ public import TetherWebInspector
 /// for await activity in server.activity() { … }
 /// ```
 ///
-/// Creating the server records "server off" next to the socket (`<socket>.state`), so the
-/// `tether-mcp` helper can tell agents the server is off instead of waiting for it. Releasing
-/// the server stops it.
+/// Unless another host owns the socket, creation records "server off" in `<socket>.state`
+/// so `tether-mcp` can tell agents the server is off instead of waiting for it. Releasing the
+/// server stops it.
 public final class TetherAgentServer: AgentServer {
     /// Settings with defaults. New settings are added here, so existing code keeps compiling.
     public struct Options: Sendable {
@@ -155,6 +155,7 @@ public final class TetherAgentServer: AgentServer {
     package let registry: DeviceRegistry
     private let observer: ObserverAdapter
     private let recording: (any RecordingService)?
+    private let network: (any NetworkCaptureService)?
 
     /// - Parameters:
     ///   - registry: Where devices and their sessions come from.
@@ -201,6 +202,7 @@ public final class TetherAgentServer: AgentServer {
         self.registry = registry
         self.observer = observer
         self.recording = recording
+        self.network = options.network
         self.core = FfiAgentServer(
             config: config,
             devices: RegistryDeviceHost(
@@ -264,8 +266,8 @@ public final class TetherAgentServer: AgentServer {
         observer.activities.stream()
     }
 
-    /// Registers `tree` into the server's `ax_refs` store for `deviceID` and returns the visible
-    /// accessibility anchors with live `@e…` refs.
+    /// Reserves refs for the visible review anchors. The agents can use them once the
+    /// person saves this screen with elements.
     public func snapshotUIRefs(deviceID: DeviceID, tree: UIElement) -> [ReviewElementAnchor] {
         let nodes = FfiUiNode.flatten(tree)
         let json = core.snapshotUiRefs(deviceId: deviceID.rawValue, nodes: nodes)
@@ -303,6 +305,26 @@ public struct TetherAgentServerError: LocalizedError, Hashable, Sendable {
 }
 
 extension TetherAgentServer {
+    /// Stops a browser's capture only if it still runs. The proxy service makes the
+    /// comparison and stops the capture under the same device lock.
+    public func stopCapture(on deviceID: String, captureID: UInt64) async throws {
+        guard let network else { throw DeviceError.unsupported("network capture") }
+        try await network.stopCapture(deviceID: DeviceID(deviceID), captureID: captureID)
+    }
+
+    /// Cleanup for a browser's failed automatic route reset. The proxy service checks
+    /// under its device lock that no later capture is running.
+    public func retryPendingRouteReset(on deviceID: String) async throws {
+        guard let network else { throw DeviceError.unsupported("network capture") }
+        try await network.retryPendingRouteReset(deviceID: DeviceID(deviceID))
+    }
+
+    /// The host uses this only to finish the movie a browser session left running.
+    public func stopRecording(on deviceID: String, writing movie: URL) async throws {
+        guard let recording else { throw DeviceError.unsupported("screen recording") }
+        try await DeviceHoldsAdapter.stopRecording(writing: movie, on: DeviceID(deviceID), recording)
+    }
+
     /// The movie the recording running on the device `deviceID` writes, or nil when it is not
     /// being recorded. How the host tells the recording a browser's device session started from
     /// one started since, by someone else.

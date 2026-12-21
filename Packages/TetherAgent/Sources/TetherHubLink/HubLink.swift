@@ -332,6 +332,7 @@ public final class HubLink: Sendable {
 /// Why a hub link cannot be made.
 public struct HubLinkError: LocalizedError, Equatable, Sendable {
     public let message: String
+    public init(message: String) { self.message = message }
     public var errorDescription: String? { message }
 }
 

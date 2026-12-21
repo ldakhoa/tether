@@ -168,6 +168,7 @@ struct CrashReportTests {
             """
         let url = URL(filePath: "/reports/TetherFixture-2026-12-03-215849.ips")
         let report = try #require(SimulatorCrashReports.report(name: url.lastPathComponent, url: url, prefix: Data(text.utf8), udid: udid, modified: .distantPast))
+        #expect(report.dateIsEstimated != true)
         #expect(report.kind == .crash)
         #expect(report.processName == "TetherFixture")
         #expect(report.bundleID == "dev.tether.fixture")
@@ -182,6 +183,7 @@ struct CrashReportTests {
             .write(to: directory.appending(path: "Mine-2026-12-03-215849.ips"))
         try Data("{\"bug_type\":\"309\"}\n{\"coalitionName\":\"com.apple.CoreSimulator.SimDevice.OTHER\"}".utf8)
             .write(to: directory.appending(path: "Theirs-2026-12-03-215849.ips"))
+        #expect(SimulatorCrashReports.reports(for: udid, in: directory).first?.dateIsEstimated == true)
         #expect(SimulatorCrashReports.reports(for: udid, in: directory).map(\.processName) == ["Mine"])
     }
 }
@@ -198,6 +200,8 @@ struct SimulatorLogTests {
     @Test func parsesALogEventAndSkipsEverythingElse() throws {
         let line = #"{"eventType":"logEvent","messageType":"Error","timestamp":"2026-12-03 21:57:15.642903+0800","processImagePath":"/x/TetherFixture.app/TetherFixture","processID":42,"subsystem":"dev.tether","category":"","eventMessage":"fixture launched"}"#
         let entry = try #require(SimulatorLog.entry(fromLine: Substring(line)))
+        #expect(entry.dateIsEstimated != true)
+        #expect(SimulatorLog.entry(fromLine: #"{"eventType":"logEvent"}"#)?.dateIsEstimated == true)
         #expect(entry.process == "TetherFixture")
         #expect(entry.processID == 42)
         #expect(entry.level == .error)

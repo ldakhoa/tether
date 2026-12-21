@@ -40,7 +40,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rmcp::RoleServer;
-use rmcp::model::{ClientResult, CustomRequest, ServerRequest};
+use rmcp::model::{
+    ClientResult, CustomNotification, CustomRequest, ServerNotification, ServerRequest,
+};
 use rmcp::service::{Peer, PeerRequestOptions};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +55,40 @@ pub const CAPABILITY: &str = "tether/terminal";
 
 /// The request the server sends such a client to ask its person.
 pub const METHOD: &str = "tether/askTerminal";
+
+/// The notification the server sends a connection when a question about one of its calls goes
+/// to the host's person (the app's dialog, or the terminal `tether serve` runs in), so the
+/// `tether` command can say it is waiting for an answer. A call that is refused, or needs no
+/// question, sends nothing. A host that answers by a standing rule is still sent the question,
+/// and the notification with it.
+pub const ASKING: &str = "tether/asking";
+
+/// The connection a call came in on, told when a question about the call goes out.
+#[async_trait]
+pub trait CallerNotice: Send + Sync {
+    async fn asking(&self);
+}
+
+/// Tells over the MCP connection the call came in on.
+pub struct PeerNotice {
+    peer: Peer<RoleServer>,
+}
+
+impl PeerNotice {
+    pub fn new(peer: Peer<RoleServer>) -> Arc<Self> {
+        Arc::new(Self { peer })
+    }
+}
+
+#[async_trait]
+impl CallerNotice for PeerNotice {
+    async fn asking(&self) {
+        let notification =
+            ServerNotification::CustomNotification(CustomNotification::new(ASKING, None));
+        // A client that went away cannot be told, and the question goes out all the same.
+        let _ = self.peer.send_notification(notification).await;
+    }
+}
 
 /// How a failure for want of a person begins, after "Nobody is here to". The `tether` command
 /// exits with its own code for it.

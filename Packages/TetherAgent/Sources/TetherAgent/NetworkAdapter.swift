@@ -18,10 +18,11 @@ final class NetworkAdapter: FfiNetworkHost {
         try await network { FfiNetworkCaptureStatus(await service.status(for: DeviceID(deviceId))) }
     }
 
-    func startCapture(deviceId: String) async throws -> FfiNetworkCaptureStatus {
+    func startCapture(deviceId: String) async throws -> FfiNetworkCaptureStart {
         try await network {
             let session = try await registry.session(for: DeviceID(deviceId))
-            return FfiNetworkCaptureStatus(try await service.startCapture(on: session))
+            let result = try await service.startCaptureReporting(on: session)
+            return FfiNetworkCaptureStart(status: FfiNetworkCaptureStatus(result.status), started: result.started)
         }
     }
 
@@ -64,6 +65,16 @@ final class NetworkAdapter: FfiNetworkHost {
                 try await service.setConditions(conditions.map(NetworkConditions.init), for: DeviceID(deviceId)))
         }
     }
+
+    func setConditionsOnCapture(
+        deviceId: String, captureId: UInt64, conditions: FfiNetworkConditions?
+    ) async throws -> FfiNetworkCaptureStatus {
+        try await network {
+            FfiNetworkCaptureStatus(
+                try await service.setConditions(
+                    conditions.map(NetworkConditions.init), for: DeviceID(deviceId), captureID: captureId))
+        }
+    }
 }
 
 /// Runs a service call, turning what it throws into the error the core understands.
@@ -98,8 +109,8 @@ extension FfiNetworkCaptureStatus {
             case .rejected: .rejected
             }
         self.init(
-            deviceId: s.deviceID.rawValue, isCapturing: s.isCapturing,
-            routing: s.routing == .automatic ? .automatic : .manual, proxyHost: s.proxyHost,
+            deviceId: s.deviceID.rawValue, isCapturing: s.isCapturing, routeResetPending: s.routeResetPending,
+            captureId: s.captureID, routing: s.routing == .automatic ? .automatic : .manual, proxyHost: s.proxyHost,
             proxyPort: s.proxyPort.map { UInt16(clamping: $0) },
             certificateDownloadUrl: s.certificateDownloadURL?.absoluteString,
             hasSeenTraffic: s.hasSeenTraffic, hasDownloadedCertificate: s.hasDownloadedCertificate,

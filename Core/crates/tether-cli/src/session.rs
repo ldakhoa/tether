@@ -41,21 +41,6 @@ impl LocalSession for Session {
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// The tools that make Tether ask the person first. The server does not say so in `tools/list`,
-/// so this only decides whether to print the "asking for approval" line. Who is asked (the
-/// window, the daemon's terminal or this one) is up to the server.
-pub const ASKS_FIRST: &[&str] = &[
-    "install_app",
-    "uninstall_app",
-    "open_url",
-    "download_app_data",
-    "build_and_run",
-    "lookin_modify_view",
-    "network_start",
-    "request_user",
-    "start_browser_pairing",
-];
-
 pub struct Session {
     client: Client,
     pub server_info: Value,
@@ -270,13 +255,13 @@ impl Session {
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
         if name == "request_user" {
             eprintln!("Waiting for the person…");
-        } else if ASKS_FIRST.contains(&name)
-            || (name == "manage_browser_clients"
-                && arguments.get("action").and_then(Value::as_str) != Some("clients"))
-        {
-            eprintln!("Asking for approval…");
         }
-        self.call_quietly(name, arguments)
+        // The server says when it asks someone, so a call it refuses, or answers without a
+        // question, prints only its answer.
+        self.client.announces_questions = true;
+        let result = self.call_quietly(name, arguments);
+        self.client.announces_questions = false;
+        result
     }
 
     /// [`Session::call`] without the line it prints while a question is asked, for a view that

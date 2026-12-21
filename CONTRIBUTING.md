@@ -107,10 +107,11 @@ Each check cleans up only the simulator or emulator it creates.
   elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside, and
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
   created for it; `README.md` shows them and the landing page shows crops of them).
-- `Packages/`: 19 Swift packages the app and standalone daemon link, one per concern: `TetherCore`
+- `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
   (device model, sessions, identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real
-  devices and the input driver), `TetherAgent` (the bridge to the Rust core), `TetherDaemon` (the
-  standalone `tether-daemon` host), `TetherInspector` (the inspector column), `TetherWebInspector`,
+  devices and the input driver), `TetherAgent` (the bridge to the Rust core), `TetherHost` (services
+  shared by the app and daemon, browser tools and Fleet sessions), `TetherDaemon` (the standalone
+  `tether-daemon` host), `TetherInspector` (the inspector column), `TetherWebInspector`,
   `TetherTheme`, `TetherRecording`, `TetherRemote` (remote host, client and browser SPA),
   `TetherWebShared` (build review controls, flow checks and live store shared by Web Remote and
   the Fleet dashboard), `TetherNetworkFilter` (optional signed macOS Network Extension for offline
@@ -141,6 +142,7 @@ Each check cleans up only the simulator or emulator it creates.
   `LakesideDemo` is the sample app used in screenshots and the tour;
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
+  `SimulatorCapacity` counts how many simulators fit in this Mac's memory, full or slim;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
   `panel-preview` builds the optional CoreDevice live panel preview helper;
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
@@ -151,8 +153,8 @@ Each check cleans up only the simulator or emulator it creates.
 - `Makefile`: the commands for building, running and checking (`make` lists them), over the
   scripts below.
 - `Scripts/`: build, release and resource-limiting helpers (how they are used is in
-  [CLAUDE.md](CLAUDE.md#building-and-checking)), and `check.sh`, the checks CI runs on every pull
-  request. `Scripts/lib/` holds what the build scripts share.
+  [CLAUDE.md](CLAUDE.md#building-and-checking)), and `check.sh`, the checks that run without Xcode.
+  `Scripts/lib/` holds what the build scripts share.
 - `.claude/`: Claude Code's settings for this repository (what it refuses, and its hooks) and the
   `verify` skill, which runs a change the way someone would use it. `REVIEW.md` tells a reviewer,
   human or Claude, what matters most here.
@@ -161,6 +163,24 @@ The landing page is not here: it has its own repository, `tether-site` (static H
 JavaScript with no build step and no third-party requests).
 
 ## Sending a change
+
+The Core workflow runs `Scripts/check.sh` on every pull request and on pushes that touch its
+listed paths. The Swift workflow checks the app and packages on separate Macs. On pull requests,
+an app-only change runs the app tests, and an edit to package tests runs that package. A change
+to Swift sources also tests packages that depend on them and the app. Changes to Rust sources
+follow both bindings into their Swift consumers. Changes to shared build inputs, pushes to
+`main` and manual Swift runs test the app and every package.
+
+Fleet host runs the demo integration tests with Debug libraries. On pull requests the Swift
+workflow also schedules the standalone Release build and first start for changes to its inputs.
+The standalone workflow remains available for manual runs. When at least two checks need the
+Release bindings, one Mac prepares the Rust libraries, helpers, generated Swift and browser
+assets. The others download a one-day artifact from the same run and verify the compiler,
+inputs and file contents. To retry after the artifact expires, rerun the whole Swift workflow.
+A single check prepares its own bindings. Cargo caches stay separate by toolchain and profile.
+
+The iOS Simulator workflow runs live backend and session tests nightly and on manual dispatch
+using a disposable iPhone simulator.
 
 Open a pull request against `main`. Before you do:
 
