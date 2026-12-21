@@ -206,6 +206,50 @@ struct AndroidFoldableTests {
         }
     }
 
+    @Test func doesNotReadTheFoldOfAnAVDWithoutAHingeSensorFromTheEmulator() async throws {
+        // avdmanager writes the 7.6" book foldable profile with the hinge sensor off; its hinge
+        // type is then the default 0, which does not make it a flip.
+        let config: [String: String] = [
+            "hw.device.name": "7.6in Foldable",
+            "hw.lcd.width": "1768",
+            "hw.lcd.height": "2208",
+            "hw.lcd.density": "480",
+            "hw.sensor.hinge": "no",
+            "hw.sensor.hinge.count": "0",
+            "hw.sensor.hinge.type": "0",
+            "hw.displayRegion.0.1.xOffset": "0",
+            "hw.displayRegion.0.1.yOffset": "0",
+            "hw.displayRegion.0.1.width": "884",
+            "hw.displayRegion.0.1.height": "2208",
+        ]
+        let spec = try #require(AndroidFoldableSpec.fromAVDConfig(config))
+        #expect(!spec.hasHingeSensor)
+        #expect(spec.usesDisplaySizeForPosture)
+        #expect(spec.formFactor == .foldable)
+
+        // Its hinge angle reads 0° however it is folded, and it keeps no posture: what the
+        // emulator says is not read; the size of the display says whether it is folded.
+        #expect(await AndroidSession.readFold(spec: spec, hingeAngle: { 0 }, posture: { .closed }) == nil)
+        #expect(spec.isCoverSize(CGSize(width: 884, height: 2208), scale: 3))
+        #expect(!spec.isCoverSize(CGSize(width: 1768, height: 2208), scale: 3))
+
+        var dualDisplay = spec
+        dualDisplay.layout = .dualDisplay(
+            innerSize: CGSize(width: 2076, height: 2152), innerDensity: 420,
+            coverSize: CGSize(width: 1080, height: 2424), coverDensity: 420)
+        let open = await AndroidSession.readFold(spec: dualDisplay, hingeAngle: { 0 }, posture: { .open })
+        #expect(open?.posture == .open)
+        #expect(open?.angle == 180)
+
+        var hinged = spec
+        hinged.hasHingeSensor = true
+        let read = await AndroidSession.readFold(spec: hinged, hingeAngle: { 100 }, posture: { .open })
+        #expect(read?.posture == .halfOpen)
+        #expect(read?.angle == 100)
+        let fallback = await AndroidSession.readFold(spec: hinged, hingeAngle: { nil }, posture: { .closed })
+        #expect(fallback?.posture == .closed)
+    }
+
     @Test func parsesSubRegionFlipConfig() {
         let config: [String: String] = [
             "hw.device.name": "6.7in_foldable",

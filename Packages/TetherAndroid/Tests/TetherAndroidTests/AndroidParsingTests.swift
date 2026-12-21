@@ -290,6 +290,70 @@ struct AccessibilityTests {
         #expect(AndroidAccessibility.element(attributes: attributes, geometry: portrait).value == "50%")
     }
 
+    @Test func leavesOutControlsAViewDrawnInFrontCoversCompletely() throws {
+        func tree(_ nodes: String) throws -> UIElement {
+            let xml = """
+                <?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">\
+                <node class="android.widget.FrameLayout" package="com.example.app" bounds="[0,0][1080,2340]" drawing-order="0">\
+                \(nodes)</node></hierarchy>
+                """
+            return try AndroidAccessibility.tree(fromDump: Data(xml.utf8), geometry: portrait)
+        }
+        let content = """
+            <node class="android.widget.LinearLayout" bounds="[0,0][1080,2340]" drawing-order="1">\
+            <node class="android.widget.Button" resource-id="app:id/apply" text="Apply" clickable="true" bounds="[40,200][540,320]" drawing-order="1"/>\
+            <node class="android.widget.Button" resource-id="app:id/later" text="Later" clickable="true" bounds="[40,1800][540,1920]" drawing-order="2"/>\
+            </node>
+            """
+        // The root carries the package as its identifier; only the views matter here.
+        func ids(_ root: UIElement) -> Set<String> { Set(root.flattened().dropFirst().compactMap(\.identifier)) }
+
+        // A web page laid over the whole screen hides the buttons; its own content stays.
+        let page = """
+            <node class="android.webkit.WebView" resource-id="app:id/page" bounds="[0,0][1080,2340]" drawing-order="2">\
+            <node class="android.widget.Button" resource-id="confirm" text="Confirm" clickable="true" bounds="[40,200][540,320]" drawing-order="0"/>\
+            </node>
+            """
+        #expect(ids(try tree(content + page)) == ["app:id/page", "confirm"])
+        // The same page drawn behind the buttons hides nothing.
+        let behind = page.replacingOccurrences(of: "drawing-order=\"2\">", with: "drawing-order=\"1\">")
+        let later = content.replacingOccurrences(of: "[0,0][1080,2340]\" drawing-order=\"1\"", with: "[0,0][1080,2340]\" drawing-order=\"2\"")
+        #expect(ids(try tree(behind + later)) == ["app:id/page", "confirm", "app:id/apply", "app:id/later"])
+        // A web page reports no drawing order (0), and Android lists it first. The buttons' parent
+        // is numbered 1, so nothing is drawn before it: the page is drawn after, in front.
+        let unnumbered = page.replacingOccurrences(of: "drawing-order=\"2\">", with: "drawing-order=\"0\">")
+        #expect(ids(try tree(unnumbered + content)) == ["app:id/page", "confirm"])
+        // Numbered 2, something unnumbered may be drawn before it: where the page is is unknown.
+        #expect(ids(try tree(unnumbered + later)).count == 4)
+        // A page over the top half hides only the button it covers completely.
+        let half = page.replacingOccurrences(of: "[0,0][1080,2340]", with: "[0,0][1080,1200]")
+        #expect(ids(try tree(content + half)) == ["app:id/page", "confirm", "app:id/later"])
+        // A view in front that does not take touches lets them through to the buttons.
+        let veil = """
+            <node class="android.view.View" resource-id="app:id/veil" bounds="[0,0][1080,2340]" drawing-order="2"/>
+            """
+        #expect(ids(try tree(content + veil)) == ["app:id/veil", "app:id/apply", "app:id/later"])
+        // Siblings drawn at the same height, and a read without drawing orders, keep everything.
+        let tied = page.replacingOccurrences(of: "drawing-order=\"2\">", with: "drawing-order=\"1\">")
+        #expect(ids(try tree(content + tied)).count == 4)
+        let unordered = (content + page).replacing(/\sdrawing-order="\d+"/, with: "")
+        #expect(ids(try tree(unordered)).count == 4)
+    }
+
+    @Test func fillsInTheDrawingOrderAViewLeftOutWhereTheOthersLeaveNoRoomForIt() {
+        // Android numbers a parent's children from 1; a web page says 0.
+        #expect(AndroidAccessibility.drawingOrders([0, 1]) == [2, 1])
+        #expect(AndroidAccessibility.drawingOrders([2, 0, 1, 0]) == [2, 3, 1, 3])
+        // A gap below a known number leaves room for the unknown one there.
+        #expect(AndroidAccessibility.drawingOrders([0, 2]) == [nil, 2])
+        #expect(AndroidAccessibility.drawingOrders([1, 3, 0]) == [1, 3, nil])
+        #expect(AndroidAccessibility.drawingOrders([0, 1, 1, 3]) == [nil, 1, 1, 3])
+        // Nothing to go by, or nothing to fill in.
+        #expect(AndroidAccessibility.drawingOrders([0, 0]) == [0, 0])
+        #expect(AndroidAccessibility.drawingOrders([2, 1]) == [2, 1])
+        #expect(AndroidAccessibility.drawingOrders([nil, nil]) == [nil, nil])
+    }
+
     @Test func mapsTheSettingsScreen() throws {
         let tree = try AndroidAccessibility.tree(fromDump: try Fixture.data("uiautomator-settings.xml"), geometry: portrait)
         #expect(tree.role == "Application")
