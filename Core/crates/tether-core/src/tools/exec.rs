@@ -1269,8 +1269,7 @@ impl Executor<'_> {
                 } else {
                     reach::Rest::confirmed(at_rest)
                 };
-                let wanted = element.tap_point();
-                super::targeting::check_bar(&tree, element, wanted)?;
+                let (clip, wanted) = super::targeting::clear_of_bar(&tree, element, clip)?;
                 let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
                 super::targeting::check_point(session, &tree, element, point).await?;
                 note.push_str(&super::targeting::bar_note(&tree, element, point));
@@ -1355,7 +1354,7 @@ impl Executor<'_> {
         let element = target.element;
         // Where a selector for the same element would touch it: a switch row is
         // touched on its switch, not in the middle of its label.
-        let wanted = element.tap_point();
+        let (clip, wanted) = super::targeting::clear_of_bar(&tree, element, target.clip)?;
         if keyboard.is_some_and(|top| element.frame.y < top && wanted.y >= top) {
             return Err(ToolFailure::Failed(format!(
                 "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
@@ -1364,9 +1363,8 @@ impl Executor<'_> {
         if !element.is_enabled {
             return Err(ToolFailure::Failed(reach::DISABLED.into()));
         }
-        super::targeting::check_bar(&tree, element, wanted)?;
         let rest = reach::Rest::confirmed(unmoved);
-        let (point, verified) = reach::touch(session, element, target.clip, wanted, rest).await?;
+        let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
         super::targeting::check_point(session, &tree, element, point).await?;
         Ok(RefTouch {
             point,
