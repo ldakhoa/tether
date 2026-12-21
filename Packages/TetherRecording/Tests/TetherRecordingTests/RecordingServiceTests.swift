@@ -278,10 +278,13 @@ struct RecordingEdgeCaseTests {
     @Test("when the display's stream ends the movie is finished and the recording leaves the list")
     func streamEnds() async throws {
         try await withTemporaryDirectory { directory in
-            let recorder = makeRecorder(in: directory)
+            let fps = 60
+            let recorder = makeRecorder(in: directory, maximumFramesPerSecond: fps)
             let display = ScriptedDisplay(width: 200, height: 300)
             let session = StubSession(display: display)
+            let startRequested = ContinuousClock.now
             let recording = try await recorder.startRecording(of: session, to: nil)
+            let started = ContinuousClock.now
             let lists = Mutex<[Int]>([])
             let stream = recorder.recordingUpdates()
             let collector = Task {
@@ -291,16 +294,24 @@ struct RecordingEdgeCaseTests {
             try await Task.sleep(for: .milliseconds(100))
             display.show(blue: 0xC0)
             try await Task.sleep(for: .milliseconds(100))
+            // The updates stream keeps only the latest list. Observe the first one before it changes.
+            try #require(await waitUntil { lists.withLock { !$0.isEmpty } })
+            let streamDuration = (ContinuousClock.now - started).seconds
             display.endStream()
 
-            #expect(await waitUntil { await recorder.activeRecordings().isEmpty })
+            try #require(await waitUntil { await recorder.activeRecordings().isEmpty })
+            let elapsed = (ContinuousClock.now - startRequested).seconds
             #expect(await waitUntil { lists.withLock { $0.last } == 0 })
             #expect(lists.withLock { $0 } == [1, 0])
 
             // The file is already complete and playable.
             let movie = try await inspectMovie(at: recording.url)
             #expect(movie.frameCount >= 2)
-            #expect(abs(movie.duration - 0.2) < 0.2)
+            // The movie spans the live stream, within the time spent starting and finishing it.
+            // Allow one frame for rounding and the minimum hold on the last picture.
+            let frameInterval = 1.0 / Double(fps)
+            #expect(movie.duration >= streamDuration - frameInterval)
+            #expect(movie.duration <= elapsed + frameInterval)
 
             // Stopping afterwards hands over the file, once.
             let url = try await recorder.stopRecording(deviceID: session.device.id)

@@ -158,33 +158,41 @@ struct DemoDuoTests {
         try await withDefaults(duo: true) { defaults in
             let registry = DeviceRegistry(backends: [DemoContent.backend(options: Self.app, defaults: defaults)])
             _ = await registry.refresh()
+            // Opening the demo session decodes the pictures for both screens.
+            _ = try await registry.session(for: Lakeside.duoID)
             let mirror = MirrorModel(device: Lakeside.duo(), registry: registry)
             mirror.connect()
-            try await waitUntil { mirror.phase == .live && mirror.posture != nil }
-            #expect(mirror.activeDisplayName == "Cover")
+            defer { mirror.stopMirroring() }
+            try await waitForDisplay("Cover", orientation: .portrait, posture: .closed, on: mirror)
             #expect(mirror.display?.info.pointSize == CGSize(width: 466, height: 678))
-            #expect(mirror.orientation == .portrait)
 
             mirror.fold(.posture(.open))
-            try await waitUntil { mirror.pendingFold == nil }
-            #expect(mirror.activeDisplayName == "Inner")
-            #expect(mirror.display?.info.pointSize == CGSize(width: 669, height: 951))
             // The inner panel draws sideways: the picture is upright after a quarter turn.
-            #expect(mirror.orientation == .landscapeRight)
-            #expect(mirror.posture?.posture == .open)
+            try await waitForDisplay("Inner", orientation: .landscapeRight, posture: .open, on: mirror)
+            #expect(mirror.display?.info.pointSize == CGSize(width: 669, height: 951))
 
             mirror.fold(.posture(.closed))
-            try await waitUntil { mirror.pendingFold == nil }
-            #expect(mirror.activeDisplayName == "Cover")
-            #expect(mirror.orientation == .portrait)
-            mirror.stopMirroring()
+            try await waitForDisplay("Cover", orientation: .portrait, posture: .closed, on: mirror)
         }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<300 where !condition() {
+    // The display and orientation arrive on separate streams from the fold completion.
+    private func waitForDisplay(
+        _ name: String, orientation: DeviceOrientation, posture: DevicePosture, on mirror: MirrorModel,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        func ready() -> Bool {
+            mirror.phase == .live && mirror.pendingFold == nil && mirror.posture?.posture == posture
+                && mirror.activeDisplayName == name && mirror.orientation == orientation
+        }
+        for _ in 0..<300 {
+            if ready() { return }
+            if case .failed = mirror.phase { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(condition())
+        try #require(ready(), """
+            Expected \(name) (\(orientation), \(posture)). Mirror is \(mirror.phase), showing \
+            \(mirror.activeDisplayName ?? "no display") (\(mirror.orientation), \(String(describing: mirror.posture?.posture))).
+            """, sourceLocation: sourceLocation)
     }
 }
