@@ -877,4 +877,23 @@ struct LoopbackTests {
         #expect(closed == .hostStopped)
         #expect(loop.server.status == .stopped)
     }
+
+    /// Remote control turned off just as a device reconnects: the device is told the Mac stopped,
+    /// not that it was removed, and keeps its pairing.
+    @Test func stoppingAsADeviceReconnectsKeepsItsPairing() async throws {
+        let loop = try await Loopback()
+        let first = try await loop.pair()
+        first.close()
+        let mac = try #require(loop.credentials.pairedMacs.first)
+        let server = loop.server
+        server.beforeEstablishing = { server.stop() }
+        let session = try await RemoteSession.connect(to: mac, at: loop.endpoint, credentials: loop.credentials)
+        var states = session.stateUpdates().makeAsyncIterator()
+        var closed: RemoteCloseReason?
+        while closed == nil, let state = await states.next() {
+            if case .closed(let reason) = state { closed = reason }
+        }
+        #expect(closed == .hostStopped)
+        #expect(loop.credentials.pairedMac(id: mac.id) != nil)
+    }
 }
