@@ -1,5 +1,9 @@
 name: Prepare a Mac build
-description: Install Rust and Node and restore the Cargo products for this build profile.
+description: Set up Node, identify the SDK and prepare Cargo when needed.
+inputs:
+  rust:
+    description: Prepare all Rust targets, just the native client, or defer setup until a cache miss
+    default: all
 outputs:
   key:
     description: Architecture, Xcode build, Rust toolchain and build profile.
@@ -12,27 +16,6 @@ runs:
         package-manager-cache: false
         node-version: 26
 
-    - name: Install Rust and the targets for the Swift bindings and browser client
-      shell: bash
-      run: |
-        rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
-          --target aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
-        rustup default "$RUST_TOOLCHAIN"
-
-    - uses: actions/cache@v6
-      with:
-        path: ~/.cargo/bin/wasm-bindgen
-        key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
-
-    - name: Match wasm-bindgen to the browser client
-      shell: bash
-      run: |
-        version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)
-        test -n "$version"
-        if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
-          Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
-        fi
-
     - name: Identify the compiler and SDK
       id: build
       shell: bash
@@ -41,13 +24,8 @@ runs:
         test -n "$sdk"
         echo "key=mac-${RUNNER_ARCH}-$sdk-$RUST_TOOLCHAIN-${DEBUG:-release}" >> "$GITHUB_OUTPUT"
 
-    # Cargo validates changes to the workspace itself. Never mix Fleet's debug
-    # libraries with the release libraries used by the app and standalone build.
-    - uses: actions/cache@v6
+    - uses: ./.github/actions/mac-build/rust
+      if: inputs.rust != 'defer'
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          Core/target
-        key: cargo-${{ steps.build.outputs.key }}-${{ hashFiles('Core/Cargo.lock') }}
+        toolchain: ${{ steps.build.outputs.key }}
+        web: ${{ inputs.rust == 'all' }}

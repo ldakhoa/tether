@@ -59,13 +59,36 @@ def select(files):
     return app, sources, tests
 
 
-def matrix(app, sources, tests):
+def standalone(files):
+    """Preserve the standalone PR paths when scheduling it beside the Swift consumers."""
+    if not files:
+        return True
+    for path in files:
+        if re.fullmatch(r"(Packages/[^/]+/Tests|Core/crates/[^/]+/tests)/.+", path):
+            continue
+        if path.startswith((
+            "Core/", "Packages/", "Tools/panel-preview/", ".github/actions/mac-build/",
+            "Fleet/Web/", "Scripts/", "Tools/tether-distribution/",
+        )) or path in ("Makefile", ".github/workflows/standalone.yml", ".github/workflows/swift.yml"):
+            return True
+    return False
+
+
+def matrix(app, sources, tests, release=False):
     jobs = []
     if app:
         jobs.append({"name": "macOS app", "target": "test-app"})
     if sources or tests:
         jobs.append({"name": "Swift packages", "target": "test-packages"})
+    if release:
+        jobs.append({"name": "Release build and first start", "target": "standalone"})
     return jobs
+
+
+def plan(event, files):
+    app, sources, tests = select(files if event == "pull_request" else [])
+    jobs = matrix(app, sources, tests, event == "pull_request" and standalone(files))
+    return jobs, sources, tests
 
 
 def dependencies():
@@ -123,10 +146,10 @@ if __name__ == "__main__":
         run_packages(affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split())))
     else:
         files = changed_files() if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else []
-        app, sources, tests = select(files)
-        jobs = matrix(app, sources, tests)
+        jobs, sources, tests = plan(os.environ["GITHUB_EVENT_NAME"], files)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"run={'true' if jobs else 'false'}", file=output)
+            print(f"share={'true' if len(jobs) > 1 else 'false'}", file=output)
             print("matrix=" + json.dumps({"include": jobs}), file=output)
             print("sources=" + " ".join(sorted(sources)), file=output)
             print("tests=" + " ".join(sorted(tests)), file=output)

@@ -25,6 +25,19 @@ CORE="$ROOT/Core"
 # Finished helpers and the stamps of generated bindings.
 BUILD_DIR="$CORE/build"
 
+# Xcode's pre-build phase and standalone's native and web steps normally call
+# the build scripts again. Only CI supplies a fingerprint for a prepared tree.
+use_ci_bindings() {
+    if [[ -n "${TETHER_CI_BINDINGS:-}" ]]; then
+        if [[ -n "${1:-}" || "$MAC_ARCH" != arm64 ]]; then
+            echo "Prepared bindings require an arm64 Release build." >&2
+            exit 64
+        fi
+        cd "$ROOT" || exit 1
+        exec python3 -B Scripts/ci/bindings.py verify
+    fi
+}
+
 MAC_ARCH="${TETHER_MAC_ARCH:-$(uname -m)}"
 case "$MAC_ARCH" in
     arm64) MAC_TARGET=aarch64-apple-darwin; SIM_TARGET=aarch64-apple-ios-sim ;;

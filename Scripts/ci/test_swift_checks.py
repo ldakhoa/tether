@@ -12,6 +12,32 @@ class Selection(unittest.TestCase):
     def targets(self, *paths):
         return [job["target"] for job in ci.matrix(*ci.select(paths))]
 
+    def test_only_multiple_consumers_need_a_shared_build(self):
+        for files, expected in (
+            (["docs/cli.md", "Core/crates/x/tests/a.rs"], []),
+            (["App/Sources/Pane.swift"], ["test-app"]),
+            (["Packages/TetherCore/Tests/A.swift"], ["test-packages"]),
+            (["Core/crates/tether-cli/skill/tether/SKILL.md"], ["test-app", "standalone"]),
+        ):
+            jobs, _, _ = ci.plan("pull_request", files)
+            self.assertEqual([job["target"] for job in jobs], expected, files)
+
+    def test_standalone_paths_and_unknown_merge_keep_release_coverage(self):
+        for path in ("Core/Cargo.lock", "Packages/TetherCore/Sources/A.swift", "Fleet/Web/a.js",
+                     "Tools/panel-preview/build.sh", "Tools/tether-distribution/a", "Makefile",
+                     "Scripts/build-core.sh", ".github/actions/mac-build/bindings/action.yml",
+                     ".github/workflows/standalone.yml", ".github/workflows/swift.yml", None):
+            files = ["Packages/TetherCore/Tests/A.swift", path] if path else []
+            jobs, _, _ = ci.plan("pull_request", files)
+            self.assertEqual([job["target"] for job in jobs],
+                             ["test-app", "test-packages", "standalone"], path)
+
+    def test_push_and_manual_swift_runs_leave_standalone_to_its_own_dispatch(self):
+        for event in ("push", "workflow_dispatch"):
+            jobs, sources, _ = ci.plan(event, ["Makefile"])
+            self.assertEqual([job["target"] for job in jobs], ["test-app", "test-packages"])
+            self.assertEqual(sources, {"*"})
+
     def test_docs_and_rust_integration_tests_need_no_swift_runner(self):
         self.assertEqual(self.targets("README.md", "docs/cli.md", "Core/crates/x/tests/a.rs"), [])
 

@@ -3,20 +3,8 @@ name: Standalone host
 # Builds what the setup guides build, in the release configuration people install. The optimizer
 # reports problems a debug build does not.
 
+# Pull requests schedule this check in swift.yml to share the same Release build.
 on:
-  pull_request:
-    paths:
-      - "Core/**"
-      - "Packages/**"
-      - "!Packages/*/Tests/**"
-      - "!Core/crates/*/tests/**"
-      - "Tools/panel-preview/**"
-      - ".github/actions/mac-build/**"
-      - "Fleet/Web/**"
-      - "Scripts/**"
-      - "Tools/tether-distribution/**"
-      - "Makefile"
-      - ".github/workflows/standalone.yml"
   workflow_dispatch:
 
 permissions:
@@ -41,22 +29,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mac-build
-      - name: Build the host and both browser pages
-        run: |
-          xcodebuild -version
-          make standalone
-      - name: Start a hub with this Mac joined and wait for both
-        run: |
-          set -eo pipefail
-          state="$(mktemp -d)"
-          build/standalone/bin/tether hub serve --join --demo --name "CI Mac" --json \
-            --state-dir "$state/hub" --mac-state-dir "$state/mac" --socket "$state/mcp.sock" \
-            > "$state/log" 2>&1 &
-          trap 'kill %1 2>/dev/null || true; sed -E "s/#[^\"]+/#redacted/g" "$state/log"' EXIT
-          for _ in $(seq 60); do
-            if build/standalone/bin/tether hub status --state-dir "$state/hub" --json \
-              | jq -e '[.. | .connected? | select(. == true)] | length == 1'; then exit 0; fi
-            sleep 1
-          done
-          echo 'The Mac did not join its own hub.' >&2
-          exit 1
+      - uses: ./.github/actions/mac-build/standalone

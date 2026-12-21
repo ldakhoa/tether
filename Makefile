@@ -234,7 +234,8 @@ bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS=
 
 .PHONY: test-app
 test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
-	$(XCODEBUILD) SWIFT_SUPPRESS_WARNINGS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
+	$(XCODEBUILD) $(if $(TETHER_CI_BINDINGS),TETHER_CI_BINDINGS="$(TETHER_CI_BINDINGS)") \
+		SWIFT_SUPPRESS_WARNINGS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
 .PHONY: lint
 lint: ## Clippy with warnings as errors, the Rust formatting check, and the links in the guides
