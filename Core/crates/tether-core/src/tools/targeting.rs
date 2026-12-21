@@ -230,6 +230,53 @@ fn scrolls(node: &UiElement, target: &UiElement) -> bool {
             .is_some_and(|child| scrolls(child, target))
 }
 
+fn centered_heading(element: &UiElement, content: Rect) -> bool {
+    std::iter::once(&element.role)
+        .chain(&element.traits)
+        .any(|role| matches!(role_key(role).as_str(), "heading" | "header"))
+        && (element.frame.center().x - content.center().x).abs() <= content.width * 0.08
+}
+
+/// UIKit can list a scroll view's rows directly beside a group for the navigation bar. The
+/// group has the bar's full frame and an identifier matching its heading.
+fn bar_over_flat_rows<'a>(node: &'a UiElement, target: &UiElement) -> Option<TopBar<'a>> {
+    let content = node.frame;
+    if target.frame.width < content.width * 0.8
+        || target.frame.y >= content.y + TOP_BAR_REACH
+        || !scrolls(node, target)
+    {
+        return None;
+    }
+    node.children.iter().find_map(|group| {
+        let frame = group.frame;
+        if std::ptr::eq(group, target)
+            || role_key(&group.role) != "group"
+            || frame.width < content.width * 0.8
+            || frame.height <= 0.0
+            || frame.height > BAR_ITEM_HEIGHT
+            || bottom_of(frame) > content.y + TOP_BAR_REACH
+            || !inside(frame, content)
+            || intersection(frame, target.frame).height <= 0.0
+        {
+            return None;
+        }
+        let name = group
+            .identifier
+            .as_deref()
+            .filter(|name| !name.is_empty())?;
+        let title = node.children.iter().chain(&group.children).find(|item| {
+            item.label.as_deref() == Some(name)
+                && inside(item.frame, frame)
+                && centered_heading(item, content)
+        })?;
+        Some(TopBar {
+            bottom: bottom_of(frame),
+            beside: title,
+            certain: true,
+        })
+    })
+}
+
 /// The bar over the top of the content that holds `target`, as it bears on a touch at `point`.
 pub(super) fn top_bar<'a>(
     tree: &'a UiElement,
@@ -242,6 +289,11 @@ pub(super) fn top_bar<'a>(
         let Some(on_path) = node.children.iter().find(|child| contains(child, target)) else {
             break;
         };
+        if std::ptr::eq(on_path, target)
+            && let Some(bar) = bar_over_flat_rows(node, target)
+        {
+            return Some(bar);
+        }
         let content = on_path.frame;
         let items: Vec<&UiElement> = if content.width > 0.0 && content.height > TOP_BAR_REACH * 2.0
         {
@@ -265,12 +317,7 @@ pub(super) fn top_bar<'a>(
                 && e.frame.x <= content.x + content.width * 0.15
                 && e.frame.width <= content.width * 0.3
         };
-        let title = |e: &UiElement| {
-            std::iter::once(&e.role)
-                .chain(&e.traits)
-                .any(|t| matches!(role_key(t).as_str(), "heading" | "header"))
-                && (e.frame.center().x - content.center().x).abs() <= content.width * 0.08
-        };
+        let title = |e: &UiElement| centered_heading(e, content);
         // The row of the lowest navigation item: every item level with it.
         let row = items
             .iter()

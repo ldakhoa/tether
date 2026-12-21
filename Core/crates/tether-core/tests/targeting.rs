@@ -443,6 +443,41 @@ async fn a_row_partly_under_a_navigation_bar_is_touched_below_it_and_one_wholly_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_navigation_bar_group_clips_rows_listed_directly_beside_it() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let bar = UiElement::new("Group", Rect::new(0., 62., 402., 54.)).identifier("Row controls");
+    let title = UiElement::new("Heading", Rect::new(149., 73., 104., 22.)).label("Row controls");
+    let overflow = UiElement::new("Button", Rect::new(0., 840., 402., 90.)).label("Later row");
+    for y in [30., 52.] {
+        let row = UiElement::new("Button", Rect::new(0., y, 402., 90.)).label("Target row");
+        phone.set_ui_tree(screen(vec![
+            bar.clone(),
+            row.clone(),
+            overflow.clone(),
+            title.clone(),
+        ]));
+        phone.set_hit_test(move |point| {
+            Ok((point.y >= 116. && row.frame.contains(point)).then(|| row.clone()))
+        });
+        let result = h.call("tap", json!({"label":"Target row"})).await;
+        if y == 30. {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, ToolFailure::Failed(message)
+                if message.contains("under the bar") && message.contains("Row controls")
+                    && message.contains("Scroll it into view")),
+                "{error:?}"
+            );
+            assert!(phone.touches().is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(phone.touches()[0].1, Point::new(201., 129.));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn targets_beside_elements_that_are_not_a_navigation_bar_stay_tappable() {
     let map = |nodes| UiElement::new("Group", Rect::new(0., 0., 402., 874.)).children(nodes);
     let floating = || UiElement::new("Button", Rect::new(340., 62., 44., 44.)).label("Locate me");
