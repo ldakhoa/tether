@@ -25,6 +25,11 @@ let usage = """
       --jitter <ms>          with --animate, deliver each frame up to this many milliseconds
                              late (from a seeded generator; the picture still advances one
                              step a frame), as a real device delivers unevenly
+      --bursts <n>           with --animate, withhold n frames in a row (1 to 4) twice a
+                             second and deliver them together, as Wi-Fi does after a stall
+      --stamp                with --animate, stamp each frame with the time it was drawn,
+                             as a real device's video is; without it the host knows only
+                             when a frame arrived, as with a simulator
       --only <device>        serve only this simulator (UDID or name); repeatable
       --pair                 open pairing at once and print the code
       --code-file <path>     also write each pairing code to this file
@@ -34,6 +39,8 @@ let usage = """
       --browser [port]       also serve the web client to a browser on this Mac, at
                              http://localhost:<port>/ (default: the build's browser port),
                              open pairing and print a link that pairs the browser
+      --web-root <dir>       with --browser, serve the page from this folder instead of the
+                             one built into the host (an older or newer build of the page)
       --browser-host <name>  also accept the page under this host name, optionally with
                              :port: the name of an HTTPS reverse proxy that forwards to
                              localhost:<port>; repeatable
@@ -58,6 +65,8 @@ struct Options {
     var agents: DemoAgentState?
     var animateFPS: Double?
     var jitterMilliseconds: Double = 0
+    var burstFrames = 0
+    var stampsFrames = false
     var only: [String] = []
     var pair = false
     var codeFile: String?
@@ -66,6 +75,7 @@ struct Options {
     var bonjour = true
     var browserPort: NWEndpoint.Port?
     var browserHosts: [String] = []
+    var webRoot: URL?
     var browserNetworkPort: NWEndpoint.Port?
     var tailscale = false
     var stateDir: URL?
@@ -113,6 +123,10 @@ func parse(_ arguments: [String]) -> Options {
                 fail("--jitter takes a number of milliseconds")
             }
             options.jitterMilliseconds = jitter
+        case "--bursts":
+            guard let frames = Int(value(argument)), (1...4).contains(frames) else { fail("--bursts takes 1 to 4 frames") }
+            options.burstFrames = frames
+        case "--stamp": options.stampsFrames = true
         case "--only": options.only.append(value(argument))
         case "--pair": options.pair = true
         case "--code-file": options.codeFile = value(argument)
@@ -139,6 +153,8 @@ func parse(_ arguments: [String]) -> Options {
                 options.browserNetworkPort = RemoteControlServer.defaultBrowserNetworkPort
             }
         case "--tailscale": options.tailscale = true
+        case "--web-root":
+            options.webRoot = URL(filePath: (value(argument) as NSString).expandingTildeInPath, directoryHint: .isDirectory)
         case "--browser-host":
             let entry = value(argument)
             guard BrowserHostName(parsing: entry) != nil else { fail("not a host name: \(entry)") }
@@ -159,6 +175,9 @@ func parse(_ arguments: [String]) -> Options {
     if options.animateFPS != nil, !options.demo { fail("--animate needs --demo") }
     if options.agents != nil, !options.demo { fail("--agents needs --demo") }
     if options.jitterMilliseconds > 0, options.animateFPS == nil { fail("--jitter needs --animate") }
+    if options.webRoot != nil, options.browserPort == nil { fail("--web-root needs --browser") }
+    if options.burstFrames > 0, options.animateFPS == nil { fail("--bursts needs --animate") }
+    if options.stampsFrames, options.animateFPS == nil { fail("--stamp needs --animate") }
     return options
 }
 
@@ -278,7 +297,7 @@ func describe(_ status: BrowserNetworkStatus) -> String {
     }
 }
 
-func demoBackend(animateFPS: Double?, jitterMilliseconds: Double) -> FakeBackend {
+func demoBackend(animateFPS: Double?, jitterMilliseconds: Double, stampsFrames: Bool = false, burstFrames: Int = 0) -> FakeBackend {
     let duo = DeviceDescriptor(
         id: "FAKE-DUO", name: "Demo iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
         modelName: "iPhone Duo", modelIdentifier: "iPhone19,4", state: .booted, backendID: "fake"
@@ -313,7 +332,9 @@ func demoBackend(animateFPS: Double?, jitterMilliseconds: Double) -> FakeBackend
         session.makeTwoScreenFoldable(inner: inner, foldDuration: .zero)
         return session
     }
-    backend.setAnimation(framesPerSecond: animateFPS, jitterMilliseconds: jitterMilliseconds)
+    backend.setAnimation(
+        framesPerSecond: animateFPS, jitterMilliseconds: jitterMilliseconds, stampsFrames: stampsFrames, burstFrames: burstFrames
+    )
     return backend
 }
 
@@ -339,7 +360,10 @@ func run(_ options: Options) async {
         exit(0)
     }
 
-    var backend: any DeviceBackend = options.demo ? demoBackend(animateFPS: options.animateFPS, jitterMilliseconds: options.jitterMilliseconds) : SimulatorBackend()
+    var backend: any DeviceBackend = options.demo ? demoBackend(
+        animateFPS: options.animateFPS, jitterMilliseconds: options.jitterMilliseconds,
+        stampsFrames: options.stampsFrames, burstFrames: options.burstFrames
+    ) : SimulatorBackend()
     if !options.only.isEmpty { backend = OnlyBackend(backend, allowed: options.only) }
     let registry = DeviceRegistry(backends: [backend])
     await registry.start()
@@ -354,7 +378,7 @@ func run(_ options: Options) async {
     do {
         server = try RemoteControlServer(
             registry: registry, store: secureStore, hostName: options.name, port: options.port, advertises: options.bonjour,
-            browserPort: options.browserPort, browserAllowedHosts: options.browserHosts,
+            browserPort: options.browserPort, webRoot: options.webRoot, browserAllowedHosts: options.browserHosts,
             allowsBrowserNetwork: options.browserNetworkPort != nil,
             browserNetworkPort: options.browserNetworkPort ?? RemoteControlServer.defaultBrowserNetworkPort,
             allowsTailscale: options.tailscale,

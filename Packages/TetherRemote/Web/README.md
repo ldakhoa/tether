@@ -1108,6 +1108,8 @@ second for the same window:
 | `duo-fold` | the demo iPhone Duo, Open and Closed every two seconds | the 3D model's frames (skipped when the host has no Xcode foldable model) |
 | `stall` | a timer blocks the main thread for 100 ms once a second | a check of the instrument itself |
 | `jitter` | the stream alone, from a host of its own that delivers each frame up to `--jitter` ms late (8 by default; `tether-remote-host --jitter`) | how the page copes with a device's uneven delivery |
+| `jitter-stamped` | as `jitter`, but each frame carries the time it was drawn (`tether-remote-host --stamp`), as a real device's frames do when their capture time is known | the presenter with a trustworthy source time: cadence should then be even whatever the delivery |
+| `bursts` | a stamped, even source behind a link that holds back everything the host sends for `--burst-ms` ms (50 by default) twice a second, then delivers it at once (`scripts/link.ts`, a TCP proxy on this Mac's loopback) | how the page copes with a Wi-Fi link that delivers in bursts |
 | `switching` | asked for by name only: the Duo's folds in a fresh session, then `--switches` rounds (12 by default) of switching to the demo iPhone and back, every Tools tab, a fold, and every third round a second page that streams and folds the Duo while this one is hidden and frozen for `--hidden-seconds` (8 by default); then the folds again | whether anything is left behind: after every round the page's live decoders, WebGL contexts, sockets, timers, heap and DOM, and the host's live sessions, pipelines, encoders, 3D animators and renders, its CPU at rest and memory, must be back where they were, and the folds as smooth as in the fresh session |
 
 Input is sent inside Chrome by the DevTools Protocol; nothing is shown on screen, no window is
@@ -1125,7 +1127,9 @@ and Chrome's GPU information), the animation-frame rate headless Chrome ran at, 
 page's animation frames are not a real display's refresh. Chrome, the host and the temporary
 folders are removed when the run ends, also after a failure or an interrupt. `--help` lists the
 options. Use `--duo-screenshots <dir>` to capture the mirror in both settled poses and while
-folding in a separate headless session with still demo video. The benchmark never touches the Tether app on the Mac, its settings or its pairing.
+folding in a separate headless session with still demo video. `--web-root <dir>` has the host
+serve another build of the page, so two builds can be compared against the same host, run after
+run. The benchmark never touches the Tether app on the Mac, its settings or its pairing.
 
 The switching scenarios start Chrome so that it treats a page behind another as a browser treats a
 background tab (hidden, its timers throttled, no animation frames); the others keep every page
@@ -1318,7 +1322,8 @@ population's.
 - **Presentation interval**: for consecutive presented frames, the gap between the refreshes that
   showed them: median, 95th and 99th percentile, maximum and standard deviation.
 - **Cadence error**: for consecutive presented frames, the absolute difference between the gap in
-  presentation time and the gap in capture time, in ms: how unevenly motion is shown. A page that
+  presentation time and the gap in capture time, in ms (mean, 95th and 99th percentile, maximum):
+  how unevenly motion is shown. A page that
   always shows the newest frame has none even when it freezes for 100 ms and jumps, because the
   frame shown after the freeze was captured a freeze later. It is measured against the capture
   times as stamped: a frame the source published late and the presenter showed on its step counts
@@ -1331,7 +1336,11 @@ population's.
 - **Latency**: `toDraw` is the drawing time less the host's capture time, `toPresent` the time of
   the refresh that showed the frame less it; the capture time is converted to the page's clock
   with the estimate the protocol makes from pings (`Connection.hostToClientUs`), median and 95th
-  percentile.
+  percentile. `overArrival` is what pacing costs: the refresh that showed each frame less the
+  first refresh after its decoding finished, which is when a page that draws every frame at once
+  would have shown it (median, 95th percentile and mean).
+- **CPU** (`cpuPercent`): the host's and Chrome's processor time over the window, each process
+  with its children, in percent of one core.
 - **Stage times**: bytes arrived to the decoder's output, and the decoder's output to the draw.
   An early paint can finish before the refresh that shows the frame.
 - **Main thread**: long tasks (`PerformanceObserver`, `longtask`, tasks over 50 ms) that began in

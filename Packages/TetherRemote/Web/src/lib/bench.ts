@@ -208,9 +208,9 @@ export interface BenchReport {
    */
   modelVideo: { uploadMs: Distribution | null; paintMs: Distribution | null } | null;
   /** The main judder figure: |gap in presentation time - gap in capture time|, in ms. */
-  cadenceError: { mean: number; p95: number; max: number; samples: number } | null;
+  cadenceError: { mean: number; p95: number; p99: number; max: number; samples: number } | null;
   /** The same for consecutive refresh slots, repeats and missed refreshes included. */
-  slotCadenceError: { mean: number; p95: number; max: number; samples: number } | null;
+  slotCadenceError: { mean: number; p95: number; p99: number; max: number; samples: number } | null;
   latencyMs: {
     /** Host capture to drawn. */
     toDraw: { median: number; p95: number } | null;
@@ -218,6 +218,12 @@ export interface BenchReport {
     toPresent: { median: number; p95: number } | null;
     /** The median of `toPresent` over each third of the window, to show a latency that grows. */
     toPresentThirds: (number | null)[];
+    /**
+     * For each frame presented, how much later the refresh that showed it came than the first
+     * refresh after the decoder returned it, which is when drawing it on arrival would have shown
+     * it: the delay the page's pacing adds. Median, 95th percentile and mean.
+     */
+    overArrival: { median: number; p95: number; mean: number } | null;
   };
   stageMs: {
     /** Bytes arrived to the decoder's output. */
@@ -368,9 +374,11 @@ export function distribution(values: readonly number[]): Distribution | null {
   };
 }
 
-function errorFigures(values: readonly number[]): { mean: number; p95: number; max: number; samples: number } | null {
+function errorFigures(values: readonly number[]): { mean: number; p95: number; p99: number; max: number; samples: number } | null {
   if (values.length === 0) return null;
-  return { mean: mean(values), p95: quantile(values, 0.95), max: Math.max(...values), samples: values.length };
+  return {
+    mean: mean(values), p95: quantile(values, 0.95), p99: quantile(values, 0.99), max: Math.max(...values), samples: values.length,
+  };
 }
 
 export function medianAndP95(values: readonly number[]): { median: number; p95: number } | null {
@@ -522,6 +530,23 @@ export function buildReport(data: BenchSnapshot, fromMs: number, toMs: number): 
   }
 
   const recordByCapture = new Map(frames.map((f) => [f.captureUs, f]));
+  // The slot each presented frame would have had on arrival: the first one after its decoding.
+  const overArrival: number[] = [];
+  {
+    const slotTimes = slots.map((slot) => slot.t);
+    for (const refresh of presentedRefreshes) {
+      const decodedMs = recordByCapture.get(refresh.shown as number)?.decodedMs;
+      if (decodedMs === undefined) continue;
+      let low = 0;
+      let high = slotTimes.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (slotTimes[middle] < decodedMs) low = middle + 1;
+        else high = middle;
+      }
+      if (low < slotTimes.length) overArrival.push(Math.max(0, refresh.t - slotTimes[low]));
+    }
+  }
   const toDraw = drawn.filter((f) => f.captureMs !== undefined).map((f) => (f.drawnMs as number) - (f.captureMs as number));
   const toPresent: number[] = [];
   const toPresentOverTime: Array<{ t: number; value: number }> = [];
@@ -609,6 +634,7 @@ export function buildReport(data: BenchSnapshot, fromMs: number, toMs: number): 
       toDraw: medianAndP95(toDraw),
       toPresent: medianAndP95(toPresent),
       toPresentThirds: partMedians(toPresentOverTime, from, to, THIRDS),
+      overArrival: overArrival.length === 0 ? null : { ...medianAndP95(overArrival)!, mean: mean(overArrival) },
     },
     stageMs: { arrivalToDecoded: medianAndP95(arrivalToDecoded), decodedToDrawn: medianAndP95(decodedToDrawn) },
     mainThread: {

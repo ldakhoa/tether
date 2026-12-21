@@ -40,6 +40,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { quantile } from '../src/lib/bench.ts';
+import { startLink } from './link.ts';
+import type { LinkShape } from './link.ts';
 
 const ROOT = resolve(import.meta.dirname, '../../../..');
 const REMOTE_PACKAGE = join(ROOT, 'Packages/TetherRemote');
@@ -48,7 +50,9 @@ const DAEMON_PACKAGE = join(ROOT, 'Packages/TetherDaemon');
 const WEB_ROOT = join(REMOTE_PACKAGE, 'Sources/TetherRemoteHost/Web');
 
 /** The scenarios against the demo host. */
-export const DEMO_SCENARIOS = ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter'] as const;
+export const DEMO_SCENARIOS = ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter', 'jitter-stamped', 'bursts'] as const;
+/** The demo scenarios that need a host of their own, delivering unevenly. */
+const UNEVEN_SCENARIOS = ['jitter', 'jitter-stamped', 'bursts'] as const;
 /** The scenarios against a real simulator (`--simulator`). */
 export const SIMULATOR_SCENARIOS = ['sim-animation', 'sim-scroll', 'sim-pause', 'sim-detail', 'sim-detail-text', 'sim-duo-fold'] as const;
 /**
@@ -76,7 +80,13 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --warmup <n>         seconds of warm-up before the first scenario (default 4)
   --animate <fps>      frames a second of the demo devices' pictures (default 60)
   --jitter <ms>        how late, at most, the jitter scenario's host delivers each frame
-                       (default 8; the other scenarios' host delivers on time)
+                       (default 8; the other scenarios' host delivers on time); jitter-stamped
+                       does the same and stamps each frame with the time it was drawn
+  --burst-ms <ms>      how long the bursts scenario's link holds back what the host sends, twice
+                       a second, before delivering it at once (default 50, from 1 to 250); the
+                       host stamps each frame with the time it was drawn
+  --web-root <dir>     have the host serve the page from this folder (another build of the page,
+                       to compare it with this one against the same host)
   --drag-rate <n>      pointer moves a second in the scenarios that drag (default 90, between
                        the 60 and 120 a person's dragging produces on a 60 Hz and a 120 Hz display)
   --scenarios <list>   comma-separated subset of ${DEMO_SCENARIOS.join(', ')} against the demo
@@ -115,6 +125,10 @@ export interface Options {
   warmup: number;
   animate: number;
   jitter: number;
+  /** How long the bursts scenario's link holds back what the host sends, in ms. */
+  burstMs: number;
+  /** A folder the host serves the page from, in place of its own. */
+  webRoot?: string;
   /** Pointer moves a second in the scenarios that drag. */
   dragRate: number;
   scenarios: ScenarioName[];
@@ -151,6 +165,7 @@ export function parseOptions(argv: string[]): Options {
     warmup: 4,
     animate: 60,
     jitter: 8,
+    burstMs: 50,
     dragRate: 90,
     switches: 12,
     hiddenSeconds: 8,
@@ -177,6 +192,8 @@ export function parseOptions(argv: string[]): Options {
       case '--warmup': options.warmup = Number(value(argument)); break;
       case '--animate': options.animate = Number(value(argument)); break;
       case '--jitter': options.jitter = Number(value(argument)); break;
+      case '--burst-ms': options.burstMs = Number(value(argument)); break;
+      case '--web-root': options.webRoot = resolve(value(argument)); break;
       case '--drag-rate': options.dragRate = Number(value(argument)); break;
       case '--scenarios': {
         const names = value(argument).split(',').map((name) => name.trim()).filter(Boolean);
@@ -253,6 +270,7 @@ export function parseOptions(argv: string[]): Options {
     fail('sim-switching switches between two simulators: pass --other-simulator <udid> too');
   }
   if (!Number.isFinite(options.jitter) || options.jitter < 0) fail('--jitter takes a number of milliseconds');
+  if (!Number.isFinite(options.burstMs) || options.burstMs < 1 || options.burstMs > 250) fail('--burst-ms takes 1 to 250 milliseconds');
   if (!Number.isFinite(options.dragRate) || options.dragRate < 1 || options.dragRate > 1000) fail('--drag-rate takes a number of moves a second, from 1 to 1000');
   if (options.chrome.endsWith('.app')) options.chrome = join(options.chrome, 'Contents/MacOS/Google Chrome');
   if (!options.out) {
@@ -423,27 +441,42 @@ interface Host {
 
 /** The arguments that start the host: the demo devices, or only one simulator. Private to the runner, exported for tests. */
 export function hostArguments(
-  source: { simulator: string; others?: string[] } | { animate: number; jitter?: number },
-  port: number, codeFile: string, stateDir: string,
+  source: HostSource, port: number, codeFile: string, stateDir: string, webRoot?: string,
 ): string[] {
   const devices = 'simulator' in source
     ? [source.simulator, ...(source.others ?? [])].flatMap((udid) => ['--only', udid])
-    : ['--demo', ...(source.animate ? ['--animate', String(source.animate)] : []), ...((source.jitter ?? 0) > 0 ? ['--jitter', String(source.jitter)] : [])];
+    : [
+      '--demo', ...(source.animate ? ['--animate', String(source.animate)] : []),
+      ...((source.jitter ?? 0) > 0 ? ['--jitter', String(source.jitter)] : []),
+      ...((source.bursts ?? 0) > 0 ? ['--bursts', String(source.bursts)] : []),
+      ...(source.animate && source.stamp ? ['--stamp'] : []),
+    ];
   return [
     ...devices, '--browser', String(port), '--no-bonjour', '--pair',
     '--code-file', codeFile, '--state-dir', stateDir, '--verbose',
+    ...(webRoot ? ['--web-root', webRoot] : []),
   ];
 }
 
+/** What the host serves: one simulator (and others to switch to), or the demo devices animating. */
+type HostSource =
+  | { simulator: string; others?: string[] }
+  | { animate: number; jitter?: number; bursts?: number; stamp?: boolean };
+
+/** The page folder every host of this run serves (`--web-root`), if not its own. */
+let hostWebRoot: string | undefined;
+
 async function startHost(
-  binary: string, animate: number, label: string, jitter = 0, simulator?: string, others: string[] = [],
+  binary: string, animate: number, label: string, jitter: number | Omit<Extract<HostSource, { animate: number }>, 'animate'> = 0,
+  simulator?: string, others: string[] = [],
 ): Promise<Host> {
   const state = makeTemporaryFolder(`host-${label}`);
   const codeFile = join(state, 'pairing-code.txt');
   const stateDir = join(state, 'state');
   mkdirSync(stateDir);
   const port = await freePort();
-  const args = hostArguments(simulator ? { simulator, others } : { animate, jitter }, port, codeFile, stateDir);
+  const uneven = typeof jitter === 'number' ? { jitter } : jitter;
+  const args = hostArguments(simulator ? { simulator, others } : { animate, ...uneven }, port, codeFile, stateDir, hostWebRoot);
   const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   cleanups.push(() => stopProcess(child));
   const host: Host = { port, seconds: [], model: [], folds: [], live: [], output: [], code: '', child };
@@ -918,6 +951,8 @@ export interface ScenarioResult {
   page?: Record<string, any>;
   host?: HostWindow | null;
   hostCpuSeconds?: number;
+  /** The host's and Chrome's (all its processes') CPU over the window, in percent of one core. */
+  cpuPercent?: { host: number | null; chrome: number | null };
   modelTiming?: Awaited<ReturnType<typeof modelTiming>>;
   input?: { moves: number; movesPerSecond: number; handledPerSecond: number } | null;
   /** The animate rate of the host this ran against. */
@@ -995,6 +1030,31 @@ export function summariseHost(lines: HostSecond[], fromMs: number, toMs: number)
 function cpuSeconds(host: Host): number {
   const time = execFileSync('ps', ['-p', String(host.child.pid), '-o', 'time='], { encoding: 'utf8' }).trim();
   return time.split(':').reduce((total, component) => total * 60 + Number(component), 0);
+}
+
+/**
+ * The user and system CPU time of a process and every process under it (Chrome's renderer, GPU
+ * and other helpers), in seconds; null when it cannot be read. A helper that exits in between
+ * takes its time with it, so this is for comparing runs, not an exact account.
+ */
+function treeCpuSeconds(pid: number | undefined): number | null {
+  if (pid === undefined) return null;
+  try {
+    const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }).trim().split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .map(([id, parent, time]) => ({
+        id: Number(id), parent: Number(parent),
+        seconds: time.split(/[:-]/).reduce((total, component) => total * 60 + Number(component), 0),
+      }));
+    const tree = new Set([pid]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const row of rows) if (!tree.has(row.id) && tree.has(row.parent)) { tree.add(row.id); grew = true; }
+    }
+    return rows.filter((row) => tree.has(row.id)).reduce((sum, row) => sum + row.seconds, 0);
+  } catch {
+    return null;
+  }
 }
 
 function timingFigures(samples: number[]) {
@@ -1129,12 +1189,20 @@ async function measure(context: Context, name: string, body: Body, contentMode =
   console.log(`==> ${name}`);
   const isDuoFold = name === 'duo-fold' || name === 'sim-duo-fold' || /^(sim-)?switching-/.test(name);
   const cpuFrom = isDuoFold ? cpuSeconds(host) : undefined;
+  const hostCpuFrom = treeCpuSeconds(host.child.pid);
+  const chromeCpuFrom = treeCpuSeconds(context.chrome?.child.pid);
   const hostFrom = Date.now();
   const from = await page.now();
   const extra = (await body()) ?? {};
   const to = await page.now();
   const hostTo = Date.now();
   const hostCpuSeconds = cpuFrom === undefined ? undefined : cpuSeconds(host) - cpuFrom;
+  const percent = (from: number | null, to: number | null) =>
+    from === null || to === null ? null : ((to - from) / Math.max((hostTo - hostFrom) / 1000, 1e-3)) * 100;
+  const cpuPercent = {
+    host: percent(hostCpuFrom, treeCpuSeconds(host.child.pid)),
+    chrome: percent(chromeCpuFrom, treeCpuSeconds(context.chrome?.child.pid)),
+  };
   // The host prints a second's statistics once a second: let the last one arrive.
   await sleep(1300);
   const report = await page.evaluate<Record<string, any>>(`tetherBench.report(${from}, ${to})`);
@@ -1167,6 +1235,7 @@ async function measure(context: Context, name: string, body: Body, contentMode =
     page: report,
     host: summariseHost(host.seconds, hostFrom, hostTo),
     hostCpuSeconds,
+    cpuPercent,
     modelTiming: isDuoFold ? await modelTiming(host, page, from, to) : undefined,
     content: context.content && context.simulator ? summariseContent(context.content.ticks, contentMode, hostFrom, hostTo) : undefined,
     simulator: context.simulator,
@@ -2153,6 +2222,7 @@ async function main(): Promise<void> {
     const options = parseOptions(argv.slice(1));
     if (options.seconds % 10 !== 0) fail('touch needs --seconds in whole 10-second cycles.');
     if (!options.simulator) fail(`${argv[0]} needs --simulator <udid> running the benchmark fixture`);
+    hostWebRoot = options.webRoot;
     const simulator = simulatorInfo(options.simulator);
     const refusal = simulatorRefusal(simulator, options.simulator, process.env);
     if (refusal) fail(refusal);
@@ -2182,6 +2252,7 @@ async function main(): Promise<void> {
     return;
   }
   const options = parseOptions(argv);
+  hostWebRoot = options.webRoot;
   const startedAt = new Date().toISOString();
   try {
     if (options.build || options.buildOnly) build(options.standalone);
@@ -2294,7 +2365,7 @@ async function main(): Promise<void> {
         stall: () => stall(context),
       };
       for (const name of options.scenarios) {
-        if (name === 'duo-fold' || name === 'jitter' || name === 'switching') continue;
+        if (name === 'duo-fold' || name === 'switching' || (UNEVEN_SCENARIOS as readonly string[]).includes(name)) continue;
         await settle(page);
         try {
           results.push(await phoneScenarios[name]());
@@ -2325,19 +2396,39 @@ async function main(): Promise<void> {
       await stopProcess(host.child);
     }
 
-    // Uneven delivery, on a host of its own.
-    if (options.scenarios.includes('jitter')) {
-      const host = await startHost(binary, options.animate, 'jitter', options.jitter);
+    // Uneven delivery, each on a host of its own.
+    // `bursts` keeps the source even and holds the link instead (scripts/link.ts): frames a link
+    // holds back reach the page together, which frames withheld at the source would not (the
+    // host sends only the newest picture it has).
+    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; stamp?: boolean }; link?: LinkShape; note: string }> = {
+      jitter: { source: { jitter: options.jitter }, note: `each frame delivered up to ${options.jitter} ms late` },
+      'jitter-stamped': {
+        source: { jitter: options.jitter, stamp: true },
+        note: `each frame delivered up to ${options.jitter} ms late, stamped with the time it was drawn`,
+      },
+      bursts: {
+        source: { stamp: true },
+        link: { holdMs: options.burstMs, everyMs: 500, seed: 7 },
+        note: `the link holds everything back for ${options.burstMs} ms twice a second, then delivers it at once; frames stamped with the time they were drawn`,
+      },
+    };
+    for (const name of UNEVEN_SCENARIOS) {
+      if (!options.scenarios.includes(name)) continue;
+      const host = await startHost(binary, options.animate, name, uneven[name].source);
+      const shape = uneven[name].link;
+      const link = shape ? await startLink(host.port, shape) : undefined;
       const page = await Page.open(chrome.cdp, options.viewport);
-      await page.send('Page.navigate', { url: `http://localhost:${host.port}/?bench#pair=${encodeURIComponent(host.code)}` });
+      await page.send('Page.navigate', { url: `http://localhost:${link?.port ?? host.port}/?bench#pair=${encodeURIComponent(host.code)}` });
       await page.waitFor(`typeof tetherBench === 'object'`, 'the page to load', 30_000);
       await selectDevice(page, 'FAKE-IPHONE');
       await waitForLive(page);
       await sleep(options.warmup * 1000);
-      const result = await idle({ page, host, options, animate: options.animate }, 'jitter');
-      result.notes = [...(result.notes ?? []), `each frame delivered up to ${options.jitter} ms late`];
+      const result = await idle({ page, host, options, animate: options.animate, chrome }, name);
+      result.notes = [...(result.notes ?? []), uneven[name].note];
+      if (link) result.notes.push(`the link held back ${link.holds} times, ${Math.round(link.heldMs)} ms in all`);
       results.push(result);
       await page.close();
+      await link?.close();
       await stopProcess(host.child);
     }
 

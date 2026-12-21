@@ -14,6 +14,8 @@ import {
   simulatorRefusal, summariseContent, summariseHost, SIMULATOR_SCENARIOS,
 } from '../../Web/scripts/bench.ts';
 import type { SwitchingSample } from '../../Web/scripts/bench.ts';
+import { holdWindows, seeded, startLink } from '../../Web/scripts/link.ts';
+import { createConnection as connect, createServer as listen } from 'node:net';
 
 const { Bench, buildReport, quantile, stddev } = benchModule;
 
@@ -492,7 +494,11 @@ check('--simulator takes a UDID, implies no build and no 30 a second run, and se
   assert.equal(demo.simulator, undefined);
   assert.equal(demo.build, true);
   assert.equal(demo.check30, true);
-  assert.deepEqual(demo.scenarios, ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter']);
+  assert.deepEqual(demo.scenarios, ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter', 'jitter-stamped', 'bursts']);
+  assert.equal(demo.burstMs, 50);
+  assert.equal(parseOptions(['--burst-ms', '120']).burstMs, 120);
+  assert.throws(() => parseOptions(['--burst-ms', '0']), (error) => error instanceof UsageError);
+  assert.throws(() => parseOptions(['--burst-ms', '300']), (error) => error instanceof UsageError);
   assert.equal(parseOptions(['--build-only']).buildOnly, true);
 });
 
@@ -518,6 +524,11 @@ check('the host starts with --only for a simulator, never with --demo, and as be
   assert.ok(!demo.includes('--only'));
   assert.ok(!hostArguments({ animate: 60 }, 1, 'c', 's').includes('--jitter'));
   assert.ok(!hostArguments({ animate: 0 }, 1, 'c', 's').includes('--animate'));
+  // A stamped source with bursts, and another build of the page.
+  const stamped = hostArguments({ animate: 60, bursts: 3, stamp: true }, 1, 'c', 's', '/tmp/page');
+  assert.deepEqual(stamped.slice(0, 6), ['--demo', '--animate', '60', '--bursts', '3', '--stamp']);
+  assert.deepEqual(stamped.slice(-2), ['--web-root', '/tmp/page']);
+  assert.ok(!hostArguments({ animate: 60 }, 1, 'c', 's').some((flag) => flag === '--stamp' || flag === '--web-root'));
 });
 
 check('the switching scenarios are asked for by name, and sim-switching needs a second simulator', () => {
@@ -677,6 +688,74 @@ check('a fold is timed from the request: switch, first picture, black screen and
   // 1590's detail is high enough but at the smaller size: the first sharp one is 1690's.
   assert.equal(fold.sharpMs, 700);
   near(fold.firstSharpness!, (0.1 / 20) / (1.0 / 50));
+});
+
+check('the shaped link holds once in every stretch, at a repeatable place inside it', () => {
+  const windows = holdWindows(50, 500, 5000, seeded(7));
+  assert.equal(windows.length, 10);
+  windows.forEach(([from, to], index) => {
+    assert.equal(to - from, 50);
+    assert.ok(from >= index * 500 && to <= (index + 1) * 500, `window ${index} inside its stretch`);
+  });
+  assert.deepEqual(holdWindows(50, 500, 5000, seeded(7)), windows);
+  assert.notDeepEqual(holdWindows(50, 500, 5000, seeded(8)), windows);
+  assert.deepEqual(holdWindows(0, 500, 5000, seeded(7)), []);
+});
+
+check('the shaped link passes bytes both ways, late by its delay and held back during a stall', async () => {
+  const server = listen((socket) => {
+    socket.on('data', (chunk) => socket.write(chunk));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const port = (server.address() as { port: number }).port;
+  const roundTrip = async (shape: Parameters<typeof startLink>[1]) => {
+    const link = await startLink(port, shape);
+    const socket = connect({ port: link.port, host: '127.0.0.1' });
+    await new Promise<void>((done) => socket.once('connect', done));
+    const started = performance.now();
+    const echoed = new Promise<number>((done) => socket.once('data', () => done(performance.now() - started)));
+    socket.write('ping');
+    const ms = await echoed;
+    socket.destroy();
+    await link.close();
+    return { ms, link };
+  };
+  const plain = await roundTrip({});
+  assert.ok(plain.ms < 40, `straight through: ${plain.ms} ms`);
+  const delayed = await roundTrip({ delayMs: 60 });
+  assert.ok(delayed.ms >= 55, `delayed: ${delayed.ms} ms`);
+  // A stall that covers the whole first stretch: the reply waits for its end.
+  const stalled = await roundTrip({ stallMs: 150, stallEveryMs: 151, seed: 1 });
+  assert.ok(stalled.ms >= 100, `stalled: ${stalled.ms} ms`);
+  assert.equal(stalled.link.holds, 1);
+  await new Promise<void>((done) => server.close(() => done()));
+});
+
+check('the shaped link keeps the order of what it holds back and what follows', async () => {
+  const server = listen((socket) => {
+    socket.on('data', (chunk) => socket.write(chunk));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const port = (server.address() as { port: number }).port;
+  const link = await startLink(port, { holdMs: 7, everyMs: 10, delayMs: 1, megabitsPerSecond: 50, seed: 3 });
+  const socket = connect({ port: link.port, host: '127.0.0.1' });
+  await new Promise<void>((done) => socket.once('connect', done));
+  const sent = Array.from({ length: 150 }, (_, index) => `${index};`).join('');
+  let received = '';
+  const finished = new Promise<void>((done) => socket.on('data', (chunk) => {
+    received += chunk.toString();
+    if (received.length >= sent.length) done();
+  }));
+  for (let index = 0; index < 150; index += 1) {
+    socket.write(`${index};`);
+    await new Promise((done) => setTimeout(done, 1));
+  }
+  await finished;
+  assert.equal(received, sent);
+  assert.ok(link.holds > 0);
+  socket.destroy();
+  await link.close();
+  await new Promise<void>((done) => server.close(() => done()));
 });
 
 check('outside a browser with ?bench the recorder is off: no object, no global', () => {

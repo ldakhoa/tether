@@ -18,6 +18,8 @@ public struct FakeDisplayAnimationStatistics: Sendable, Equatable {
     /// The longest a frame was held back on purpose before it was published (see `jitterMilliseconds`
     /// in `startAnimating`), in microseconds.
     public var longestDelayMicros = 0
+    /// Frames held back in bursts (see `burstFrames` in `startAnimating`).
+    public var burstFrames = 0
 }
 
 extension FakeDisplay {
@@ -57,16 +59,22 @@ extension FakeDisplay {
     /// a frame. The delay is kept below the frame interval, so frames stay in order and none is
     /// skipped.
     ///
+    /// `burstFrames` withholds that many consecutive frames once in every `burstEveryFrames` (at a
+    /// place in each such stretch drawn from the same generator) and delivers them together, right
+    /// before the frame after them, as a Wi-Fi link does when it stalls for a moment. At most 4.
+    ///
     /// With `stampsFrames`, each frame carries the time it was drawn at as its `sourceTime`, as the
     /// video of a real device does. Without it the display cannot tell, as a simulator's cannot.
     public func startAnimating(
-        framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1, stampsFrames: Bool = false
+        framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1, stampsFrames: Bool = false,
+        burstFrames: Int = 0, burstEveryFrames: Int = 30
     ) {
         let rate = min(max(framesPerSecond.isFinite ? framesPerSecond : 60, 1), 1000)
         let jitter = min(max(jitterMilliseconds.isFinite ? jitterMilliseconds : 0, 0), 0.8 * 1000 / rate)
         let animator = FakeDisplayAnimator(
             width: Int(info.pixelSize.width), height: Int(info.pixelSize.height), scale: info.scale,
-            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed, still: pictureImage()
+            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed,
+            burstFrames: burstFrames, burstEveryFrames: burstEveryFrames, still: pictureImage()
         ) { [weak self] surface, drawnAt in
             guard let self else { return }
             let next = sequence.withLock { value -> UInt64 in
@@ -106,6 +114,12 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let scale: Double
     private let intervalNanoseconds: Int
     private let jitterMicroseconds: Int
+    private let burstFrames: Int
+    private let burstEveryFrames: Int
+    /// The frame number the current stretch's burst starts at.
+    private var burstStart = -1
+    /// Frames withheld by the current burst, oldest first.
+    private var withheld: [(surface: IOSurface, drawnAt: TimeInterval, drawnUptime: UInt64)] = []
     private var random: SplitMix64
     /// Takes a frame and when it was due, on `HostClock`.
     private let publish: @Sendable (IOSurface, TimeInterval) -> Void
@@ -133,6 +147,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     init(
         width: Int, height: Int, scale: Double, framesPerSecond: Double, jitterMicroseconds: Int = 0, seed: UInt64 = 1,
+        burstFrames: Int = 0, burstEveryFrames: Int = 30,
         still: CGImage? = nil, publish: @escaping @Sendable (IOSurface, TimeInterval) -> Void
     ) {
         self.width = width
@@ -140,6 +155,9 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         self.scale = scale
         self.intervalNanoseconds = max(Int((1e9 / framesPerSecond).rounded()), 1)
         self.jitterMicroseconds = max(jitterMicroseconds, 0)
+        // The ring must keep every withheld surface and the frame being drawn from being drawn over.
+        self.burstFrames = min(max(burstFrames, 0), Self.ringSize - 2)
+        self.burstEveryFrames = max(burstEveryFrames, self.burstFrames + 2)
         self.random = SplitMix64(seed: seed)
         self.publish = publish
         self.ring = (0..<Self.ringSize).map { _ in FakeDisplay.makeSurface(width: width, height: height) }
@@ -275,10 +293,34 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         }
 
         surface.unlock(options: [], seed: nil)
-        let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        let finished = DispatchTime.now().uptimeNanoseconds
+        let spent = Int((finished - started) / 1000)
+        let drawnAt = startedAt + Double(timerTicks) * Double(intervalNanoseconds) / 1e9
+        if burstFrames > 0, number > 0 {
+            // Each stretch of `burstEveryFrames` withholds `burstFrames` in a row, from a place drawn
+            // once per stretch, and lets them go together just before the frame after them.
+            let stretch = number % burstEveryFrames
+            if stretch == 0 || burstStart < 0 {
+                burstStart = number - stretch + Int(random.next() % UInt64(burstEveryFrames - burstFrames))
+            }
+            if number >= burstStart, number < burstStart + burstFrames {
+                withheld.append((surface, drawnAt, finished))
+                counts.withLock { $0.burstFrames += 1 }
+                return
+            }
+            if !withheld.isEmpty {
+                let longest = Int((finished - withheld[0].drawnUptime) / 1000)
+                for frame in withheld {
+                    publish(frame.surface, frame.drawnAt)
+                    counts.withLock { $0.frames += 1 }
+                }
+                withheld.removeAll()
+                counts.withLock { $0.longestDelayMicros = max($0.longestDelayMicros, longest) }
+            }
+        }
         // Keep the drawing timer free to fire while a finished frame waits for delivery.
         let delay = jitterMicroseconds > 0 && number > 0 ? Int(random.next() % UInt64(jitterMicroseconds + 1)) : 0
-        pendingFrame = (surface, startedAt + Double(timerTicks) * Double(intervalNanoseconds) / 1e9)
+        pendingFrame = (surface, drawnAt)
         if delay == 0 {
             publishPendingFrame()
         } else {

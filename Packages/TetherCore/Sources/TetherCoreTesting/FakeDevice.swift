@@ -26,6 +26,10 @@ public final class FakeBackend: DeviceBackend {
         var animationFramesPerSecond: Double?
         /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
         var animationJitterMilliseconds: Double = 0
+        /// Whether those frames carry the time they were drawn at (see `FakeDisplay.startAnimating`).
+        var animationStampsFrames = false
+        /// Frames withheld together twice a second (see `FakeDisplay.startAnimating`).
+        var animationBurstFrames = 0
         /// What `simulatorRuntimes` lists; nil answers that this backend has none.
         var runtimes: [SimulatorRuntimeCache]?
         /// The runtimes `buildSharedCache` built, in order.
@@ -439,7 +443,10 @@ public final class FakeBackend: DeviceBackend {
                 }
             if device.kind == .simulator { session.setAppActions(simulatorAppActions) }
             if let fps = state.animationFramesPerSecond {
-                session.animateDisplays(framesPerSecond: fps, jitterMilliseconds: state.animationJitterMilliseconds)
+                session.animateDisplays(
+                    framesPerSecond: fps, jitterMilliseconds: state.animationJitterMilliseconds,
+                    stampsFrames: state.animationStampsFrames, burstFrames: state.animationBurstFrames
+                )
             }
             state.sessions[id] = session
             return session
@@ -447,13 +454,18 @@ public final class FakeBackend: DeviceBackend {
     }
 
     /// Makes the displays of every session this backend opens from now on animate at
-    /// `framesPerSecond`, each frame delivered up to `jitterMilliseconds` late (see
-    /// `FakeDisplay.startAnimating`); nil keeps them still, as they are by default. Sessions
-    /// already open are not changed.
-    public func setAnimation(framesPerSecond: Double?, jitterMilliseconds: Double = 0) {
+    /// `framesPerSecond`, each frame delivered up to `jitterMilliseconds` late, `burstFrames` of
+    /// them withheld and delivered together twice a second, each stamped with the time it was drawn
+    /// at with `stampsFrames` (see `FakeDisplay.startAnimating`); nil keeps them still, as they are
+    /// by default. Sessions already open are not changed.
+    public func setAnimation(
+        framesPerSecond: Double?, jitterMilliseconds: Double = 0, stampsFrames: Bool = false, burstFrames: Int = 0
+    ) {
         state.withLock { state in
             state.animationFramesPerSecond = framesPerSecond
             state.animationJitterMilliseconds = jitterMilliseconds
+            state.animationStampsFrames = stampsFrames
+            state.animationBurstFrames = burstFrames
         }
     }
 
@@ -807,10 +819,17 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
     }
 
     /// Animates the cover and, on a two-screen foldable, the inner screen (see `FakeDisplay.startAnimating`).
-    public func animateDisplays(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0) {
-        fakeDisplay.startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 1)
-        state.withLock { $0.innerScreen?.display }?
-            .startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 2)
+    public func animateDisplays(
+        framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, stampsFrames: Bool = false, burstFrames: Int = 0
+    ) {
+        fakeDisplay.startAnimating(
+            framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 1,
+            stampsFrames: stampsFrames, burstFrames: burstFrames
+        )
+        state.withLock { $0.innerScreen?.display }?.startAnimating(
+            framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 2,
+            stampsFrames: stampsFrames, burstFrames: burstFrames
+        )
     }
 
     public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
