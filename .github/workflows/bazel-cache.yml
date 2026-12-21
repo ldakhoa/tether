@@ -1,0 +1,94 @@
+name: Bazel workspace cache
+
+# An opt-in measurement. Do not occupy extra Macs on ordinary pull requests.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['experiment/bazel-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bazel-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  producer:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[bazel-cache]')
+    runs-on: macos-26
+    timeout-minutes: 45
+    outputs:
+      key: ${{ steps.setup.outputs.key }}
+      fingerprint: ${{ steps.build.outputs.fingerprint }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/bazel-study
+      - name: Download locked Cargo dependencies
+        run: Scripts/heavy.sh cargo fetch --locked --manifest-path Core/Cargo.toml
+      - name: Build all packages, executables and test binaries
+        id: build
+        run: |
+          test ! -e "$BAZEL_STUDY_CACHE"
+          Scripts/heavy.sh python3 -B Tools/BuildStudy/workspace.py
+          echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+          # Transfer only the action records and content. Leave GitHub's shared cache quota alone.
+          set -o pipefail
+          COPYFILE_DISABLE=1 tar -C "$BAZEL_STUDY_CACHE" -cf - ac cas | gzip -1 > "$RUNNER_TEMP/bazel-cache.tar.gz"
+          echo "Compressed cache size $(du -k "$RUNNER_TEMP/bazel-cache.tar.gz" | cut -f1) KiB." >> "$GITHUB_STEP_SUMMARY"
+      - name: Pass the Bazel cache to the second Mac
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.setup.outputs.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-cache.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Record save time
+        env:
+          START: ${{ steps.build.outputs.start }}
+        run: echo "Packing and uploading the cache took $(($(date +%s) - START)) seconds." >> "$GITHUB_STEP_SUMMARY"
+
+  consumer:
+    needs: producer
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/bazel-study
+      - name: Check for a fresh runner and matching toolchain
+        id: before
+        env:
+          PRODUCER: ${{ needs.producer.outputs.key }}
+          CONSUMER: ${{ steps.setup.outputs.key }}
+        run: |
+          test -n "$PRODUCER"
+          test "$PRODUCER" = "$CONSUMER"
+          test ! -e "$BAZEL_STUDY_CACHE"
+          echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - name: Restore only this run's cache
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.producer.outputs.key }}-${{ needs.producer.outputs.attempt }}
+          path: ${{ runner.temp }}
+          digest-mismatch: error
+      - name: Verify project cache hits, product identities and tests
+        env:
+          START: ${{ steps.before.outputs.start }}
+          EXPECTED: ${{ needs.producer.outputs.fingerprint }}
+        run: |
+          mkdir "$BAZEL_STUDY_CACHE"
+          tar -C "$BAZEL_STUDY_CACHE" -xzf "$RUNNER_TEMP/bazel-cache.tar.gz"
+          echo "Downloading and unpacking the cache took $(($(date +%s) - START)) seconds." >> "$GITHUB_STEP_SUMMARY"
+          Scripts/heavy.sh python3 -B Tools/BuildStudy/workspace.py --expect "$EXPECTED" \
+            --test //:package_tests //:RustSmokeTests

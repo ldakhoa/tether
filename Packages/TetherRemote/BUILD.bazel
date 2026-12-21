@@ -1,17 +1,17 @@
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
 load("@rules_swift//swift:swift.bzl", "swift_library")
 
-_SWIFT = ["-j6", "-swift-version", "6", "-package-name", "tetherremote", "-warnings-as-errors", "-enable-testing", "-DDEBUG", "-DSWIFT_PACKAGE"]
+_SWIFT = ["-j2", "-swift-version", "6", "-package-name", "tetherremote", "-warnings-as-errors", "-enable-testing", "-DDEBUG", "-DSWIFT_PACKAGE"]
 
 apple_static_xcframework_import(
     name = "TetherRemoteRust",
-    xcframework_imports = glob(["Frameworks/TetherRemoteRust.xcframework/**"]),
+    xcframework_imports = glob(["Frameworks/TetherRemoteRust.xcframework/**"], allow_empty = True),
 )
 
 swift_library(
     name = "TetherRemoteFFI",
     srcs = ["Sources/TetherRemoteFFI/TetherRemoteFFI.swift"],
-    copts = ["-j6", "-swift-version", "6", "-package-name", "tetherremote"],
+    copts = ["-j2", "-swift-version", "6", "-package-name", "tetherremote"],
     module_name = "TetherRemoteFFI",
     visibility = ["//visibility:public"],
     deps = [":TetherRemoteRust"],
@@ -24,4 +24,28 @@ swift_library(
     module_name = "TetherRemoteKit",
     visibility = ["//visibility:public"],
     deps = [":TetherRemoteFFI"],
+)
+
+# The complete graph gets its bindings from the Rust action in the root package.
+exports_files(["Web/src/lib/themes.generated.ts"], visibility = ["//:__pkg__"])
+
+[
+    filegroup(
+        name = module + "Sources",
+        srcs = glob([folder + "/" + module + "/**/*.swift"]),
+        visibility = ["//:__pkg__"],
+    )
+    for folder, module in [
+        ("Sources", "TetherRemoteKit"),
+        ("Sources", "TetherRemoteHost"),
+        ("Sources", "TetherRemoteClient"),
+        ("Sources", "tether-remote-host"),
+        ("Tests", "TetherRemoteTests"),
+    ]
+]
+
+filegroup(
+    name = "web_sources",
+    srcs = glob(["Web/**"], exclude = ["Web/node_modules/**", "Web/src/pkg/**", "Web/dist/**"]),
+    visibility = ["//:__pkg__"],
 )

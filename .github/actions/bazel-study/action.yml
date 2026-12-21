@@ -1,0 +1,53 @@
+name: Set up the Bazel package study
+description: Pin the compiler tools on each independent Mac and identify the action cache.
+outputs:
+  key:
+    description: Unique to this run, build inputs and Apple toolchain
+    value: ${{ steps.tools.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        package-manager-cache: false
+        node-version: 26
+
+    - name: Install Bazelisk and Rust
+      shell: bash
+      id: tools
+      env:
+        INPUTS: ${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel*', 'Core/Cargo.lock') }}
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+        rustup default "$RUST_TOOLCHAIN"
+        sdk=$(xcodebuild -version | awk '/Build version/ {print $3}')
+        test -n "$sdk"
+        test -n "$INPUTS"
+        echo "key=tether-bazel-$RUNNER_ARCH-$sdk-$RUST_TOOLCHAIN-$INPUTS-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --retry 3 \
+          https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-arm64 -o bazelisk
+        echo 'c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8  bazelisk' | shasum -a 256 -c -
+        chmod +x bazelisk
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+        echo "BAZEL_STUDY_CACHE=$RUNNER_TEMP/tether-bazel-cache" >> "$GITHUB_ENV"
+
+    - uses: actions/cache/restore@v6
+      with:
+        path: ~/.cargo/bin/wasm-bindgen
+        key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+
+    - name: Prepare the browser tool and check the Swift graph
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)
+        test -n "$version"
+        if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
+          Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
+        fi
+        Scripts/heavy.sh python3 -B Tools/BuildStudy/test_workspace.py
+        Scripts/heavy.sh python3 -B Tools/BuildStudy/manifests.py
+        bazelisk info output_base
