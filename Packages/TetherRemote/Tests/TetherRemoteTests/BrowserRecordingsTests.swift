@@ -57,6 +57,167 @@ struct BrowserRecordingsTests {
         return folder
     }
 
+    private final class RecordingLookup: RemoteRecordingLookup {
+        let movie = URL(filePath: "/Users/someone/Movies/Session.mov")
+        let replacement = URL(filePath: "/Users/someone/Movies/Window.mov")
+        let changed = Mutex(false)
+        let stopped = Mutex<URL?>(nil)
+
+        func runningRecording(on deviceID: String) async throws -> URL? {
+            changed.withLock { $0 } ? replacement : movie
+        }
+
+        func finish(_ expected: URL? = nil) -> RemoteToolOutput {
+            changed.withLock { $0 = true }
+            if expected == nil || expected == replacement { stopped.withLock { $0 = replacement } }
+            return RemoteToolOutput(text: "Finished.")
+        }
+    }
+
+    @Test func browserCleanupCannotStopAReplacementBetweenLookupAndFinish() async throws {
+        let lookup = RecordingLookup()
+        let store = BrowserRecordings(downloads: BrowserDownloads())
+        let session = UUID()
+        let start = RemoteToolCall(
+            clientID: "client", clientName: "Browser", deviceID: "phone", tool: "start_recording", argumentsJSON: "{}")
+        _ = try await store.run(start, session: UUID(), deviceSession: session, lookup: lookup) {
+            RemoteToolOutput(text: "Recording Test iPhone.")
+        }
+        try await store.stopLeftRunning(on: "phone", by: session, lookup: lookup) { lookup.finish($0) }
+        #expect(lookup.changed.withLock { $0 })
+        #expect(lookup.stopped.withLock { $0 } == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aReplacementBetweenStartingAndAnsweringIsNotTheBrowsersMovie(withdrawn: Bool) async throws {
+        let lookup = RecordingLookup()
+        let store = BrowserRecordings(downloads: BrowserDownloads())
+        let session = UUID()
+        let receipt = RemoteStartReceipt()
+        var start = RemoteToolCall(
+            clientID: "client", clientName: "Browser", deviceID: "phone", tool: "start_recording", argumentsJSON: "{}")
+        start.startReceipt = receipt
+        do {
+            _ = try await store.run(start, session: UUID(), deviceSession: session, lookup: lookup) {
+                receipt.confirm(movie: lookup.movie, captureID: nil)
+                lookup.changed.withLock { $0 = true }
+                if withdrawn { throw CancellationError() }
+                return RemoteToolOutput(text: "Started.")
+            }
+            #expect(!withdrawn)
+        } catch is CancellationError { #expect(withdrawn) }
+        try await store.stopLeftRunning(on: "phone", by: session, lookup: lookup) { lookup.finish($0) }
+        #expect(lookup.stopped.withLock { $0 } == nil)
+    }
+
+    @Test func aRefusalBeforeRecordingCannotClaimTheMovieThatStartedOnTheMac() async throws {
+        let lookup = RecordingLookup()
+        let store = BrowserRecordings(downloads: BrowserDownloads())
+        let session = UUID()
+        let receipt = RemoteStartReceipt()
+        var start = RemoteToolCall(
+            clientID: "client", clientName: "Browser", deviceID: "phone", tool: "start_recording", argumentsJSON: "{}")
+        start.startReceipt = receipt
+        do {
+            _ = try await store.run(start, session: UUID(), deviceSession: session, lookup: lookup) {
+                receipt.confirm(movie: nil, captureID: nil)
+                lookup.changed.withLock { $0 = true }
+                throw RemoteToolRefusal("Refused.")
+            }
+            Issue.record("Expected a refusal")
+        } catch is RemoteToolRefusal {}
+        try await store.stopLeftRunning(on: "phone", by: session, lookup: lookup) { lookup.finish($0) }
+        #expect(lookup.stopped.withLock { $0 } == nil)
+    }
+
+    /// The first finish fails. On retry, the Mac can replace the movie in the small window
+    /// between checking what is running and asking the recorder to finish it.
+    private actor RetryingRecorder: RemoteToolRunner, RemoteRecordingLookup {
+        let original = URL(filePath: "/Users/someone/Movies/Session.mov")
+        let replacement = URL(filePath: "/Users/someone/Movies/Window.mov")
+        private(set) var requested: [URL?] = []
+        private(set) var current: URL?
+        let replace: Bool
+
+        init(replace: Bool) { self.replace = replace }
+
+        func tools() async -> [RemoteTool] {
+            ["start_recording", "stop_recording"].map { RemoteTool(name: $0, title: $0) }
+        }
+
+        func runningRecording(on deviceID: String) async throws -> URL? { current }
+
+        func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+            switch call.tool {
+            case "start_recording":
+                current = original
+                call.startReceipt?.confirm(movie: original, captureID: nil)
+                return RemoteToolOutput(text: "Recording.")
+            case "stop_recording":
+                requested.append(call.recordingCleanup)
+                if requested.count == 1 { throw RemoteToolRefusal("Could not finish the movie.") }
+                if replace { current = replacement }
+                if call.recordingCleanup == nil || call.recordingCleanup == current { current = nil }
+                return RemoteToolOutput(text: "Checked the recording.")
+            default:
+                throw RemoteToolRefusal("Unexpected tool.")
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aRetriedBrowserCleanupTargetsTheOriginalMovie(replace: Bool) async throws {
+        let phone = "FAKE-IPHONE"
+        let runner = RetryingRecorder(replace: replace)
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(clock: clock) { _ in }
+        let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+        let firstClient = try #require(loop.server.pairedClients.first { $0.name == "Test Browser" })
+        let firstKey = SessionPerson.pairing(clientID: firstClient.id, name: firstClient.name).key
+        browser.show([phone])
+        try await HostSessionsTests.eventuallyAsync("the browser to hold the phone") {
+            await sessions.state(of: phone)?.holder.person?.key == firstKey
+        }
+        _ = try await browser.callTool("start_recording", on: phone)
+        try await browser.endSession(on: phone)
+        try await HostSessionsTests.eventuallyAsync("the first finish to fail") {
+            await sessions.cleanupRefusal(phone) == .cleanupFailed
+        }
+        #expect(await runner.requested == [runner.original])
+        #expect(await runner.current == runner.original)
+        await sessions.retryFailedCleanups(of: phone)
+        await sessions.finishCleanup(phone)
+        #expect(await runner.requested == [runner.original, runner.original])
+        #expect(await runner.current == (replace ? runner.replacement : nil))
+        #expect(await sessions.cleanupRefusal(phone) == nil)
+        let other = try await otherBrowser(loop)
+        defer { other.close() }
+        let secondClient = try #require(loop.server.pairedClients.first { $0.name == "Other Browser" })
+        let secondKey = SessionPerson.pairing(clientID: secondClient.id, name: secondClient.name).key
+        #expect(secondKey != firstKey)
+        other.show([phone])
+        try await HostSessionsTests.eventuallyAsync("the next browser to hold the phone") {
+            await sessions.state(of: phone)?.holder.person?.key == secondKey
+        }
+        #expect(await runner.current == (replace ? runner.replacement : nil))
+        await sessions.endAll()
+        #expect(clock.sleeperCount == 0)
+    }
+
+    @Test func recordingOperationsAreExclusiveOnlyForTheSameDevice() throws {
+        let store = BrowserRecordings(downloads: BrowserDownloads())
+        try store.beginOperation(on: "phone")
+        #expect(throws: RemoteToolRefusal.self) { try store.beginOperation(on: "phone") }
+        try store.beginOperation(on: "tablet")
+        store.endOperation(on: "tablet")
+        store.endOperation(on: "phone")
+        try store.beginOperation(on: "phone")
+        store.endOperation(on: "phone")
+    }
+
     @Test func theBrowserThatRecordedDownloadsTheMovieOnceAndTheMacKeepsIt() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }

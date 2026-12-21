@@ -15,12 +15,67 @@
 //! at a time on a Mac, a person's start goes ahead of an agent's, and the agents keep no more
 //! devices started than the Mac allows them. The Mac may make an agent's start wait, or refuse it
 //! with a sentence; a [`StartTurn`] ends the turn when it is dropped.
+//!
+//! Each start or stop of work that can outlive a call takes a ticket before it reaches the
+//! device. The Mac waits for that ticket and the cleanup it leaves before admitting the next
+//! holder, even if the MCP connection has already gone away.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 pub const RELEASE_ON_CLOSE: &str = "dev.tether/release-device-on-close";
+
+/// Something an agent's call left running on a device after it returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftRunning {
+    /// A screen recording (`start_recording`), writing the movie at `path`.
+    Recording { path: String },
+    /// A network capture that the call's `network_start` left on, whoever had started it.
+    /// `capture` names that capture ([`crate::network::NetworkCaptureStatus::capture_id`]), so
+    /// its cleanup never stops a capture someone started after it ended; `None` in a stop's
+    /// report, or from a host that cannot tell captures apart.
+    NetworkCapture { capture: Option<u64> },
+    /// The proxy stopped but the guest still needs its original network settings.
+    NetworkRouteReset,
+    /// A rolling frame buffer (`buffer_start`).
+    RollingBuffer,
+}
+
+/// How the call changed what the agents leave running. A failed operation that changed nothing
+/// still has to return its ticket.
+pub enum WorkChange {
+    Started(LeftRunning),
+    Stopped(LeftRunning),
+    Unchanged,
+}
+
+/// A reservation on one device in one session. Finishing it registers the result with that
+/// session and lets the Mac finish handing the device over. A start returns false if the
+/// session has already ended and the Mac must stop the work.
+#[async_trait]
+pub trait AgentWork: Send {
+    async fn finish(self: Box<Self>, change: WorkChange) -> bool;
+}
+
+/// The session that admitted a call, before an approval, a device turn or an earlier
+/// operation could make it wait. Each operation in a batch needs its own reservation.
+#[async_trait]
+pub trait WorkPermit: Send + Sync {
+    /// Recheck this grant without joining a replacement session. A host that
+    /// renews idle deadlines implements this in the same turn as its grant check.
+    async fn renew(&self) -> Result<(), String> {
+        if let Some(ticket) = self.begin().await
+            && ticket.finish(WorkChange::Unchanged).await
+        {
+            return Ok(());
+        }
+        Err("Your session on the device ended.".into())
+    }
+
+    /// Reserve only that session, without acquiring a free device or joining a new session.
+    async fn begin(&self) -> Option<Box<dyn AgentWork>>;
+}
 
 #[async_trait]
 pub trait DeviceHolds: Send + Sync {
@@ -43,6 +98,12 @@ pub trait DeviceHolds: Send + Sync {
 
     /// The start of the device is over, done or failed: the next one may go.
     async fn end_start(&self, _device_id: &str) {}
+
+    /// Claim the local device and remember precisely which session admitted the call.
+    /// A pinned connection uses its existing lease instead.
+    async fn claim_work(self: Arc<Self>, _device_id: &str) -> Result<Arc<dyn WorkPermit>, String> {
+        Err("This connection cannot start or stop work on the device.".into())
+    }
 }
 
 /// An agent's turn to start a device, ended when dropped.
@@ -82,12 +143,13 @@ pub mod fake {
     //! A [`DeviceHolds`] that refuses the devices it is told a person holds, and records what
     //! the agents did.
 
-    use std::collections::HashSet;
-    use std::sync::Mutex;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
 
-    use super::DeviceHolds;
+    use super::{AgentWork, DeviceHolds, LeftRunning, WorkChange, WorkPermit};
 
     #[derive(Default)]
     pub struct FakeDeviceHolds {
@@ -95,6 +157,7 @@ pub mod fake {
         pub held_by_person: Mutex<HashSet<String>>,
         /// Devices the agents hold.
         pub held_by_agents: Mutex<HashSet<String>>,
+        pub generations: Mutex<HashMap<String, u64>>,
         /// Every device an agent's call asked about, in order.
         pub calls: Mutex<Vec<String>>,
         /// Starts to refuse, with the sentence.
@@ -103,6 +166,12 @@ pub mod fake {
         pub start_note: Mutex<Option<String>>,
         /// Every start asked for and ended, in order: `("begin" | "end", device)`.
         pub starts: Mutex<Vec<(&'static str, String)>>,
+        /// What the agents' calls reported left running and stopped, in order:
+        /// `("left" | "stopped", device, work)`.
+        pub running: Mutex<Vec<(&'static str, String, LeftRunning)>>,
+        /// Whether what the agents leave running is stopped at once, as when their session on
+        /// the device ended while the call ran.
+        pub stops_at_once: AtomicBool,
     }
 
     impl FakeDeviceHolds {
@@ -131,7 +200,16 @@ pub mod fake {
         }
 
         async fn release(&self, device_id: &str) -> bool {
-            self.held_by_agents.lock().unwrap().remove(device_id)
+            let released = self.held_by_agents.lock().unwrap().remove(device_id);
+            if released {
+                *self
+                    .generations
+                    .lock()
+                    .unwrap()
+                    .entry(device_id.into())
+                    .or_default() += 1;
+            }
+            released
         }
 
         async fn begin_start(&self, device_id: &str) -> Result<Option<String>, String> {
@@ -150,6 +228,67 @@ pub mod fake {
                 .lock()
                 .unwrap()
                 .push(("end", device_id.to_owned()));
+        }
+
+        async fn claim_work(
+            self: Arc<Self>,
+            device_id: &str,
+        ) -> Result<Arc<dyn WorkPermit>, String> {
+            self.agent_call(device_id).await?;
+            let generation = *self
+                .generations
+                .lock()
+                .unwrap()
+                .entry(device_id.into())
+                .or_default();
+            Ok(Arc::new(FakePermit(self, device_id.into(), generation)))
+        }
+    }
+
+    struct FakePermit(Arc<FakeDeviceHolds>, String, u64);
+
+    #[async_trait]
+    impl WorkPermit for FakePermit {
+        async fn renew(&self) -> Result<(), String> {
+            let Self(holds, id, generation) = self;
+            holds.calls.lock().unwrap().push(id.clone());
+            if holds.held_by_person.lock().unwrap().contains(id) {
+                return Err(format!(
+                    "{id} is in use by Someone. Try again later, or use another device."
+                ));
+            }
+            if holds.generations.lock().unwrap().get(id) != Some(generation)
+                || !holds.held_by_agents.lock().unwrap().contains(id)
+            {
+                return Err("Your session on the device ended.".into());
+            }
+            Ok(())
+        }
+
+        async fn begin(&self) -> Option<Box<dyn AgentWork>> {
+            let Self(holds, id, generation) = self;
+            if holds.held_by_person.lock().unwrap().contains(id)
+                || holds.generations.lock().unwrap().get(id) != Some(generation)
+            {
+                return None;
+            }
+            Some(Box::new(FakeWork(holds.clone(), id.clone())))
+        }
+    }
+
+    struct FakeWork(Arc<FakeDeviceHolds>, String);
+
+    #[async_trait]
+    impl AgentWork for FakeWork {
+        async fn finish(self: Box<Self>, change: WorkChange) -> bool {
+            let Self(holds, device) = *self;
+            let (name, work) = match change {
+                WorkChange::Started(work) => ("left", work),
+                WorkChange::Stopped(work) => ("stopped", work),
+                WorkChange::Unchanged => return true,
+            };
+            holds.running.lock().unwrap().push((name, device, work));
+            !holds.stops_at_once.load(Ordering::Relaxed)
         }
     }
 }

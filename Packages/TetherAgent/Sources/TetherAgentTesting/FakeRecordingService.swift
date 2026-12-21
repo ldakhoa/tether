@@ -39,9 +39,22 @@ public final class FakeRecordingService: RecordingService {
     }
 
     public func stopRecording(deviceID: DeviceID) async throws -> URL {
-        guard let recording = state.withLock({ $0.active.removeValue(forKey: deviceID) }) else {
+        guard let url = try finish(deviceID: deviceID, matching: nil) else {
             throw DeviceError.operationFailed("Nothing is being recorded on \(deviceID).")
         }
+        return url
+    }
+
+    public func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws {
+        _ = try finish(deviceID: deviceID, matching: movie)
+    }
+
+    private func finish(deviceID: DeviceID, matching movie: URL?) throws -> URL? {
+        let recording = state.withLock { state -> Recording? in
+            if let movie, state.active[deviceID]?.url.standardizedFileURL.path != movie.standardizedFileURL.path { return nil }
+            return state.active.removeValue(forKey: deviceID)
+        }
+        guard let recording else { return nil }
         publish()
         try FileManager.default.createDirectory(at: recording.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: recording.url)

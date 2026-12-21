@@ -14,12 +14,20 @@ final class FleetUSBDevices: DeviceBackend, DeviceLifecycleObserver {
         var choices: [Choice] = []
         var grants: [DeviceID: USBGrant] = [:]
         var virtual: Set<DeviceID> = []
-        var withdrawn: (@Sendable (DeviceID) -> Void)?
+        var withdrawn: (@Sendable (DeviceID, DeviceID) -> Void)?
+        var agentWork: Set<DeviceID> = []
+        var cleaning: [DeviceID: DeviceID] = [:]
+        /// Every alias a device was shared as, to the device: a connection that stopped can
+        /// still be cleaning up after one.
+        var aliases: [DeviceID: DeviceID] = [:]
 
         mutating func revoke(_ device: DeviceID) {
             guard let grant = grants.removeValue(forKey: device) else { return }
             grant.revoke()
-            withdrawn?(grant.alias.id)
+            if agentWork.remove(grant.alias.id) != nil, withdrawn != nil {
+                cleaning[device] = grant.alias.id
+            }
+            withdrawn?(device, grant.alias.id)
         }
     }
 
@@ -37,10 +45,15 @@ final class FleetUSBDevices: DeviceBackend, DeviceLifecycleObserver {
 
     func bind(to devices: DeviceRegistry, sessions: DeviceSessions) {
         state.withLock { state in
-            state.withdrawn = { [weak devices, weak sessions] alias in
-                Task {
+            state.withdrawn = { [weak devices, weak sessions, weak self] device, alias in
+                Task { [weak devices, weak sessions, weak self] in
                     await sessions?.withdrawDevice(alias.rawValue)
                     await devices?.closeSession(for: alias)
+                    guard let sessions, self?.isCleaning(device.rawValue) == true,
+                          await sessions.finishedCleanup(of: alias.rawValue) else { return }
+                    self?.state.withLock { state in
+                        if state.cleaning[device] == alias { state.cleaning[device] = nil }
+                    }
                 }
             }
         }
@@ -78,7 +91,9 @@ final class FleetUSBDevices: DeviceBackend, DeviceLifecycleObserver {
     func share(_ choice: Choice) -> Bool {
         state.withLock { state in
             guard !choice.shared, let index = state.choices.firstIndex(of: choice) else { return false }
-            state.grants[choice.device.id] = USBGrant(choice.device, backendID: id)
+            let grant = USBGrant(choice.device, backendID: id)
+            state.grants[choice.device.id] = grant
+            state.aliases[grant.alias.id] = choice.device.id
             state.choices[index].shared = true
             publish(state)
             return true
@@ -110,7 +125,48 @@ final class FleetUSBDevices: DeviceBackend, DeviceLifecycleObserver {
     func scope(_ remoteID: String) -> SessionDeviceScope {
         state.withLock { state in
             if state.virtual.contains(DeviceID(remoteID)) { return .full }
-            return state.grants.values.contains { $0.alias.id.rawValue == remoteID } ? .screenAndInput : .unavailable
+            guard let grant = state.grants.values.first(where: { $0.alias.id.rawValue == remoteID }),
+                  state.cleaning[grant.local.id] == nil else { return .unavailable }
+            return .screenAndInput
+        }
+    }
+
+    /// A renewed grant has a new alias, but recording and capture use the local device.
+    /// Keep the replacement unavailable until the old alias has finished its cleanup.
+    /// Checking a call's hold alone leaves nothing to clean up.
+    func permitsWork(on localID: String, as shared: String, register: Bool) -> Bool {
+        let id = DeviceID(localID)
+        return state.withLock { state in
+            if state.virtual.contains(id) { return localID == shared }
+            guard state.cleaning[id] == nil, let grant = state.grants[id], grant.alias.id.rawValue == shared else { return false }
+            if register { state.agentWork.insert(grant.alias.id) }
+            return true
+        }
+    }
+
+    func isCleaning(_ localID: String) -> Bool {
+        state.withLock { $0.cleaning[DeviceID(localID)] != nil }
+    }
+
+    /// The device `alias` stood for.
+    func localID(forAlias alias: String) -> DeviceID? {
+        state.withLock { $0.aliases[DeviceID(alias)] }
+    }
+
+    func aliases(of localID: String) -> [String] {
+        state.withLock { state in state.aliases.filter { $0.value.rawValue == localID }.map(\.key.rawValue) }
+    }
+
+    /// Keeps the device unavailable, shared or not, until `sessions` (an earlier fleet
+    /// connection's) has finished cleaning up after it under the alias `alias`.
+    func holdBack(_ localID: DeviceID, cleanedUpAs alias: String, by sessions: DeviceSessions) {
+        let alias = DeviceID(alias)
+        state.withLock { $0.cleaning[localID] = alias }
+        Task { [weak self] in
+            guard await sessions.finishedCleanup(of: alias.rawValue) else { return }
+            self?.state.withLock { state in
+                if state.cleaning[localID] == alias { state.cleaning[localID] = nil }
+            }
         }
     }
 

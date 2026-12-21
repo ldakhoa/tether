@@ -752,3 +752,69 @@ async fn calls_stop_when_cancelled() {
     .expect("the call returns once cancelled");
     assert_eq!(result, Err(ToolFailure::Cancelled));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_replaced_during_attribute_lookup_cannot_modify_the_view() {
+    use tether_core::device_holds::{DeviceHolds, fake::FakeDeviceHolds};
+    struct Lookup(Arc<FakeLookinHost>, Arc<FakeDeviceHolds>, bool);
+    #[async_trait]
+    impl LookinHost for Lookup {
+        async fn apps(&self, id: &str, physical: bool) -> LookinResult<Vec<LookinApp>> {
+            self.0.apps(id, physical).await
+        }
+        async fn hierarchy(&self, app: &LookinApp) -> LookinResult<Vec<LookinNode>> {
+            self.0.hierarchy(app).await
+        }
+        async fn attributes(
+            &self,
+            app: &LookinApp,
+            oid: u64,
+        ) -> LookinResult<Vec<LookinAttribute>> {
+            let result = self.0.attributes(app, oid).await;
+            if self.2 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                assert!(self.1.release(DEVICE).await);
+                self.1.agent_call(DEVICE).await.unwrap();
+            }
+            result
+        }
+        async fn image(&self, _: &LookinApp, _: Option<u64>, _: bool) -> LookinResult<LookinImage> {
+            unreachable!()
+        }
+        async fn read(
+            &self,
+            _: &LookinApp,
+            _: Vec<LookinPropertyRequest>,
+        ) -> LookinResult<Vec<Option<String>>> {
+            unreachable!()
+        }
+        async fn modify(
+            &self,
+            app: &LookinApp,
+            change: LookinChange,
+        ) -> LookinResult<Vec<LookinAttribute>> {
+            self.0.modify(app, change).await
+        }
+    }
+    for replaced in [false, true] {
+        let holds = Arc::new(FakeDeviceHolds::default());
+        let lookin = setup(vec![]).lookin;
+        let h = Harness::with(vec![Some(ApprovalDecision::AllowOnce)], |host| {
+            host.holds = Some(holds.clone());
+            host.lookin = Some(Arc::new(Lookup(lookin.clone(), holds.clone(), replaced)));
+        });
+        h.session.keep_to_device_holds();
+        let out = h
+            .call(
+                "lookin_modify_view",
+                json!({"device":DEVICE,"id":"#20","attribute":"hidden","value":true}),
+            )
+            .await;
+        assert_eq!(lookin.changes().len(), usize::from(!replaced), "{out:?}");
+        if replaced {
+            assert!(out.unwrap_err().to_string().contains("ended"));
+        } else {
+            assert!(!out.unwrap().is_error);
+        }
+    }
+}

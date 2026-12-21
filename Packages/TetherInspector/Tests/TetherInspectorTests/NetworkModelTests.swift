@@ -162,6 +162,34 @@ import TetherInspectorTesting
 
     // MARK: Capture
 
+    @Test func demoCaptureCleanupLeavesItsReplacementRunning() async throws {
+        let first = try await service.startCaptureReporting(on: base)
+        #expect(first.started)
+        let original = try #require(first.status.captureID)
+        let reused = try await service.startCaptureReporting(on: base)
+        #expect(!reused.started)
+        #expect(reused.status.captureID == original)
+        try await service.stopCapture(deviceID: deviceID, captureID: original)
+        #expect(await !service.status(for: deviceID).isCapturing)
+
+        let next = try await service.startCaptureReporting(on: base)
+        let replacement = try #require(next.status.captureID)
+        #expect(replacement != original)
+        try await service.stopCapture(deviceID: deviceID, captureID: original)
+        let offline = NetworkConditions.Preset.offline.conditions
+        await #expect(throws: DeviceError.self) {
+            _ = try await service.setConditions(offline, for: deviceID, captureID: original)
+        }
+        #expect(await service.status(for: deviceID) == next.status)
+        let changed = try await service.setConditions(offline, for: deviceID, captureID: replacement)
+        #expect(changed.conditions == offline)
+        try await service.stopCapture(deviceID: deviceID, captureID: replacement)
+        let stopped = await service.status(for: deviceID)
+        #expect(!stopped.isCapturing)
+        #expect(stopped.captureID == nil)
+        #expect(stopped.conditions == nil)
+    }
+
     @Test func startAndStopCapture() async {
         let (model, task) = await running()
         defer { task.cancel() }

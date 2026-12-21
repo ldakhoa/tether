@@ -708,6 +708,11 @@ the headers as sent, credentials included. `x` asks where to save the capture as
 set by hand, and `n` opens Network Conditions: the Mac's presets, and latency, download and upload
 limits, failure rate and hosts typed one at a time.
 
+When connected to the Mac app, `tether watch` and `tether network conditions` can change
+conditions only on a capture the agents started or took over with `tether network start`.
+This also applies to devices outside Fleet. On a shared device, taking over a capture
+means that it stops when the agents' session ends.
+
 The list is read with `network_requests` every 10 seconds while capture runs and the tab shows it
 unpaused, each time only what changed, and on Control-R; at most 500 requests are kept. A request
 is read with `network_request` when opened.
@@ -861,8 +866,11 @@ If control changes during a build, `tether build-run` skips the install. If the 
 has already launched, the result says so. During a gesture lasting a second or more,
 Tether checks control every quarter second. A path swipe, drag, pinch or scripted gesture
 can stop partway. A straight swipe or long press sent as one request can run to its end,
-up to 60 seconds. A button hold, typed string or key sequence can finish too. Do not
-repeat input already sent.
+up to 60 seconds. A button hold or text sent in a single request can finish too.
+Tether checks before each search drag, form field, separate keyboard stroke and Return.
+If a gesture ends without confirmation, check the device for partial delivery before
+continuing. Never repeat input already sent. A repeated batch step interrupted between
+attempts reports its last action and omits the count and the condition result.
 
 After takeover, a command that ran for a second or more since the last check fails and
 reports what it sent. The Mac withholds the screen, its changes and the outcome of any wait.
@@ -878,13 +886,25 @@ is never saved. When the holder refuses a command or withholds its result, the a
 lose their refs for that device. Run `tether elements --refs` again once you have it back.
 If no call was refused or withheld, earlier refs can still work.
 
-`tether release <device>` gives a device back at once; one the agents leave alone for the grace
-period is released by itself. Such a Mac also refuses a free device while it is too busy,
-starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
-long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
-<percent|off>` and `--agent-devices <count|auto>` set both
-([When a Mac is full](fleet-sessions.md#when-a-mac-is-full)). [One person per device](fleet-sessions.md#one-person-per-device) says how sessions
-work.
+`tether release <device>` ends the agents' session. The Mac also releases a device after the
+grace period without a call. Collect recordings, network captures and rolling frame buffers
+before release. A batch that starts or stops any of these or changes network conditions
+stays with its original session.
+If that session ends while the batch waits, it stops before the next step, even if another
+agent has since claimed the device.
+
+Release, takeover and expiry stop recordings, captures and buffers, including cancelled starts and a
+capture that `tether network start` found already running. The next session waits for cleanup.
+A failed proxy reset can leave the device pointing at a stopped proxy. If `tether network
+status` reports this, retry `tether network stop` while you hold the device. During cleanup the
+Mac retries failed stops after 30 seconds, then doubles the delay up to ten minutes. The
+device stays unavailable until all calls have returned and cleanup has succeeded.
+
+A busy Mac can refuse a free device. It starts one device at a time and limits how many the
+agents can keep running. A queued `tether boot` waits up to 30 seconds and reports the delay.
+See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full) for `tether serve --load-limit
+<percent|off>` and `--agent-devices <count|auto>`.
+[One person per device](fleet-sessions.md#one-person-per-device) explains how sessions work.
 
 ## Device sound
 

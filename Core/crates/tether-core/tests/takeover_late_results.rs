@@ -41,6 +41,14 @@ impl DeviceHolds for Holder {
         }
     }
 
+    async fn claim_work(
+        self: Arc<Self>,
+        id: &str,
+    ) -> Result<Arc<dyn tether_core::device_holds::WorkPermit>, String> {
+        self.agent_call(id).await?;
+        Ok(Arc::new(common::ScriptedHold(self, id.to_owned())))
+    }
+
     async fn release(&self, _: &str) -> bool {
         false
     }
@@ -71,6 +79,7 @@ fn touches(phone: &FakeSession) -> usize {
 /// after it sees its first screen.
 #[derive(Clone)]
 struct SlowPhone {
+    lost_reply: bool,
     phone: Arc<FakeSession>,
     delay: Arc<AtomicBool>,
 }
@@ -147,7 +156,13 @@ impl DeviceSession for SlowPhone {
     async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
         self.phone.send_touch(TouchPhase::Began, from).await?;
         sleep(duration).await;
-        self.phone.send_touch(TouchPhase::Ended, to).await
+        self.phone.send_touch(TouchPhase::Ended, to).await?;
+        if self.lost_reply {
+            return Err(tether_core::model::DeviceError::OperationFailed(
+                PRIVATE.into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn long_press(&self, point: Point, duration: Duration) -> DeviceResult<()> {
@@ -347,6 +362,7 @@ impl Agent {
         Self::new(
             command,
             Some(SlowPhone {
+                lost_reply: false,
                 phone: FakeBackend::new().fake_session(DEVICE).unwrap(),
                 delay: Arc::new(AtomicBool::new(command.is_empty())),
             }),
@@ -576,7 +592,18 @@ async fn observed(search: bool, take: bool) {
         a.phone.set_tree_process_ids(&[77]);
         a.phone.set_launches_stay_behind(true);
         let change = async {
-            sleep(Duration::from_millis(50)).await;
+            if search {
+                // Exercise withholding the count of multiple drags. The next drag
+                // cannot start after a takeover, so take during the second one.
+                for _ in 0..200 {
+                    if touches(&a.phone) >= 2 {
+                        break;
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            } else {
+                sleep(Duration::from_millis(50)).await;
+            }
             a.holder.0.store(take, Ordering::SeqCst);
             sleep(Duration::from_millis(1050)).await;
             a.phone.set_ui_tree(screen(&["Wanted", PRIVATE]));
@@ -887,6 +914,7 @@ async fn a_late_batch_result_keeps_the_app_operation_once() {
             let holder = Arc::new(Holder::default());
             let phone = FakeBackend::new().fake_session(DEVICE).unwrap();
             let slow = SlowPhone {
+                lost_reply: false,
                 phone: phone.clone(),
                 delay: Arc::new(AtomicBool::new(true)),
             };
@@ -1190,6 +1218,7 @@ async fn an_app_file_is_not_replaced_if_control_changes_during_the_file_check() 
             b"before",
         );
         let slow = SlowPhone {
+            lost_reply: false,
             phone: phone.clone(),
             delay: Arc::new(AtomicBool::new(true)),
         };
@@ -1243,6 +1272,7 @@ async fn a_late_snapshot_change_is_acknowledged_once_without_the_snapshot_name()
             }]
         }));
         let slow = SlowPhone {
+            lost_reply: false,
             phone: phone.clone(),
             delay: Arc::new(AtomicBool::new(true)),
         };
@@ -1397,4 +1427,37 @@ async fn a_completed_simulator_rename_keeps_just_the_receipt() {
         manage_during_takeover("rename_simulator", json!({"name":PRIVATE}), true).await;
     assert_eq!(sent, ["rename"]);
     assert_eq!(message.matches("Sent the rename request.").count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unconfirmed_gesture_after_takeover_warns_against_replay() {
+    for path in ["direct", "batch"] {
+        let a = Agent::new(
+            "ready",
+            Some(SlowPhone {
+                phone: FakeBackend::new().fake_session(DEVICE).unwrap(),
+                delay: Arc::new(AtomicBool::new(false)),
+                lost_reply: true,
+            }),
+        );
+        let args = json!({"from_x":80,"from_y":350,"to_x":80,"to_y":170,"duration_ms":1500,"return_ui":true,"format":"json"});
+        let person = async {
+            sleep(Duration::from_millis(400)).await;
+            assert_eq!(touches(&a.phone), 1);
+            a.holder.0.store(true, Ordering::SeqCst);
+            a.phone.tree_reads()
+        };
+        let (reply, reads) = tokio::join!(a.call(path, "swipe", args), person);
+        let text = refused(reply);
+        let result: Value = serde_json::from_str(&text).unwrap();
+        assert!(result["screen_withheld"].is_string(), "{text}");
+        let receipt = result["action"].as_str().unwrap_or_default();
+        assert!(
+            receipt.contains("part or all") && receipt.contains("Do not repeat"),
+            "{text}"
+        );
+        assert_eq!(touches(&a.phone), 1);
+        assert_eq!(a.phone.touches().last().unwrap().0, TouchPhase::Ended);
+        assert_eq!(a.phone.tree_reads(), reads);
+    }
 }

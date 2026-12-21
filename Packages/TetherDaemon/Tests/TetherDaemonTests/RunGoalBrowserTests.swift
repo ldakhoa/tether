@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import TetherAgent
-import TetherRemoteHost
+@testable import TetherRemoteHost
 @testable import TetherDaemonCore
 @testable import TetherRemoteClient
 
@@ -251,5 +251,87 @@ struct RunGoalBrowserTests {
         #expect(try await enabled(browser))
         browser.close()
         try await third.stop()
+    }
+
+    /// A runner that can tell which recording runs and records calls for network cleanup checks.
+    final class Lookups: BrowserJevSettings.Runner, RemoteRecordingLookup, @unchecked Sendable {
+        private let lock = NSLock()
+        private let recordings: [String: URL]
+        private var seenCalls: [RemoteToolCall] = []
+
+        init(recordings: [String: URL]) {
+            self.recordings = recordings
+        }
+
+        var calls: [RemoteToolCall] { lock.withLock { seenCalls } }
+
+        func tools() async -> [RemoteTool] { [] }
+        func validateLogDevice(_ deviceID: String) async throws {}
+        func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String { "" }
+        func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {}
+
+        func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+            lock.withLock { seenCalls.append(call) }
+            switch call.tool {
+            case "network_start":
+                return RemoteToolOutput(text: "Started.", captureID: 7)
+            case "network_status":
+                return RemoteToolOutput(text: #"{"capturing":true}"#, captureID: 7)
+            case "network_stop":
+                return RemoteToolOutput(text: "Stopped.")
+            default:
+                throw RemoteToolRefusal("none")
+            }
+        }
+
+        func runningRecording(on deviceID: String) async throws -> URL? {
+            recordings[deviceID]
+        }
+    }
+
+    /// A session's cleanup stops only its own recording and network capture: the switch forwards
+    /// recording identity (returning nil when none runs), refuses cleanly when the wrapped runner
+    /// lacks lookup, and passes direct capture IDs and targeted cleanup requests straight through.
+    @Test func theSwitchPassesOnRecordingIdentityAndTargetedNetworkCleanup() async throws {
+        let movie = URL(filePath: "/Users/someone/movie.mov")
+        let lookups = Lookups(recordings: ["device": movie])
+        let settings = BrowserRunGoalSettings(lookups, refusal: nil, read: { false }, write: { _ in }, sources: { [] })
+
+        // Direct capture IDs in outputs and targeted cleanup flags in calls pass through unchanged.
+        var start = RemoteToolCall(
+            clientID: "browser", clientName: "Test Browser", deviceID: "device", tool: "network_start",
+            argumentsJSON: "{}", allowsNetworkCapture: true
+        )
+        #expect(try await settings.call(start).captureID == 7)
+        start.tool = "network_status"
+        start.argumentsJSON = #"{"format":"json"}"#
+        #expect(try await settings.call(start).captureID == 7)
+
+        var stopCapture = RemoteToolCall(
+            clientID: "browser", clientName: "Test Browser", deviceID: "device", tool: "network_stop",
+            argumentsJSON: "{}", allowsNetworkCapture: true
+        )
+        stopCapture.networkCleanup = .capture(7)
+        _ = try await settings.call(stopCapture)
+
+        var stopRoute = stopCapture
+        stopRoute.networkCleanup = .routeReset
+        _ = try await settings.call(stopRoute)
+
+        #expect(lookups.calls.map(\.tool) == ["network_start", "network_status", "network_stop", "network_stop"])
+        #expect(lookups.calls.map(\.networkCleanup) == [nil, nil, .capture(7), .routeReset])
+        #expect(lookups.calls.map(\.allowsNetworkCapture) == [true, true, true, true])
+
+        // Match RemoteControlServer's runtime cast so this test compiles even without forwarding.
+        let lookup = try #require((settings as any RemoteToolRunner) as? any RemoteRecordingLookup)
+        #expect(try await lookup.runningRecording(on: "device")?.path == movie.path)
+        #expect(try await lookup.runningRecording(on: "idle-device") == nil)
+
+        let plain = BrowserRunGoalSettings(NoTools(), refusal: nil, read: { false }, write: { _ in }, sources: { [] })
+        let plainLookup = try #require((plain as any RemoteToolRunner) as? any RemoteRecordingLookup)
+        let refusal = await #expect(throws: RemoteToolRefusal.self) {
+            try await plainLookup.runningRecording(on: "device")
+        }
+        #expect(refusal?.message == "This runner cannot tell which recording runs.")
     }
 }

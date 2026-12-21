@@ -410,6 +410,7 @@ impl ToolSession {
         max_steps: usize,
         save: Option<&Path>,
         device: Option<&DeviceDescriptor>,
+        context: &super::CallContext<'_>,
     ) -> Result<ToolOutput, ToolFailure> {
         let device =
             device.ok_or_else(|| ToolFailure::Invalid("run_goal needs a device.".into()))?;
@@ -419,7 +420,7 @@ impl ToolSession {
         let stop = parent.child_token();
         let work = with_cancellation(
             stop.clone(),
-            self.drive_goal(goal, app, max_steps, save, device, deadline),
+            context.drive_goal(goal, app, max_steps, save, device, deadline),
         );
         tokio::pin!(work);
         // Dropping a device operation can abandon a gesture mid-touch.
@@ -444,7 +445,9 @@ impl ToolSession {
              Check the device before continuing. Do not repeat uncertain input.".into(),
         ))
     }
+}
 
+impl super::CallContext<'_> {
     async fn drive_goal(
         &self,
         goal: &str,
@@ -463,20 +466,21 @@ impl ToolSession {
                 path.display()
             )));
         }
-        let source = self.goal_source().map_err(ToolFailure::Failed)?;
+        let source = self.session.goal_source().map_err(ToolFailure::Failed)?;
         let setup = ModelSetup {
             source: source.source,
             program: source.program.clone().unwrap_or_default(),
             model: source.model.clone(),
             effort: source.effort.clone(),
             system: prompt::system(),
-            home: self.host.goals.home(),
+            home: self.session.host.goals.home(),
         };
         let model_name = match &setup.effort {
             Some(effort) => format!("{} {} ({effort})", source.source.title(), setup.model),
             None => format!("{} {}", source.source.title(), setup.model),
         };
         let starter: Arc<dyn ModelStarter> = self
+            .session
             .host
             .goals
             .starter()
@@ -511,7 +515,7 @@ impl ToolSession {
         }
         // The opening screen may have finished long before the model started. Check
         // again before sending it or including it in a startup failure.
-        if let Err(sentence) = self.ask_holder_again(device).await? {
+        if let Err(sentence) = self.check(Some(device)).await? {
             return Ok(log.output(Status::Taken(sentence), &opening, &model_name, started));
         }
         if opening.declined {
@@ -559,7 +563,7 @@ impl ToolSession {
             log.replies += 1;
             if let Err(error) = unless_cancelled(conversation.send(&message)).await? {
                 // A failed send can also have waited since the last screen check.
-                if let Err(sentence) = self.ask_holder_again(device).await? {
+                if let Err(sentence) = self.check(Some(device)).await? {
                     break Status::Taken(sentence);
                 }
                 break Status::ModelError(error.to_string());

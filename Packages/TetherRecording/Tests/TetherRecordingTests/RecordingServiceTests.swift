@@ -27,6 +27,25 @@ struct RecordingServiceTests {
         }
     }
 
+    @Test("a session can finish only its own movie", arguments: [false, true])
+    func conditionalFinish(indexed: Bool) async throws {
+        try await withTemporaryDirectory { directory in
+            let recorder = makeRecorder(in: directory, now: { fixedDate })
+            let service: any RecordingService = indexed ? IndexedRecordingService(recorder) : recorder
+            let session = makeSession(name: "Test Phone")
+            let id = session.device.id
+            let first = try await service.startRecording(of: session, to: nil)
+            try await service.finishRecording(deviceID: id, ifWriting: first.url)
+            #expect(await service.activeRecordings().isEmpty)
+            #expect(FileManager.default.fileExists(atPath: first.url.path))
+            let second = try await service.startRecording(of: session, to: nil)
+            try #require(second.url != first.url)
+            try await service.finishRecording(deviceID: id, ifWriting: first.url)
+            #expect(await service.activeRecordings() == [second])
+            #expect(try await service.stopRecording(deviceID: id) == second.url)
+        }
+    }
+
     @Test("characters a file name cannot hold are replaced")
     func unsafeCharacters() async throws {
         try await withTemporaryDirectory { directory in

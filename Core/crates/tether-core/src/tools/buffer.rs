@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
+use super::left_running::{self, ROLLING_BUFFER};
 use super::{
     Content, Tool, ToolFailure, ToolHost, ToolOutput,
     args::{Args, expand_tilde},
 };
+use crate::device_holds::{LeftRunning, WorkPermit};
 use crate::model::DeviceDescriptor;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,19 +95,53 @@ impl BufferCall {
     }
 }
 
+/// Runs one buffer call on `device`. `holds`, for an agent's call, is told about a buffer the
+/// call starts or stops, so the end of the agents' session stops a buffer they left running (see
+/// [`left_running`]).
 pub(super) async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &BufferCall,
+    holds: Option<&Arc<dyn WorkPermit>>,
 ) -> Result<ToolOutput, ToolFailure> {
     let service = host
         .rolling_buffer
         .as_ref()
         .ok_or_else(|| ToolFailure::Failed("Rolling frame buffers are unavailable.".into()))?;
-    let result = service
-        .buffer(&device.id, call)
-        .await
-        .map_err(ToolFailure::Failed)?;
+    let (buffers, id, asked) = (service.clone(), device.id.clone(), call.clone());
+    let result = match holds {
+        Some(holds) if call.tool == Tool::BufferStart => {
+            let buffer = async move {
+                let started = buffers.buffer(&id, &asked).await;
+                let left = started.is_ok().then_some(LeftRunning::RollingBuffer);
+                (started, left)
+            };
+            let (started, runs_on) =
+                left_running::start(host, holds, &device.id, ROLLING_BUFFER, buffer).await?;
+            let started = started.map_err(ToolFailure::Failed)?;
+            if !runs_on {
+                return Ok(ToolOutput::text(left_running::cleanup_pending(
+                    "The rolling frame buffer",
+                    &device.name,
+                )));
+            }
+            started
+        }
+        Some(holds) if call.tool == Tool::BufferStop => {
+            let stopping = async move {
+                let stopped = buffers.buffer(&id, &asked).await;
+                let work = stopped.is_ok().then_some(LeftRunning::RollingBuffer);
+                (stopped, work)
+            };
+            left_running::stop(host, holds, &device.id, ROLLING_BUFFER, stopping)
+                .await?
+                .map_err(ToolFailure::Failed)?
+        }
+        _ => service
+            .buffer(&device.id, call)
+            .await
+            .map_err(ToolFailure::Failed)?,
+    };
     let mut output = ToolOutput::text(result.json);
     if let Some(data) = result.jpeg {
         output.content.push(Content::Image {

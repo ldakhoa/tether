@@ -693,6 +693,9 @@ public final class RemoteControlServer: Sendable {
         let (listener, sessions, polling, monitor, wasStopped, afterStoppingPairing) = state.withLock { state in
             state.simulatorAccess?.revoke()
             state.simulatorAccess = nil
+            // Clearing established below means the closing connections cannot
+            // report their own last departure. Cover their in-flight calls too.
+            stopBrowserCaptures(clients: state.clients)
             defer {
                 state.listener = nil
                 state.sessions = [:]
@@ -1202,35 +1205,36 @@ public final class RemoteControlServer: Sendable {
             // A reconnect may have taken a snapshot of the trust list before revocation.
             guard let index = state.clients.firstIndex(where: { $0.id == clientID }) else { return (nil, .revoked) }
             state.established[session.id] = clientID
+            browserCapture.clientReturned(clientID)
             state.clients[index].lastConnectedAt = Date()
             return (state.clients, nil)
         }
         guard let clients else { return refusal }
         try? credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
-        browserCapture.clientReturned(clientID)
         updateRunningStatus()
         return nil
     }
 
     func sessionEnded(_ session: HostClientSession) {
-        let (removed, gone) = state.withLock { state -> (Bool, String?) in
+        let removed = state.withLock { state in
             let clientID = state.established.removeValue(forKey: session.id)
             let removed = state.sessions.removeValue(forKey: session.id) != nil
             state.tailnetSessions.remove(session.id)
             // The client is gone once its last session is: a page open in two tabs is not.
-            let gone = clientID.flatMap { state.established.values.contains($0) ? nil : $0 }
-            return (removed, gone)
+            // Record this before a new tab can cancel the departure. Never
+            // deliver an earlier departure after a later connection.
+            if let clientID, !state.established.values.contains(clientID), let toolRunner {
+                let name = state.clients.first { $0.id == clientID }?.name ?? "Browser"
+                browserCapture.clientLeft(clientID, name: name, runner: toolRunner, log: log)
+            }
+            return removed
         }
         if removed { updateRunningStatus() }
         if let deviceSessions {
             Task { await deviceSessions.disconnect(session.id) }
         }
         browserDownloads.sessionEnded(session.id)
-        if let gone, let toolRunner {
-            let name = pairedClients.first { $0.id == gone }?.name ?? "Browser"
-            browserCapture.clientLeft(gone, name: name, runner: toolRunner, log: log)
-        }
     }
 
     /// The person a paired client belongs to, for `DeviceSessions`.
@@ -1538,9 +1542,9 @@ public final class RemoteControlServer: Sendable {
                 state.replayAccess = SessionAccessGrant()
                 state.simulatorAccess?.revoke()
                 state.simulatorAccess = nil
+                stopBrowserCaptures(clients: state.clients)
             }
         }
-        if !allowed { stopBrowserCaptures() }
     }
 
     var replayAccess: SessionAccessGrant? {
@@ -1568,12 +1572,23 @@ public final class RemoteControlServer: Sendable {
     /// of `allowsBrowserTools`, off by default, because captured traffic shows credentials as
     /// the device's apps sent them.
     public var allowsBrowserNetworkCapture: Bool { browserCapture.allowed }
+    var browserNetworkCaptureRefusal: String { browserCapture.refusal }
 
     /// Allows or stops browser use of network capture. Turning it off stops the captures
     /// browsers started; a capture started on the Mac keeps running.
     public func setAllowsBrowserNetworkCapture(_ allowed: Bool) {
-        browserCapture.allowed = allowed
-        if !allowed { stopBrowserCaptures() }
+        state.withLock { state in
+            browserCapture.allowed = allowed
+            if !allowed { stopBrowserCaptures(clients: state.clients) }
+        }
+    }
+
+    func admitBrowserCaptureChange(on connection: UUID) -> BrowserNetworkCapture.Admission? {
+        state.withLock { state in
+            guard state.toolsAllowed, let id = state.established[connection],
+                  let client = state.clients.first(where: { $0.id == id }) else { return nil }
+            return browserCapture.admitChange(from: id, name: client.name)
+        }
     }
 
     /// What a browser is told when it asks for capture while it is not allowed. By default it
@@ -1612,7 +1627,7 @@ public final class RemoteControlServer: Sendable {
     /// session had the device to itself.
     func runBrowserTool(
         _ call: RemoteToolCall, session: UUID, work: SessionWorkTicket? = nil, on runner: any RemoteToolRunner,
-        deletingFree: Bool = false
+        deletingFree: Bool = false, captureAdmission: BrowserNetworkCapture.Admission? = nil
     ) async throws -> RemoteToolOutput {
         if deletingFree {
             guard let deviceSessions, allowsBrowserTools, call.tool == "delete_simulator" else {
@@ -1635,23 +1650,36 @@ public final class RemoteControlServer: Sendable {
             }
         }
         var call = call
-        if let work { call.networkSince = work.since }
+        if let work { call.sessionSince = work.since }
+        if call.tool == "start_recording" || call.tool == "network_start" {
+            call.startReceipt = RemoteStartReceipt()
+        }
+        let recording = call.tool == "start_recording" || call.tool == "stop_recording"
+        if recording { try browserRecordings.beginOperation(on: call.deviceID) }
+        defer { if recording { browserRecordings.endOperation(on: call.deviceID) } }
         let output: RemoteToolOutput
         do {
             output = try await browserRecordings.run(
                 call, session: session, deviceSession: work?.sessionID, lookup: runner as? any RemoteRecordingLookup
             ) {
-                try await browserCapture.run(call, deviceSession: work?.sessionID, on: runner)
+                try await browserCapture.run(call, deviceSession: work?.sessionID, admission: captureAdmission, on: runner) { update in
+                    // A withdrawn preflight leaves the existing retry intact.
+                    // A failed stop may need to follow an in-flight cleanup.
+                    if let deviceSessions, let work {
+                        await leaveCleanup(
+                            after: call, in: work, to: deviceSessions, runner: runner, networkUpdate: update)
+                    }
+                }
             }
         } catch {
             // A start withdrawn with its session, or given up on, may still have started what it
             // asked for; if it did, it is the session's to clean up like any other.
-            if let deviceSessions, let work, ["start_recording", "network_start"].contains(call.tool) {
+            if let deviceSessions, let work, call.tool == "start_recording" {
                 await leaveCleanup(after: call, in: work, to: deviceSessions, runner: runner)
             }
             throw error
         }
-        if let deviceSessions, let work, !output.isError {
+        if recording, let deviceSessions, let work, !output.isError || call.startReceipt?.confirmed?.movie != nil {
             await leaveCleanup(after: call, in: work, to: deviceSessions, runner: runner)
         }
         return output
@@ -1660,7 +1688,8 @@ public final class RemoteControlServer: Sendable {
     /// Leaves the session of `work` to stop what `call` started on its device: a recording, which
     /// stays on the Mac, and a network capture.
     private func leaveCleanup(
-        after call: RemoteToolCall, in work: SessionWorkTicket, to sessions: DeviceSessions, runner: any RemoteToolRunner
+        after call: RemoteToolCall, in work: SessionWorkTicket, to sessions: DeviceSessions,
+        runner: any RemoteToolRunner, networkUpdate: BrowserNetworkCapture.CleanupUpdate? = nil
     ) async {
         let log = self.log
         switch call.tool {
@@ -1673,16 +1702,19 @@ public final class RemoteControlServer: Sendable {
             await sessions.leaveCleanup("recording", for: work) {
                 try await recordings.stopLeftRunning(
                     on: stop.deviceID, by: work.sessionID, lookup: runner as? any RemoteRecordingLookup
-                ) {
-                    try await runner.call(stop)
+                ) { movie in
+                    var request = stop
+                    request.recordingCleanup = movie
+                    return try await runner.call(request)
                 }
                 log("Cleaned up after the recording a session started on a device.")
             }
         case "stop_recording":
             await sessions.removeCleanup("recording", for: work)
-        case "network_start" where browserCapture.isCapturing(call.deviceID, for: work.sessionID):
+        case "network_start", "network_stop", "network_status", "network_requests":
+            guard let networkUpdate else { return }
             let capture = browserCapture
-            await sessions.leaveCleanup("network", for: work) {
+            await sessions.updateNetworkCleanup(networkUpdate, for: work, capture: capture) {
                 try await capture.endCapture(
                     on: call.deviceID, of: work.sessionID, clientID: call.clientID, name: call.clientName, runner: runner
                 )
@@ -1693,10 +1725,10 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
-    private func stopBrowserCaptures() {
+    private func stopBrowserCaptures(clients: [PairedClient]) {
         guard let toolRunner else { return }
         browserCapture.stopAll(runner: toolRunner, clientName: { id in
-            self.pairedClients.first { $0.id == id }?.name ?? "Browser"
+            clients.first { $0.id == id }?.name ?? "Browser"
         }, log: log)
     }
 

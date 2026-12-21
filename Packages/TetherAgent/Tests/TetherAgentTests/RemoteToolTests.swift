@@ -131,6 +131,45 @@ import TetherCore
         #expect(fixture.approvals.requests.isEmpty)
     }
 
+    @Test func historyHonorsTheSessionThroughTheBridge() async throws {
+        let fixture = Fixture()
+        let phone = try await fixture.phone()
+        let since = Date().addingTimeInterval(-10)
+        let date = since.addingTimeInterval(5)
+        var unknown = LogEntry(date: date, process: "Notes", message: "undated")
+        unknown.dateIsEstimated = true
+        phone.setLogs([
+            LogEntry(date: since.addingTimeInterval(-5), process: "Notes", message: "earlier"),
+            LogEntry(date: date, process: "Notes", message: "current"), unknown,
+        ])
+        var report = DiagnosticReport(id: "unknown", kind: .crash, name: "unknown.ips", processName: "Notes", date: date)
+        report.dateIsEstimated = true
+        phone.setReports([
+            DiagnosticReport(id: "old", kind: .crash, name: "old.ips", processName: "Notes", date: since.addingTimeInterval(-5)),
+            DiagnosticReport(id: "new", kind: .crash, name: "new.ips", processName: "Notes", date: date), report,
+        ])
+        func read(_ tool: String, _ args: String, after start: Date?) async throws -> String {
+            try await fixture.server.callRemoteTool(
+                clientID: "browser-1", clientName: "Test Browser", deviceID: "FAKE-IPHONE",
+                tool: tool, argumentsJSON: args, timeout: .seconds(10), sessionSince: start
+            ).text
+        }
+        let logs = try await read("read_logs", #"{"last_seconds":86400}"#, after: since)
+        #expect(logs.contains("current"))
+        #expect(!logs.contains("earlier"))
+        #expect(!logs.contains("undated"))
+        let reports = try await read("list_crash_reports", #"{"format":"json"}"#, after: since)
+        #expect(reports.contains("new.ips"))
+        #expect(!reports.contains("old.ips"))
+        #expect(!reports.contains("unknown.ips"))
+        await #expect(throws: AgentRemoteToolError.self) {
+            try await read("read_crash_report", #"{"id":"old"}"#, after: since)
+        }
+        let all = try await read("read_logs", "{}", after: nil)
+        #expect(all.contains("earlier"))
+        #expect(all.contains("undated"))
+    }
+
     @Test func anAllowedToolRunsWithoutAskingOrTheSocket() async throws {
         let fixture = Fixture()
         let output = try await fixture.server.callRemoteTool(

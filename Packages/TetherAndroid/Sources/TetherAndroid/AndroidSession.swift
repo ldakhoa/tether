@@ -1772,16 +1772,25 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     // MARK: Crash reports
 
+    // DropBox dates are wall-clock times in the guest, which may be in a
+    // different time zone from the Mac. Unknown dates remain useful locally.
+    private func reportTimeZone() async -> TimeZone? {
+        guard let zone = try? await adb.shell("getprop persist.sys.timezone", timeout: .seconds(5)).output else { return nil }
+        return TimeZone(identifier: zone.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     public func diagnosticReports() async throws -> [DiagnosticReport] {
+        let timeZone = await reportTimeZone()
         let output = try await adb.check("dumpsys dropbox", timeout: .seconds(30), operation: "listing crash reports")
         var reports: [DiagnosticReport] = []
-        for entry in AndroidParsing.dropboxEntries(output) {
+        for entry in AndroidParsing.dropboxEntries(output, timeZone: timeZone ?? .current) {
             guard let kind = AndroidParsing.reportKind(dropboxTag: entry.tag) else { continue }
             let seconds = Int(entry.date.timeIntervalSince1970)
-            reports.append(
-                DiagnosticReport(
-                    id: "\(entry.tag)@\(seconds)", kind: kind, name: "\(entry.tag)-\(seconds).txt", processName: entry.tag,
-                    date: entry.date))
+            var report = DiagnosticReport(
+                id: "\(entry.tag)@\(seconds)", kind: kind, name: "\(entry.tag)-\(seconds).txt", processName: entry.tag,
+                date: entry.date)
+            if timeZone == nil { report.dateIsEstimated = true }
+            reports.append(report)
         }
         return reports.sorted { $0.date > $1.date }
     }
@@ -1791,10 +1800,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             throw DeviceError.operationFailed("No crash report \(id).")
         }
         let tag = String(id[..<at])
+        let timeZone = await reportTimeZone()
         let output = try await adb.check(
             "dumpsys dropbox --print \(AndroidParsing.shellQuoted(tag))", timeout: .seconds(30), operation: "reading a crash report")
         for section in output.components(separatedBy: "========================================") {
-            if let entry = AndroidParsing.dropboxEntries(section).first,
+            if let entry = AndroidParsing.dropboxEntries(section, timeZone: timeZone ?? .current).first, entry.tag == tag,
                 Int(entry.date.timeIntervalSince1970) == Int(seconds)
             {
                 return Data(section.trimmingCharacters(in: .whitespacesAndNewlines).utf8)

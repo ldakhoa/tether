@@ -1,7 +1,7 @@
 //! Runs the commands of [`step_text`](super::super::step_text) on one device: `run_steps` hands
 //! it a whole text, and a caller that receives commands one at a time (as a model writes them)
 //! can hand it each group as it is complete. Every command becomes a call of its tool through
-//! [`ToolSession::run_one`], so it asks approval, shows in the activity feed and keeps that
+//! [`ToolSession::run_unless_taken`], so it asks approval, shows in the activity feed and keeps that
 //! tool's rules exactly as when an agent calls the tool itself.
 //!
 //! The commands are a plan written against the screen the writer last saw, so the run stops,
@@ -83,7 +83,7 @@ struct Stop {
 }
 
 pub(crate) struct StepRun<'a> {
-    tools: &'a ToolSession,
+    context: &'a super::CallContext<'a>,
     device: &'a DeviceDescriptor,
     /// The screen the next command acts on: the one the last command left, or before the first,
     /// the screen read when the run began. `None` before the only command of a run, which has
@@ -180,8 +180,8 @@ impl<'a> StepRun<'a> {
     /// device since, and the first command would be blamed for a page change it did not make.
     /// The first command's page change only matters to a command after it, and only a `wait`
     /// looks a ref up before it runs, so a run of one other command skips the read.
-    pub(crate) async fn begin(
-        tools: &'a ToolSession,
+    pub(super) async fn begin(
+        context: &'a super::CallContext<'a>,
         device: &'a DeviceDescriptor,
         groups: &[&[Line]],
     ) -> Result<Self, ToolFailure> {
@@ -198,29 +198,29 @@ impl<'a> StepRun<'a> {
         });
         let screen = if groups.len() > 1 || waits_for_a_ref {
             // The device's turn may have been long in coming: ask its holder before reading.
-            if let Err(sentence) = tools.ask_holder_again(device).await? {
-                let mut run = Self::from_screen(tools, device, None);
+            if let Err(sentence) = context.check(Some(device)).await? {
+                let mut run = Self::from_screen(context, device, None);
                 run.stop_refused(groups.first().and_then(|group| group.first()), sentence);
                 return Ok(run);
             }
-            let session = steps::live_session(&tools.host, device).await?;
+            let session = steps::live_session(&context.session.host, device).await?;
             Some(steps::read(session.as_ref()).await?)
         } else {
             None
         };
-        Ok(Self::from_screen(tools, device, screen))
+        Ok(Self::from_screen(context, device, screen))
     }
 
     /// Starts a run on `screen`, the screen whoever wrote the commands was shown, read while
     /// the caller held the device's turn: `run_goal` shows its model the screen a run left and
     /// runs the model's next commands from it.
-    pub(crate) fn from_screen(
-        tools: &'a ToolSession,
+    pub(super) fn from_screen(
+        context: &'a super::CallContext<'a>,
         device: &'a DeviceDescriptor,
         screen: Option<UiElement>,
     ) -> Self {
         Self {
-            tools,
+            context,
             device,
             screen,
             screen_text: None,
@@ -239,11 +239,11 @@ impl<'a> StepRun<'a> {
         }
     }
 
-    /// Asks the device's holder again (see [`ToolSession::ask_holder_again`]). An answer that
+    /// Asks the device's holder again (see [`super::CallContext::check`]). An answer that
     /// lets the run go on shows that the last command's outcome was read while the device was
     /// the agents'.
     async fn ask(&mut self) -> Result<Result<(), String>, ToolFailure> {
-        let answer = self.tools.ask_holder_again(self.device).await?;
+        let answer = self.context.check(Some(self.device)).await?;
         if answer.is_ok() {
             self.unread = None;
         }
@@ -324,26 +324,30 @@ impl<'a> StepRun<'a> {
             }
         };
         let mut recorder = ActivityRecorder::new(
-            self.tools.host.observer.clone(),
-            self.tools.client(),
+            self.context.session.host.observer.clone(),
+            self.context.session.client(),
             parsed.tool.name(),
         );
         recorder.begin(parsed.call.summary(), Some(self.device.id.clone()));
-        let began = tokio::time::Instant::now();
-        let report = super::exec::CallReport::default();
-        let result = {
+        let context = super::CallContext::new(self.context.session, self.context.work);
+        let (result, late) = {
             let recorder = Mutex::new(&mut recorder);
             let progress = |line: String| locked(&recorder).progress(line);
             let note = |line: String| locked(&recorder).note(line);
-            self.tools
-                .run_unless_taken(&parsed, Some(self.device), true, &progress, &note, &report)
-                .await
+            timed_command(self.context.session.run_unless_taken(
+                &parsed,
+                Some(self.device),
+                true,
+                &progress,
+                &note,
+                &context,
+            ))
+            .await
         };
         // What the command said is kept back if the holder refuses next, as a batch step's is:
         // when it waited or read the screen after its action, and when it took long enough for
         // a person to have taken the device meanwhile (see `exec::ASK_BEFORE_A_LATE_SCREEN`).
         let waits = matches!(first.command, Command::Wait { .. });
-        let late = began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN;
         let result = match result {
             Ok(Err(sentence)) => {
                 // Refused after approval or targeting, before any input.
@@ -358,6 +362,7 @@ impl<'a> StepRun<'a> {
             Err(failure) => Err(failure),
         };
         self.ran += 1;
+        let report = &context.report;
         let action = report.action();
         let action = action.as_deref().map(without_receipt);
         if let Some(sentence) = report.withheld.get() {
@@ -411,9 +416,12 @@ impl<'a> StepRun<'a> {
         self.report.push(format!("{numbers}. {written}: {said}"));
         self.unread = unread.map(|unread| (self.report.len() - 1, unread));
         // The action's own read of the screen, when it returned one; a read here otherwise.
-        let published = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner())
-            .get(&self.device.id)
-            .and_then(|state| state.latest_screen().map(|(t, s)| (t.clone(), s)));
+        let published = ax_refs::lock(
+            &self.context.session.host.ax_refs,
+            self.context.session.ref_owner(),
+        )
+        .get(&self.device.id)
+        .and_then(|state| state.latest_screen().map(|(t, s)| (t.clone(), s)));
         let fresh = parsed.observation.is_some() || matches!(first.command, Command::Wait { .. });
         let (tree, text) = match published {
             Some(screen) if fresh => screen,
@@ -650,7 +658,7 @@ impl<'a> StepRun<'a> {
     ) -> Result<Option<(UiElement, String)>, ToolFailure> {
         let began = tokio::time::Instant::now();
         let read = async {
-            let session = steps::live_session(&self.tools.host, self.device).await?;
+            let session = steps::live_session(&self.context.session.host, self.device).await?;
             let tree = steps::read(session.as_ref()).await?;
             if rest {
                 look::at_rest(session.as_ref(), tree).await
@@ -667,11 +675,11 @@ impl<'a> StepRun<'a> {
             return Ok(None);
         }
         let tree = read?;
-        let snapshot = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner()).snapshot(
-            &self.device.id,
-            tree.clone(),
-            SnapshotFilter::default(),
-        );
+        let snapshot = ax_refs::lock(
+            &self.context.session.host.ax_refs,
+            self.context.session.ref_owner(),
+        )
+        .snapshot(&self.device.id, tree.clone(), SnapshotFilter::default());
         Ok(Some((tree, snapshot.text())))
     }
 
@@ -683,7 +691,10 @@ impl<'a> StepRun<'a> {
         };
         let found: Vec<&UiElement> = match target {
             Target::Ref(reference) => {
-                let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
+                let mut refs = ax_refs::lock(
+                    &self.context.session.host.ax_refs,
+                    self.context.session.ref_owner(),
+                );
                 refs.get(&self.device.id)
                     .and_then(|state| state.locate(state.check(reference).ok()?, screen))
                     .into_iter()
@@ -799,7 +810,7 @@ impl<'a> StepRun<'a> {
             set("return_ui", json!(true));
             set("format", json!("json"));
         }
-        ParsedCall::parse(tool, &arguments, &self.tools.host.paths.home)
+        ParsedCall::parse(tool, &arguments, &self.context.session.host.paths.home)
     }
 
     /// `command` as a later run can be given it: a ref becomes the identifier, or failing that
@@ -834,7 +845,10 @@ impl<'a> StepRun<'a> {
 
     fn ref_as_target(&self, reference: &str) -> Option<Target> {
         let screen = self.screen.as_ref()?;
-        let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
+        let mut refs = ax_refs::lock(
+            &self.context.session.host.ax_refs,
+            self.context.session.ref_owner(),
+        );
         let state = refs.get(&self.device.id)?;
         let element = state.locate(state.check(reference).ok()?, screen)?;
         name_alone(element, screen)
@@ -843,7 +857,10 @@ impl<'a> StepRun<'a> {
     /// `wait_for` takes no ref: the identifier, or failing that the label, of the element the
     /// ref names on the current screen.
     fn ref_as_query(&self, reference: &str) -> Result<(&'static str, String), ToolFailure> {
-        let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
+        let mut refs = ax_refs::lock(
+            &self.context.session.host.ax_refs,
+            self.context.session.ref_owner(),
+        );
         let element = refs.get(&self.device.id).and_then(|state| {
             let id = state.check(reference).ok()?;
             state.locate(id, self.screen.as_ref()?)
@@ -991,6 +1008,16 @@ fn unread_line(numbers: &str, written: &str, action: Option<&str>) -> String {
         ),
         None => format!("{numbers}. {written}: how it ended is not shown."),
     }
+}
+
+/// Include the approval wait and all hold renewals in a command's late-result window.
+pub(super) async fn timed_command<T>(command: impl Future<Output = T>) -> (T, bool) {
+    let began = tokio::time::Instant::now();
+    let result = command.await;
+    (
+        result,
+        began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN,
+    )
 }
 
 #[cfg(test)]

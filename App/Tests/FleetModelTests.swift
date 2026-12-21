@@ -436,4 +436,203 @@ struct FleetModelTests {
         #expect(await usb.devices().isEmpty)
         #expect(await fixture.sessions.states().isEmpty)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func stoppingFleetAccessKeepsTheOriginalManagerUntilAgentWorkFinishes() async throws {
+        let host = FleetHost()
+        let original = DeviceSessions { _ in }
+        let link = FakeFleetLink()
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: link, sessions: original))
+        guard case .allowed(let reserve) = await host.claimWork(deviceID: "phone") else {
+            Issue.record("The agents should hold the phone")
+            return
+        }
+        let finish = try #require(await reserve())
+        let stopped = Mutex(false)
+        let retiring = Task { await host.stop() }
+        try #require(await eventually { link.stops.withLock { $0 } == 1 })
+        for _ in 0..<200 where await original.state(of: "phone") != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(await original.state(of: "phone") == nil)
+        #expect(await reserve.renew() != nil)
+        #expect(await reserve() == nil)
+        let early = FleetConnection(service: FakeRemoteControl(), link: FakeFleetLink(), sessions: DeviceSessions { _ in })
+        await #expect(throws: CancellationError.self) { try await host.activate(early) }
+        #expect(!(await finish(.started(kind: "network") { stopped.withLock { $0 = true } })))
+        await retiring.value
+        #expect(stopped.withLock { $0 })
+        let next = DeviceSessions { _ in }
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: FakeFleetLink(), sessions: next))
+        #expect(await host.agentCall(deviceID: "phone") == nil)
+        #expect(await reserve.renew() != nil)
+        #expect(await reserve() == nil)
+        #expect(await host.release(deviceID: "phone"))
+        await host.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aReplacementUSBGrantWaitsForWorkOnTheOriginalAlias() async throws {
+        var phone = FakeBackend.sampleDevices()[2]
+        phone.state = .booted
+        phone.unavailabilityReason = nil
+        phone.connection = .usb
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: [phone])])
+        await registry.refresh()
+        let usb = FleetUSBDevices(registry: registry)
+        await registry.observeLifecycle(usb)
+        let host = FleetHost()
+        let sessions = DeviceSessions(deviceScope: usb.scope) { _ in }
+        usb.bind(to: registry, sessions: sessions)
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: FakeFleetLink(), sessions: sessions, usb: usb))
+        let local = phone.id.rawValue
+        guard case .allowed(let unshared) = await host.claimWork(deviceID: local) else {
+            Issue.record("A local device outside the fleet should remain available")
+            return
+        }
+        #expect(await unshared.renew() == nil)
+        #expect(await sessions.states().isEmpty)
+        let localFinish = try #require(await unshared())
+        #expect(await localFinish(.started(kind: "buffer") { Issue.record("The phone was not shared") }))
+        try #require(usb.share(try #require(usb.choices.first)))
+        let alias = try #require(usb.remoteID(for: local))
+        #expect(await unshared.renew() != nil)
+        #expect(await unshared() == nil)
+        guard case .allowed(let reserve) = await host.claimWork(deviceID: local) else {
+            Issue.record("The agents should hold the shared alias")
+            return
+        }
+        #expect(await reserve.renew() == nil)
+        let finish = try #require(await reserve())
+        usb.unshare(try #require(usb.choices.first))
+        #expect(await reserve.renew() != nil)
+        try #require(usb.share(try #require(usb.choices.first)))
+        let replacement = try #require(usb.remoteID(for: local))
+        #expect(replacement != alias)
+        #expect(await reserve() == nil)
+        #expect(await host.agentCall(deviceID: local) != nil)
+        for _ in 0..<200 where await sessions.state(of: alias) != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(await sessions.state(of: alias) == nil)
+        let stopped = Mutex(false)
+        #expect(!(await finish(.started(kind: "buffer") { stopped.withLock { $0 = true } })))
+        try #require(await eventually { !usb.isCleaning(local) })
+        #expect(stopped.withLock { $0 })
+        #expect(await host.agentCall(deviceID: local) == nil)
+        #expect(await sessions.states().map(\.deviceID) == [replacement])
+        #expect(await reserve.renew() != nil)
+        #expect(await reserve() == nil)
+        await host.stop()
+    }
+
+    /// A cleanup that failed on one device holds back that device and no other, before and after
+    /// fleet access is turned on again, and the device comes back once a retry succeeds.
+    @Test(.timeLimit(.minutes(1)))
+    func aFailedCleanupHoldsBackOnlyItsOwnDevice() async throws {
+        struct Refused: Error {}
+        let host = FleetHost()
+        let clock = ManualSessionClock()
+        let original = DeviceSessions(clock: clock) { _ in }
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: FakeFleetLink(), sessions: original))
+        guard case .allowed(let reserve) = await host.claimWork(deviceID: "phone") else {
+            Issue.record("The agents should hold the phone")
+            return
+        }
+        // The capture's cleanup fails its first two tries: when fleet access stops, and when it
+        // is turned on again.
+        let tries = Mutex(0)
+        let finish = try #require(await reserve())
+        #expect(await finish(.started(kind: "network") {
+            let attempt = tries.withLock { $0 += 1; return $0 }
+            if attempt <= 2 { throw Refused() }
+        }))
+        await host.stop()
+        #expect(tries.withLock { $0 } == 1)
+        #expect(await original.devicesWithUnfinishedCleanup == ["phone"])
+
+        // With fleet access off, local calls on the phone are refused; other devices are free.
+        guard case .allowed(let offPhone) = await host.claimWork(deviceID: "phone") else {
+            Issue.record("A local call is admitted first and checked when it runs")
+            return
+        }
+        #expect(await offPhone.renew() != nil)
+        #expect(await offPhone() == nil)
+        guard case .allowed(let offTablet) = await host.claimWork(deviceID: "tablet") else {
+            Issue.record("Another device should be free")
+            return
+        }
+        #expect(await offTablet.renew() == nil)
+        let tabletFinish = try #require(await offTablet())
+        #expect(await tabletFinish(.unchanged))
+
+        // Turning fleet access on again works, and holds back only the phone.
+        let next = DeviceSessions { _ in }
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: FakeFleetLink(), sessions: next))
+        #expect(await next.fleetInventory().unavailable["phone"]?.contains("could not finish cleaning up") == true)
+        #expect(await host.agentCall(deviceID: "phone") != nil)
+        #expect(await host.agentCall(deviceID: "tablet") == nil)
+        #expect(await host.release(deviceID: "tablet"))
+        for _ in 0..<200 where tries.withLock({ $0 }) < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(tries.withLock { $0 } == 2, "Turning fleet access on again tries the cleanup again")
+
+        // The next try succeeds, and the phone is free on the new connection.
+        for _ in 0..<200 where await next.fleetInventory().unavailable["phone"] != nil {
+            clock.advance(by: DeviceSessions.retryCeiling)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(tries.withLock { $0 } == 3)
+        #expect(await !original.hasUnfinishedCleanup)
+        #expect(await next.fleetInventory().unavailable.isEmpty)
+        #expect(await host.agentCall(deviceID: "phone") == nil)
+        #expect(await host.release(deviceID: "phone"))
+        await host.stop()
+    }
+
+    /// A USB device whose alias failed its cleanup stays unavailable until a retry succeeds, and
+    /// is available again then, without restarting fleet access.
+    @Test(.timeLimit(.minutes(1)))
+    func aUSBDeviceIsAvailableAgainOnceAFailedCleanupSucceeds() async throws {
+        struct Refused: Error {}
+        var phone = FakeBackend.sampleDevices()[2]
+        phone.state = .booted
+        phone.unavailabilityReason = nil
+        phone.connection = .usb
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: [phone])])
+        await registry.refresh()
+        let usb = FleetUSBDevices(registry: registry)
+        await registry.observeLifecycle(usb)
+        let host = FleetHost()
+        let sessions = DeviceSessions(deviceScope: usb.scope) { _ in }
+        usb.bind(to: registry, sessions: sessions)
+        try await host.activate(FleetConnection(service: FakeRemoteControl(), link: FakeFleetLink(), sessions: sessions, usb: usb))
+        let local = phone.id.rawValue
+        try #require(usb.share(try #require(usb.choices.first)))
+        guard case .allowed(let reserve) = await host.claimWork(deviceID: local) else {
+            Issue.record("The agents should hold the shared alias")
+            return
+        }
+        let tries = Mutex(0)
+        let finish = try #require(await reserve())
+        #expect(await finish(.started(kind: "network") {
+            if tries.withLock({ $0 += 1; return $0 }) == 1 { throw Refused() }
+        }))
+        let alias = try #require(usb.remoteID(for: local))
+        usb.unshare(try #require(usb.choices.first))
+        for _ in 0..<200 where await sessions.fleetInventory().unavailable[alias]?.contains("could not finish") != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(tries.withLock { $0 } == 1)
+        #expect(usb.isCleaning(local))
+        try #require(usb.share(try #require(usb.choices.first)))
+        #expect(await host.agentCall(deviceID: local) != nil)
+
+        await sessions.retryFailedCleanups()
+        #expect(await eventually { !usb.isCleaning(local) })
+        #expect(tries.withLock { $0 } == 2)
+        #expect(await host.agentCall(deviceID: local) == nil)
+        await host.stop()
+    }
 }

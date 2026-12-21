@@ -58,6 +58,14 @@ impl DeviceHolds for Holder {
         }
     }
 
+    async fn claim_work(
+        self: Arc<Self>,
+        id: &str,
+    ) -> Result<Arc<dyn tether_core::device_holds::WorkPermit>, String> {
+        self.agent_call(id).await?;
+        Ok(Arc::new(common::ScriptedHold(self, id.to_owned())))
+    }
+
     async fn release(&self, _: &str) -> bool {
         false
     }

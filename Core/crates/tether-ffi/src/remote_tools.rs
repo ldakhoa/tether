@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use tether_core::host::AgentClient;
-use tether_core::tools::remote::{RemoteTools, asks_the_person};
+use tether_core::tools::remote::{RemoteTools, RemoteWork, asks_the_person};
 use tether_core::tools::standalone::{NOT_STANDALONE, Refusal};
 use tether_core::tools::{Content, ToolFailure, ToolOutput};
 use tokio::sync::watch;
@@ -35,7 +35,7 @@ impl FfiAgentServer {
             name: client_name,
             version: None,
         };
-        FfiRemoteCall::start(move |token| {
+        FfiRemoteCall::start(move |token, _| async move {
             tether_core::flow::browser::replay(
                 host,
                 client,
@@ -44,6 +44,8 @@ impl FfiAgentServer {
                 token,
                 move || access.permitted(),
             )
+            .await
+            .map(|output| remote_tool_output(output, None))
         })
     }
 }
@@ -71,6 +73,8 @@ pub struct FfiRemoteToolOutput {
     pub text: String,
     pub images: Vec<FfiRemoteToolImage>,
     pub is_error: bool,
+    /// Only for the Mac host to clean up the same capture.
+    pub capture_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -95,7 +99,7 @@ impl From<ToolFailure> for FfiRemoteToolError {
     }
 }
 
-fn remote_tool_output(output: ToolOutput) -> FfiRemoteToolOutput {
+fn remote_tool_output(output: ToolOutput, capture_id: Option<u64>) -> FfiRemoteToolOutput {
     let mut text = Vec::new();
     let mut images = Vec::new();
     for content in output.content {
@@ -111,6 +115,7 @@ fn remote_tool_output(output: ToolOutput) -> FfiRemoteToolOutput {
         text: text.join("\n"),
         images,
         is_error: output.is_error,
+        capture_id,
     }
 }
 
@@ -124,22 +129,28 @@ type CallOutcome = Option<Result<FfiRemoteToolOutput, FfiRemoteToolError>>;
 pub struct FfiRemoteCall {
     receiver: watch::Receiver<CallOutcome>,
     token: CancellationToken,
+    work: Arc<RemoteWork>,
 }
 
 impl FfiRemoteCall {
     /// Runs `call` on the bindings' runtime, handing it the token that `cancel` fires.
-    fn start<F>(call: impl FnOnce(CancellationToken) -> F) -> Arc<Self>
+    fn start<F>(call: impl FnOnce(CancellationToken, Arc<RemoteWork>) -> F) -> Arc<Self>
     where
-        F: Future<Output = Result<ToolOutput, ToolFailure>> + Send + 'static,
+        F: Future<Output = Result<FfiRemoteToolOutput, ToolFailure>> + Send + 'static,
     {
         let token = CancellationToken::new();
-        let future = call(token.clone());
+        let work = Arc::new(RemoteWork::default());
+        let future = call(token.clone(), work.clone());
         let (sender, receiver) = watch::channel(None);
         runtime().spawn(async move {
-            let result = future.await.map(remote_tool_output).map_err(Into::into);
+            let result = future.await.map_err(Into::into);
             let _ = sender.send(Some(result));
         });
-        Arc::new(Self { receiver, token })
+        Arc::new(Self {
+            receiver,
+            token,
+            work,
+        })
     }
 }
 
@@ -154,6 +165,19 @@ impl FfiRemoteCall {
                 .unwrap_or(Err(FfiRemoteToolError::Cancelled)),
             Err(_) => Err(FfiRemoteToolError::Cancelled),
         }
+    }
+
+    /// Host-only identities, available after completion even if the caller withdrew.
+    pub fn dispatched(&self) -> bool {
+        self.work.dispatched()
+    }
+
+    pub fn started_recording(&self) -> Option<String> {
+        self.work.recording()
+    }
+
+    pub fn capture_id(&self) -> Option<u64> {
+        self.work.capture_id()
     }
 
     pub fn cancel(&self) {
@@ -217,7 +241,7 @@ impl FfiAgentServer {
 
     /// Starts one remote call on `device_id` (empty for a tool that takes no device), recorded in
     /// the activity list as `client_name`'s. `network_capture` as for `remote_tools`; with
-    /// `network_since`, the network tools see only requests that started after it (the start of
+    /// `session_since`, network requests, logs and crash reports are limited to this window (the start of
     /// the browser's device session, on a Mac that keeps them). Cancelling
     /// what comes back withdraws the call, whether or not it asks the person at the host: the
     /// host withdraws a browser's calls when the browser's session on the device ends.
@@ -231,20 +255,29 @@ impl FfiAgentServer {
         arguments_json: String,
         timeout: Duration,
         network_capture: bool,
-        network_since: Option<SystemTime>,
+        session_since: Option<SystemTime>,
     ) -> Arc<FfiRemoteCall> {
         let tools = RemoteTools::new(self.tool_host())
             .with_network_capture(network_capture)
-            .with_network_since(network_since);
+            .with_session_since(session_since);
         let client = AgentClient {
             id: client_id,
             name: client_name,
             version: None,
         };
-        FfiRemoteCall::start(|cancel| async move {
+        FfiRemoteCall::start(|cancel, work| async move {
             tools
-                .call(client, &device_id, &tool, &arguments_json, timeout, cancel)
+                .call_tracking(
+                    client,
+                    &device_id,
+                    &tool,
+                    &arguments_json,
+                    timeout,
+                    cancel,
+                    work.clone(),
+                )
                 .await
+                .map(|output| remote_tool_output(output, work.capture_id()))
         })
     }
 
@@ -265,10 +298,11 @@ impl FfiAgentServer {
             name: client_name,
             version: None,
         };
-        FfiRemoteCall::start(|cancel| async move {
+        FfiRemoteCall::start(|cancel, _| async move {
             tools
                 .install_uploaded_app(client, &device_id, &staged_path, timeout, cancel)
                 .await
+                .map(|output| remote_tool_output(output, None))
         })
     }
 }

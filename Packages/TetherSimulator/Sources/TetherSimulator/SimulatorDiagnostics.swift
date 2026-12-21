@@ -43,10 +43,12 @@ enum SimulatorCrashReports {
         let header = (try? JSONSerialization.jsonObject(with: Data(headerLine.utf8))) as? [String: Any] ?? [:]
         let processName = (header["app_name"] as? String) ?? (header["name"] as? String) ?? processName(fromFileName: name)
         let bundleID = (header["bundleID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let date = (header["timestamp"] as? String).flatMap(parseTimestamp) ?? modified
-        return DiagnosticReport(
+        let date = (header["timestamp"] as? String).flatMap(parseTimestamp)
+        var report = DiagnosticReport(
             id: url.path, kind: kind(bugType: header["bug_type"] as? String, fileName: name), name: name,
-            processName: processName, bundleID: bundleID, date: date, localURL: url)
+            processName: processName, bundleID: bundleID, date: date ?? modified, localURL: url)
+        if date == nil { report.dateIsEstimated = true }
+        return report
     }
 
     static func belongs(_ text: String, to udid: String) -> Bool {
@@ -139,14 +141,17 @@ enum SimulatorLog {
         else { return nil }
         let path = (object["processImagePath"] as? String) ?? ""
         let process = path.isEmpty ? "?" : (path as NSString).lastPathComponent
-        return LogEntry(
-            date: (object["timestamp"] as? String).flatMap(parseTimestamp) ?? Date(),
+        let date = (object["timestamp"] as? String).flatMap(parseTimestamp)
+        var entry = LogEntry(
+            date: date ?? Date(),
             level: level(fromMessageType: object["messageType"] as? String),
             process: process,
             processID: (object["processID"] as? NSNumber).map { $0.int32Value },
             subsystem: (object["subsystem"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             category: (object["category"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             message: (object["eventMessage"] as? String) ?? "")
+        if date == nil { entry.dateIsEstimated = true }
+        return entry
     }
 
     static func level(fromMessageType type: String?) -> LogLevel {

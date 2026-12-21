@@ -128,7 +128,7 @@ struct DeviceSessionsDaemonTests {
 
         let released = try result(agent.call("release_device", arguments: ["device": "FAKE-IPAD"]))
         #expect(!released.isError)
-        #expect(released.text == "Released Fake iPad: anyone can use it now.")
+        #expect(released.text == "Released Fake iPad. The next session must wait for cleanup.")
         _ = try await next(&updates) { !$0.contains { $0.deviceId == "FAKE-IPAD" } }
         // The agents' session started the iPad, so it ended by shutting it down.
         for await devices in browser.deviceUpdates() where devices.first(where: { $0.id == "FAKE-IPAD" })?.state == .shutdown {
@@ -136,6 +136,43 @@ struct DeviceSessionsDaemonTests {
         }
 
         browser.close()
+        try await daemon.stop()
+    }
+
+    /// What an agent leaves running on a device stops when the agents release it: a recording
+    /// is finished, its movie kept, and the agent's own stop finds nothing left to stop. What the
+    /// agent stopped itself is not stopped again.
+    @Test(.timeLimit(.minutes(1))) func whatAnAgentLeftRunningStopsWhenItReleasesTheDevice() async throws {
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--device-sessions"])
+        _ = try await daemon.event("started")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "leftovers-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let agent = try TestMCP(socket: daemon.socket)
+        _ = try agent.initialize()
+        let phone = "FAKE-IPHONE"
+        let movie = { (name: String) in folder.appending(path: name).path(percentEncoded: false) }
+
+        let started = try result(agent.call("start_recording", arguments: ["device": phone, "path": movie("left.mov")]))
+        #expect(!started.isError, "\(started.text)")
+        #expect(started.text.contains("Call stop_recording"), "\(started.text)")
+        let released = try result(agent.call("release_device", arguments: ["device": phone]))
+        #expect(released.text == "Released Fake iPhone. The next session must wait for cleanup.")
+        // The recording was finished with the agents' session: there is nothing left to stop.
+        let stopped = try await afterCleanup { try result(agent.call("stop_recording", arguments: ["device": phone])) }
+        #expect(stopped.isError, "\(stopped.text)")
+        #expect(stopped.text.contains("is not being recorded"), "\(stopped.text)")
+        #expect(FileManager.default.fileExists(atPath: movie("left.mov")))
+
+        let again = try result(agent.call("start_recording", arguments: ["device": phone, "path": movie("own.mov")]))
+        #expect(!again.isError, "\(again.text)")
+        let own = try result(agent.call("stop_recording", arguments: ["device": phone]))
+        #expect(!own.isError, "\(own.text)")
+        let releasedAgain = try result(agent.call("release_device", arguments: ["device": phone]))
+        #expect(releasedAgain.text == "Released Fake iPhone. The next session must wait for cleanup.")
+        let next = try await afterCleanup { try result(agent.call("start_recording", arguments: ["device": phone, "path": movie("next.mov")])) }
+        #expect(!next.isError, "\(next.text)")
+        _ = try agent.call("stop_recording", arguments: ["device": phone])
         try await daemon.stop()
     }
 
@@ -159,6 +196,18 @@ struct DeviceSessionsDaemonTests {
         let content = result["content"] as? [[String: Any]] ?? []
         let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
         return (result["isError"] as? Bool ?? false, text)
+    }
+
+    /// The answer to `call` once the device is no longer being cleaned up after the last session.
+    private func afterCleanup(
+        _ call: () throws -> (isError: Bool, text: String)
+    ) async throws -> (isError: Bool, text: String) {
+        for _ in 0..<100 {
+            let answer = try call()
+            guard answer.text.contains("is being cleaned up") else { return answer }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw TestFailure("The device stayed in cleanup.")
     }
 
     /// The next device session list that `matches`, failing the test if the stream ends first.

@@ -95,7 +95,36 @@ struct SimulatorNetworkRouting {
             operation: "to put \(name) on the proxy")
     }
 
+    /// Takes the simulator off the proxy. A simulator that is shut down (or gone) is off it
+    /// already: the route lives in its launchd environment and the `State:` keys of its dynamic
+    /// store, and neither survives a shutdown, so a reset that fails because it is off succeeds.
     private func clear() async throws {
+        do {
+            try await clearRunning()
+        } catch {
+            try Task.checkCancellation()
+            if (try? await isShutDown()) == true { return }
+            throw error
+        }
+    }
+
+    /// Whether `simctl` lists the simulator as shut down, or no longer lists it.
+    func isShutDown() async throws -> Bool {
+        let output = try await simctl.check(["list", "-j", "devices"], timeout: .seconds(60), operation: "to list the simulators")
+        struct Listing: Decodable {
+            struct Device: Decodable {
+                let udid: String
+                let state: String
+            }
+
+            let devices: [String: [Device]]
+        }
+        guard let listing = try? JSONDecoder().decode(Listing.self, from: Data(output.standardOutput.utf8)) else { return false }
+        guard let device = listing.devices.values.joined().first(where: { $0.udid == udid }) else { return true }
+        return device.state == "Shutdown"
+    }
+
+    private func clearRunning() async throws {
         var helperError: (any Error)?
         do {
             try await runHelper(["clear"])

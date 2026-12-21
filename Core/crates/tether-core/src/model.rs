@@ -978,6 +978,8 @@ pub struct DiagnosticReport {
     pub name: String,
     pub process_name: String,
     pub bundle_id: Option<String>,
+    /// A file modification time or parser fallback cannot prove session membership.
+    pub date_is_estimated: bool,
     pub date: SystemTime,
 }
 
@@ -1014,6 +1016,8 @@ impl LogLevel {
 /// One line of a device's system log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogEntry {
+    /// A file modification time or parser fallback cannot prove session membership.
+    pub date_is_estimated: bool,
     pub date: SystemTime,
     pub level: LogLevel,
     pub process: String,

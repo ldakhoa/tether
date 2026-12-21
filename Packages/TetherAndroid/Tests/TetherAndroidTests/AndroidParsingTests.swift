@@ -575,6 +575,7 @@ struct LogParsingTests {
         let entries = lines.compactMap { AndroidParsing.logEntry($0) }
         #expect(entries.count == lines.count)
         let first = try #require(entries.first)
+        #expect(first.dateIsEstimated != true)
         #expect(first.process == "AccessibilityNodeInfoDumper")
         #expect(first.processID == 2961)
         #expect(first.level == .info)
@@ -593,6 +594,7 @@ struct LogParsingTests {
         let entries = lines.compactMap { AndroidParsing.logEntry($0, now: now, calendar: calendar) }
         #expect(entries.count == lines.count)
         let first = try #require(entries.first)
+        #expect(first.dateIsEstimated == true)
         #expect(first.process == "Conscrypt")
         #expect(first.processID == 820)
         #expect(first.level == .notice)
@@ -608,6 +610,15 @@ struct LogParsingTests {
         #expect(AndroidParsing.logcatPriority(.debug) == "V")
         #expect(AndroidParsing.logcatPriority(.error) == "E")
         #expect(AndroidParsing.logLevel("F") == .fault)
+    }
+
+    @Test func dropBoxUsesTheGuestTimeZone() throws {
+        let listing = try Fixture.text("dropbox.txt")
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        let east = try #require(TimeZone(secondsFromGMT: 28_800))
+        let base = try #require(AndroidParsing.dropboxEntries(listing, timeZone: utc).first)
+        let guest = try #require(AndroidParsing.dropboxEntries(listing, timeZone: east).first)
+        #expect(base.date.timeIntervalSince(guest.date) == 28_800)
     }
 
     @Test func dropBox() throws {

@@ -40,7 +40,19 @@ final class BrowserRecordings: Sendable {
 
     /// Device id to who started its recording.
     private let owners = Mutex<[String: Owner]>([:])
+    /// One start or stop per device up to and including its report to the session.
+    private let operations = Mutex<Set<String>>([])
     let downloads: BrowserDownloads
+
+    func beginOperation(on device: String) throws {
+        guard operations.withLock({ $0.insert(device).inserted }) else {
+            throw RemoteToolRefusal("A recording is already starting or stopping for this device.")
+        }
+    }
+
+    func endOperation(on device: String) {
+        operations.withLock { _ = $0.remove(device) }
+    }
 
     init(downloads: BrowserDownloads) {
         self.downloads = downloads
@@ -58,22 +70,29 @@ final class BrowserRecordings: Sendable {
         switch call.tool {
         case "start_recording":
             let before = await Self.running(on: call.deviceID, lookup)
+            func remember(_ file: URL?) {
+                owners.withLock { $0[call.deviceID] = Owner(clientID: caller.clientID, session: deviceSession, file: file) }
+            }
             let output: RemoteToolOutput
+            try Task.checkCancellation()
             do {
                 output = try await next()
             } catch {
-                // A start withdrawn with its session, or given up on, can still have started the
-                // recording as it went: one that runs now and did not before is the session's.
-                if deviceSession != nil, let before, let now = await Self.running(on: call.deviceID, lookup),
-                   let file = now, before.map({ Self.same($0, file) }) != true {
-                    owners.withLock { $0[call.deviceID] = Owner(clientID: caller.clientID, session: deviceSession, file: file) }
+                // A call can time out while the recorder is starting. Its receipt survives the
+                // timeout. Only runners without receipts use the change in their own status.
+                if let receipt = call.startReceipt?.confirmed {
+                    if let file = receipt.movie { remember(file) }
+                } else if deviceSession != nil, let before, let now = await Self.running(on: call.deviceID, lookup),
+                          let file = now, before.map({ Self.same($0, file) }) != true {
+                    remember(file)
                 }
                 throw error
             }
-            guard !output.isError else { return output }
-            var owner = caller
-            owner.file = await Self.running(on: call.deviceID, lookup) ?? nil
-            owners.withLock { [owner] in $0[call.deviceID] = owner }
+            if let receipt = call.startReceipt?.confirmed {
+                if let file = receipt.movie { remember(file) }
+            } else if !output.isError {
+                remember(await Self.running(on: call.deviceID, lookup) ?? nil)
+            }
             return output
         case "stop_recording":
             let output = try await next()
@@ -93,22 +112,27 @@ final class BrowserRecordings: Sendable {
     /// now is someone else's. Throws when the session's recording still runs after the stop.
     func stopLeftRunning(
         on deviceID: String, by session: UUID, lookup: (any RemoteRecordingLookup)? = nil,
-        _ stop: () async throws -> RemoteToolOutput
+        _ stop: (URL?) async throws -> RemoteToolOutput
     ) async throws {
         guard let owner = owners.withLock({ $0[deviceID] }), owner.session == session else { return }
         func forget() { owners.withLock { if $0[deviceID] == owner { $0[deviceID] = nil } } }
-        guard let lookup, let file = owner.file else {
-            // Nothing tells this recording from another: stop what runs. An error says nothing
-            // does any more.
-            forget()
-            _ = try? await stop()
-            return
+        guard let lookup else {
+            // Only the demo runner has no recording service shared with the Mac.
+            let output = try await stop(owner.file)
+            guard !output.isError else { throw RemoteToolRefusal("Could not finish the session recording.") }
+            return forget()
+        }
+        guard let file = owner.file else {
+            guard try await lookup.runningRecording(on: deviceID) == nil else {
+                throw RemoteToolRefusal("Could not identify the session recording.")
+            }
+            return forget()
         }
         func stillRuns() async throws -> Bool {
             try await lookup.runningRecording(on: deviceID).map { Self.same(file, $0) } ?? false
         }
         guard try await stillRuns() else { return forget() }
-        _ = try? await stop()
+        _ = try? await stop(file)
         if try await stillRuns() { throw RemoteToolRefusal("The recording still runs.") }
         forget()
     }

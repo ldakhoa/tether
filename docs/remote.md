@@ -429,10 +429,11 @@ person at a time. Without either, nothing here shows and every browser can use e
   stays on the Mac, offered to no one. A network capture it started stops if it still runs, and
   the device's network settings are put back. One that already stopped another way (at the Mac,
   by an agent, or with the device) needs nothing, and one someone else started since goes on. A
-  call that already reached the device is waited for, up to its own time limit and ten seconds
-  more; meanwhile the device says it is being cleaned up. A call that takes longer still keeps the
-  device refused until it returns, and what it left running is stopped then. If stopping a
-  recording or capture fails, the Mac refuses the device until remote access restarts.
+  call that has reached the device can still finish. The Mac waits for its time limit plus
+  ten seconds before starting cleanup if the call is still running. It retries each failed
+  stop after 30 seconds, doubling the delay up to ten minutes. It waits for a stop still in
+  progress before trying again. The device becomes available when all the calls have returned
+  and cleanup has succeeded. Other devices remain available.
 - **Captured requests** are read per session: in a session, the Network tab, its details, bodies
   and Export HAR… show only the requests that started after the session began and the cleanup
   after the last one was done, also from a capture started at the Mac, so nobody reads what the
@@ -453,9 +454,10 @@ person at a time. Without either, nothing here shows and every browser can use e
   the reason at the top of the menu: in More Actions, in its row's context menu, and the keyboard
   shortcuts that act (Home, rotating, Open URL, the software keyboard). Inspector tools that
   query the device wait until you have control. You can still watch an agent's picture.
-- **Your own device** has a line above it with End Session, which frees it at once; a simulator or
-  emulator your session started is then shut down, and one that was already running keeps
-  running. The page then says the session ended and offers Use Again; it does not take the
+- **Your own device** has a line above it with End Session. This ends your hold immediately.
+  The next person can use the device once cleanup and any shutdown finish. A simulator or
+  emulator your session started shuts down. One that was already running stays on.
+  The page says the session ended and offers Use Again. It does not take the
   device again by itself, not even after someone else has used it and freed it. The same holds
   for a session the Mac or the hub ended while you were connected (the page says why and offers
   Try Again), and when the network drops and comes back, or the hub restarts, in between: the
@@ -665,11 +667,23 @@ Allow Debugging Tools in the Browser controls access to the panel.
   browser only.
 - **Network**: starts and stops capture on a simulator or emulator and follows the requests live,
   with headers, bodies, timing, network conditions, Copy URL, Copy as cURL, header copies, Save
-  Body… and Export HAR…, which the page builds and the browser saves. Settings ▸ Remote ▸ Allow
-  Network Capture in the Browser turns it off, and a capture the browser started stops a minute
-  after the last browser leaves. `tether serve` captures too, for the CLI and agents; because
-  captured traffic shows credentials, its page offers capture only when it is started with
-  `--browser-network-capture`, and otherwise says so.
+  Body… and Export HAR…, which the page builds and the browser saves. Under Settings ▸ Remote,
+  turn on **Allow Network Capture in the Browser** as well as browser debugging tools. Turning
+  off either setting or stopping Remote ends captures started by browsers. A capture started
+  on the Mac keeps running.
+
+  When the last tab of the paired browser closes, the Mac waits one minute for it to reconnect
+  before stopping its capture. If this fails, the Mac retries after one second and doubles the
+  delay up to one minute, even if another paired browser keeps the session open. Ending a
+  managed session starts cleanup immediately and takes over any retries for that session.
+
+  On a direct connection, the Mac also retries a failed network reset after you click Stop
+  or a capture fails to start, even while the tab stays open. A retry leaves a newer capture
+  alone. If the Mac refuses the change before it reaches the proxy, there is nothing to reset.
+
+  Captured traffic can include credentials. The page served by `tether serve` offers capture
+  only when you start it with `--browser-network-capture`. The CLI and agents can use capture
+  independently of that option.
 
 ### Recording a test
 
@@ -692,6 +706,10 @@ The page's screenshots can include the device frame. When connected directly to 
 recording is saved on that Mac and downloaded by the browser that made it, and, with [one person
 per device](#one-person-per-device), only in the session that made it. No other files on the Mac
 are reachable that way.
+
+For recording and network capture, the page sends the exact device ID from the Mac.
+The Mac rejects a display name or an ID with different casing or extra spaces so it
+can match each recording or capture to the device that started it.
 
 On a fleet, the browser records the device picture without sound. Use the recording control or
 ⇧⌘Y to start and stop. On iPhone, iPad and Android the page requests the screen's own resolution

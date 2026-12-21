@@ -765,6 +765,8 @@ pub struct FfiReport {
     pub name: String,
     pub process_name: String,
     pub bundle_id: Option<String>,
+    /// A file modification time or parser fallback cannot prove session membership.
+    pub date_is_estimated: bool,
     pub date: SystemTime,
 }
 
@@ -781,6 +783,7 @@ impl From<FfiReport> for model::DiagnosticReport {
             process_name: r.process_name,
             bundle_id: r.bundle_id,
             date: r.date,
+            date_is_estimated: r.date_is_estimated,
         }
     }
 }
@@ -839,6 +842,8 @@ impl From<&model::LogFilter> for FfiLogFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLogEntry {
+    /// A file modification time or parser fallback cannot prove session membership.
+    pub date_is_estimated: bool,
     pub date: SystemTime,
     pub level: FfiLogLevel,
     pub process: String,
@@ -852,6 +857,7 @@ impl From<FfiLogEntry> for model::LogEntry {
     fn from(e: FfiLogEntry) -> Self {
         Self {
             date: e.date,
+            date_is_estimated: e.date_is_estimated,
             level: e.level.into(),
             process: e.process,
             process_id: e.process_id,

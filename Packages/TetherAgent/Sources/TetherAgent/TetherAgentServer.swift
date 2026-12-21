@@ -155,6 +155,7 @@ public final class TetherAgentServer: AgentServer {
     package let registry: DeviceRegistry
     private let observer: ObserverAdapter
     private let recording: (any RecordingService)?
+    private let network: (any NetworkCaptureService)?
 
     /// - Parameters:
     ///   - registry: Where devices and their sessions come from.
@@ -201,6 +202,7 @@ public final class TetherAgentServer: AgentServer {
         self.registry = registry
         self.observer = observer
         self.recording = recording
+        self.network = options.network
         self.core = FfiAgentServer(
             config: config,
             devices: RegistryDeviceHost(
@@ -222,7 +224,11 @@ public final class TetherAgentServer: AgentServer {
             app: options.app.map(AppAdapter.init),
             // Remote control in a browser is for a Mac nobody sits at, so headless too.
             browser: options.browser.map(BrowserAdapter.init),
-            holds: options.deviceHolds.map(DeviceHoldsAdapter.init),
+            // What an agent leaves running on a device a session holds is stopped with the same
+            // services when the agents' session there ends.
+            holds: options.deviceHolds.map {
+                DeviceHoldsAdapter($0, recording: recording, network: options.network, buffers: rollingBuffer)
+            },
             // Visual review requests: Tether's window, or headless (`tether serve`) a paired browser
             // or the daemon's terminal.
             reviews: options.reviews.map(ReviewHostAdapter.init)
@@ -299,6 +305,26 @@ public struct TetherAgentServerError: LocalizedError, Hashable, Sendable {
 }
 
 extension TetherAgentServer {
+    /// Stops a browser's capture only if it still runs. The proxy service makes the
+    /// comparison and stops the capture under the same device lock.
+    public func stopCapture(on deviceID: String, captureID: UInt64) async throws {
+        guard let network else { throw DeviceError.unsupported("network capture") }
+        try await network.stopCapture(deviceID: DeviceID(deviceID), captureID: captureID)
+    }
+
+    /// Cleanup for a browser's failed automatic route reset. The proxy service checks
+    /// under its device lock that no later capture is running.
+    public func retryPendingRouteReset(on deviceID: String) async throws {
+        guard let network else { throw DeviceError.unsupported("network capture") }
+        try await network.retryPendingRouteReset(deviceID: DeviceID(deviceID))
+    }
+
+    /// The host uses this only to finish the movie a browser session left running.
+    public func stopRecording(on deviceID: String, writing movie: URL) async throws {
+        guard let recording else { throw DeviceError.unsupported("screen recording") }
+        try await DeviceHoldsAdapter.stopRecording(writing: movie, on: DeviceID(deviceID), recording)
+    }
+
     /// The movie the recording running on the device `deviceID` writes, or nil when it is not
     /// being recorded. How the host tells the recording a browser's device session started from
     /// one started since, by someone else.

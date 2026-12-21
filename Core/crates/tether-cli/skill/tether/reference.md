@@ -26,8 +26,15 @@ Tether may offer more tools than this file lists.
   never a real device, and asks the person. A running one is running again afterwards, a stopped
   one stays stopped.
 - `release_device`: `device`*. Offered only on a Mac that keeps one person per device: the agents
-  are done with the device, so a person can use it at once. A simulator the agents' calls started
-  is shut down.
+  end their session. The next session waits for cleanup. A simulator the agents' calls started
+  is shut down. A recording, network capture or rolling frame buffer the agents left running on it
+  stops (the movie stays on the Mac), as it does when a person takes the device over or the agents
+  leave it alone for the grace period. So does one whose start you cancelled, and a network capture
+  your `network_start` found already on, unless you stopped capture after it. A capture someone
+  started after yours stopped goes on. One that comes up after the session ends is scheduled to
+  stop. The Mac waits for any stop still in progress and retries failed stops. A device stays
+  unavailable until cleanup finishes. If a stop never returns, ask the operator to check that
+  device. You can keep working on other devices.
 - `clone_simulator`: `device`* and `name`* to copy a shut-down Apple simulator with its apps and data.
 - `erase_simulator`: `device`* to reset a shut-down Apple simulator after approval.
 - `describe_simulator`: `device`, `format` (`text` | `json`). Whether an Apple simulator runs
@@ -274,6 +281,9 @@ Tether may offer more tools than this file lists.
   snapshot in the first JSON content block, always in JSON even when the last step says
   `format` text (an explicit `return_ui` false on that step is refused). End on an action that supports it.
   A failed step stops the sequence. Nested batches and `request_user` are unavailable.
+  If any step starts or stops a recording, network capture or rolling buffer, or sets
+  network conditions, the whole batch belongs to the original device session. Even an earlier
+  tap that is still waiting cannot run in a new session.
   A step's `when` (the `wait_for` fields and `gone`, plus `timeout_ms`, default 0 to judge once)
   runs it only if the condition holds on a live read right before it; otherwise it is reported
   as skipped and the batch goes on. A step's `repeat_until` (the same fields, plus a required
@@ -322,9 +332,12 @@ Tether may offer more tools than this file lists.
   size for an accessibility check at the largest size). During a gesture lasting at least a
   second, Tether checks control every quarter second. A `swipe` along a `path`, a `drag`,
   a `pinch` or a scripted `gesture` can stop partway. A straight swipe or long press sent
-  to the Mac as one request can last up to 60 seconds. A typed string or key sequence
-  already underway can finish. Later fields of a `fill`
-  or later drags of a scroll search can still reach the device. Never repeat input already sent.
+  to the Mac as one request can last up to 60 seconds. A string sent in one request
+  can finish. Tether checks the original session before each search drag and each new
+  form tap, clear, text entry, hardware keystroke or separate Return. An interrupted
+  `repeat_until` can report the last input without the count or the condition.
+  If a gesture has no delivery confirmation, inspect the device for partial delivery
+  once you regain access. Never repeat input already sent.
   Tether checks control after measuring the display for `gesture`, reading the orientation for
   `rotate` or waiting for the last touch in `terminate_app`. It also checks before a corrective
   drag in `set_slider`, each tap in `set_picker_value` and each hinge angle in `fold_timeline`.
@@ -516,7 +529,8 @@ The standalone daemon records the same way, with a certificate of its own in its
 folder; its browser page is offered capture only with `tether serve --browser-network-capture`.
 
 - `network_start`, `network_stop`, `network_clear`.
-- `network_status`: `format` (`text` | `json`).
+- `network_status`: `format` (`text` | `json`). Both this tool and `network_requests` return
+  `routeResetPending` in JSON. If true, retry `network_stop` even when capture is off.
 - `network_requests`: `url_contains`, `method`, `status`, `after_id`, `before_id` (older than
   that id, to page back), `changed_after` (an RFC 3339 time: only requests that started or
   changed since), `limit`, `format` (`text` | `json`; JSON gives each request's fields and the
@@ -524,6 +538,10 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 - `network_request`: `id`*, `body` (`none` | `request` | `response` | `both`),
   `max_body_bytes`, `curl`, `format` (`text` | `json`).
 - `network_export_har`: `path` (a file ending .har, or a folder).
+- `network_set_conditions`: a `preset`, or `latency_ms`, `download_kbps`, `upload_kbps`,
+  `failure_percent`, `hosts`. On a Mac that keeps one person per device it works only on a
+  capture your `network_start` started or found running. That capture stops when your
+  session ends. The Mac app also requires `network_start` for devices outside Fleet.
 
 ## View inspection (offered when Tether has LookinServer access)
 

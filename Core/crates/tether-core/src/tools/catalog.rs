@@ -1201,7 +1201,7 @@ impl Tool {
             }
             Self::StartBrowserPairing => super::browser::description(),
             Self::ReleaseDevice => {
-                "Say you are done with a device, so that a person can use it at once. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running."
+                "End the agents' session on a device. The next session waits for cleanup. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running. A recording, network capture or rolling frame buffer you left running on the device stops then (the movie stays on the Mac), as it does when a person takes the device over or your calls stop for a few minutes. That includes one whose start you cancelled, and a network capture your network_start found already on."
             }
             Self::RequestReview
             | Self::ListReviews
@@ -2776,7 +2776,7 @@ pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: nobody sees
 pub const SESSIONS_INSTRUCTIONS: &str = "This Mac keeps each device for one holder at a time, a person or the agents (every agent counts as one). \
      A call on a free device keeps it for the agents; a call on a device a person holds is refused with a sentence saying so: try again later or use another device, and do not retry in a loop. \
      If control changes, the result can withhold the screen. Check what the call sent and never repeat delivered input. \
-     When your work on a device is finished, call release_device so a person can use it at once; a device nobody calls for a few minutes is released on its own.";
+     When your work on a device is finished, call release_device to let the Mac clean up before the next session; a device nobody calls for a few minutes is released on its own.";
 
 /// What the instructions add for an agent that should hand multi-step goals to `run_goal`: one
 /// that `run_goal` runs for, when the agent is not one that keeps driving the device itself

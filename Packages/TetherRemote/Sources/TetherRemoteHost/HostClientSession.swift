@@ -220,6 +220,12 @@ actor HostClientSession {
     }
 
     private func handle(_ message: ClientMessage) async {
+        let captureAdmission: BrowserNetworkCapture.Admission?
+        if case .callTool(_, _, let tool, _) = message, isBrowser, BrowserNetworkCapture.changesCapture(tool) {
+            captureAdmission = server.admitBrowserCaptureChange(on: id)
+        } else {
+            captureAdmission = nil
+        }
         guard case .allowed(let grant) = await admitsUnderSessions(message) else { return }
         switch message {
         case .subscribeDevices:
@@ -326,7 +332,8 @@ actor HostClientSession {
         case .listTools(let requestID):
             listTools(requestID: requestID)
         case .callTool(let requestID, let deviceID, let tool, let argumentsJSON):
-            callTool(requestID: requestID, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON, grant: grant)
+            callTool(requestID: requestID, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON,
+                     grant: grant, captureAdmission: captureAdmission)
         case .mediaUploadChunk(let requestID, let deviceID, let fileExtension, let offset, let totalBytes, let data):
             receiveMediaChunk(requestID: requestID, deviceID: deviceID, fileExtension: fileExtension,
                               offset: Int(offset), totalBytes: Int(totalBytes), data: data, grant: grant)
@@ -580,7 +587,8 @@ actor HostClientSession {
     }
 
     private func callTool(
-        requestID: UInt32, deviceID: String, tool requested: String, argumentsJSON: String, grant: SessionAccessGrant?
+        requestID: UInt32, deviceID: String, tool requested: String, argumentsJSON: String, grant: SessionAccessGrant?,
+        captureAdmission: BrowserNetworkCapture.Admission?
     ) {
         let deletingFree = requested == DeviceSessions.deleteFree
         let tool = deletingFree ? "delete_simulator" : requested
@@ -610,6 +618,9 @@ actor HostClientSession {
         }
         guard let runner = server.browserToolRunner else {
             return refuse(.unsupported, "Debugging tools in the browser are turned off on the Mac.")
+        }
+        if BrowserNetworkCapture.changesCapture(tool), captureAdmission == nil {
+            return refuse(.unsupported, server.browserNetworkCaptureRefusal)
         }
         // Calls of this browser's closed pages count too: reloading does not lift the limit.
         guard toolCalls.count + server.outlivedCalls(of: clientID ?? "") < RemoteToolLimits.maxConcurrentCalls else {
@@ -800,7 +811,10 @@ actor HostClientSession {
                 let output: RemoteToolOutput
                 do {
                     output = try await withTimeout(limit, what: tool) {
-                        try await server.runBrowserTool(call, session: sessionID, work: work, on: runner, deletingFree: deletingFree)
+                        try await server.runBrowserTool(
+                            call, session: sessionID, work: work, on: runner,
+                            deletingFree: deletingFree, captureAdmission: captureAdmission
+                        )
                     }
                     if !output.isError { try await recovery?.restore() }
                 } catch {

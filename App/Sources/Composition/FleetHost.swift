@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TetherAgent
 import TetherCore
 import TetherHost
@@ -61,25 +62,68 @@ struct FleetConnection: Sendable {
 actor FleetHost: AgentDeviceHolds {
     private var connection: FleetConnection?
     private var closed = false
+    private var stopping = false
+    /// Connections that stopped while they still had something to clean up on a device (a call
+    /// that outlived its wait, a cleanup that failed and is being tried again). Each stays
+    /// responsible for those devices, and only those are refused until it is done with them.
+    private var retired: [Retired] = []
+    private var access = Access()
+
+    private struct Retired {
+        let sessions: DeviceSessions
+        let usb: FleetUSBDevices?
+    }
+
+    private final class Access: Sendable {
+        let valid = Mutex(true)
+    }
 
     func activate(_ connection: FleetConnection) async throws {
-        guard !closed, self.connection == nil else {
-            connection.usb?.reset()
-            await connection.link.stop()
-            await connection.sessions.endAll()
-            throw CancellationError()
+        guard !closed, !stopping, self.connection == nil else { return try await refuse(connection) }
+        // The devices an earlier connection still cleans up after are refused by this one too,
+        // each until that cleanup is done; every other device is available at once. Turning
+        // fleet access on again also tries the failed cleanups again now.
+        var remaining: [Retired] = []
+        for previous in retired {
+            let unfinished = await previous.sessions.devicesWithUnfinishedCleanup
+            guard !unfinished.isEmpty else { continue }
+            remaining.append(previous)
+            for id in unfinished {
+                if let local = previous.usb?.localID(forAlias: id) {
+                    connection.usb?.holdBack(local, cleanedUpAs: id, by: previous.sessions)
+                } else {
+                    await connection.sessions.holdBack(id, cleanedUpBy: previous.sessions)
+                }
+            }
+            await previous.sessions.retryFailedCleanups()
         }
+        guard !closed, !stopping, self.connection == nil else { return try await refuse(connection) }
+        retired = remaining
+        access = Access()
         self.connection = connection
+    }
+
+    private func refuse(_ connection: FleetConnection) async throws {
+        connection.usb?.reset()
+        await connection.link.stop()
+        await connection.sessions.endAll()
+        throw CancellationError()
     }
 
     func stop(quitting: Bool = false) async {
         if quitting { closed = true }
         guard let connection else { return }
+        stopping = true
+        access.valid.withLock { $0 = false }
         self.connection = nil
         connection.usb?.reset()
         connection.service.stop()
         await connection.link.stop()
         await connection.sessions.endAll()
+        if await connection.sessions.hasUnfinishedCleanup {
+            retired.append(Retired(sessions: connection.sessions, usb: connection.usb))
+        }
+        stopping = false
     }
 
     func agentCall(deviceID: String) async -> String? {
@@ -107,6 +151,45 @@ actor FleetHost: AgentDeviceHolds {
 
     func endStart(deviceID: String) async {
         await connection?.sessions.endStart(deviceID)
+    }
+
+    func claimWork(deviceID: String) async -> AgentWorkAdmission {
+        guard !closed, !stopping else { return .refused("Fleet access is stopping.") }
+        guard let connection, let shared = connection.sharedID(deviceID) else {
+            // A local call on an unshared device has no session to clean up. Do not turn a
+            // managed call into one of these if the grant disappears during approval.
+            let renew: @Sendable () async -> String? = { [weak self] in
+                await self?.isUnshared(deviceID) == true ? nil : "Fleet access changed. Try again."
+            }
+            return .allowed(AgentWorkPermit(renew: renew) {
+                guard await renew() == nil else { return nil }
+                return { _ in true }
+            })
+        }
+        let access = self.access
+        let usb = connection.usb
+        return await connection.sessions.claimAgentWork(shared, current: {
+            access.valid.withLock { $0 } && (usb?.permitsWork(on: deviceID, as: shared, register: false) ?? true)
+        }, permitsWork: {
+            usb?.permitsWork(on: deviceID, as: shared, register: true) ?? true
+        })
+    }
+
+    private func isUnshared(_ id: String) async -> Bool {
+        if await retiredCleansUp(id) { return false }
+        return !closed && !stopping && connection?.sharedID(id) == nil && connection?.usb?.isCleaning(id) != true
+    }
+
+    /// Whether a connection that stopped still cleans up after the device, under its own ID or
+    /// under a USB alias it was shared as.
+    private func retiredCleansUp(_ localID: String) async -> Bool {
+        for previous in retired {
+            let unfinished = await previous.sessions.devicesWithUnfinishedCleanup
+            if unfinished.contains(localID) { return true }
+            guard let usb = previous.usb else { continue }
+            if usb.isCleaning(localID) || usb.aliases(of: localID).contains(where: unfinished.contains) { return true }
+        }
+        return false
     }
 }
 

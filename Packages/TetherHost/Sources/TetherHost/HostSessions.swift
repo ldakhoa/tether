@@ -55,4 +55,8 @@ public struct HostSessions: AgentDeviceHolds {
     public func endStart(deviceID: String) async {
         await sessions.endStart(deviceID)
     }
+
+    public func claimWork(deviceID: String) async -> AgentWorkAdmission {
+        await sessions.claimAgentWork(deviceID)
+    }
 }

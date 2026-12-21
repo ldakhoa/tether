@@ -362,15 +362,13 @@ public enum PhysicalMapping {
             guard lowered.hasSuffix(".ips") || lowered.hasSuffix(".crash") || lowered.hasSuffix(".ips.ca.synced") else { continue }
             let date = file.metadata?.lastModDate.flatMap { formatter.date(from: $0) ?? plainFormatter.date(from: $0) } ?? .distantPast
             let bugType = file.metadata?.extendedAttributes?["bug_type"]
-            reports.append(
-                DiagnosticReport(
-                    id: path,
-                    kind: reportKind(bugType: bugType, name: name),
-                    name: name,
-                    processName: processName(fromReportName: name),
-                    date: date
-                )
-            )
+            // devicectl supplies file modification time, not the event time.
+            // A later sync must not expose a previous session's report.
+            var report = DiagnosticReport(
+                id: path, kind: reportKind(bugType: bugType, name: name), name: name,
+                processName: processName(fromReportName: name), date: date)
+            report.dateIsEstimated = true
+            reports.append(report)
         }
         return reports.sorted { $0.date > $1.date }
     }

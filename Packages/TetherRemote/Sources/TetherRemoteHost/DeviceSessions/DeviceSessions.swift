@@ -218,12 +218,16 @@ public actor DeviceSessions {
     private var releasedStarts: [String: (cold: Bool, marker: SessionShutdownStore.Marker?)] = [:]
     /// The cleanups after sessions that ended, by device: see `DeviceSessions+Work.swift`.
     var drains: [String: SessionDrain] = [:]
-    /// Devices whose cleanup failed or did not finish. Like a failed shutdown, it lasts until
-    /// remote access restarts.
-    var failedCleanups: Set<String> = []
+    /// Devices whose cleanup failed or did not finish, with the cleanups to try again: see
+    /// `retryFailedCleanups(of:)`. Each item tracks whether a retry trigger already covers it,
+    /// and the device timer carries its generation ID in `FailedCleanup`.
+    var failedCleanups: [String: FailedCleanup] = [:]
     /// Calls that outlived the wait after their session ended, by device: see
     /// `DeviceSessions+Work.swift`.
     var lateWork: [String: LateWork] = [:]
+    /// Devices an earlier manager (of a fleet connection that was replaced) still cleans up
+    /// after: see `holdBack(_:cleanedUpBy:)`.
+    var heldBack: Set<String> = []
     /// The people who watched an agent's session that ended with nobody taking the device, by
     /// device, then by connection: the person, and the access they watch with. They watch on
     /// until someone takes the device (`newHold`).
@@ -231,7 +235,7 @@ public actor DeviceSessions {
 
     func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
         if drains[deviceID] != nil { return .cleaningUp }
-        if failedCleanups.contains(deviceID) || lateWork[deviceID] != nil { return .cleanupFailed }
+        if failedCleanups[deviceID] != nil || lateWork[deviceID] != nil || heldBack.contains(deviceID) { return .cleanupFailed }
         if shutdowns[deviceID] != nil { return .shuttingDown }
         if failedShutdowns.contains(deviceID) { return .shutdownFailed }
         if holds[deviceID] == nil, devices[deviceID]?.isReal != true, shutdownStore?.pending(deviceID) == true {
@@ -277,7 +281,7 @@ public actor DeviceSessions {
     /// Snapshot retirement alongside holds so release cannot look like fresh capacity.
     public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String], retiring: Bool) {
         var unavailable: [String: String] = [:]
-        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups).union(drains.keys).union(lateWork.keys) {
+        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups.keys).union(drains.keys).union(lateWork.keys).union(heldBack) {
             guard let refusal = cleanupRefusal(id) else { continue }
             unavailable[id] = SessionWording.refusal(refusal, deviceName: name(of: id), canTakeOver: false, now: clock.now)
         }
@@ -346,7 +350,7 @@ public actor DeviceSessions {
         guard let entry = activeConnection(connection), entry.shows(deviceID),
               entry.accepts(deviceID, hold: holds[deviceID], now: clock.now),
               let hold = holds[deviceID], !needsConfirmation(hold), case .person(let owner) = hold.holder, owner.key == entry.person.key,
-              drains[deviceID] == nil, !failedCleanups.contains(deviceID), lateWork[deviceID] == nil
+              drains[deviceID] == nil, failedCleanups[deviceID] == nil, lateWork[deviceID] == nil, !heldBack.contains(deviceID)
         else { return nil }
         return hold.accessGrant
     }
@@ -422,7 +426,14 @@ public actor DeviceSessions {
                 hold.awaitingRunning = false
                 holds[device.id] = hold
             }
+            let previous = devices[device.id]
             devices[device.id] = device
+            // A cleanup that failed while the device was off or busy may work now it has changed
+            // (it booted, say).
+            if previous != nil, previous != device,
+               failedCleanups[device.id] != nil || drains[device.id] != nil {
+                retryFailedCleanups(of: device.id)
+            }
         }
     }
 
@@ -765,7 +776,10 @@ public actor DeviceSessions {
         agentCall(deviceID, agent: agent, current: { true })
     }
 
-    func agentCall(_ deviceID: String, agent: SessionHolder, current: @Sendable () -> Bool) -> SessionRefusal? {
+    /// With a grant this is a continuation of an earlier call. It can only renew that grant.
+    func agentCall(
+        _ deviceID: String, agent: SessionHolder, under grant: SessionAccessGrant? = nil, current: @Sendable () -> Bool
+    ) -> SessionRefusal? {
         // A late timer must not let a claim through after the deadline.
         if unusedDeadline != nil { checkUnusedWorker(at: clock.now) }
         if expireDueAgent(deviceID) == agent { return .notHeld }
@@ -781,6 +795,7 @@ public actor DeviceSessions {
         if let refusal = cleanupRefusal(deviceID) { return refusal }
         switch holds[deviceID] {
         case nil:
+            guard grant == nil else { return .notHeld }
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
             guard !Task.isCancelled else { return .notHeld }
             // A warm worker can sit idle for hours after the boot check.
@@ -797,6 +812,9 @@ public actor DeviceSessions {
         case var hold? where hold.holder.key == agent.key:
             // Scope lookup can block while the link closes or the lease expires.
             guard current(), !Task.isCancelled else { return .notHeld }
+            if let grant {
+                guard hold.accessGrant === grant, grant.isValid else { return .notHeld }
+            }
             let now = clock.now
             guard expireDueAgent(deviceID, at: now) == nil else { return .notHeld }
             hold.agentDeadline = now.addingTimeInterval(grace)

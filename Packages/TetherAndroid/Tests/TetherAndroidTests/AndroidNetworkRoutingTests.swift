@@ -108,7 +108,7 @@ struct AndroidNetworkRoutingTests {
         #expect(commands[2].contains("chcon u:object_r:system_file:s0"))
         #expect(
             commands[3]
-                == "settings put global http_proxy '10.0.2.2:9300' && echo '10.0.2.2:9300' > /data/local/tmp/tether-network-route"
+                == "echo '10.0.2.2:9300' > /data/local/tmp/tether-network-route && settings put global http_proxy '10.0.2.2:9300'"
         )
     }
 
@@ -129,7 +129,7 @@ struct AndroidNetworkRoutingTests {
         let commands = shell.commands
         #expect(commands.count == 4)
         #expect(commands[2] == "mkdir -p /sdcard/Download && cp /data/local/tmp/tether-ca.pem /sdcard/Download/Tether-CA.crt")
-        #expect(commands[3].hasPrefix("settings put global http_proxy '10.0.2.2:9300'"))
+        #expect(commands[3].hasSuffix("settings put global http_proxy '10.0.2.2:9300'"))
         #expect(!commands.contains { $0.contains("su 0 sh") || $0.contains("mount") })
     }
 
@@ -141,7 +141,7 @@ struct AndroidNetworkRoutingTests {
         let step = try await AndroidNetworkRouting(shell: shell.shell, apiLevel: 29).apply(try route())
         #expect(step != nil)
         #expect(shell.commands[3].hasSuffix("/sdcard/Download/Tether-CA.crt"))
-        #expect(shell.commands[4].hasPrefix("settings put global http_proxy"))
+        #expect(shell.commands[4] == AndroidNetworkRouting.setProxyCommand("10.0.2.2:9300"))
     }
 
     @Test func fromAndroid14ThePersonInstallsTheCertificate() async throws {
@@ -177,7 +177,7 @@ struct AndroidNetworkRoutingTests {
     @Test func aProxyThatCannotBeSetFailsTheRoute() async throws {
         let shell = ScriptedShell([
             (AndroidNetworkRouting.rootAccessCommand, "none\n", 0),
-            ("settings put global http_proxy", "", 255),
+            (AndroidNetworkRouting.setProxyCommand("10.0.2.2:9300"), "", 255),
         ])
         await #expect(throws: DeviceError.operationFailed("Failed to set the emulator's proxy: failed")) {
             try await AndroidNetworkRouting(shell: shell.shell, apiLevel: 29).apply(try route())
@@ -186,18 +186,50 @@ struct AndroidNetworkRoutingTests {
 
     // MARK: Route off
 
+    /// Run the actual cleanup command against a temporary marker and a stand-in for Android's
+    /// settings tool. A failed read or an acknowledged but ineffective reset must be retryable.
+    @Test(arguments: [
+        ("return 1", false, false),
+        ("echo 10.0.2.2:9300", true, false),
+        ("echo 10.0.2.2:8888", false, true),
+        ("if [ -e changed ]; then echo null; else echo 10.0.2.2:9300; fi", true, true),
+    ])
+    func cleanupKeepsTheMarkerUntilTheProxyIsKnownToBeOff(read: String, changes: Bool, succeeds: Bool) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marker = folder.appending(path: "marker")
+        try "10.0.2.2:9300".write(to: marker, atomically: true, encoding: .utf8)
+        let clear = AndroidNetworkRouting.clearProxyCommand.replacingOccurrences(
+            of: AndroidNetworkRouting.markerPath, with: "marker")
+        let process = Process()
+        process.currentDirectoryURL = folder
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", """
+            settings() {
+                if [ "$1" = get ]; then \(read); else touch changed; fi
+            }
+            \(clear)
+            """]
+        try process.run()
+        process.waitUntilExit()
+        #expect((process.terminationStatus == 0) == succeeds)
+        #expect(FileManager.default.fileExists(atPath: marker.path) == !succeeds)
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "changed").path) == changes)
+    }
+
     @Test func offClearsOnlyTetherSettingAtOnce() async throws {
         let shell = ScriptedShell()
         try await AndroidNetworkRouting(shell: shell.shell, apiLevel: 29).remove()
         #expect(shell.commands == [AndroidNetworkRouting.clearProxyCommand])
         let command = AndroidNetworkRouting.clearProxyCommand
-        #expect(command.contains("[ \"$(settings get global http_proxy)\" = \"$m\" ]"))
+        #expect(command.contains("[ \"$current\" = \"$m\" ]"))
         #expect(command.contains("settings put global http_proxy :0 && settings delete global http_proxy"))
         #expect(command.hasSuffix("rm -f /data/local/tmp/tether-network-route"))
     }
 
     @Test func offThatFailsThrows() async throws {
-        let shell = ScriptedShell([("m=$(cat", "", 1)])
+        let shell = ScriptedShell([(AndroidNetworkRouting.clearProxyCommand, "", 1)])
         await #expect(throws: DeviceError.self) {
             try await AndroidNetworkRouting(shell: shell.shell, apiLevel: 29).remove()
         }

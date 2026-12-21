@@ -100,6 +100,7 @@ pub fn sample_reports() -> Vec<DiagnosticReport> {
         name: id.into(),
         process_name: process.into(),
         bundle_id: bundle.map(Into::into),
+        date_is_estimated: false,
         date: at(date),
     };
     vec![
@@ -130,6 +131,7 @@ pub fn sample_reports() -> Vec<DiagnosticReport> {
 pub fn sample_logs() -> Vec<LogEntry> {
     vec![
         LogEntry {
+            date_is_estimated: false,
             date: at(1_796_292_880),
             level: LogLevel::Notice,
             process: "NotesDemo".into(),
@@ -139,6 +141,7 @@ pub fn sample_logs() -> Vec<LogEntry> {
             message: "Sync started".into(),
         },
         LogEntry {
+            date_is_estimated: false,
             date: at(1_796_292_890),
             level: LogLevel::Error,
             process: "NotesDemo".into(),
@@ -148,6 +151,7 @@ pub fn sample_logs() -> Vec<LogEntry> {
             message: "Sync failed: the server returned 503".into(),
         },
         LogEntry {
+            date_is_estimated: false,
             date: at(1_796_292_895),
             level: LogLevel::Info,
             process: "SpringBoard".into(),

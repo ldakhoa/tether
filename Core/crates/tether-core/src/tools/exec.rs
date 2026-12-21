@@ -73,7 +73,7 @@ struct RefTouch {
 
 /// Whoever holds a device for the agents, asked again partway through a call that has a long
 /// phase before its input or its answer: a person may take the device from the agents meanwhile,
-/// with Take Control. See `ToolSession::ask_holder_again`.
+/// with Take Control. See `CallContext::check`.
 #[async_trait::async_trait]
 pub(super) trait HolderCheck: Send + Sync {
     /// Whether the device with `device_id` is still the agents' to use. The inner `Err` is the
@@ -213,9 +213,13 @@ pub struct Executor<'a> {
     pub(super) refs: &'a ax_refs::RefOwner,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
-    /// The network tools see only requests that started after this (see
-    /// [`super::ToolSession::show_network_since`]).
-    pub network_since: Option<std::time::SystemTime>,
+    /// Network requests, log entries and crash reports are limited to this session (see
+    /// [`super::ToolSession::show_session_since`]).
+    pub session_since: Option<std::time::SystemTime>,
+    pub(super) remote_work: Option<&'a super::remote::RemoteWork>,
+    /// The session that admitted an agent's start or stop, before any wait. The remote
+    /// control looks after a paired browser's work itself.
+    pub work: Option<&'a Arc<dyn crate::device_holds::WorkPermit>>,
 }
 
 impl Executor<'_> {
@@ -275,7 +279,10 @@ impl Executor<'_> {
                     .release(&device.id, holds.as_ref())
                     .await
                 {
-                    format!("Released {}: anyone can use it now.", device.name)
+                    format!(
+                        "Released {}. The next session must wait for cleanup.",
+                        device.name
+                    )
                 } else {
                     format!("The agents did not hold {}; nothing changed.", device.name)
                 };
@@ -301,6 +308,7 @@ impl Executor<'_> {
                 let device = require(device)?;
                 super::snapshots::refuse_unless_running_emulator(device)?;
                 let session = self.host.registry.session(&device.id).await?;
+                self.before_input(&device.id).await?;
                 let output = super::snapshots::run(session.as_ref(), device, call).await?;
                 if let super::snapshots::SnapshotsCall::Load { .. } = call {
                     // The screen is another one now: element refs from before mean nothing.
@@ -336,7 +344,9 @@ impl Executor<'_> {
             }
             ToolCall::Control(call) => {
                 // The host replaces the device's session itself.
-                return super::device_control::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                self.before_input(&device.id).await?;
+                return super::device_control::run(self.host, device, call).await;
             }
             ToolCall::ManageBrowser(action) => {
                 let browser = self.host.browser.as_ref().ok_or_else(|| {
@@ -352,7 +362,7 @@ impl Executor<'_> {
                 return super::browser::run(self.host, call).await;
             }
             ToolCall::Lookin(call) => {
-                return super::lookin::run(self.host, require(device)?, call).await;
+                return super::lookin::run(self, require(device)?, call).await;
             }
             ToolCall::BuildHistory(call) => {
                 return super::build_history::run(self.host, call).await;
@@ -369,14 +379,23 @@ impl Executor<'_> {
                 .await;
             }
             ToolCall::Web(call) => {
-                return super::webview::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                self.before_input(&device.id).await?;
+                return super::webview::run(self.host, device, call).await;
             }
             ToolCall::Buffer(call) => {
-                return super::buffer::run(self.host, require(device)?, call).await;
+                return super::buffer::run(self.host, require(device)?, call, self.work).await;
             }
             ToolCall::Network(call) => {
-                return super::network::run(self.host, require(device)?, call, self.network_since)
-                    .await;
+                return super::network::run(
+                    self.host,
+                    require(device)?,
+                    call,
+                    self.session_since,
+                    self.remote_work,
+                    self.work,
+                )
+                .await;
             }
             ToolCall::Accessibility(call) => {
                 let device = require(device)?;
@@ -861,6 +880,7 @@ impl Executor<'_> {
                 let sent = typed_receipt(true, text);
                 self.report.sent_so_far(sent.to_owned());
                 if *submit {
+                    self.before_input(&device.id).await?;
                     press_return(session, "Replaced the focused field.").await?;
                     self.report.sent_so_far(format!("{sent} Pressed Return."));
                 }
@@ -886,7 +906,7 @@ impl Executor<'_> {
                     *submit,
                     *clear,
                     &mut after,
-                    self.report,
+                    self,
                 )
                 .await
             }
@@ -1184,10 +1204,30 @@ impl Executor<'_> {
             }
             ToolCall::StartRecording { path, write_index } => {
                 let service = self.recording()?;
-                let recording = service
-                    .start_recording_with_index(&device.id, path.clone(), *write_index)
-                    .await
-                    .map_err(ToolFailure::Failed)?;
+                let (path, index) = (path.clone(), *write_index);
+                let start = super::left_running::start_recording(
+                    self.host, service, self.work, &device.id, path, index,
+                );
+                let (started, runs_on) = match self.remote_work {
+                    Some(work) => work.dispatch(start).await??,
+                    None => start.await?,
+                };
+                let recording = started.map_err(ToolFailure::Failed)?;
+                if let Some(work) = self.remote_work {
+                    let _ = work.recording.set(recording.path.clone());
+                    if crate::device::current_cancellation()
+                        .is_some_and(|token| token.is_cancelled())
+                    {
+                        return Err(ToolFailure::Cancelled);
+                    }
+                }
+                if !runs_on {
+                    // Its movie is offered to no one: it may hold the next holder's first frames.
+                    return Ok(ToolOutput::text(super::left_running::cleanup_pending(
+                        "The recording",
+                        &device.name,
+                    )));
+                }
                 Ok(ToolOutput::text(format!(
                     "Recording {} to {}. Call stop_recording to finish the movie.",
                     device.name, recording.path
@@ -1195,10 +1235,19 @@ impl Executor<'_> {
             }
             ToolCall::StopRecording => {
                 let service = self.recording()?;
-                let (path, index_path) = service
-                    .stop_recording_with_index(&device.id)
-                    .await
-                    .map_err(ToolFailure::Failed)?;
+                let stopped =
+                    super::left_running::stop_recording(self.host, service, self.work, &device.id);
+                let (path, index_path) = match self.remote_work {
+                    Some(work) => work.dispatch(stopped).await??,
+                    None => stopped.await?,
+                }
+                .map_err(ToolFailure::Failed)?;
+                if self.remote_work.is_some()
+                    && crate::device::current_cancellation()
+                        .is_some_and(|token| token.is_cancelled())
+                {
+                    return Err(ToolFailure::Cancelled);
+                }
                 if let Some(index_path) = index_path {
                     return Ok(ToolOutput::text(
                         serde_json::json!({"path": path, "index_path": index_path}).to_string(),
@@ -1230,6 +1279,7 @@ impl Executor<'_> {
                 list_reports(
                     session,
                     ReportFilter {
+                        since: self.session_since,
                         kind: *kind,
                         app: app.as_deref(),
                         limit: *limit,
@@ -1240,10 +1290,13 @@ impl Executor<'_> {
                 .await
             }
             ToolCall::ReadCrashReport { report, raw, json } => match report {
-                ReportChoice::Id(id) => read_report(session, id, *raw, *json).await,
+                ReportChoice::Id(id) => {
+                    read_report(session, id, *raw, *json, self.session_since).await
+                }
                 ReportChoice::Latest { app, wait_seconds } => {
                     read_latest_report(
                         session,
+                        self.session_since,
                         app.as_deref(),
                         Duration::from_secs(*wait_seconds),
                         *raw,
@@ -1258,13 +1311,35 @@ impl Executor<'_> {
                 limit,
                 json,
             } => {
-                let entries = session
-                    .recent_logs(filter, Duration::from_secs(*last_seconds), *limit)
-                    .await?;
+                let requested = Duration::from_secs(*last_seconds);
+                let now = SystemTime::now();
+                let window = self
+                    .session_since
+                    .map(|since| now.duration_since(since).unwrap_or_default());
+                let interval = window.map_or(requested, |age| age.min(requested));
+                let mut entries = if interval.is_zero() {
+                    Vec::new()
+                } else {
+                    session.recent_logs(filter, interval, *limit).await?
+                };
+                // Some backends round the query up to a whole second. Filter
+                // the actual events before computing counts or text limits.
+                if let Some(since) = self.session_since {
+                    let until = SystemTime::now();
+                    entries.retain(|entry| {
+                        !entry.date_is_estimated
+                            && entry.date > since
+                            && entry.date <= until
+                            && now.duration_since(entry.date).unwrap_or_default() <= requested
+                    });
+                }
                 if *json {
                     return Ok(ToolOutput::text(capped_log_json(&entries, *limit as usize)));
                 }
                 if entries.is_empty() {
+                    if window.is_some_and(|age| age <= requested) {
+                        return Ok(ToolOutput::text("No log lines match in this session."));
+                    }
                     return Ok(ToolOutput::text(format!(
                         "No log lines match in the last {last_seconds} seconds."
                     )));
@@ -1902,11 +1977,7 @@ impl Executor<'_> {
                         ));
                     }
                 };
-                if index == 0
-                    || (self.virtual_lease.is_some() && matches!(field.target, TapTarget::Ref(_)))
-                {
-                    self.before_input(device_id).await?;
-                }
+                self.before_input(device_id).await?;
                 session.tap(point).await?;
                 self.report
                     .sent_so_far(fill_receipt(index + 1, fields.len()));
@@ -1919,8 +1990,9 @@ impl Executor<'_> {
                     Duration::from_millis(250)
                 };
                 pause(focus).await?;
+                self.before_input(device_id).await?;
                 if field.clear && needs_clear {
-                    clear_focused_field(session).await?;
+                    clear_with_layout(session, KeyboardLayout::Us, self, device_id).await?;
                 }
                 session.type_text(&field.text).await?;
                 Ok(format!(
@@ -1946,6 +2018,7 @@ impl Executor<'_> {
             }
         }
         if submit {
+            self.before_input(device_id).await?;
             press_return(session, &lines.join("\n")).await?;
             let sent = fill_receipt(fields.len(), fields.len());
             self.report.sent_so_far(format!("{sent} Pressed Return."));
@@ -2004,21 +2077,25 @@ impl Executor<'_> {
                 started()
             )),
             // The backend did not confirm delivery. Keep its diagnostic private.
-            Err(_) => {}
+            Err(_) => self.report.sent_once(
+                "The device may have received part or all of the gesture. Do not repeat it without checking the device.".into(),
+            ),
         }
         let _ = self.report.withheld.set(sentence.clone());
         Ok(self.withheld_call(parsed, &sentence))
     }
 
-    /// Ask after targeting, immediately before the first input. A refusal at this point
+    /// Ask after targeting and before each separate input. A refusal at this point
     /// stops a run before the command, even if the device is given back immediately.
     pub(super) async fn before_input(&self, device_id: &str) -> Result<(), ToolFailure> {
-        if let Some(lease) = self.virtual_lease {
-            unless_cancelled(lease.agent_call(device_id))
-                .await?
-                .map_err(ToolFailure::Denied)?;
-        } else if let Err(sentence) = self.holder.ask_again(device_id).await? {
-            let _ = self.report.before_input.set(sentence.clone());
+        if let Err(sentence) = self.holder.ask_again(device_id).await? {
+            if self.report.action().is_some() {
+                // A compound action can lose its grant between two inputs.
+                // Keep the prior receipt, even if this check would pass later.
+                let _ = self.report.withheld.set(sentence.clone());
+            } else {
+                let _ = self.report.before_input.set(sentence.clone());
+            }
             return Err(ToolFailure::Failed(self.report.refuse(sentence)));
         }
         if current_cancellation().is_some_and(|token| token.is_cancelled()) {
@@ -2706,20 +2783,27 @@ fn field_around<'a>(element: &'a UiElement, tree: &'a UiElement) -> &'a UiElemen
 }
 
 /// Empties the focused field: select all (Command-A, on Android Control-A), then delete.
-async fn clear_focused_field(session: &dyn DeviceSession) -> DeviceResult<()> {
-    clear_with_layout(session, KeyboardLayout::Us).await
-}
-
 async fn clear_with_layout(
     session: &dyn DeviceSession,
     layout: KeyboardLayout,
-) -> DeviceResult<()> {
+    executor: &Executor<'_>,
+    device: &str,
+) -> Result<(), ToolFailure> {
+    let filling = executor.report.action().is_some();
     session
         .press(layout.select_all(session.device().platform))
         .await?;
+    executor.report.sent_once("Sent Select All.".into());
+    executor.before_input(device).await?;
     session
         .press(Keystroke::plain(HidKey::DELETE_BACKWARD))
-        .await
+        .await?;
+    if !filling {
+        executor
+            .report
+            .sent_so_far("Sent a request to clear the field.".into());
+    }
+    executor.before_input(device).await
 }
 
 /// The receipt of typing `text` (see [`CallReport`]): what was sent, never the text itself.
@@ -2763,17 +2847,29 @@ async fn type_text(
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
-    report: &CallReport,
+    executor: &Executor<'_>,
 ) -> Result<ToolOutput, ToolFailure> {
+    let report = executor.report;
+    let device = session.device().id;
     let sent = typed_receipt(clear, text);
     if let Some(hardware) = hardware {
         if clear {
-            clear_with_layout(session, hardware.layout).await?;
+            clear_with_layout(session, hardware.layout, executor, &device).await?;
         }
-        hardware.send(session, submit).await?;
+        hardware
+            .send_checked(session, submit, |index| {
+                let device = &device;
+                async move {
+                    if index > 0 {
+                        report.sent_so_far("Sent part of the requested text.".into());
+                    }
+                    executor.before_input(device).await
+                }
+            })
+            .await?;
     } else {
         if clear {
-            clear_focused_field(session).await?;
+            clear_with_layout(session, KeyboardLayout::Us, executor, &device).await?;
         }
         session.type_text(text).await?;
     }
@@ -2818,6 +2914,7 @@ async fn type_text(
         sentence
     };
     if submit {
+        executor.before_input(&device).await?;
         press_return(session, &sentence).await?;
         report.sent_so_far(format!("{sent} Pressed Return."));
         return Ok(ToolOutput::text(format!("{sentence} Pressed Return.")));
@@ -3047,9 +3144,16 @@ pub fn utc(date: SystemTime) -> String {
 /// Which reports `list_crash_reports` is asked for.
 #[derive(Clone, Copy)]
 struct ReportFilter<'a> {
+    since: Option<SystemTime>,
     kind: Option<ReportKind>,
     app: Option<&'a str>,
     limit: usize,
+}
+
+fn visible_report(report: &DiagnosticReport, since: Option<SystemTime>) -> bool {
+    since.is_none_or(|start| {
+        !report.date_is_estimated && report.date > start && report.date <= SystemTime::now()
+    })
 }
 
 impl ReportFilter<'_> {
@@ -3057,6 +3161,7 @@ impl ReportFilter<'_> {
     fn matching<'r>(&self, reports: &'r [DiagnosticReport]) -> Vec<&'r DiagnosticReport> {
         let mut found: Vec<&DiagnosticReport> = reports
             .iter()
+            .filter(|r| visible_report(r, self.since))
             .filter(|r| self.kind.is_none_or(|k| r.kind == k))
             .filter(|r| {
                 self.app.is_none_or(|app| {
@@ -3151,7 +3256,12 @@ async fn list_reports(
             .map(|k| format!("{} reports", k.as_str()))
             .unwrap_or_else(|| "reports".into());
         let of = filter.app.map(|a| format!(" for {a}")).unwrap_or_default();
-        let mut text = format!("No {what}{of} on this device.");
+        let scope = if filter.since.is_some() {
+            "in this session"
+        } else {
+            "on this device"
+        };
+        let mut text = format!("No {what}{of} {scope}.");
         if wait.is_zero() {
             text.push_str(" A report can take up to a minute to be written after a crash; call list_crash_reports with wait_seconds to keep looking for one.");
         } else {
@@ -3189,12 +3299,14 @@ async fn list_reports(
 /// newer than the call. The text starts with which report it is.
 async fn read_latest_report(
     session: &dyn DeviceSession,
+    since: Option<SystemTime>,
     app: Option<&str>,
     wait: Duration,
     raw: bool,
     json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let filter = ReportFilter {
+        since,
         kind: Some(ReportKind::Crash),
         app,
         limit: 1,
@@ -3202,7 +3314,12 @@ async fn read_latest_report(
     let (reports, came) = reports_after_waiting(session, filter, wait).await?;
     let of = app.map(|a| format!(" of {a}")).unwrap_or_default();
     let Some(newest) = filter.matching(&reports).into_iter().next() else {
-        let mut text = format!("No crash report{of} on this device.");
+        let scope = if since.is_some() {
+            "in this session"
+        } else {
+            "on this device"
+        };
+        let mut text = format!("No crash report{of} {scope}.");
         if wait.is_zero() {
             text.push_str(" A report can take up to a minute to be written after a crash; call read_crash_report with wait_seconds to keep looking for one.");
         } else {
@@ -3222,7 +3339,7 @@ async fn read_latest_report(
             wait.as_secs()
         );
     }
-    let mut output = read_report(session, &newest.id, raw, json).await?;
+    let mut output = read_report(session, &newest.id, raw, json, since).await?;
     if !json && let Some(Content::Text(text)) = output.content.first_mut() {
         *text = format!("{heading}\n{text}");
     }
@@ -3234,19 +3351,29 @@ async fn read_report(
     id: &str,
     raw: bool,
     json: bool,
+    since: Option<SystemTime>,
 ) -> Result<ToolOutput, ToolFailure> {
     // Report IDs come from the device's list. Some backends use paths or diagnostic tags as IDs.
-    if !session
-        .diagnostic_reports()
-        .await?
-        .iter()
-        .any(|report| report.id == id)
-    {
-        return Err(ToolFailure::Failed(
-            "This report is no longer on the device.".to_owned(),
-        ));
+    let missing = || ToolFailure::Failed("This report is no longer on the device.".to_owned());
+    let reports = session.diagnostic_reports().await?;
+    let mut matches = reports.iter().filter(|report| report.id == id);
+    let report = matches
+        .next()
+        .filter(|r| visible_report(r, since))
+        .ok_or_else(missing)?;
+    if since.is_some() && matches.any(|other| !visible_report(other, since)) {
+        return Err(missing());
     }
     let data = session.read_diagnostic_report(id).await?;
+    if since.is_some() {
+        // The backend can replace a report under a reusable path while
+        // fetching it. Withhold the body unless the same event remains.
+        let current = session.diagnostic_reports().await?;
+        let mut found = current.iter().filter(|item| item.id == id);
+        if found.next() != Some(report) || found.any(|item| item != report) {
+            return Err(missing());
+        }
+    }
     let summary = crash::summarize(&data).map(|summary| summary.text());
     let original = raw.then(|| {
         let full = String::from_utf8_lossy(&data);

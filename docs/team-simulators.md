@@ -32,9 +32,9 @@ and discusses the results. One Mac can run both the hub and the devices.
    > I expected 1. Reopening the cart updates the badge.
 
 5. Copy the comment link to share the report. It opens the discussion, not your live session.
-6. Sign out of the app and select **End Session** to free the device immediately. If you close
-   the tab instead, Tether reserves the device for you for five minutes by default. To reconnect,
-   look under **Waiting for you** in **Devices**.
+6. Sign out of the app and select **End Session**. The device becomes available after cleanup
+   and any shutdown finish. If you close the tab instead, Tether reserves the device for you
+   for five minutes by default. To reconnect, look under **Waiting for you** in **Devices**.
 
 ## Set up a fleet
 

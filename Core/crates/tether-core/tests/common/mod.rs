@@ -15,6 +15,24 @@ use tether_core::model::Recording;
 use tether_core::testing::{FakeBackend, FakeSession};
 use tether_core::tools::{HostPaths, ToolHost, ToolSession};
 
+/// The takeover fixtures script each answer for one phone. They never reserve
+/// background work. Real device hosts bind renewals to their original grant.
+pub struct ScriptedHold(
+    pub Arc<dyn tether_core::device_holds::DeviceHolds>,
+    pub String,
+);
+
+#[async_trait]
+impl tether_core::device_holds::WorkPermit for ScriptedHold {
+    async fn renew(&self) -> Result<(), String> {
+        self.0.agent_call(&self.1).await
+    }
+
+    async fn begin(&self) -> Option<Box<dyn tether_core::device_holds::AgentWork>> {
+        panic!("this fixture has no background work")
+    }
+}
+
 /// Answers from a script; `None` in the script means "never answer". Counts withdrawn questions.
 #[derive(Default)]
 pub struct ScriptedApprovals {

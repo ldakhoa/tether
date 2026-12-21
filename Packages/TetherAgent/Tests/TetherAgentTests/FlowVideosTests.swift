@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
 import TetherCoreTesting
@@ -65,7 +66,7 @@ func recordTestFlow(
         let device = "FAKE-IPHONE"
         let owner = "first"
 
-        init() async throws {
+        init(beforeDiscard: @escaping @Sendable () async -> Void = {}) async throws {
             var devices = FakeBackend.sampleDevices()
             devices[2].state = .booted
             registry = DeviceRegistry(backends: [FakeBackend(devices: devices)])
@@ -73,7 +74,7 @@ func recordTestFlow(
             await registry.refresh()
             sessions = await DeviceSessions.serving(registry)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-            videos = FlowVideos(registry: registry, sessions: sessions, root: root)
+            videos = FlowVideos(registry: registry, sessions: sessions, root: root, beforeDiscard: beforeDiscard)
         }
 
         deinit { try? FileManager.default.removeItem(at: root) }
@@ -94,6 +95,78 @@ func recordTestFlow(
             }
             #expect(try contents().isEmpty)
         }
+    }
+
+    enum End: CaseIterable { case release, takeover, shutdown }
+
+    @Test(arguments: End.allCases)
+    func videoDiscardBlocksTheNextHolder(_ end: End) async throws {
+        let stopping = Mutex(false)
+        let (resume, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let fixture = try await Fixture {
+            stopping.withLock { $0 = true }
+            for await _ in resume {}
+        }
+        let (device, owner, sessions) = (fixture.device, fixture.owner, fixture.sessions)
+        let tab = UUID()
+        try await fixture.start()
+        if end == .takeover {
+            await sessions.connect(tab, person: .pairing(clientID: "viewer", name: "QA"), listener: SessionListener())
+            await sessions.show(tab, devices: [device])
+        }
+        let ending = Task {
+            switch end {
+            case .release: return await sessions.agentDone(device, agent: .agent(name: owner))
+            case .takeover: return await sessions.takeOver(tab, device) == nil
+            case .shutdown:
+                await sessions.endAll(reason: .revoked)
+                return true
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !stopping.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(stopping.withLock { $0 })
+        #expect(await sessions.hasUnfinishedCleanup)
+        if end == .release {
+            #expect(await sessions.claimAgent(device, owner: owner) != .granted)
+        }
+        signal.finish()
+        #expect(await ending.value)
+        #expect(await sessions.finishedCleanup(of: device))
+        #expect(try fixture.contents().isEmpty)
+        if end == .release {
+            try #require(await sessions.claimAgent(device, owner: owner) == .granted)
+            #expect(await fixture.videos.handle(device: device, owner: owner, request: .stop) == .unavailable)
+        }
+    }
+
+    @Test func aLateVideoStartCleansUpUnderItsOriginalSession() async throws {
+        let fixture = try await Fixture()
+        let (device, owner, sessions) = (fixture.device, fixture.owner, fixture.sessions)
+        try #require(await sessions.claimAgent(device, owner: owner) == .granted)
+        let original = try #require(await sessions.state(of: device))
+        let finish = try #require(await sessions.beginFlowVideoWork(on: device, owner: owner, sessionID: original.sessionID))
+        try #require(await sessions.agentDone(device, agent: .agent(name: owner)))
+        let discarded = Mutex(0)
+        let accepted = await finish(.started(kind: "flowVideo") { discarded.withLock { $0 += 1 } })
+        #expect(!accepted)
+        #expect(await sessions.finishedCleanup(of: device))
+        #expect(discarded.withLock { $0 } == 1)
+        try #require(await sessions.claimAgent(device, owner: owner) == .granted)
+        let replacement = try #require(await sessions.state(of: device))
+        #expect(original.sessionID != replacement.sessionID)
+        let late = await sessions.beginFlowVideoWork(on: device, owner: owner, sessionID: original.sessionID)
+        #expect(late == nil)
+        let wrong = await sessions.beginFlowVideoWork(on: device, owner: "other", sessionID: replacement.sessionID)
+        #expect(wrong == nil)
+        try await fixture.start()
+        #expect(await sessions.agentDone(device, agent: .agent(name: owner)))
+        #expect(await sessions.finishedCleanup(of: device))
+        #expect(try fixture.contents().isEmpty)
+        #expect(discarded.withLock { $0 } == 1)
     }
 
     @Test func onlyHeldBootedVirtualDevicesAreRecorded() async throws {

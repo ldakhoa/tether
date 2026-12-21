@@ -24,7 +24,7 @@ public enum SessionWording {
             return "\(deviceName) is being cleaned up after the previous session. Try again shortly."
         case .cleanupFailed:
             return "The Mac could not finish cleaning up \(deviceName) after the previous session. "
-                + "Ask its operator to check the device before restarting remote access."
+                + "It waits for active stops and retries failed ones. Try again later or ask the operator to check the device."
         case .notHeld:
             return "You have no session on \(deviceName)."
         case .macBusy(let overload):

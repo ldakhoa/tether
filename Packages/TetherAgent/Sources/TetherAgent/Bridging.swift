@@ -343,7 +343,7 @@ extension FfiReport {
             }
         self.init(
             id: report.id, kind: kind, name: report.name, processName: report.processName, bundleId: report.bundleID,
-            date: report.date
+            dateIsEstimated: report.dateIsEstimated == true, date: report.date
         )
     }
 }
@@ -377,7 +377,7 @@ extension FfiLogLevel {
 extension FfiLogEntry {
     init(_ entry: LogEntry) {
         self.init(
-            date: entry.date, level: FfiLogLevel(entry.level), process: entry.process, processId: entry.processID,
+            dateIsEstimated: entry.dateIsEstimated == true, date: entry.date, level: FfiLogLevel(entry.level), process: entry.process, processId: entry.processID,
             subsystem: entry.subsystem, category: entry.category, message: entry.message
         )
     }

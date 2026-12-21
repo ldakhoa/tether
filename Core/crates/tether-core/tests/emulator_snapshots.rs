@@ -346,3 +346,61 @@ async fn loading_and_deleting_cannot_run_inside_a_batch() {
     assert!(snapshot_events(&h).is_empty());
     assert_eq!(names(&h), ["Logged in"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn saving_a_snapshot_checks_the_original_hold_after_opening_the_session() {
+    use async_trait::async_trait;
+    use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
+    use tether_core::device_holds::{DeviceHolds, fake::FakeDeviceHolds};
+    use tether_core::testing::FakeSession;
+    struct Opening(Arc<FakeSession>, Arc<FakeDeviceHolds>, bool);
+    #[async_trait]
+    impl DeviceBackend for Opening {
+        async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+            Ok(vec![self.0.device()])
+        }
+        async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+            tokio::task::yield_now().await;
+            if self.2 {
+                assert!(self.1.release(id).await);
+                self.1.agent_call(id).await.unwrap();
+            }
+            Ok(self.0.clone())
+        }
+    }
+    for replaced in [false, true] {
+        let holds = Arc::new(FakeDeviceHolds::default());
+        let phone = Arc::new(FakeSession::new(device(
+            "EMU",
+            DeviceKind::Emulator,
+            DevicePlatform::Android,
+            DeviceState::Booted,
+        )));
+        phone.set_snapshots(Some(Vec::new()));
+        let h = Harness::with(vec![], |host| {
+            host.registry = DeviceRegistry::new(vec![Arc::new(Opening(
+                phone.clone(),
+                holds.clone(),
+                replaced,
+            ))]);
+            host.holds = Some(holds.clone());
+        });
+        h.session.keep_to_device_holds();
+        let out = h
+            .call(
+                "save_emulator_snapshot",
+                json!({"device":"EMU","name":"Before"}),
+            )
+            .await;
+        assert_eq!(
+            phone.snapshots().unwrap().len(),
+            usize::from(!replaced),
+            "{out:?}"
+        );
+        if replaced {
+            assert!(out.unwrap_err().to_string().contains("ended"));
+        } else {
+            assert!(!out.unwrap().is_error);
+        }
+    }
+}

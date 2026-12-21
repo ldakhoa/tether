@@ -24,6 +24,7 @@ let package = Package(
             dependencies: [
                 "TetherHost",
                 .product(name: "TetherAgent", package: "TetherAgent"),
+                .product(name: "TetherAgentTesting", package: "TetherAgent"),
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
                 .product(name: "TetherHubLink", package: "TetherAgent"),

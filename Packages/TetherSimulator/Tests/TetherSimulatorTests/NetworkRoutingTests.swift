@@ -137,13 +137,26 @@ final class SimulatorNetworkRoutingTests: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 
-    private func routing(helperStatus: Int32 = 0, trustStatus: Int32 = 0, inserted: String = "") throws -> SimulatorNetworkRouting {
+    private var listDevices: [String] { ["list", "-j", "devices"] }
+
+    /// `simctl list -j devices` with the test simulator in `state`, or without it when nil.
+    private func listing(_ state: String?) -> String {
+        let device = state.map { #"{"udid":"\#(udid)","state":"\#($0)","name":"Test iPhone"}"# }
+        return #"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[\#(device ?? "")]}}"#
+    }
+
+    private func routing(
+        helperStatus: Int32 = 0, trustStatus: Int32 = 0, inserted: String = "", listed: String? = nil
+    ) throws -> SimulatorNetworkRouting {
         try Data().write(to: certificate)
         try stubBinary(helper)
         let simctl = Simctl(developerDirectory: URL(filePath: "/Developer")) { [self] _, arguments, _, _ in
             #expect(arguments.first == "simctl")
             let command = Array(arguments.dropFirst())
             commands.withLock { $0.append(command) }
+            if command == listDevices {
+                return ProcessOutput(status: 0, standardOutput: listed ?? listing("Booted"), standardError: "")
+            }
             if command == getLibraries {
                 return ProcessOutput(status: inserted.isEmpty ? 1 : 0, standardOutput: inserted, standardError: "")
             }
@@ -198,6 +211,27 @@ final class SimulatorNetworkRoutingTests: Sendable {
     @Test func clearReportsFailureWhenThereIsNoFallback() async throws {
         let routing = try routing(helperStatus: 1)
         await #expect(throws: DeviceError.self) { try await routing.setNetworkRoute(nil) }
-        #expect(commands.withLock { $0 } == [clearProxy, getLibraries])
+        #expect(commands.withLock { $0 } == [clearProxy, getLibraries, listDevices])
+    }
+
+    /// A simulator that is off has no route left to clear: its launchd environment and dynamic
+    /// store start empty at the next boot. So a reset that fails because it is off succeeds,
+    /// and the device it was cleaned up for is free again.
+    @Test(arguments: [true, false])
+    func clearSucceedsOnASimulatorThatIsOffOrGone(listed: Bool) async throws {
+        let routing = try routing(helperStatus: 1, listed: listing(listed ? "Shutdown" : nil))
+        try await routing.setNetworkRoute(nil)
+        #expect(commands.withLock { $0 } == [clearProxy, getLibraries, listDevices])
+    }
+
+    @Test(arguments: ["Booted", "Shutting Down"])
+    func clearStillFailsOnASimulatorThatIsNotOff(state: String) async throws {
+        let routing = try routing(helperStatus: 1, listed: listing(state))
+        await #expect(throws: DeviceError.self) { try await routing.setNetworkRoute(nil) }
+    }
+
+    @Test func clearStillFailsWhenTheSimulatorsCannotBeListed() async throws {
+        let routing = try routing(helperStatus: 1, listed: "not JSON")
+        await #expect(throws: DeviceError.self) { try await routing.setNetworkRoute(nil) }
     }
 }

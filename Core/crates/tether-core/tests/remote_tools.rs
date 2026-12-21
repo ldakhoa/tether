@@ -485,12 +485,47 @@ async fn a_browser_runs_app_actions_status_bar_and_language_changes() {
 }
 
 #[tokio::test]
+async fn browser_recording_uses_the_same_device_key_as_its_receipt() {
+    let h = Harness::new(vec![]);
+    for target in ["fake-iphone", " FAKE-IPHONE "] {
+        for tool in ["start_recording", "stop_recording"] {
+            let result = RemoteTools::new(h.host.clone())
+                .call(
+                    browser(),
+                    target,
+                    tool,
+                    "{}",
+                    Duration::from_secs(10),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(result, Err(ToolFailure::Invalid(_))),
+                "{tool} accepted {target}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_browser_recording_names_no_path_and_hands_the_host_the_movie() {
     let h = Harness::new(vec![]);
-    let started = call(&h, "start_recording", "{}")
+    let work = std::sync::Arc::new(tether_core::tools::remote::RemoteWork::default());
+    let started = RemoteTools::new(h.host.clone())
+        .call_tracking(
+            browser(),
+            "FAKE-IPHONE",
+            "start_recording",
+            "{}",
+            Duration::from_secs(10),
+            CancellationToken::new(),
+            work.clone(),
+        )
         .await
         .unwrap()
         .joined_text();
+    assert_eq!(work.recording().as_deref(), Some("/tmp/Fake Recording.mov"));
+    assert_eq!(work.capture_id(), None);
     assert!(!started.contains('/'), "{started}");
     assert!(started.starts_with("Recording "), "{started}");
 
@@ -976,6 +1011,7 @@ async fn browser_log_json_keeps_the_exact_process_and_tag_without_broadening_acc
     use tether_core::model::{LogEntry, LogLevel};
     let host = Harness::new(vec![]);
     let line = LogEntry {
+        date_is_estimated: false,
         date: std::time::SystemTime::now(),
         level: LogLevel::Info,
         process: "Notes Demo".into(),
@@ -1504,6 +1540,95 @@ mod network {
     }
 
     #[tokio::test]
+    async fn browser_network_calls_require_the_same_id_as_cleanup() {
+        let (h, network) = setup();
+        for target in ["fake-iphone", " FAKE-IPHONE ", "Fake iPhone"] {
+            for name in ["network_start", "network_stop", "network_status"] {
+                let result = call_on(&h, true, target, name, "{}").await;
+                assert!(result.is_err(), "{name} unexpectedly accepted {target}");
+            }
+        }
+        assert!(network.calls().is_empty());
+        call_on(&h, true, "FAKE-IPHONE", "network_start", "{}")
+            .await
+            .unwrap();
+        assert!(!network.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_cleanup_distinguishes_refusals_from_dispatched_changes() {
+        let (h, _) = setup();
+        let tools = RemoteTools::new(h.host.clone()).with_network_capture(true);
+        for target in ["missing", "fake-iphone", "Fake iPhone", "FAKE-IPHONE"] {
+            for name in ["network_start", "network_stop"] {
+                let work = std::sync::Arc::new(tether_core::tools::remote::RemoteWork::default());
+                let result = tools
+                    .call_tracking(
+                        browser(),
+                        target,
+                        name,
+                        "{}",
+                        Duration::from_secs(10),
+                        CancellationToken::new(),
+                        work.clone(),
+                    )
+                    .await;
+                assert_eq!(
+                    work.dispatched(),
+                    target == "FAKE-IPHONE",
+                    "{name} {target}"
+                );
+                assert_eq!(result.is_ok(), target == "FAKE-IPHONE", "{result:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_host_gets_the_identity_of_the_capture_this_call_saw() {
+        let (h, _) = setup();
+        let tools = RemoteTools::new(h.host.clone()).with_network_capture(true);
+        let run = async |name: &str, arguments: &str| {
+            tools
+                .call_with_capture_id(
+                    browser(),
+                    "FAKE-IPHONE",
+                    name,
+                    arguments,
+                    Duration::from_secs(10),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap()
+        };
+        let json = r#"{"format":"json"}"#;
+        assert_eq!(run("network_status", json).await.1, None);
+        let (started, first) = run("network_start", "{}").await;
+        let first = first.expect("capture just started");
+        assert!(!started.joined_text().contains("capture_id"));
+        // The browser saw capture off. The person at the Mac got to the proxy first.
+        // The idempotent browser start must not give the browser a cleanup claim.
+        assert_eq!(
+            run("network_start", "{}").await.1,
+            None,
+            "the browser took ownership of an existing Mac capture"
+        );
+        assert_eq!(run("network_status", json).await.1, Some(first));
+        let (status, current) = run("network_status", json).await;
+        assert_eq!(current, Some(first));
+        let status: Value = serde_json::from_str(&status.joined_text()).unwrap();
+        assert_eq!(status["capturing"], true);
+        assert!(status.get("capture_id").is_none());
+        assert!(status.get("captureID").is_none());
+        assert!(status.get("captureId").is_none());
+        assert_eq!(run("network_requests", json).await.1, None);
+        assert_eq!(run("network_stop", "{}").await.1, None);
+        assert_eq!(run("network_status", json).await.1, None);
+        let second = run("network_start", "{}").await.1.unwrap();
+        assert_ne!(first, second);
+        assert_eq!(run("network_status", "{}").await.1, Some(second));
+    }
+
+    #[tokio::test]
     async fn a_browser_starts_and_stops_capture_on_a_simulator_without_asking() {
         let (h, network) = setup();
         let started = call_on(&h, true, "FAKE-IPHONE", "network_start", "{}")
@@ -1636,7 +1761,7 @@ mod network {
     ) -> Result<ToolOutput, ToolFailure> {
         RemoteTools::new(h.host.clone())
             .with_network_capture(true)
-            .with_network_since(Some(at(since)))
+            .with_session_since(Some(at(since)))
             .call(
                 browser(),
                 "FAKE-IPHONE",
@@ -2520,4 +2645,144 @@ async fn keyboard_controls_validate_before_input_and_do_not_echo_text() {
         .await
         .unwrap();
     assert!(!h.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn browser_session_history_excludes_previous_lines_even_if_the_backend_ignores_the_window() {
+    use tether_core::testing::sample_logs;
+    let h = Harness::new(vec![]);
+    let since = std::time::SystemTime::now() - Duration::from_secs(5);
+    let mut old = sample_logs()[0].clone();
+    old.message = "earlier line".into();
+    old.date = since - Duration::from_secs(1);
+    let mut current = old.clone();
+    current.message = "new line".into();
+    current.date = since + Duration::from_secs(1);
+    let mut future = current.clone();
+    future.date = since + Duration::from_secs(3600);
+    let mut estimated = current.clone();
+    estimated.date_is_estimated = true;
+    h.phone().set_logs(vec![old, current, future, estimated]);
+    let remote = RemoteTools::new(h.host.clone()).with_session_since(Some(since));
+    let read = async |args: &str| {
+        remote
+            .call(
+                browser(),
+                "FAKE-IPHONE",
+                "read_logs",
+                args,
+                Duration::from_secs(5),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .joined_text()
+    };
+    let args = r#"{"level":"debug","last_seconds":86400,"format":"json"}"#;
+    let text = read(args).await;
+    assert!(!text.contains("earlier line"));
+    let json: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(json["entries"][0]["message"], "new line");
+    let empty = read(r#"{"level":"debug","text":"earlier","last_seconds":86400}"#).await;
+    assert!(empty.contains("session"));
+    let short = read(r#"{"level":"debug","last_seconds":1}"#).await;
+    assert!(!short.contains("new line"));
+    assert!(
+        h.text(
+            "read_logs",
+            serde_json::json!({"level":"debug","last_seconds":86400})
+        )
+        .await
+        .contains("earlier line")
+    );
+}
+
+#[tokio::test]
+async fn browser_session_history_constrains_reports_including_direct_reads_and_latest() {
+    let h = Harness::new(vec![]);
+    let since = std::time::SystemTime::now() - Duration::from_secs(5);
+    let mut old = tether_core::testing::sample_reports()[0].clone();
+    old.id = "previous.ips".into();
+    old.date = since - Duration::from_secs(1);
+    let mut new = old.clone();
+    new.id = "current.ips".into();
+    new.name = new.id.clone();
+    new.date = since + Duration::from_secs(1);
+    let mut future = new.clone();
+    future.id = "future.ips".into();
+    future.date = since + Duration::from_secs(3600);
+    let mut estimated = new.clone();
+    estimated.id = "undated.ips".into();
+    estimated.date_is_estimated = true;
+    h.phone()
+        .set_reports(vec![old.clone(), new, future, estimated]);
+    let remote = RemoteTools::new(h.host.clone()).with_session_since(Some(since));
+    let read = async |tool: &str, args: &str| {
+        remote
+            .call(
+                browser(),
+                "FAKE-IPHONE",
+                tool,
+                args,
+                Duration::from_secs(5),
+                CancellationToken::new(),
+            )
+            .await
+    };
+    let list = read("list_crash_reports", r#"{"format":"json"}"#)
+        .await
+        .unwrap()
+        .joined_text();
+    let parsed: Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(parsed["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["reports"][0]["id"], "current.ips");
+    let direct = r#"{"id":"previous.ips","raw":true}"#;
+    let old_error = read("read_crash_report", direct)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    let missing = read("read_crash_report", r#"{"id":"missing.ips","raw":true}"#)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert_eq!(old_error, missing);
+    assert!(
+        read("read_crash_report", r#"{"id":"current.ips","raw":true}"#)
+            .await
+            .is_ok()
+    );
+    assert!(
+        h.call(
+            "read_crash_report",
+            serde_json::json!({"id":"previous.ips"})
+        )
+        .await
+        .is_ok()
+    );
+    h.session.show_session_since(since);
+    let latest = serde_json::json!({"latest":true});
+    assert!(
+        h.text("read_crash_report", latest.clone())
+            .await
+            .contains("current.ips")
+    );
+    h.phone().set_reports(vec![old]);
+    assert!(
+        read("list_crash_reports", "{}")
+            .await
+            .unwrap()
+            .joined_text()
+            .contains("session")
+    );
+    assert!(
+        h.call("read_crash_report", latest)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("session")
+    );
 }

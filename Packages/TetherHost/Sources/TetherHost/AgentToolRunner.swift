@@ -79,21 +79,57 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     }
 
     public func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
-        let server = try liveServer()
-        if let fleetRegistry, !call.deviceID.isEmpty {
-            try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry)
+        if call.tool == "start_recording" || call.tool == "network_start" {
+            // A refusal before dispatch leaves nothing for the session to stop.
+            call.startReceipt?.confirm(movie: nil, captureID: nil)
+        }
+        let server: TetherAgentServer
+        do {
+            server = try liveServer()
+            if let fleetRegistry, !call.deviceID.isEmpty {
+                try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry)
+            }
+        } catch {
+            call.networkChange?.confirmNotDispatched()
+            throw error
+        }
+        if let movie = call.recordingCleanup {
+            guard call.tool == "stop_recording", !call.deviceID.isEmpty, call.networkCleanup == nil else {
+                throw RemoteToolRefusal("Invalid recording cleanup.")
+            }
+            try await server.stopRecording(on: call.deviceID, writing: movie)
+            return RemoteToolOutput(text: "Checked the session recording.")
+        }
+        if let cleanup = call.networkCleanup {
+            guard call.tool == "network_stop", call.allowsNetworkCapture, !call.deviceID.isEmpty else {
+                throw RemoteToolRefusal("Invalid network cleanup.")
+            }
+            switch cleanup {
+            case .routeReset:
+                try await server.retryPendingRouteReset(on: call.deviceID)
+            case .capture(let captureID):
+                guard let captureID else { throw RemoteToolRefusal("Could not identify the browser's network capture.") }
+                try await server.stopCapture(on: call.deviceID, captureID: captureID)
+            }
+            return RemoteToolOutput(text: "Checked the device's proxy settings.")
         }
         do {
             let output = try await server.callRemoteTool(
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
                 argumentsJSON: call.argumentsJSON,
                 timeout: Self.coreLimit(for: call.tool, asks: await askingTools().contains(call.tool)),
-                networkCapture: call.allowsNetworkCapture, networkSince: call.networkSince
+                networkCapture: call.allowsNetworkCapture, sessionSince: call.sessionSince,
+                reportStart: { movie, captureID in
+                    call.startReceipt?.confirm(movie: movie, captureID: captureID)
+                },
+                reportSkippedChange: call.networkChange.map { receipt in
+                    { @Sendable in receipt.confirmNotDispatched() }
+                }
             )
             return RemoteToolOutput(
                 text: output.text,
                 images: output.images.map { RemoteToolImage(mimeType: $0.mimeType, data: $0.data) },
-                isError: output.isError
+                isError: output.isError, captureID: output.captureID
             )
         } catch .refused(let message), .failed(let message) {
             throw RemoteToolRefusal(message)

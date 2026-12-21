@@ -10,6 +10,10 @@ import TetherRecording
 private final class AppControls: AgentWindowControl, AgentAppControl, AgentBrowserControl, AgentDeviceHolds {
     // The app can join Fleet at runtime. Its device holds are present even before it joins.
     func agentCall(deviceID: String) async -> String? { nil }
+    // This fixture never joins Fleet. Its local recordings end when the host stops.
+    func claimWork(deviceID: String) async -> AgentWorkAdmission {
+        .allowed(AgentWorkPermit(renew: { nil }) { { _ in true } })
+    }
     func release(deviceID: String) async -> Bool { false }
     func perform(_ action: AgentWindowAction, on device: DeviceID) async throws -> String { action.rawValue }
     func settings() async throws -> [AgentSetting] { [] }

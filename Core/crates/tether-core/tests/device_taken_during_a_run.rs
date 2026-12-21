@@ -172,6 +172,14 @@ impl DeviceHolds for Holder {
         Ok(())
     }
 
+    async fn claim_work(
+        self: Arc<Self>,
+        id: &str,
+    ) -> Result<Arc<dyn tether_core::device_holds::WorkPermit>, String> {
+        self.agent_call(id).await?;
+        Ok(Arc::new(common::ScriptedHold(self, id.to_owned())))
+    }
+
     async fn release(&self, _device_id: &str) -> bool {
         false
     }
@@ -745,9 +753,18 @@ async fn a_repeated_batch_step_stops_between_its_runs_once_a_person_takes_the_de
 
     let all = output.joined_text();
     assert!(output.is_error, "{all}");
-    assert_eq!(
-        all,
-        "Stopped at step 1 of 2 (tap) after 2 runs: the device is no longer the agents' to use. Fake iPhone is in use by Someone. Step 2 did not run."
+    assert!(
+        all.starts_with("Stopped at step 1 of 2 (tap): Tapped \"Next\""),
+        "{all}"
+    );
+    assert!(
+        all.contains("Step 2 did not run.") && all.ends_with(OUTCOME_WITHHELD),
+        "{all}"
+    );
+    assert_eq!(all.matches("Tapped").count(), 1);
+    assert!(
+        !all.contains("runs") && !all.contains("Done") && !all.contains("Page"),
+        "{all}"
     );
     assert_eq!(
         output.summary.as_deref(),
@@ -3115,5 +3132,43 @@ async fn a_late_batch_result_keeps_the_swipe_but_not_how_the_repetition_ended() 
             );
             assert_eq!(phone.tree_reads(), at.reads);
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repetition_withheld_between_runs_keeps_one_receipt_and_no_count_or_match() {
+    for count in [1, 2] {
+        let holder = Holder::taken_after_touches(count);
+        let h = agent(&holder);
+        let phone = h.phone();
+        phone.set_ui_tree(page(1, false));
+        phone.set_trees_after_touches(vec![page(2, false), page(3, false), page(4, true)]);
+        let out = h
+            .call(
+                "batch",
+                json!({"device":DEVICE, "return_ui":true, "steps":[
+                    {"tool":"tap","label":"Next","repeat_until":{"label":"Done","max_times":5}}
+                ]}),
+            )
+            .await
+            .unwrap();
+        let text = out.joined_text();
+        assert!(out.is_error, "{text}");
+        assert_eq!(began(&phone), count);
+        holder.assert_nothing_after_refusal();
+        let value = first_json(&text);
+        assert_eq!(value["screen_withheld"], WITHHELD, "{text}");
+        assert_eq!(value["stopped"], "Stopped at step 1 of 1 (tap).");
+        assert!(
+            value["action"]
+                .as_str()
+                .unwrap()
+                .starts_with("Tapped \"Next\"")
+        );
+        assert_eq!(text.matches("Tapped").count(), 1);
+        assert!(
+            !text.contains("run") && !text.contains("Page") && !text.contains("Done"),
+            "{text}"
+        );
     }
 }

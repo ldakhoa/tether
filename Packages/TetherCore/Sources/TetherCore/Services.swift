@@ -30,6 +30,9 @@ public protocol RecordingService: AnyObject, Sendable {
     func stopRecording(deviceID: DeviceID) async throws -> URL
     func startRecording(of session: any DeviceSession, to url: URL?, writeIndex: Bool) async throws -> Recording
     func finishRecording(deviceID: DeviceID) async throws -> RecordingResult
+    /// Ends only the recording writing this movie. Compare the file and choose the recorder
+    /// in one operation, so a recording started in the meantime goes on undisturbed.
+    func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws
     func activeRecordings() async -> [Recording]
     /// The recordings in progress, now and after every change.
     func recordingUpdates() -> AsyncStream<[Recording]>
@@ -49,6 +52,10 @@ extension RecordingService {
     public func startRecording(of session: any DeviceSession, to url: URL?, writeIndex: Bool) async throws -> Recording {
         guard !writeIndex else { throw DeviceError.unsupported("recording with a frame index") }
         return try await startRecording(of: session, to: url)
+    }
+
+    public func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws {
+        throw DeviceError.unsupported("stopping a specific recording")
     }
 
     public func finishRecording(deviceID: DeviceID) async throws -> RecordingResult {

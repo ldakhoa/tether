@@ -33,6 +33,9 @@ pub enum FfiNetworkRouting {
 pub struct FfiNetworkCaptureStatus {
     pub device_id: String,
     pub is_capturing: bool,
+    pub route_reset_pending: bool,
+    /// Which capture runs, while capturing: new each time capture starts.
+    pub capture_id: Option<u64>,
     pub routing: FfiNetworkRouting,
     pub proxy_host: Option<String>,
     pub proxy_port: Option<u16>,
@@ -43,6 +46,13 @@ pub struct FfiNetworkCaptureStatus {
     pub conditions: Option<FfiNetworkConditions>,
     /// A step a person must still do before HTTPS can be read, in one sentence.
     pub certificate_step: Option<String>,
+}
+
+/// Whether this start created the running capture, decided while holding the proxy's turn.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNetworkCaptureStart {
+    pub status: FfiNetworkCaptureStatus,
+    pub started: bool,
 }
 
 /// Mirrors `NetworkError`; each message is written for the agent.
@@ -77,7 +87,7 @@ pub trait FfiNetworkHost: Send + Sync {
     async fn start_capture(
         &self,
         device_id: String,
-    ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
+    ) -> Result<FfiNetworkCaptureStart, FfiNetworkHostError>;
     async fn stop_capture(&self, device_id: String) -> Result<(), FfiNetworkHostError>;
     async fn requests(
         &self,
@@ -99,6 +109,14 @@ pub trait FfiNetworkHost: Send + Sync {
     async fn set_conditions(
         &self,
         device_id: String,
+        conditions: Option<FfiNetworkConditions>,
+    ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
+    /// The same, only while the capture `capture_id` runs, checked in the same step as the
+    /// change: fails, changing nothing, once that capture has stopped or another started.
+    async fn set_conditions_on_capture(
+        &self,
+        device_id: String,
+        capture_id: u64,
         conditions: Option<FfiNetworkConditions>,
     ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
 }
@@ -241,6 +259,8 @@ impl From<FfiNetworkCaptureStatus> for NetworkCaptureStatus {
         Self {
             device_id: s.device_id,
             is_capturing: s.is_capturing,
+            route_reset_pending: s.route_reset_pending,
+            capture_id: s.capture_id,
             routing: s.routing.into(),
             proxy_host: s.proxy_host,
             proxy_port: s.proxy_port,
@@ -263,8 +283,12 @@ impl NetworkHost for NetworkHostAdapter {
         Ok(self.0.status(device_id.into()).await?.into())
     }
 
-    async fn start_capture(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus> {
-        Ok(self.0.start_capture(device_id.into()).await?.into())
+    async fn start_capture_reporting(
+        &self,
+        device_id: &str,
+    ) -> NetworkResult<(NetworkCaptureStatus, bool)> {
+        let result = self.0.start_capture(device_id.into()).await?;
+        Ok((result.status.into(), result.started))
     }
 
     async fn stop_capture(&self, device_id: &str) -> NetworkResult<()> {
@@ -311,6 +335,19 @@ impl NetworkHost for NetworkHostAdapter {
             .await?
             .into())
     }
+
+    async fn set_conditions_on_capture(
+        &self,
+        device_id: &str,
+        capture_id: u64,
+        conditions: Option<NetworkConditions>,
+    ) -> NetworkResult<NetworkCaptureStatus> {
+        Ok(self
+            .0
+            .set_conditions_on_capture(device_id.into(), capture_id, conditions.map(Into::into))
+            .await?
+            .into())
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +367,28 @@ mod tests {
             NetworkError::from(FfiNetworkHostError::Cancelled),
             NetworkError::Cancelled
         );
+    }
+
+    #[test]
+    fn an_idle_proxy_can_still_need_its_guest_route_reset() {
+        let status = NetworkCaptureStatus::from(FfiNetworkCaptureStatus {
+            device_id: "D".into(),
+            is_capturing: false,
+            route_reset_pending: true,
+            capture_id: None,
+            routing: FfiNetworkRouting::Automatic,
+            proxy_host: None,
+            proxy_port: None,
+            certificate_download_url: None,
+            has_seen_traffic: false,
+            has_downloaded_certificate: false,
+            certificate_trust: FfiNetworkCertificateTrust::Unknown,
+            conditions: None,
+            certificate_step: None,
+        });
+        assert!(!status.is_capturing);
+        assert!(status.route_reset_pending);
+        assert!(!NetworkCaptureStatus::new("D").route_reset_pending);
     }
 
     #[test]

@@ -754,9 +754,7 @@ impl Executor<'_> {
                 check_point(session, &tree, scope, from).await?;
             }
             let travel = (to.x - from.x).abs().max((to.y - from.y).abs());
-            if drags == 0 {
-                self.before_input(device).await?;
-            }
+            self.before_input(device).await?;
             scroll::glide(session, from, to).await?;
             // The first drag confirms input. The count and any changes of direction
             // would say something about what the search found.
@@ -765,6 +763,7 @@ impl Executor<'_> {
                     .sent_once("Sent a scroll for the search.".into());
             }
             drags += 1;
+            self.before_input(device).await?;
             let mut after = unless_cancelled(session.ui_tree()).await??;
             let measure = |after: &UiElement| match self.scope(device, after, search) {
                 Ok(next) => scroll::movement(scope, next, axis, area),

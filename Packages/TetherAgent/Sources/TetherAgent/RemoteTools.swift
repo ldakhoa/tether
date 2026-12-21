@@ -50,11 +50,14 @@ public struct AgentRemoteToolOutput: Hashable, Sendable {
     public var text: String
     public var images: [Image]
     public var isError: Bool
+    /// The capture this call created, or observed with network_status. Stays on the Mac for cleanup.
+    public var captureID: UInt64?
 
-    public init(text: String, images: [Image] = [], isError: Bool = false) {
+    public init(text: String, images: [Image] = [], isError: Bool = false, captureID: UInt64? = nil) {
         self.text = text
         self.images = images
         self.isError = isError
+        self.captureID = captureID
     }
 }
 
@@ -136,8 +139,8 @@ extension TetherAgentServer {
     /// stops where the tool checks for cancellation, or finishes. This returns once the core is
     /// done with the call.
     ///
-    /// With `networkSince`, the network tools see, list and count only the requests that started
-    /// after it: the host passes the start of the browser's device session, so nobody reads what
+    /// With `sessionSince`, only network requests, logs and reports dated
+    /// after that time are visible. The host passes the start of the session to exclude what
     /// the session before theirs recorded.
     public func callRemoteTool(
         clientID: String,
@@ -147,17 +150,31 @@ extension TetherAgentServer {
         argumentsJSON: String,
         timeout: Duration,
         networkCapture: Bool = false,
-        networkSince: Date? = nil
+        sessionSince: Date? = nil,
+        reportStart: (@Sendable (URL?, UInt64?) -> Void)? = nil,
+        reportSkippedChange: (@Sendable () -> Void)? = nil
     ) async throws(AgentRemoteToolError) -> AgentRemoteToolOutput {
-        let output = try await answer(
-            to: core.callRemoteTool(
-                clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
-                argumentsJson: argumentsJSON, timeout: timeout.timeInterval, networkCapture: networkCapture,
-                networkSince: networkSince))
+        guard !Task.isCancelled else {
+            reportSkippedChange?()
+            if tool == "start_recording" || tool == "network_start" { reportStart?(nil, nil) }
+            throw .cancelled
+        }
+        let call = core.callRemoteTool(
+            clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
+            argumentsJson: argumentsJSON, timeout: timeout.timeInterval, networkCapture: networkCapture,
+            sessionSince: sessionSince)
+        defer {
+            if let reportSkippedChange, !call.dispatched() { reportSkippedChange() }
+            if tool == "start_recording" || tool == "network_start" {
+                reportStart?(call.startedRecording().map { URL(filePath: $0) }, call.captureId())
+            }
+        }
+        let output = try await answer(to: call)
         return AgentRemoteToolOutput(
             text: output.text,
             images: output.images.map { AgentRemoteToolOutput.Image(mimeType: $0.mimeType, data: $0.data) },
-            isError: output.isError
+            isError: output.isError,
+            captureID: output.captureId
         )
     }
 

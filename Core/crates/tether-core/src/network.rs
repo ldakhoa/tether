@@ -255,6 +255,12 @@ pub enum CertificateTrust {
 pub struct NetworkCaptureStatus {
     pub device_id: String,
     pub is_capturing: bool,
+    /// The proxy is off but the guest's automatic route still needs to be reset.
+    pub route_reset_pending: bool,
+    /// Which capture runs, while capturing: a new value each time capture starts, so a capture
+    /// stopped and started again (at the Mac, say) is told apart from the one before. `None`
+    /// while capture is off, or from a host that cannot tell captures apart.
+    pub capture_id: Option<u64>,
     pub routing: NetworkRouting,
     /// This Mac as the device reaches it, while capturing: "127.0.0.1" for a simulator, the
     /// Mac's address on the local network for a phone.
@@ -284,6 +290,8 @@ impl NetworkCaptureStatus {
         Self {
             device_id: device_id.into(),
             is_capturing: false,
+            route_reset_pending: false,
+            capture_id: None,
             routing: NetworkRouting::Manual,
             proxy_host: None,
             proxy_port: None,
@@ -444,6 +452,12 @@ pub enum NetworkError {
     /// The request is no longer recorded.
     NotFound(String),
     Failed(String),
+    /// The Start operation itself confirmed the exact capture it left live
+    /// before failing. A subsequent status read cannot furnish this receipt.
+    CaptureLeftRunning {
+        message: String,
+        capture_id: u64,
+    },
     Cancelled,
 }
 
@@ -453,6 +467,7 @@ impl fmt::Display for NetworkError {
             Self::Unsupported(message) | Self::NotFound(message) | Self::Failed(message) => {
                 f.write_str(message)
             }
+            Self::CaptureLeftRunning { message, .. } => f.write_str(message),
             Self::Cancelled => f.write_str("Cancelled."),
         }
     }
@@ -469,7 +484,20 @@ pub trait NetworkHost: Send + Sync {
     async fn status(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus>;
     /// Starts the device's proxy and, for a simulator, puts the device on it. Does nothing when
     /// the device is already being captured.
-    async fn start_capture(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus>;
+    async fn start_capture(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus> {
+        Ok(self.start_capture_reporting(device_id).await?.0)
+    }
+
+    /// The boolean is true only when this operation started the proxy. The host checks
+    /// under the device's operation lock. A browser cannot adopt an existing Mac capture.
+    async fn start_capture_reporting(
+        &self,
+        _device_id: &str,
+    ) -> NetworkResult<(NetworkCaptureStatus, bool)> {
+        Err(NetworkError::Unsupported(
+            "This host cannot identify the start of a capture.".into(),
+        ))
+    }
     /// Stops the proxy and, with automatic routing, takes the device off it. What was recorded
     /// stays until [`clear`](Self::clear).
     async fn stop_capture(&self, device_id: &str) -> NetworkResult<()>;
@@ -503,7 +531,27 @@ pub trait NetworkHost: Send + Sync {
             "Network conditions are not available in this build of Tether.".into(),
         ))
     }
+
+    /// [`set_conditions`](Self::set_conditions), but only while the capture with `capture_id`
+    /// runs: fails, changing nothing, once that capture has stopped or another has started. A
+    /// host that serializes its starts and stops checks this in the same step.
+    async fn set_conditions_on_capture(
+        &self,
+        device_id: &str,
+        capture_id: u64,
+        conditions: Option<NetworkConditions>,
+    ) -> NetworkResult<NetworkCaptureStatus> {
+        let status = self.status(device_id).await?;
+        if !status.is_capturing || status.capture_id != Some(capture_id) {
+            return Err(NetworkError::Failed(CAPTURE_CHANGED.into()));
+        }
+        self.set_conditions(device_id, conditions).await
+    }
 }
+
+/// Why [`NetworkHost::set_conditions_on_capture`] changed nothing.
+pub const CAPTURE_CHANGED: &str =
+    "The network capture changed meanwhile, so no conditions were set. Check network_status.";
 
 #[cfg(any(test, feature = "testing"))]
 pub mod fake {
@@ -522,6 +570,8 @@ pub mod fake {
         failure: Option<NetworkError>,
         calls: Vec<String>,
         exports: Vec<(String, Option<Vec<u64>>)>,
+        /// The last capture id handed out.
+        captures: u64,
     }
 
     #[derive(Default)]
@@ -592,11 +642,20 @@ pub mod fake {
             Ok(Self::status_of(&self.state(), device_id))
         }
 
-        async fn start_capture(&self, device_id: &str) -> NetworkResult<NetworkCaptureStatus> {
+        async fn start_capture_reporting(
+            &self,
+            device_id: &str,
+        ) -> NetworkResult<(NetworkCaptureStatus, bool)> {
             self.enter(format!("start {device_id}"))?;
             let mut state = self.state();
             let mut status = Self::status_of(&state, device_id);
+            let started = !status.is_capturing;
+            if started || status.capture_id.is_none() {
+                state.captures += 1;
+                status.capture_id = Some(state.captures);
+            }
             status.is_capturing = true;
+            status.route_reset_pending = false;
             if status.proxy_port.is_none() {
                 if status.routing == NetworkRouting::Automatic {
                     status.proxy_host = Some("127.0.0.1".into());
@@ -608,7 +667,7 @@ pub mod fake {
                 }
             }
             state.statuses.insert(device_id.into(), status.clone());
-            Ok(status)
+            Ok((status, started))
         }
 
         async fn stop_capture(&self, device_id: &str) -> NetworkResult<()> {
@@ -616,6 +675,8 @@ pub mod fake {
             let mut state = self.state();
             let mut status = Self::status_of(&state, device_id);
             status.is_capturing = false;
+            status.route_reset_pending = false;
+            status.capture_id = None;
             status.conditions = None;
             state.statuses.insert(device_id.into(), status);
             Ok(())

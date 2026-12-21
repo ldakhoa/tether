@@ -22,6 +22,8 @@ public struct DiagnosticReport: Identifiable, Hashable, Sendable, Codable {
     public var processName: String
     public var bundleID: String?
     public var date: Date
+    /// True if the backend substituted a display date for an unknown event time.
+    public var dateIsEstimated: Bool?
     /// Where the report already is on this Mac, when it is (simulators write to the Mac).
     public var localURL: URL?
 
@@ -58,6 +60,8 @@ public enum LogLevel: Int, Sendable, Codable, CaseIterable, Comparable {
 /// One line of a device's system log.
 public struct LogEntry: Hashable, Sendable, Codable {
     public var date: Date
+    /// True if the backend substituted a display date for an unknown event time.
+    public var dateIsEstimated: Bool?
     public var level: LogLevel
     public var process: String
     public var processID: Int32?

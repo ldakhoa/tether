@@ -18,6 +18,7 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
 
     private struct State {
         var statuses: [DeviceID: NetworkCaptureStatus] = [:]
+        var nextCaptureID: UInt64 = 1
         var requests: [DeviceID: [NetworkRequest]] = [:]
         var bodies: [NetworkRequest.ID: [NetworkBodyPart: NetworkBody]] = [:]
         var statusSubscribers: [DeviceID: [UUID: AsyncStream<NetworkCaptureStatus>.Continuation]] = [:]
@@ -131,7 +132,7 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
         return stream
     }
 
-    public func startCapture(on session: any DeviceSession) async throws -> NetworkCaptureStatus {
+    public func startCaptureReporting(on session: any DeviceSession) async throws -> (status: NetworkCaptureStatus, started: Bool) {
         let deviceID = session.device.id
         let (error, delay) = state.withLock { state in
             state.calls.append(.startCapture(deviceID))
@@ -139,46 +140,85 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
         }
         if delay > .zero { try await Task.sleep(for: delay) }
         if let error { throw DeviceError.operationFailed(error) }
-        var status = currentStatus(deviceID)
-        guard !status.isCapturing else { return status }
-        status.isCapturing = true
-        let manual = status.routing == .manual
-        status.proxyHost = status.proxyHost ?? (manual ? "192.168.1.20" : "127.0.0.1")
-        status.proxyPort = status.proxyPort ?? 9090
-        if manual, status.certificateDownloadURL == nil {
-            status.certificateDownloadURL = URL(string: "http://\(status.proxyHost ?? "192.168.1.20"):\(status.proxyPort ?? 9090)/")
+        let result = changeCapture(on: deviceID) { state, status in
+            guard !status.isCapturing else { return false }
+            status.isCapturing = true
+            status.captureID = state.nextCaptureID
+            state.nextCaptureID += 1
+            let manual = status.routing == .manual
+            status.proxyHost = status.proxyHost ?? (manual ? "192.168.1.20" : "127.0.0.1")
+            status.proxyPort = status.proxyPort ?? 9090
+            if manual, status.certificateDownloadURL == nil {
+                status.certificateDownloadURL = URL(string: "http://\(status.proxyHost ?? "192.168.1.20"):\(status.proxyPort ?? 9090)/")
+            }
+            return true
         }
-        setStatus(status)
-        return status
+        return (result.status, result.changed)
     }
 
     public func stopCapture(deviceID: DeviceID) async throws {
-        let error = state.withLock { state in
+        try stopCapture(on: deviceID, matching: nil)
+    }
+
+    public func stopCapture(deviceID: DeviceID, captureID: UInt64) async throws {
+        try stopCapture(on: deviceID, matching: captureID)
+    }
+
+    private func stopCapture(on deviceID: DeviceID, matching captureID: UInt64?) throws {
+        _ = try changeCapture(on: deviceID) { state, status in
+            if let captureID, status.captureID != captureID { return false }
             state.calls.append(.stopCapture(deviceID))
-            return state.stopError
+            if let error = state.stopError { throw DeviceError.operationFailed(error) }
+            status.isCapturing = false
+            status.captureID = nil
+            status.conditions = nil
+            return true
         }
-        if let error { throw DeviceError.operationFailed(error) }
-        updateStatus(of: deviceID) {
-            $0.isCapturing = false
-            $0.conditions = nil
+    }
+
+    /// Decide ownership and update the status together, including in the Mac demo.
+    private func changeCapture(
+        on deviceID: DeviceID, _ change: (inout State, inout NetworkCaptureStatus) throws -> Bool
+    ) rethrows -> (status: NetworkCaptureStatus, changed: Bool) {
+        let (status, changed, subscribers) = try state.withLock { state in
+            var status = state.statuses[deviceID] ?? NetworkCaptureStatus(deviceID: deviceID, routing: defaultRouting)
+            let changed = try change(&state, &status)
+            if changed { state.statuses[deviceID] = status }
+            return (status, changed, Array(state.statusSubscribers[deviceID, default: [:]].values))
         }
+        if changed {
+            for subscriber in subscribers { subscriber.yield(status) }
+        }
+        return (status, changed)
     }
 
     /// Like the real service: only while capturing, and neutral conditions lift them.
     public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws
         -> NetworkCaptureStatus
     {
-        let error = state.withLock { state in
+        try setConditions(conditions, for: deviceID, matching: nil)
+    }
+
+    public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID, captureID: UInt64) async throws
+        -> NetworkCaptureStatus
+    {
+        try setConditions(conditions, for: deviceID, matching: captureID)
+    }
+
+    private func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID, matching captureID: UInt64?) throws
+        -> NetworkCaptureStatus
+    {
+        try changeCapture(on: deviceID) { state, status in
+            if let captureID, status.captureID != captureID { throw DeviceError.operationFailed(networkCaptureChanged) }
             state.calls.append(.setConditions(deviceID, conditions))
-            return state.conditionsError
-        }
-        if let error { throw DeviceError.operationFailed(error) }
-        guard currentStatus(deviceID).isCapturing else {
-            throw DeviceError.operationFailed(
-                "Network conditions apply only while capture is on; start capture first.")
-        }
-        updateStatus(of: deviceID) { $0.conditions = conditions.flatMap { $0.isNeutral ? nil : $0 } }
-        return currentStatus(deviceID)
+            if let error = state.conditionsError { throw DeviceError.operationFailed(error) }
+            guard status.isCapturing else {
+                throw DeviceError.operationFailed(
+                    "Network conditions apply only while capture is on; start capture first.")
+            }
+            status.conditions = conditions.flatMap { $0.isNeutral ? nil : $0 }
+            return true
+        }.status
     }
 
     public func requests(for deviceID: DeviceID) async -> [NetworkRequest] {

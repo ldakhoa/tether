@@ -89,15 +89,21 @@ struct AndroidNetworkRouting: Sendable {
 
     static func setProxyCommand(_ value: String) -> String {
         let quoted = AndroidParsing.shellQuoted(value)
-        return "settings put global http_proxy \(quoted) && echo \(quoted) > \(markerPath)"
+        // If the shell disconnects after changing the proxy, a retry still knows which value is ours.
+        return "echo \(quoted) > \(markerPath) && settings put global http_proxy \(quoted)"
     }
 
     /// Clears the setting only when it is the value in the marker; `:0` takes effect at once,
-    /// where deleting alone leaves the proxy in use until the next restart.
+    /// where deleting alone leaves the proxy in use until the next restart. Keep the marker if
+    /// the setting cannot be read or if the device still reports our proxy after the reset.
     static let clearProxyCommand =
-        "m=$(cat \(markerPath) 2>/dev/null); "
-        + "if [ -n \"$m\" ] && [ \"$(settings get global http_proxy)\" = \"$m\" ]; then "
-        + "settings put global http_proxy :0 && settings delete global http_proxy >/dev/null || exit 1; fi; "
+        "[ -e \(markerPath) ] || exit 0; "
+        + "m=$(cat \(markerPath)) || exit 1; "
+        + "current=$(settings get global http_proxy) || exit 1; "
+        + "if [ -n \"$m\" ] && [ \"$current\" = \"$m\" ]; then "
+        + "settings put global http_proxy :0 && settings delete global http_proxy >/dev/null || exit 1; "
+        + "current=$(settings get global http_proxy) || exit 1; "
+        + "[ \"$current\" != \"$m\" ] || exit 1; fi; "
         + "rm -f \(markerPath)"
 
     /// "marker|current setting", or nothing without a marker.
