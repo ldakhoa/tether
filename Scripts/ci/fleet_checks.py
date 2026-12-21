@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 FIXTURES = Path("Scripts/fixtures")
+WORKFLOWS = (".github/workflows/fleet-host.yml", ".github/workflows/swift.yml")
 # Keep the Darwin process and lock checks here. The report tests also use
 # xmllint, which ships with macOS but is absent from minimal Ubuntu images.
 MAC_NODE = (
@@ -32,15 +33,31 @@ def portable_only(event, files):
     return event == "pull_request" and bool(files) and set(files) <= covered
 
 
+def triggers_host(path):
+    """The Fleet CLI has Apple-only integration tests."""
+    if path.startswith("Core/crates/tether-fleet/tests/"):
+        return True
+    if re.fullmatch(r"(Packages/[^/]+/Tests|Core/crates/[^/]+/tests)/.+", path):
+        return False
+    return path == "Makefile" or path in WORKFLOWS or path.startswith((
+        "Core/", "Fleet/", "Packages/", "Tools/panel-preview/", ".github/actions/mac-build/", "Scripts/",
+    ))
+
+
+def host_required(files):
+    return not files or any(map(triggers_host, files))
+
+
 def mac_checks(event, files):
     """Choose Fleet work once on Linux. Unknown diffs and manual runs keep both checks."""
     if event != "pull_request" or not files:
         return "both"
-    if portable_only(event, files):
+    if not host_required(files) or portable_only(event, files):
         return "none"
     if all(re.fullmatch(r"Core/crates/[^/]+/tests/.+", path) for path in files):
         return "rust"
-    if any(path.startswith("Core/") or path == ".github/workflows/fleet-host.yml" for path in files):
+    if any(path in WORKFLOWS or path.startswith(("Core/", ".github/actions/mac-build/fleet/",
+                                                "Scripts/ci/")) for path in files):
         return "both"
     return "demo"
 

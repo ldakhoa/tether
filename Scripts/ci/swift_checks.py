@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 import fleet_checks
 
@@ -101,18 +102,18 @@ def plan(event, files):
     return jobs, sources, tests
 
 
-def runners(checks):
-    """Use the same Mac for the app and standalone, keeping package tests independent."""
+def mac_jobs(event, files, checks):
+    """Share one Mac per PR. Keep the separate package and app jobs for main and dispatch."""
+    if event != "pull_request":
+        return [dict(name=check["name"], app=check["target"] == "test-app",
+                     packages=check["target"] == "test-packages", standalone=False, fleet="none")
+                for check in checks]
+    fleet = fleet_checks.mac_checks(event, files)
+    if not checks and fleet == "none":
+        return []
     targets = {check["target"] for check in checks}
-    app = "test-app" in targets
-    release = "standalone" in targets
-    jobs = []
-    if app or release:
-        names = [check["name"] for check in checks if check["target"] != "test-packages"]
-        jobs.append({"name": " + ".join(names), "app": app, "standalone": release, "packages": False})
-    if "test-packages" in targets:
-        jobs.append({"name": "Swift packages", "app": False, "standalone": False, "packages": True})
-    return jobs
+    return [dict(name="macOS checks", app="test-app" in targets, standalone="standalone" in targets,
+                 packages="test-packages" in targets, fleet=fleet)]
 
 
 def dependencies():
@@ -152,15 +153,17 @@ def affected(sources, tests):
 
 
 def run_packages(packages):
-    # The workflow has already restored or built both bindings. Keep the Makefile's
-    # serial suites, watchdog and warnings-as-errors for each selected package.
-    failed = []
-    for name in packages or [""]:
-        if name and not re.fullmatch(r"Tether[A-Za-z0-9]+", name):
-            raise ValueError("unexpected package name")
-        result = subprocess.run(["make", "-o", "bindings", "test-packages", f"PACKAGE={name}"])
-        if result.returncode:
-            failed.append(name or "full suite")
+    # Share compiler outputs only within this checkout and this serial invocation.
+    # Each manifest still runs its own test bundle and Makefile watchdog.
+    with tempfile.TemporaryDirectory(prefix="tether-swift-") as scratch:
+        env = dict(os.environ, TETHER_CI_SWIFT_SCRATCH=scratch)
+        failed = []
+        for name in packages or [""]:
+            if name and not re.fullmatch(r"Tether[A-Za-z0-9]+", name):
+                raise ValueError("unexpected package name")
+            result = subprocess.run(["make", "-o", "bindings", "test-packages", f"PACKAGE={name}"], env=env)
+            if result.returncode:
+                failed.append(name or "full suite")
     if failed:
         sys.exit("Failed Swift packages: " + ", ".join(failed))
 
@@ -172,11 +175,10 @@ if __name__ == "__main__":
         event = os.environ["GITHUB_EVENT_NAME"]
         files = changed_files() if event == "pull_request" else []
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            if sys.argv[1:] == ["fleet"]:
-                print(f"checks={fleet_checks.mac_checks(event, files)}", file=output)
-                sys.exit(0)
             checks, sources, tests = plan(event, files)
-            jobs = runners(checks)
+            jobs = mac_jobs(event, files, checks)
+            fixtures = event == "pull_request" and fleet_checks.host_required(files)
+            print(f"fixtures={str(fixtures).lower()}", file=output)
             print(f"run={'true' if jobs else 'false'}", file=output)
             print(f"share={'true' if len(jobs) > 1 else 'false'}", file=output)
             print("matrix=" + json.dumps({"include": jobs}), file=output)

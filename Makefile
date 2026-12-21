@@ -209,6 +209,7 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 		package="$$(dirname "$$tests")"; \
 		echo "==> $$package"; \
 		options=(); \
+		if [[ -n "$${TETHER_CI_SWIFT_SCRATCH:-}" ]]; then options+=(--scratch-path "$$TETHER_CI_SWIFT_SCRATCH"); fi; \
 		case "$$package" in Packages/TetherCore|Packages/TetherRecording|Packages/TetherRemote) options+=(--no-parallel) ;; esac; \
 		(cd "$$package" && $(if $(GITHUB_ACTIONS),../../Scripts/report-stuck.py --after 600) ../../$(HEAVY) swift test -j $(JOBS) "$${options[@]}" -Xswiftc -warnings-as-errors \
 			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \

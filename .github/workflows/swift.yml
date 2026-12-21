@@ -22,10 +22,11 @@ env:
 
 jobs:
   plan:
-    name: Select Swift checks
+    name: Select Mac and Fleet checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      fixtures: ${{ steps.plan.outputs.fixtures }}
       run: ${{ steps.plan.outputs.run }}
       share: ${{ steps.plan.outputs.share }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -38,13 +39,19 @@ jobs:
           persist-credentials: false
       - run: python3 -B Scripts/ci/test_swift_checks.py
       - run: python3 -B Scripts/ci/test_bindings.py
+      - run: python3 -B Scripts/ci/test_native_rust.py
       - id: plan
         run: python3 -B Scripts/ci/swift_checks.py
+
+  fixtures:
+    needs: plan
+    if: needs.plan.outputs.fixtures == 'true'
+    uses: ./.github/workflows/fleet-host.yml
 
   bindings:
     name: Prepare Release bindings
     needs: plan
-    if: needs.plan.outputs.share == 'true'
+    if: github.event_name != 'pull_request' && needs.plan.outputs.share == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     outputs:
@@ -73,13 +80,14 @@ jobs:
           (needs.bindings.result == 'success' || needs.plan.outputs.share == 'false') }}
     name: ${{ matrix.name }}
     runs-on: macos-26
-    timeout-minutes: ${{ matrix.app && matrix.standalone && 90 || 60 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 180 || 60 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: ./.github/actions/mac-build
@@ -89,6 +97,7 @@ jobs:
 
       - uses: ./.github/actions/mac-build/bindings
         id: products
+        if: matrix.app || matrix.packages || matrix.standalone
         with:
           toolchain: ${{ steps.build.outputs.key }}
           role: ${{ needs.plan.outputs.share == 'true' && 'consumer' || 'single' }}
@@ -107,7 +116,8 @@ jobs:
         timeout-minutes: 60
 
       - name: Test Swift packages
-        if: matrix.packages
+        if: ${{ !cancelled() && matrix.packages && steps.products.outcome == 'success' }}
+        timeout-minutes: 60
         env:
           SOURCES: ${{ needs.plan.outputs.sources }}
           TESTS: ${{ needs.plan.outputs.tests }}
@@ -123,3 +133,25 @@ jobs:
         if: ${{ !cancelled() && matrix.app && steps.tuist.outcome == 'success' }}
         timeout-minutes: 60
         run: make test-app
+
+      # Reclaim Xcode intermediates before building the Debug host. The shared
+      # SwiftPM scratch was already discarded. Leave both Actions caches intact.
+      - name: Free space after the app checks
+        if: ${{ !cancelled() && matrix.app && matrix.fleet != 'none' && runner.environment == 'github-hosted' }}
+        run: |
+          df -h .
+          make clean
+          df -h .
+
+      # The Debug host does not depend on the Release bindings or Swift tests.
+      - name: Test the Fleet host
+        if: ${{ !cancelled() && matrix.fleet != 'none' && steps.build.outcome == 'success' }}
+        uses: ./.github/actions/mac-build/fleet
+        timeout-minutes: 75
+        env:
+          DEBUG: '1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          TETHER_CI_BINDINGS: ''
+        with:
+          checks: ${{ matrix.fleet }}
+          toolchain: ${{ steps.build.outputs.key }}

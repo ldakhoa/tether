@@ -11,23 +11,67 @@ import swift_checks as ci
 
 
 class MacScheduling(unittest.TestCase):
-    def test_each_selected_check_runs_once_and_packages_have_their_own_mac(self):
+    def test_one_pr_mac_runs_each_selected_check_once(self):
         for app in (False, True):
             for packages in (False, True):
                 for release in (False, True):
                     checks = ci.matrix(app, {"*"} if packages else set(), set(), release)
-                    jobs = ci.runners(checks)
-                    self.assertEqual(len(jobs), int(app or release) + int(packages))
-                    for key, wanted in (("app", app), ("packages", packages), ("standalone", release)):
-                        self.assertEqual(sum(job[key] for job in jobs), int(wanted))
-                    self.assertTrue(all(not job["packages"] or not (job["app"] or job["standalone"])
-                                        for job in jobs))
+                    for paths, expected in ((["README.md"], "none"), (["Makefile"], "demo"),
+                                            (["Core/crates/tether-fleet/tests/cli.rs"], "rust"),
+                                            (["Core/Cargo.lock"], "both")):
+                        jobs = ci.mac_jobs("pull_request", paths, checks)
+                        self.assertEqual(len(jobs), int(bool(checks) or expected != "none"))
+                        for key, wanted in (("app", app), ("packages", packages), ("standalone", release)):
+                            self.assertEqual(sum(job[key] for job in jobs), int(wanted))
+                        if jobs:
+                            self.assertEqual(jobs[0]["fleet"], expected)
+
+    def test_post_merge_and_manual_swift_keep_independent_consumers(self):
+        for event in ("push", "workflow_dispatch"):
+            checks, _, _ = ci.plan(event, [])
+            jobs = ci.mac_jobs(event, [], checks)
+            self.assertEqual([job["name"] for job in jobs], ["macOS app", "Swift packages"])
+            self.assertEqual([(job["app"], job["packages"]) for job in jobs], [(True, False), (False, True)])
+            self.assertTrue(all(not job["standalone"] and job["fleet"] == "none" for job in jobs))
+
+    def test_fleet_selection_preserves_workflow_paths_and_conservative_fallback(self):
+        for path in ("Makefile", "Tools/panel-preview/build.sh", "Packages/TetherCore/Sources/A.swift",
+                     "Core/Cargo.lock", "Core/crates/tether-fleet/tests/cli.rs", "Fleet/a",
+                     "Scripts/fixtures/test_flow_simulator.py", ".github/actions/mac-build/action.yml",
+                     ".github/workflows/fleet-host.yml", ".github/workflows/swift.yml"):
+            self.assertTrue(fleet.host_required([path]), path)
+        for path in ("README.md", "App/Sources/A.swift", "Packages/TetherCore/Tests/A.swift",
+                     "Core/crates/tether-core/tests/cli.rs", "Tools/tether-middleware/index.mjs"):
+            self.assertFalse(fleet.host_required([path]), path)
+            self.assertEqual(fleet.mac_checks("pull_request", [path]), "none")
+        self.assertTrue(fleet.host_required([]))
+        self.assertEqual(fleet.mac_checks("pull_request", []), "both")
 
     def test_app_and_release_without_packages_prepare_only_one_build(self):
-        checks, _, _ = ci.plan("pull_request", ["Tools/panel-preview/build.sh"])
-        jobs = ci.runners(checks)
+        files = ["Tools/panel-preview/build.sh"]
+        checks, _, _ = ci.plan("pull_request", files)
+        jobs = ci.mac_jobs("pull_request", files, checks)
         self.assertEqual(len(jobs), 1)
         self.assertTrue(jobs[0]["app"] and jobs[0]["standalone"])
+        self.assertEqual(jobs[0]["fleet"], "demo")
+
+    @patch.object(ci.subprocess, "run")
+    def test_package_scratch_is_private_to_one_invocation(self, run):
+        used = []
+
+        def record(command, env):
+            scratch = Path(env["TETHER_CI_SWIFT_SCRATCH"])
+            self.assertTrue(scratch.is_dir())
+            used.append(scratch)
+            return subprocess.CompletedProcess(command, 0)
+
+        run.side_effect = record
+        ci.run_packages(["TetherCore", "TetherRemote"])
+        self.assertEqual(used[0], used[1])
+        self.assertFalse(used[0].exists())
+        ci.run_packages([])
+        self.assertNotEqual(used[1], used[2])
+        self.assertFalse(used[2].exists())
 
     def test_fleet_node_suites_are_partitioned_without_omissions(self):
         root = Path("Scripts/fixtures")
@@ -55,7 +99,7 @@ class MacScheduling(unittest.TestCase):
         self.assertEqual(fleet.mac_checks("workflow_dispatch", files), "both")
         self.assertEqual(fleet.mac_checks("pull_request", files + ["Scripts/fixtures/heavy.test.mjs"]), "demo")
         for path in ("Core/crates/tether-fleet/tests/cli.rs", "Core/Cargo.lock",
-                     ".github/workflows/fleet-host.yml"):
+                     ".github/workflows/fleet-host.yml", ".github/workflows/swift.yml"):
             self.assertEqual(fleet.mac_checks("pull_request", files + [path]), "both", path)
 
     def test_fixture_and_middleware_edits_do_not_mask_app_or_shared_changes(self):
@@ -115,7 +159,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(fleet.mac_checks("pull_request", tests), "rust")
         self.assertEqual(fleet.mac_checks("pull_request", swift), "demo")
         for files in ([], tests + swift, ["Core/Cargo.lock"], ["Core/crates/tether-mcp/src/lib.rs"],
-                      [".github/workflows/fleet-host.yml"]):
+                      [".github/workflows/fleet-host.yml"], [".github/workflows/swift.yml"],
+                      ["Scripts/ci/native_rust.py"], [".github/actions/mac-build/fleet/action.yml"]):
             self.assertEqual(fleet.mac_checks("pull_request", files), "both", files)
 
     def test_app_only(self):

@@ -4,6 +4,9 @@ inputs:
   toolchain:
     description: Architecture, Xcode build, Rust toolchain and profile
     required: true
+  target-dir:
+    description: Cargo output directory in the checkout being built
+    default: Core/target
   web:
     description: Prepare wasm-bindgen for jobs that build the browser client
     default: 'true'
@@ -46,5 +49,5 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
-          Core/target
+          ${{ inputs.target-dir }}
         key: cargo-${{ inputs.toolchain }}-${{ hashFiles('Core/Cargo.lock') }}
