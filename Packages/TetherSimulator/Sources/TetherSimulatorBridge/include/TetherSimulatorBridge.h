@@ -357,6 +357,16 @@ NS_SWIFT_SENDABLE
 - (BOOL)waitUntilReady:(NSTimeInterval)timeout NS_SWIFT_NAME(waitUntilReady(_:));
 @end
 
+/// What a hit test at an element of the frontmost app answered.
+typedef NS_ENUM(NSInteger, TSBAXHitAnswer) {
+    /// Nothing answered.
+    TSBAXHitAnswerNothing,
+    /// The app itself, or something that does not cover the element.
+    TSBAXHitAnswerApp,
+    /// Another process that draws over the app there.
+    TSBAXHitAnswerOther,
+};
+
 /// Reads the iOS accessibility tree through AccessibilityPlatformTranslation and CoreSimulator.
 NS_SWIFT_SENDABLE
 @interface TSBAccessibility : NSObject
@@ -367,12 +377,17 @@ NS_SWIFT_SENDABLE
 /// `timeout`, after which the read finishes with whatever it has and `truncated` set.
 /// `maxElements` bounds the size. `completion` runs on an arbitrary queue.
 ///
-/// With a non-zero `sampleSize` (the screen in the translator's points, upright), parts of the
+/// With a non-zero `sampleSize` (the display in its own space, in points), parts of the
 /// screen that no element of the tree covers are hit-tested on a grid, and elements found that
 /// way and missing from the tree come back in `extras` without children: web content, remote
 /// views and other processes' elements the tree walk cannot reach.
 /// A recheck before input or after a full observation can use the plan if the
 /// layout and the previously sampled parts of the picture are unchanged.
+///
+/// The simulator hit-tests in the display's own space, while the sampling works upright for the
+/// interface. When the frontmost interface is turned (its size differs from `sampleSize`),
+/// `nativePoint` turns a point upright for an interface of the given size into the display's
+/// space; nil leaves points as they are.
 + (void)readTreeOfDevice:(TSBDevice *)device
                   reader:(nullable TSBAXReader *)reader
                displayID:(unsigned int)displayID
@@ -380,6 +395,7 @@ NS_SWIFT_SENDABLE
              maxElements:(NSUInteger)maxElements
                 maxDepth:(NSUInteger)maxDepth
               sampleSize:(CGSize)sampleSize
+             nativePoint:(nullable CGPoint (NS_SWIFT_SENDABLE ^)(CGPoint point, CGSize interfaceSize))nativePoint
             samplingPlan:(nullable TSBAXSamplingPlan *)samplingPlan
                  recheck:(BOOL)recheck
          observedVersion:(uint64_t)observedVersion
@@ -405,6 +421,20 @@ NS_SWIFT_SENDABLE
                        points:(NSArray<NSValue *> *)points
                       timeout:(NSTimeInterval)timeout
                    completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<NSNumber *> *pids, NSError *_Nullable error))completion;
+
+/// Whether an element of the screen (`role`, `frame`) is hidden behind what another process draws
+/// over the app, from what a hit test at its centre answered. `inApp` says the element is the
+/// frontmost app's own; `coverFrame` and `coverIsWeb` describe the other process's element when
+/// `answer` is `TSBAXHitAnswerOther`. `webPageOnTop` says a web page of another process was found
+/// drawn over the app.
++ (BOOL)isElementHiddenWithRole:(nullable NSString *)role frame:(CGRect)frame inApp:(BOOL)inApp answer:(TSBAXHitAnswer)answer
+                      coverFrame:(CGRect)coverFrame coverIsWeb:(BOOL)coverIsWeb webPageOnTop:(BOOL)webPageOnTop screenSize:(CGSize)size;
+
+/// The frame of an element found by hit-testing at `point`, in the interface's space: on a turned
+/// iPad, SpringBoard answers for the status bar with frames in the display's own portrait space,
+/// while hit-test points and the app's elements are upright for the interface of `size`. Returns
+/// `frame` unchanged unless it misses the point and a quarter turn of it holds the point.
++ (CGRect)uprightFrame:(CGRect)frame hitAt:(CGPoint)point interfaceSize:(CGSize)size;
 
 /// Where an element found by hit-testing at `point` is on screen, when its reported `frame` may
 /// be in another space: elements another process draws inside the app (a system sheet, a Home

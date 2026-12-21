@@ -80,6 +80,12 @@ let exportPage = """
 <style>
   body { font: 21px -apple-system; margin: 24px; }
   p, button { display: block; width: 100%; height: 52px; margin: 0; font-size: 20px; }
+  @media (max-height: 450px) {
+    body { margin-block: 12px; }
+    h1 { margin: 0 0 8px; font-size: 30px; }
+    p { height: 26px; font-size: 18px; }
+    button { height: 44px; }
+  }
 </style>
 <h1>Export options</h1>
 <p>Document title</p><p>Include footnotes</p><p>Use portrait layout</p><p>Include page numbers</p>

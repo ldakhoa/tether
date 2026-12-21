@@ -3,6 +3,7 @@
 This document describes Tether's architecture. It covers the host processes, the device backends, the local and remote video and audio pipelines, the MCP server and YAML flows, Tether Fleet, and the build flow.
 
 For the self-hosted hub, Mac hosts and automation clients, see the [Fleet architecture handbook](fleet-architecture.md).
+The [Device Router](fleet-architecture-runtime.md#device-router) walkthrough traces one job across two Macs from discovery to release.
 
 ## Contents
 

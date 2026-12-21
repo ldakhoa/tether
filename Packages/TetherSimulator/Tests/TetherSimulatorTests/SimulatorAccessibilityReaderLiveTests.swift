@@ -45,7 +45,7 @@ struct SimulatorAccessibilityReaderLiveTests {
             let labels: [String] = try await awaitBridge(timeout: .seconds(12), operation: "the accessibility tree") { resume in
                 TSBAccessibility.readTree(
                     of: bridgeDevice, reader: connection, displayID: 0, timeout: 8, maxElements: 3000, maxDepth: 60, sampleSize: .zero,
-                    samplingPlan: nil, recheck: false, observedVersion: 0
+                    nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0
                 ) { root, _, _, error in
                     func labels(_ node: TSBAXNode) -> [String] { [node.label].compactMap(\.self) + node.children.flatMap(labels) }
                     if let root { resume(.success(labels(root))) } else { resume(.failure(error ?? DeviceError.operationFailed("No application."))) }
