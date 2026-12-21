@@ -6,7 +6,9 @@ VitePress prints under `/fleet/docs/`. Edit the Markdown in `../../docs/`; the f
 
 The Architecture section includes the [engineering handbook](../../docs/fleet-architecture.md)
 and its five chapters. VitePress renders their Mermaid blocks as SVG at build time.
-Keep the Mermaid source readable on GitHub and check the site output when changing diagrams.
+The diagram viewer in `.vitepress/theme/FleetDiagram.vue` fits the preview to the article.
+Select **Show full** or the image to open it, use **+** and **−** to zoom, and choose
+**Fit** to see the whole diagram again. **Close** or Escape returns to the article.
 For a new chapter, add its include in `pages/` and its entry in `.vitepress/config.mjs`.
 
 Run `npm run build` to generate `.vitepress/dist/`. To assemble the website locally with

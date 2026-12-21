@@ -103,7 +103,7 @@ struct DeviceSidebar: View {
 
     private var sidebar: some View {
         @Bindable var devices = model.devices
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             deviceList
             FilterField(text: $devices.filterText, isFocused: $isFilterFocused) {
                 SidebarOptionsMenu()

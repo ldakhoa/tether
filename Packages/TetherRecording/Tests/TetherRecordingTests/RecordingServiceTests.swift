@@ -282,6 +282,9 @@ struct RecordingEdgeCaseTests {
             let display = ScriptedDisplay(width: 200, height: 300)
             let session = StubSession(display: display)
             let recording = try await recorder.startRecording(of: session, to: nil)
+            // The recorder subscribes just before it takes the first picture. Writing
+            // that picture can already take time before startRecording returns.
+            let began = try #require(display.subscribedAt)
             let lists = Mutex<[Int]>([])
             let stream = recorder.recordingUpdates()
             let collector = Task {
@@ -291,6 +294,7 @@ struct RecordingEdgeCaseTests {
             try await Task.sleep(for: .milliseconds(100))
             display.show(blue: 0xC0)
             try await Task.sleep(for: .milliseconds(100))
+            let elapsed = (ContinuousClock.now - began).seconds
             display.endStream()
 
             #expect(await waitUntil { await recorder.activeRecordings().isEmpty })
@@ -300,7 +304,8 @@ struct RecordingEdgeCaseTests {
             // The file is already complete and playable.
             let movie = try await inspectMovie(at: recording.url)
             #expect(movie.frameCount >= 2)
-            #expect(abs(movie.duration - 0.2) < 0.2)
+            #expect(movie.presentationTimes.first == 0)
+            #expect(abs(movie.duration - elapsed) < 0.2)
 
             // Stopping afterwards hands over the file, once.
             let url = try await recorder.stopRecording(deviceID: session.device.id)
@@ -402,12 +407,16 @@ struct RecordingEdgeCaseTests {
             let session = StubSession(display: display)
             try await recorder.startRecording(of: session, to: nil)
             try await Task.sleep(for: .milliseconds(400))
+            // Exclude the initial wait and measure how long the picture was shown.
+            let began = ContinuousClock.now
             display.show(blue: 0xA0)
             try await Task.sleep(for: .milliseconds(300))
+            let elapsed = (ContinuousClock.now - began).seconds
             let url = try await recorder.stopRecording(deviceID: session.device.id)
             let movie = try await inspectMovie(at: url)
             #expect(movie.presentationTimes.first == 0)
-            #expect(abs(movie.duration - 0.3) < 0.15, "Movie lasts \(movie.duration)s")
+            #expect(movie.frameCount == 1)
+            #expect(abs(movie.duration - elapsed) < 0.15)
         }
     }
 
