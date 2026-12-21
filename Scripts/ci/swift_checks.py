@@ -1,4 +1,4 @@
-"""Select Swift checks for a PR's merge commit. Pushes and manual runs verify everything."""
+"""Select Mac checks for a PR's merge commit. Pushes and manual runs verify everything."""
 
 import json
 import os
@@ -36,8 +36,12 @@ def select(files):
             "/" not in path and path.endswith(".md")
         ):
             continue
+        elif path == ".github/workflows/core.yml" or path.startswith((
+            ".github/actions/fleet-flow/", "Tools/tether-middleware/",
+        )):
+            continue  # The Core workflow checks these without building Swift.
         elif re.fullmatch(r"Core/crates/[^/]+/tests/.+", path):
-            continue  # Rust integration tests run in Core.
+            continue  # Rust integration tests run in Core and, for the Fleet CLI, on its Mac.
         elif path.startswith("Core/crates/tether-cli/skill/"):
             app = True  # The app bundles the agent guide.
         elif re.fullmatch(r"Core/crates/[^/]+/src/.+", path):
@@ -89,6 +93,17 @@ def plan(event, files):
     app, sources, tests = select(files if event == "pull_request" else [])
     jobs = matrix(app, sources, tests, event == "pull_request" and standalone(files))
     return jobs, sources, tests
+
+
+def fleet_checks(files):
+    """Select work on the Fleet Mac. An unknown diff or manual run needs both checks."""
+    if not files:
+        return "both"
+    if all(re.fullmatch(r"Core/crates/[^/]+/tests/.+", path) for path in files):
+        return "rust"
+    if any(path.startswith("Core/") or path == ".github/workflows/fleet-host.yml" for path in files):
+        return "both"
+    return "demo"
 
 
 def dependencies():
@@ -146,6 +161,10 @@ if __name__ == "__main__":
         run_packages(affected(set(os.environ["SOURCES"].split()), set(os.environ["TESTS"].split())))
     else:
         files = changed_files() if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else []
+        if sys.argv[1:] == ["fleet"]:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                print(f"checks={fleet_checks(files)}", file=output)
+            sys.exit(0)
         jobs, sources, tests = plan(os.environ["GITHUB_EVENT_NAME"], files)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"run={'true' if jobs else 'false'}", file=output)

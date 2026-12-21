@@ -116,11 +116,32 @@ pub fn process_start_time(pid: i32) -> Option<u64> {
             None
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let process = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        let system = std::fs::read_to_string("/proc/stat").ok()?;
+        let boot = system
+            .lines()
+            .find_map(|line| line.strip_prefix("btime "))?;
+        // SAFETY: sysconf reads a system constant and takes no pointers.
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        linux_start_time(&process, boot.parse().ok()?, hz.try_into().ok()?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_start_time(stat: &[u8], boot: u64, hz: u64) -> Option<u64> {
+    // Field 2 (comm) can contain whitespace, ')' and non-UTF-8 bytes. Fields after its
+    // closing ')' start at 3. Field 22 is the process start in clock ticks since boot.
+    let end = stat.iter().rposition(|&b| b == b')')?;
+    let rest = std::str::from_utf8(&stat[end + 1..]).ok()?;
+    let ticks = rest.split_ascii_whitespace().nth(19)?.parse::<u64>().ok()?;
+    boot.checked_add(ticks.checked_div(hz)?)
 }
 
 /// What the helper should make of a socket it cannot connect to.
@@ -161,6 +182,15 @@ mod tests {
             state_path(Path::new("/a/b/mcp.sock")),
             PathBuf::from("/a/b/mcp.sock.state")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_start_ticks_after_the_entire_process_name() {
+        let stat = b"42 (a ) test\xff) R 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 350 23";
+        assert_eq!(linux_start_time(stat, 1000, 100), Some(1003));
+        assert_eq!(linux_start_time(b"42 (short) R 4", 1000, 100), None);
+        assert_eq!(linux_start_time(stat, 1000, 0), None);
     }
 
     #[test]

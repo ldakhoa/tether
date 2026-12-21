@@ -41,6 +41,24 @@ class Selection(unittest.TestCase):
     def test_docs_and_rust_integration_tests_need_no_swift_runner(self):
         self.assertEqual(self.targets("README.md", "docs/cli.md", "Core/crates/x/tests/a.rs"), [])
 
+    def test_linux_checks_do_not_request_swift_or_release_builds(self):
+        files = [".github/workflows/core.yml", ".github/actions/fleet-flow/run.sh",
+                 "Tools/tether-middleware/src/index.mjs"]
+        jobs, _, _ = ci.plan("pull_request", files)
+        self.assertEqual(jobs, [])
+        jobs, _, tests = ci.plan("pull_request", files + ["Packages/TetherCore/Tests/A.swift"])
+        self.assertEqual([job["target"] for job in jobs], ["test-packages"])
+        self.assertEqual(tests, {"TetherCore"})
+
+    def test_fleet_reuses_its_mac_for_native_rust(self):
+        tests = ["Core/crates/tether-fleet/tests/cli/external.rs"]
+        swift = ["Packages/TetherRemote/Sources/Server.swift"]
+        self.assertEqual(ci.fleet_checks(tests), "rust")
+        self.assertEqual(ci.fleet_checks(swift), "demo")
+        for files in ([], tests + swift, ["Core/Cargo.lock"], ["Core/crates/tether-mcp/src/lib.rs"],
+                      [".github/workflows/fleet-host.yml"]):
+            self.assertEqual(ci.fleet_checks(files), "both", files)
+
     def test_app_only(self):
         self.assertEqual(self.targets("App/Sources/Pane.swift", "README.md"), ["test-app"])
 

@@ -1,7 +1,6 @@
-# Checks the Rust workspace in Core/ and the tools around it. The macOS job runs Scripts/check.sh:
-# nothing private in the tracked files, the workspace's formatting, lints as errors and tests, and
-# the development server middleware's tests. The Linux jobs check the parts that also run on Linux:
-# the fleet client, the hub and its protocol. Swift and Mac app tests run separately in swift.yml.
+# Run Scripts/check.sh on Linux for every PR. Fleet host covers the native Apple code paths
+# on its existing Mac when the Rust workspace changes. Keep checking the standalone Linux
+# tools separately so they still build without the rest of the workspace's features.
 #
 # Every pull request runs this workflow, whatever it changes, so that the check for private details
 # covers changes outside Core/ too. A push to main runs it when it changes one of the paths below.
@@ -80,14 +79,21 @@ jobs:
         run: cargo test --locked -j 4 -p tether-hub -p tether-hub-link
 
   check:
-    name: Scripts/check.sh on macOS
-    runs-on: macos-26
+    name: Scripts/check.sh on ${{ github.event_name == 'pull_request' && 'Linux' || 'macOS' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: Core
+    env:
+      JOBS: "4"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
 
       - name: Install Rust
         run: |
@@ -101,10 +107,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Core/Cargo.lock') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Core/Cargo.lock') }}
           restore-keys: |
-            core-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+            core-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
 
       - name: Checks
-        working-directory: .
         run: Scripts/check.sh

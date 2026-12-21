@@ -164,8 +164,13 @@ JavaScript with no build step and no third-party requests).
 
 ## Sending a change
 
-The Core workflow runs `Scripts/check.sh` on every pull request and on pushes that touch its
-listed paths. The Swift workflow checks the app and packages on separate Macs. On pull requests,
+The Core workflow runs `Scripts/check.sh` on Linux for every pull request and on a Mac for
+manual runs and pushes to `main` that touch its listed paths. On pull requests that change
+Rust sources, manifests or the Fleet CLI's integration tests, Fleet host also runs the checks
+on its Mac to exercise Apple-specific code. Changes confined to the middleware, the Fleet
+action or the Core workflow need only Linux.
+
+The Swift workflow checks the app and packages on separate Macs. On pull requests,
 an app-only change runs the app tests, and an edit to package tests runs that package. A change
 to Swift sources also tests packages that depend on them and the app. Changes to Rust sources
 follow both bindings into their Swift consumers. Changes to shared build inputs, pushes to
