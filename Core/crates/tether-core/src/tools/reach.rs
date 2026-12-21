@@ -30,7 +30,9 @@ pub fn target_refusal(message: &str, reference: Option<&str>) -> Option<&'static
             .strip_prefix("@e")
             .and_then(|digits| digits.parse::<u64>().ok())
             .is_some_and(|id| id > 0)
-        && message == crate::ax_refs::RefError::Stale.message(reference)
+        && [RefError::Stale, RefError::LookAlike]
+            .iter()
+            .any(|error| message == error.message(reference))
     {
         return Some(UNSTABLE);
     }

@@ -268,6 +268,9 @@ pub(crate) struct RefState {
     issued: u64,
     /// Whether `live` is the tree `last` was made from.
     published: bool,
+    /// Refs retired because the screen changed while their element had look-alikes it could no
+    /// longer be told apart from. They get their own explanation.
+    look_alikes: HashSet<u64>,
 }
 
 impl RefState {
@@ -378,7 +381,7 @@ impl RefState {
             .filter(|&id| id > 0 && id <= self.issued && ref_name(id) == reference)
             .ok_or(RefError::Unknown)?;
         if !self.ids.contains(&Some(id)) {
-            return Err(RefError::Stale);
+            return Err(self.retired(id));
         }
         Ok(id)
     }
@@ -396,10 +399,6 @@ impl RefState {
             .position(|current| *current == Some(id))
             .map(|index| {
                 let node = &nodes.items[index];
-                if !nodes.has_unique_identity(index) {
-                    self.ids[index] = None;
-                    return Err(RefError::Stale);
-                }
                 if node.offscreen {
                     return Err(RefError::Offscreen);
                 }
@@ -417,7 +416,15 @@ impl RefState {
             self.live = Some(tree.clone());
             self.published = false;
         }
-        target.unwrap_or(Err(RefError::Stale))
+        target.unwrap_or_else(|| Err(self.retired(id)))
+    }
+
+    fn retired(&self, id: u64) -> RefError {
+        if self.look_alikes.contains(&id) {
+            RefError::LookAlike
+        } else {
+            RefError::Stale
+        }
     }
 
     /// The element a ref names in a tree that may lack other processes' elements. Nothing is
@@ -442,8 +449,12 @@ impl RefState {
             let pairs = earlier.pair_with(after);
             if !earlier.replaced_by(after, &pairs) {
                 for (old, new) in pairs.into_iter().enumerate() {
-                    if let Some(new) = new {
-                        ids[new] = self.ids[old];
+                    match (new, self.ids[old]) {
+                        (Some(new), id) => ids[new] = id,
+                        (None, Some(id)) if earlier.has_look_alike_in(old, after) => {
+                            self.look_alikes.insert(id);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -470,6 +481,9 @@ pub(crate) enum RefError {
     NoSnapshot,
     Unknown,
     Stale,
+    /// Stale, and the element has look-alikes on the screen that it can no longer be told
+    /// apart from.
+    LookAlike,
     Offscreen,
 }
 
@@ -480,6 +494,9 @@ impl RefError {
             Self::Unknown => format!("unknown_ref: {reference} was never issued on this device."),
             Self::Stale => format!(
                 "stale_ref: {reference} no longer identifies the same element. Call describe_ui with refs enabled for the current screen."
+            ),
+            Self::LookAlike => format!(
+                "stale_ref: {reference} was one of several elements that look the same, and the screen changed in a way that no longer tells which one it was. Call describe_ui with refs enabled and use the new ref before the screen changes again; if it keeps changing, tap at x and y from the element's frame."
             ),
             Self::Offscreen => format!(
                 "offscreen: {reference} is outside the visible area. Scroll it into view first."
@@ -505,6 +522,8 @@ struct Node<'a> {
     offscreen: bool,
     /// Part of the on-screen keyboard.
     in_keyboard: bool,
+    /// How many ancestors stand between the element and the root.
+    depth: usize,
 }
 
 impl Node<'_> {
@@ -563,6 +582,7 @@ struct Context {
     parent: Option<usize>,
     in_navigation: bool,
     in_keyboard: bool,
+    depth: usize,
 }
 
 fn nonempty(text: &Option<String>) -> Option<&str> {
@@ -583,6 +603,7 @@ impl<'a> Nodes<'a> {
             parent: None,
             in_navigation: false,
             in_keyboard: false,
+            depth: 0,
         };
         for child in &root.children {
             nodes.visit(child, context, &mut headings);
@@ -644,6 +665,7 @@ impl<'a> Nodes<'a> {
             named_parent: context.parent,
             offscreen: !has_area(frame) || !context.clip.contains(element.center()),
             in_keyboard: keyboard,
+            depth: context.depth,
         });
         if heading && self.items[index].name().is_some() {
             headings[context.scope] = Some(index);
@@ -656,6 +678,7 @@ impl<'a> Nodes<'a> {
             },
             in_navigation: context.in_navigation || navigation,
             in_keyboard: self.items[index].in_keyboard,
+            depth: context.depth + 1,
             ..context
         };
         if scroll {
@@ -681,6 +704,19 @@ impl<'a> Nodes<'a> {
         }) || node
             .name()
             .is_some_and(|name| self.items.iter().filter(|n| n.name() == Some(name)).count() == 1)
+    }
+
+    /// Whether the element at `index` lacks a unique identity here and `after` still shows an
+    /// element that looks the same.
+    fn has_look_alike_in(&self, index: usize, after: &Self) -> bool {
+        let node = &self.items[index];
+        !self.has_unique_identity(index)
+            && (node.name().is_some() || node.identifier.is_some())
+            && after.items.iter().any(|other| {
+                other.role == node.role
+                    && other.identifier == node.identifier
+                    && other.name() == node.name()
+            })
     }
 
     fn pair_with(&self, after: &Self) -> Vec<Option<usize>> {
@@ -769,7 +805,60 @@ impl<'a> Nodes<'a> {
                 pairs[old] = None;
             }
         }
+        self.pair_runs(after, &mut pairs);
         pairs
+    }
+
+    /// Pairs the elements that the rules above cannot, such as an "Edit" button on every card
+    /// of a list, by their place among their neighbours. Two consecutive paired elements (or a
+    /// paired element and the end of the screen) bound a run. The run pairs element for element
+    /// only when both trees hold exactly the same elements between those bounds, at the same
+    /// depths, and each element moved by the same amount as the paired element before it. So
+    /// a look-alike added or removed in the run, rows reordered across it, or a scroll that
+    /// moves the run but not the element before it leave the run unpaired, never paired with a
+    /// look-alike. Nothing before the first paired element is paired this way: what follows it
+    /// is unbounded on the side that would tell look-alikes apart.
+    fn pair_runs(&self, after: &Self, pairs: &mut [Option<usize>]) {
+        let taken: HashSet<_> = pairs.iter().flatten().copied().collect();
+        let bounds: Vec<_> = (0..pairs.len())
+            .filter_map(|old| Some((old, pairs[old]?)))
+            .collect();
+        for (k, &(start, new_start)) in bounds.iter().enumerate() {
+            let (old_end, new_end) = bounds
+                .get(k + 1)
+                .copied()
+                .unwrap_or((self.items.len(), after.items.len()));
+            // Bounds that changed order hold nothing in between that can be trusted.
+            if new_end <= new_start {
+                continue;
+            }
+            let (old_run, new_run) = (start + 1..old_end, new_start + 1..new_end);
+            if old_run.is_empty() || old_run.len() != new_run.len() {
+                continue;
+            }
+            let (a, b) = (&self.items[start], &after.items[new_start]);
+            let shift = delta(a, b);
+            let depth =
+                |node: &Node<'_>, anchor: &Node<'_>| node.depth as isize - anchor.depth as isize;
+            let same = old_run.clone().zip(new_run.clone()).all(|(old, new)| {
+                let (x, y) = (&self.items[old], &after.items[new]);
+                !taken.contains(&new)
+                    && x.role == y.role
+                    && x.identifier == y.identifier
+                    && x.name() == y.name()
+                    && depth(x, a) == depth(y, b)
+                    && (x.scope == a.scope) == (y.scope == b.scope)
+            });
+            if !same {
+                continue;
+            }
+            for (old, new) in old_run.zip(new_run) {
+                let unique = self.has_unique_identity(old) && after.has_unique_identity(new);
+                if !unique && near(delta(&self.items[old], &after.items[new]), shift) {
+                    pairs[old] = Some(new);
+                }
+            }
+        }
     }
 
     fn context(&self, index: Option<usize>) -> Option<(Option<&str>, Option<Name<'_>>)> {
@@ -1251,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_unknown_and_ambiguous_refs_fail_without_guessing() {
+    fn missing_unknown_and_look_alike_refs_fail_without_guessing() {
         let lone = screen(vec![element("Button", "Open", 40.0).identifier("open")]);
         let mut state = RefState::default();
         assert_eq!(state.check("@e1"), Err(RefError::NoSnapshot));
@@ -1269,7 +1358,190 @@ mod tests {
         ]);
         let fresh = snapshot(&mut state, ambiguous.clone());
         assert_eq!(refs(&fresh), ["@e2", "@e3"]);
-        assert_eq!(resolve(&mut state, "@e2", ambiguous), Err(RefError::Stale));
+        // On the screen they were read from, each ref is its own element.
+        assert_eq!(
+            resolve(&mut state, "@e3", ambiguous.clone()),
+            Ok(Point::new(80.0, 90.0))
+        );
+        assert_eq!(
+            resolve(&mut state, "@e2", ambiguous),
+            Ok(Point::new(80.0, 50.0))
+        );
+        // A third one above them leaves nothing that tells them apart.
+        let more = screen(vec![
+            element("Button", "Open", 0.0).identifier("open"),
+            element("Button", "Open", 40.0).identifier("open"),
+            element("Button", "Open", 80.0).identifier("open"),
+        ]);
+        assert_eq!(
+            resolve(&mut state, "@e2", more.clone()),
+            Err(RefError::LookAlike)
+        );
+        assert_eq!(state.check("@e3"), Err(RefError::LookAlike));
+        assert!(
+            RefError::LookAlike
+                .message("@e3")
+                .starts_with("stale_ref: @e3 was one of several")
+        );
+        // Gone without a look-alike left is merely stale.
+        snapshot(&mut state, more);
+        assert_eq!(
+            resolve(&mut state, "@e4", screen(vec![])),
+            Err(RefError::Stale)
+        );
+    }
+
+    /// Cards that each hold the same two buttons under a title of their own, in a list below a
+    /// heading. Each card is (title, top).
+    fn cards(cards: &[(&str, f64)], extra: Vec<UiElement>) -> UiElement {
+        let mut children = vec![element("Heading", "Alarms", 10.0)];
+        children.extend(extra);
+        children.push(
+            UiElement::new("ScrollArea", Rect::new(0.0, 60.0, 300.0, 400.0)).children(
+                cards
+                    .iter()
+                    .map(|(title, y)| {
+                        UiElement::new("Group", Rect::new(0.0, *y, 300.0, 90.0)).children(vec![
+                            element("StaticText", title, y + 5.0),
+                            element("Button", "Edit", y + 35.0),
+                            element("Button", "Practice", y + 60.0),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        screen(children)
+    }
+
+    /// The ref of every element in `tree` with `label`, in tree order.
+    fn refs_labelled(snapshot: &Snapshot, label: &str) -> Vec<String> {
+        snapshot
+            .elements
+            .iter()
+            .filter(|e| e.label.as_deref() == Some(label))
+            .map(|e| e.reference.clone())
+            .collect()
+    }
+
+    #[test]
+    fn twins_in_cards_with_their_own_titles_survive_changes_elsewhere() {
+        let before = cards(&[("Record A", 80.0), ("Record B", 180.0)], vec![]);
+        // Something new above the list, the list scrolled by 30 points, a card added before
+        // them, and the first card removed: each title still says whose buttons they are.
+        let changes = [
+            (
+                cards(
+                    &[("Record A", 80.0), ("Record B", 180.0)],
+                    vec![element("Button", "Undo", 35.0)],
+                ),
+                [Some(125.0), Some(225.0)],
+            ),
+            (
+                cards(&[("Record A", 50.0), ("Record B", 150.0)], vec![]),
+                [Some(95.0), Some(195.0)],
+            ),
+            (
+                cards(
+                    &[("Record C", 80.0), ("Record A", 180.0), ("Record B", 280.0)],
+                    vec![],
+                ),
+                [Some(225.0), Some(325.0)],
+            ),
+            (cards(&[("Record B", 80.0)], vec![]), [None, Some(125.0)]),
+        ];
+        for (after, expected) in changes {
+            let mut state = RefState::default();
+            let shown = snapshot(&mut state, before.clone());
+            let edits = refs_labelled(&shown, "Edit");
+            assert_eq!(edits.len(), 2);
+            for (edit, y) in edits.iter().zip(expected) {
+                let result = resolve(&mut state, edit, after.clone());
+                match y {
+                    Some(y) => {
+                        assert_eq!(result, Ok(Point::new(80.0, y)), "{edit}");
+                        assert!(state.check(edit).is_ok());
+                    }
+                    None => {
+                        assert!(result.is_err(), "{edit}");
+                        assert!(state.check(edit).is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rows that each hold the same button and nothing else that names them. Each row is
+    /// (button, top).
+    fn rows(rows: &[(&str, f64)], list_top: f64) -> UiElement {
+        screen(vec![
+            element("Heading", "Alarms", 10.0),
+            UiElement::new("ScrollArea", Rect::new(0.0, list_top, 300.0, 400.0)).children(
+                rows.iter()
+                    .map(|(label, y)| {
+                        UiElement::new("Cell", Rect::new(0.0, *y, 300.0, 40.0))
+                            .children(vec![element("Button", label, y + 10.0)])
+                    })
+                    .collect(),
+            ),
+            element("Button", "Add", 470.0),
+        ])
+    }
+
+    #[test]
+    fn twins_without_context_go_stale_when_their_place_changes() {
+        let before = rows(&[("Edit", 80.0), ("Edit", 130.0), ("Share", 180.0)], 60.0);
+        let changes = [
+            // A row like theirs inserted before them.
+            rows(
+                &[
+                    ("Edit", 80.0),
+                    ("Edit", 130.0),
+                    ("Edit", 180.0),
+                    ("Share", 230.0),
+                ],
+                60.0,
+            ),
+            // The other row moved before them.
+            rows(&[("Share", 80.0), ("Edit", 130.0), ("Edit", 180.0)], 60.0),
+            // A scroll that moves them but not the heading above.
+            rows(&[("Edit", 50.0), ("Edit", 100.0), ("Share", 150.0)], 60.0),
+        ];
+        for (index, after) in changes.into_iter().enumerate() {
+            let mut state = RefState::default();
+            let shown = snapshot(&mut state, before.clone());
+            for edit in refs_labelled(&shown, "Edit") {
+                assert_eq!(
+                    resolve(&mut state, &edit, after.clone()),
+                    Err(RefError::LookAlike),
+                    "change {index}, {edit}"
+                );
+                assert_eq!(state.check(&edit), Err(RefError::LookAlike));
+            }
+        }
+
+        // Changes that leave their place alone keep them, each its own: a button added after
+        // the list, and a look-alike appearing after the unique row that bounds them.
+        let mut added = before.clone();
+        added.children.push(element("Button", "Help", 440.0));
+        let appended = rows(
+            &[
+                ("Edit", 80.0),
+                ("Edit", 130.0),
+                ("Share", 180.0),
+                ("Edit", 230.0),
+            ],
+            60.0,
+        );
+        for after in [added, appended] {
+            let mut state = RefState::default();
+            let shown = snapshot(&mut state, before.clone());
+            for (edit, y) in refs_labelled(&shown, "Edit").iter().zip([100.0, 150.0]) {
+                assert_eq!(
+                    resolve(&mut state, edit, after.clone()),
+                    Ok(Point::new(80.0, y))
+                );
+            }
+        }
     }
 
     #[test]
