@@ -86,6 +86,48 @@ struct ScrollSynthesizerTests {
         #expect(touches.last?.location == CGPoint(x: 200, y: 799))
     }
 
+    @Test func momentumLiftsAtTheEdgeAndTheRemainingDeltasCannotStartAnotherDrag() {
+        var scroll = ScrollSynthesizer(area: area)
+        _ = scroll.handle(input(0, -20, .began, at: CGPoint(x: 398, y: 60)))
+        _ = scroll.handle(input(0, 0, .ended))
+        // Drifting into the side of the screen does not stop a vertical flick.
+        let drift = scroll.handle(input(2, -10, .none, momentum: .began))
+        #expect(drift.touches == [TouchPoint(phase: .moved, location: CGPoint(x: 399, y: 30))])
+        let edge = scroll.handle(input(0, -40, .none, momentum: .changed))
+        #expect(edge.touches == [
+            TouchPoint(phase: .moved, location: CGPoint(x: 399, y: 1)),
+            TouchPoint(phase: .ended, location: CGPoint(x: 399, y: 1)),
+        ])
+        #expect(!scroll.isActive)
+        #expect(scroll.handle(input(0, -12, .none, momentum: .changed)).touches.isEmpty)
+        #expect(scroll.handle(input(0, 0, .none, momentum: .ended)).touches.isEmpty)
+    }
+
+    @Test func aDragCanReverseAtTheEdgeWhileThePersonStillHasFingersDown() {
+        var scroll = ScrollSynthesizer(area: area)
+        _ = scroll.handle(input(210, 0, .began))
+        #expect(scroll.handle(input(-10, 0, .changed)).touches == [
+            TouchPoint(phase: .moved, location: CGPoint(x: 389, y: 400)),
+        ])
+        _ = scroll.handle(input(0, 0, .ended))
+        let edge = scroll.handle(input(12, 0, .none, momentum: .began))
+        #expect(edge.touches.last == TouchPoint(phase: .ended, location: CGPoint(x: 399, y: 400)))
+    }
+
+    @Test func scrollingOutwardAtTheEdgeCannotTapAndCancellingLiftsImmediately() {
+        var scroll = ScrollSynthesizer(area: area)
+        let outward = scroll.handle(input(0, -20, .began, at: CGPoint(x: 120, y: 1)))
+        #expect(outward.touches.isEmpty)
+        #expect(scroll.handle(input(0, 0, .ended)).touches.isEmpty)
+        #expect(!scroll.isActive)
+
+        _ = scroll.handle(input(0, 20, .began))
+        let cancelled = scroll.handle(input(0, 0, .cancelled))
+        #expect(cancelled.touches == [TouchPoint(phase: .ended, location: CGPoint(x: 200, y: 420))])
+        #expect(cancelled.finishAfter == nil)
+        #expect(!scroll.isActive)
+    }
+
     @Test func newGestureLiftsAFingerLeftDown() {
         var scroll = ScrollSynthesizer(area: area)
         _ = scroll.handle(input(0, 10, .began))

@@ -29,58 +29,47 @@ enum InputEvent: Equatable, Sendable {
         default: String(describing: self)
         }
     }
-
-    var isTouchMove: Bool {
-        if case .touch(.moved, _) = self { true } else { false }
-    }
-
-    /// A multi-finger update in which every finger only moved.
-    var isMultiTouchMove: Bool {
-        if case .touches(let touches) = self { !touches.isEmpty && touches.allSatisfy { $0.phase == .moved } } else { false }
-    }
 }
 
 enum InputCoalescer {
-    /// Drops a touch move that is immediately followed by another move: only the newest
-    /// position matters, and the device should not fall behind the pointer. Everything else
-    /// is kept, in order.
-    static func coalesce(_ events: [InputEvent]) -> [InputEvent] {
-        var result: [InputEvent] = []
-        result.reserveCapacity(events.count)
-        for (index, event) in events.enumerated() {
-            // Crown turns that piled up go out as one turn over the longest of their times, so
-            // the crown keeps up with the wheel instead of replaying every notch.
-            if case .crown(let amount, let duration) = event, case .crown(let earlier, let earlierDuration)? = result.last {
-                result[result.count - 1] = .crown(earlier + amount, max(earlierDuration, duration))
-                continue
-            }
-            if index + 1 < events.count {
-                let next = events[index + 1]
-                if event.isTouchMove, next.isTouchMove { continue }
-                // Same fingers moving again: the newer positions replace these.
-                if event.isMultiTouchMove, next.isMultiTouchMove,
-                   case .touches(let these) = event, case .touches(let those) = next,
-                   these.map(\.finger) == those.map(\.finger)
-                {
-                    continue
-                }
-            }
-            result.append(event)
+    /// Merge only adjacent moves of the same fingers. A press, lift or key always
+    /// keeps its place, along with the last move before it.
+    static func append(_ event: InputEvent, to pending: inout ArraySlice<InputEvent>) {
+        switch (pending.last, event) {
+        case (.touch(.moved, _), .touch(.moved, _)):
+            pending.removeLast()
+        case (.touches(let previous), .touches(let next))
+            where !previous.isEmpty && previous.count == next.count
+                && zip(previous, next).allSatisfy({ $0.phase == .moved && $1.phase == .moved && $0.finger == $1.finger }):
+            pending.removeLast()
+        case (.crown(let earlier, let earlierDuration), .crown(let amount, let duration)):
+            // Send one turn over the longest of their times instead of replaying every notch.
+            pending.removeLast()
+            pending.append(.crown(earlier + amount, max(earlierDuration, duration)))
+            return
+        default:
+            break
         }
-        return result
+        pending.append(event)
+    }
+
+    static func coalesce(_ events: [InputEvent]) -> [InputEvent] {
+        var pending: ArraySlice<InputEvent> = []
+        for event in events { append(event, to: &pending) }
+        return Array(pending)
     }
 }
 
-/// Delivers input to a device one event at a time, in the order it was sent. Events that pile
-/// up while a delivery is in flight are coalesced before the next ones go out.
+/// Delivers input to a device one event at a time, in the order it was sent.
 final class InputPipeline: Sendable {
     private final class Queue: Sendable {
-        let events = Mutex<[InputEvent]>([])
+        let events = Mutex<ArraySlice<InputEvent>>([])
 
-        func drain() -> [InputEvent] {
+        func next() -> InputEvent? {
             events.withLock { events in
-                defer { events.removeAll(keepingCapacity: true) }
-                return events
+                let next = events.popFirst()
+                if events.isEmpty { events = [] }
+                return next
             }
         }
     }
@@ -94,10 +83,11 @@ final class InputPipeline: Sendable {
         let queue = Queue()
         self.queue = queue
         self.wake = wake
-        // One consumer is what keeps delivery serial.
+        // Leave every unsent move in the queue. A newer position can replace it
+        // even while the device is still handling the press that started the drag.
         self.consumer = Task.detached {
             for await _ in wakeups {
-                for event in InputCoalescer.coalesce(queue.drain()) {
+                while !Task.isCancelled, let event = queue.next() {
                     await deliver(event)
                 }
             }
@@ -105,14 +95,20 @@ final class InputPipeline: Sendable {
     }
 
     func send(_ event: InputEvent) {
-        queue.events.withLock { $0.append(event) }
-        wake.yield()
+        let shouldWake = queue.events.withLock { events in
+            guard !consumer.isCancelled else { return false }
+            let wasEmpty = events.isEmpty
+            InputCoalescer.append(event, to: &events)
+            return wasEmpty
+        }
+        if shouldWake { wake.yield() }
     }
 
     /// Stops delivering. Events not yet delivered are dropped.
     func stop() {
-        wake.finish()
         consumer.cancel()
+        wake.finish()
+        queue.events.withLock { $0 = [] }
     }
 
     deinit {

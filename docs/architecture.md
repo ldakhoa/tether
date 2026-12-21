@@ -250,7 +250,8 @@ Inside [`App/`](../App/Sources):
 - **[`MirrorNSView.swift`](../App/Sources/Views/MirrorNSView.swift)**: Assigns `DisplayFrame.surface` directly to `CALayer.contents`. WindowServer composites the GPU `IOSurface` without a CPU pixel copy.
 - **Frames and 3D Duo**: `DeviceFrameLayers` draws standard bezels and buttons. `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
 - **`DeviceCanvasNSView`**: Places multiple live `MirrorNSView` instances on one zoomable, pannable canvas at relative physical sizes.
-- **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)**: One detached consumer task per device serializes input through `InputCoalescer`. Consecutive single-touch moves, matching multi-touch moves, and Digital Crown deltas merge before send so input never lags.
+- **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)** sends one event at a time per device. While a delivery is in progress, a new move replaces the last queued move of the same fingers. Presses, releases and keys keep their order. Consecutive Digital Crown turns add up.
+- **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick.
 
 ---
 

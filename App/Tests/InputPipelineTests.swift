@@ -36,6 +36,41 @@ struct InputPipelineTests {
         // A one-finger move between them is not the same gesture's newer position.
         let mixed: [InputEvent] = [pair(.moved, 1), .touch(.moved, CGPoint(x: 9, y: 9)), pair(.moved, 2)]
         #expect(InputCoalescer.coalesce(mixed) == mixed)
+        let changed: [InputEvent] = [
+            pair(.moved, 1), .touches([TouchPoint(finger: 1, phase: .moved, location: .zero)]),
+            pair(.moved, 2), pair(.cancelled, 2), pair(.began, 3),
+        ]
+        #expect(InputCoalescer.coalesce(changed) == changed)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aMoveCanStillBeReplacedWhileThePressIsInFlight() async {
+        let (deliveries, delivered) = AsyncStream<InputEvent>.makeStream()
+        let (gate, resume) = AsyncStream<Void>.makeStream()
+        let pipeline = InputPipeline { event in
+            delivered.yield(event)
+            if event == .back || event == .touch(.began, .zero) {
+                for await _ in gate { break }
+            }
+            if case .touch(.ended, _) = event { delivered.finish() }
+        }
+        defer { pipeline.stop() }
+        var events = deliveries.makeAsyncIterator()
+        // Queue a press and move together while a previous event is being handled.
+        pipeline.send(.back)
+        #expect(await events.next() == .back)
+        pipeline.send(.touch(.began, .zero))
+        pipeline.send(.touch(.moved, CGPoint(x: 1, y: 1)))
+        resume.yield()
+        #expect(await events.next() == .touch(.began, .zero))
+
+        let latest = CGPoint(x: 2, y: 2)
+        pipeline.send(.touch(.moved, latest))
+        pipeline.send(.touch(.ended, latest))
+        resume.finish()
+        #expect(await events.next() == .touch(.moved, latest))
+        #expect(await events.next() == .touch(.ended, latest))
+        #expect(await events.next() == nil)
     }
 
     @Test func pipelineDeliversInOrderAndOneAtATime() async throws {
