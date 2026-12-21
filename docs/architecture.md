@@ -368,6 +368,7 @@ Platform-independent logic lives in [`Core/`](../Core/README.md) so `Tether.app`
 ### MCP server, `tether-mcp`, CLI and `tether watch`
 
 - **[`AgentServer`](../Core/crates/tether-core/src/server/mod.rs)** serves MCP (`rmcp`) on a Unix domain socket with one Tokio task per client and per-call cancellation. An adjacent `<socket>.state` file (mode `0600`) stores PID, start time, and on/off state. The server holds an advisory lock on `<socket>.lock` until shutdown finishes, so a second host leaves the listener and its state intact.
+- **[`Connection`](../Core/crates/tether-core/src/server/connection.rs)** reads the agent's name for activity and approvals from `initialize` or, with MCP 2026-07-28, from `clientInfo` in the request's `_meta`. Each connection keeps one identity. A different agent needs a new connection and its own session approvals.
 - **[`tether-mcp`](../Core/crates/tether-mcp/src/lib.rs)** relays agent stdio to the Unix socket. If no host runs (unless `TETHER_MCP_NO_LAUNCH=1`), it starts `Tether.app --launched-by-agent` (hidden) or `tether-daemon`.
 - **`tether` CLI and `tether tunnel`** call the same tools over the Unix socket or over HTTP from another machine. Each failure kind returns its own exit code. See [`docs/cli.md`](./cli.md).
 - **[`tether watch`](../Core/crates/tether-cli/src/watch.rs)** is a CLI client that draws a live device mirror in Kitty-protocol terminals. It sends normal MCP tool calls over separate client connections to the same host socket (or `--url`) so slow calls never block video or taps:
