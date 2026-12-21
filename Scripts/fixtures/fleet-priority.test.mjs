@@ -24,7 +24,7 @@ test('only opted-in GitHub-hosted jobs inherit priority inside the heavy lock',
                 'console.log(process.env.TETHER_HEAVY_HELD, require("node:os").getPriority())'], {
                 timeout: 10000, encoding: 'utf8',
                 env: {
-                    PATH: process.env.PATH, TETHER_HEAVY_LOCK: join(dir, 'lock'),
+                    HOME: dir, PATH: process.env.PATH, TETHER_HEAVY_LOCK: join(dir, 'lock'),
                     TETHER_HEAVY_WAIT_SECONDS: '0', RUNNER_ENVIRONMENT: runner,
                     GITHUB_ACTIONS: actions, TETHER_HEAVY_INHERIT_PRIORITY: optIn,
                 },
@@ -37,10 +37,10 @@ test('the private iOS suite observes Simulator memory pressure before starting u
     { skip: process.platform !== 'darwin' }, t => {
         const dir = mkdtempSync(join(tmpdir(), 'tf-pressure-'))
         t.after(() => rmSync(dir, { recursive: true, force: true }))
-        for (const path of ['Scripts', 'build/standalone/bin', 'build/fleet/bin']) {
+        for (const path of ['Scripts/lib', 'build/standalone/bin', 'build/fleet/bin']) {
             mkdirSync(join(dir, path), { recursive: true })
         }
-        for (const file of ['test-flow-live.sh', 'heavy.sh']) {
+        for (const file of ['test-flow-live.sh', 'heavy.sh', 'lib/cargo-target.sh', 'lib/workspace-rustc.sh']) {
             copyFileSync(new URL('../' + file, import.meta.url), join(dir, 'Scripts', file))
         }
         function script(path, body) {
@@ -62,7 +62,7 @@ test('the private iOS suite observes Simulator memory pressure before starting u
             const result = spawnSync('/bin/bash', ['Scripts/test-flow-live.sh', 'ios-private-suite'], {
                 cwd: dir, timeout: 10000, encoding: 'utf8',
                 env: {
-                    PATH: dir + ':/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: dir, PRESSURE: pressure,
+                    HOME: dir, PATH: dir + ':/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: dir, PRESSURE: pressure,
                     TETHER_SIM_LOCK: join(dir, 'sim.lock'), TETHER_HEAVY_LOCK: join(dir, 'heavy.lock'),
                     ...settings,
                 },
