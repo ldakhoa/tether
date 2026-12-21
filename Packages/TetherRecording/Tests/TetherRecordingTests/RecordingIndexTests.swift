@@ -111,10 +111,22 @@ struct RecordingIndexTests {
             #expect(index.footer?.durationSec == movie.duration)
             let event = try #require(index.events.first)
             #expect(abs(event.t - index.header.clock.mediaTime(for: tap.timestamp)) < 0.000001)
-            #expect(event.t > index.frames[1].pts && event.t < index.frames[2].pts)
-            let result = try await RecordingInspector.extractFrame(videoURL: recording.url, at: event.t)
-            #expect(result.decodedPts == result.pts)
-            #expect(result.i == 2 && result.changed == true)
+            try #require(movie.presentationTimes.count == 3)
+            let repeatTime = movie.presentationTimes[1]
+            let changeTime = movie.presentationTimes[2]
+            try #require(event.t > repeatTime && event.t < changeTime)
+
+            // A delayed picture can put the tap closer to the repeated frame.
+            // Check the tap and both sides of the gap using the movie's sample times.
+            let nearest = event.t - repeatTime <= changeTime - event.t ? 1 : 2
+            let quarter = (changeTime - repeatTime) / 4
+            for (time, expected) in [(event.t, nearest), (repeatTime + quarter, 1), (changeTime - quarter, 2)] {
+                let result = try await RecordingInspector.extractFrame(videoURL: recording.url, at: time)
+                #expect(result.i == expected)
+                #expect(result.pts == movie.presentationTimes[expected])
+                #expect(result.decodedPts == result.pts)
+                #expect(result.changed == (expected == 2))
+            }
 
             let collision = await #expect(throws: DeviceError.self) {
                 try await recorder.startRecording(of: session, to: folder.appending(path: "On.mov"))

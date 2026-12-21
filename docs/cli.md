@@ -288,6 +288,15 @@ or `model_error`), then the answer, every command that ran by reply, and the scr
 take more than five minutes. The model's `wait` commands run only for something the goal names or
 a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
 
+A goal has ten minutes from the moment it takes its turn on the device,
+including model startup, approvals and every reply. A longer client
+`--timeout` cannot extend that limit. When time runs out, Tether stops
+requesting commands and cancels the current one. An action already sent
+can finish. Tether keeps the turn until that action settles, so the error
+can arrive later. A timeout returns `Status: timeout` without a screen or
+replay script. Inspect the device before continuing. Never repeat an action
+whose outcome is uncertain.
+
 A goal that ends `done` also returns the commands that reached it as one text for `tether steps`,
 and `--save <file>` writes that text to a file, so the same steps can be done again without a
 model:

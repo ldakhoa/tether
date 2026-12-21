@@ -398,9 +398,9 @@ export function DeviceInfo({
   const [copiedId, setCopiedId] = useState(false);
   const info = device && mirrorView.deviceId === device.id ? mirrorView.info : null;
   const points = info?.pointWidth && info.pointHeight ? { width: info.pointWidth, height: info.pointHeight } : null;
-  const pixels = useDisplayPixels(device?.id, points, readScreenshot);
+  const pixels = useDisplayPixels(connection ? device?.id : undefined, points, readScreenshot);
   const endedHere = useEndedHere(device?.id);
-  const simulator = useSimulatorDetails(device, connection, toolNames.has(DESCRIBE_SIMULATOR));
+  const simulator = useSimulatorDetails(connection ? device : null, connection, toolNames.has(DESCRIBE_SIMULATOR));
 
   if (!device) {
     return (

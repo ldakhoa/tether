@@ -49,6 +49,8 @@ actor HostClientSession {
     /// The session access each stream was let in with, and the handler that ends the stream when
     /// that access is revoked.
     private var streamAccess: [UInt32: (grant: SessionAccessGrant, handler: UUID)] = [:]
+    /// A late move or lift belongs to the grant that admitted the fingers.
+    var touchAccess: [String: (grant: SessionAccessGrant, fingers: Set<UInt8>)] = [:]
     /// Preparing an encoder or opening an emulator can take many refreshes. Keep reading
     /// browser pings and input while it runs, preserving replacement order on each device.
     private var starting: [String: Task<Void, Never>] = [:]
@@ -184,6 +186,7 @@ actor HostClientSession {
         for stream in streams.values { await stream.stop() }
         streams.removeAll()
         for id in Array(streamAccess.keys) { forgetAccess(of: id) }
+        touchAccess.removeAll()
         sessions.removeAll()
         if !flushing { link.channel.close() }
         server.sessionEnded(self)
@@ -200,8 +203,9 @@ actor HostClientSession {
             self.clientID = clientID
             self.clientName = clientName
             self.version = version
-            guard server.sessionEstablished(self, clientID: clientID) else {
-                await close(reason: .revoked)
+            server.beforeEstablishing?()
+            if let refusal = server.sessionEstablished(self, clientID: clientID) {
+                await close(reason: refusal)
                 return
             }
             await joinDeviceSessions()
@@ -285,7 +289,7 @@ actor HostClientSession {
                 }
                 if let holds, let work { await holds.endWork(work) }
             })
-        case .startStream(let requestID, let request):
+        case .startStream(let requestID, let request), .previewStream(let requestID, let request):
             if isBrowser {
                 await startBrowserStream(requestID: requestID, request: request, grant: grant)
             } else {
@@ -339,7 +343,7 @@ actor HostClientSession {
                                   offset: Int(offset), totalBytes: Int(totalBytes), data: data, grant: grant)
         case .cancelAppUpload(let deviceID):
             cancelAppUpload(deviceID: deviceID)
-        case .showDevices(let devices):
+        case .showDevices(let devices), .showDeviceViews(let devices, _):
             if let microphone, !devices.contains(microphone.deviceID) { stopMicrophone() }
             for (device, replay) in replays where !devices.contains(device) { toolCalls[replay.call]?.cancel() }
             await handleSessionMessage(message)

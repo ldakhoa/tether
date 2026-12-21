@@ -205,10 +205,15 @@ Tether may offer more tools than this file lists.
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
   read (the keyboard came up, say) is touched at its new place once it holds still there; when that
-  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs. `settle=true` adds the settle status and diff
+  cannot be confirmed the touch is refused and nothing is sent: read the screen again for fresh refs.
+  An element partly under a navigation bar is touched on the part below the bar; one that shows
+  too little below it is refused with "under the bar at the top of the screen", and nothing is
+  sent: scroll it into view first. `settle=true` adds the settle status and diff
   after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
   and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
   `ref`, is refused and nothing is sent.
+  On Android emulators, Tether can refuse a tap when a target has only one pixel visible. Scroll
+  more of the target into view and read fresh refs.
   A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
   exactly that text (on a simulator a field with no label is named by its placeholder instead,
   and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
@@ -355,7 +360,10 @@ Tether may offer more tools than this file lists.
   model of the same agent, run through the agent's own command-line program and the subscription
   it is signed in with, to write `run_steps` commands toward the goal; it runs each reply as
   `run_steps` does, with the same page guard, shows the model the result and the screen, and
-  repeats. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
+  repeats. The goal has ten minutes from taking its device turn. Timeout
+  stops new work and waits for in-flight input to settle. It returns
+  `Status: timeout` without a screen or script. Check what ran before
+  continuing. Never repeat uncertain input. The model ends with `done "<answer>"` or `handoff "<why a person is needed>"`. The
   result begins `Status:` with done, handoff, step_limit (out of replies), failed (a command
   failed or the model wrote nothing that could run twice), declined (the person declined an
   action), taken (a person took the device from the agents; see `run_steps`) or model_error (the
@@ -537,6 +545,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
   takes). Folding waits for the display to change and answers with the posture, the angle and
   the display now in use. Works on foldable Android emulators and iPhone Duo simulators (Xcode 27+).
+  For Android emulators without a hinge sensor, use a `posture` preset.
   If Xcode reports the Clear and Tinted presets for a simulator, `liquid_glass` values below 0.5
   select Clear and values from 0.5 select Tinted. An iPhone or iPad simulator's `volume` is its
   own level, applied on top of the Mac's volume and moved in sixteenths with its volume buttons:

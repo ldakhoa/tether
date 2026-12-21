@@ -49,8 +49,11 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   is known by their membership, and a pairing made at the Mac itself is a person of its own. Every
   local agent on the Mac, through its MCP server or the `tether` command, shares one holder, "an
   agent". Each remote fleet agent has its own hold. Nobody is told an agent's name.
-- **A session starts** when a holder opens a free device: a person by showing it (its picture, or
-  one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
+- **A session starts** when a person opens a free device or sends it a command, or when an agent
+  calls a tool on it. The browser canvas and Grid preview only devices you hold or can watch.
+  A saved layout cannot take a free device on reconnect. Choose **Open** on a canvas tile,
+  **Add to Canvas** or **Focus** in the Grid to open one. Automatic previews need protocol 15
+  on both ends. With an older Mac, choose devices individually.
 - **Hub confirmation.** On a shared Mac with a current hub, opening a device reserves it locally
   while the hub confirms the member, device and session on the Mac's control connection. The
   Mac waits for that confirmation before sending the holder a picture or accepting input.

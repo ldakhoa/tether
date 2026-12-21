@@ -4,11 +4,11 @@ import type { Connection } from '../lib/connection.ts';
 import { describeSystem, inDisplayOrder } from '../lib/devices.ts';
 import { GRID_PREVIEW, gridPage } from '../lib/grid.ts';
 import { Mirror } from '../lib/mirror.ts';
-import { sessionAccess, sessionLabel } from '../lib/sessions.ts';
+import { mayPreview, sessionAccess, sessionLabel } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Protocol } from '../types.ts';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
-import { useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
+import { pageSessions, useEndedStreams, useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
 
 interface GridPanelProps {
   devices: Device[];
@@ -19,6 +19,7 @@ interface GridPanelProps {
   waitingMessage: string;
   bootingIds: ReadonlySet<string>;
   shuttingDownIds: ReadonlySet<string>;
+  stoppedMirrorId?: string | null;
   onFocus: (deviceId: string) => void;
   onBoot: (device: Device) => void;
   onShutdown: (device: Device) => void;
@@ -30,11 +31,14 @@ interface GridTileProps {
   protocol: Protocol;
   codecPreference: StreamCodecPreference;
   shuttingDown: boolean;
+  mirrorStopped: boolean;
   onFocus: GridPanelProps['onFocus'];
   onShutdown: GridPanelProps['onShutdown'];
 }
 
-function GridTile({ device, connection, protocol, codecPreference, shuttingDown, onFocus, onShutdown }: GridTileProps) {
+function GridTile({
+  device, connection, protocol, codecPreference, shuttingDown, mirrorStopped, onFocus, onShutdown,
+}: GridTileProps) {
   const { id, name } = device;
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -42,11 +46,17 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
     status: 'starting', reason: '',
   });
   // On a Mac that keeps one person per device the Grid draws only devices this person may already
-  // see, so opening it takes no free device; Focus opens one.
+  // see, so opening it takes no free device; Focus opens one. Ended or expressly stopped streams
+  // never resume on their own here.
   const sessions = useSessions();
   const takingOver = useTakingOver(id);
-  const access = sessionAccess(sessions.byDevice.get(id));
-  const streams = (!sessions.kept || access === 'yours' || access === 'watch') && !takingOver;
+  const endedStreams = useEndedStreams();
+  const managed = sessions.kept || pageSessions.keepsSessions || connection.config?.fleetHub === true;
+  const endedReason = managed ? endedStreams.get(id) : undefined;
+  const session = sessions.byDevice.get(id);
+  const access = sessionAccess(session);
+  const intent = pageSessions.view(id);
+  const streams = intent !== 'idle' && mayPreview(session, managed) && !takingOver && endedReason === undefined && !mirrorStopped;
   const sessionText = sessionLabel(sessions, id, useSessionClock(sessions));
 
   useLayoutEffect(() => {
@@ -56,23 +66,28 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
     let mounted = true;
     const mirror = new Mirror({
       protocol, connection, stage, canvas, preview: GRID_PREVIEW, codecPreference,
+      keepsEnded: () => pageSessions.keepsSessions,
+      canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
+      onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
       onChange: () => {
         if (!mounted) return;
         const { status, reason } = mirror;
         setView((old) => old.status === status && old.reason === reason ? old : { status, reason });
       },
     });
-    void mirror.show(id, device);
+    void mirror.show(id, device, intent === 'preview');
     return () => {
       mounted = false;
       mirror.destroy();
     };
-  }, [connection, protocol, codecPreference, id, device.platform, streams, access]);
+  }, [connection, protocol, codecPreference, id, device.platform, streams, access, intent]);
 
   const live = streams && view.status === 'live';
   const status = shuttingDown ? 'Shutting down…'
-    : !streams ? sessionText ?? ''
-      : live ? 'Live' : view.status === 'ended' ? 'Unavailable' : 'Connecting…';
+    : takingOver ? sessionText ?? 'Connecting…'
+      : endedReason !== undefined ? 'Unavailable'
+        : !streams ? (mirrorStopped ? 'Stopped' : sessionText ?? '')
+          : live ? 'Live' : view.status === 'ended' ? 'Unavailable' : 'Connecting…';
 
   return (
     <article className="relative flex min-w-0 flex-col rounded-2xl border border-card-border bg-card p-2.5 hover:border-strong-separator">
@@ -86,7 +101,7 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
             <div className="h-12 w-12 shrink-0">
               <DeviceGlyph device={device} />
             </div>
-            {streams && view.status === 'ended' && <span>{view.reason}</span>}
+            {!takingOver && endedReason ? <span>{endedReason}</span> : streams && view.status === 'ended' && <span>{view.reason}</span>}
           </div>
         )}
       </div>
@@ -133,7 +148,7 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
 
 export function GridPanel({
   devices, connection, protocol, codecPreference, waiting, waitingMessage, bootingIds, shuttingDownIds,
-  onFocus, onBoot, onShutdown,
+  stoppedMirrorId = null, onFocus, onBoot, onShutdown,
 }: GridPanelProps) {
   const [requestedPage, setRequestedPage] = useState(0);
   const page = useMemo(() => gridPage(devices, requestedPage), [devices, requestedPage]);
@@ -182,6 +197,7 @@ export function GridPanel({
               protocol={protocol}
               codecPreference={codecPreference}
               shuttingDown={shuttingDownIds.has(device.id)}
+              mirrorStopped={stoppedMirrorId === device.id}
               onFocus={onFocus}
               onShutdown={onShutdown}
             />

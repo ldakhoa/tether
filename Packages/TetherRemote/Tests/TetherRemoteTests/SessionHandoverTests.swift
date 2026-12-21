@@ -229,6 +229,111 @@ struct SessionHandoverTests {
         return frames.withLock { $0 } - before
     }
 
+    @Test func aLateFingerLiftCannotClaimAnotherSession() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        let client = pair.ana.core
+        let id = Self.phone
+        let down = RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)
+        let lift = RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.75)
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
+        try await pair.hold(pair.ana, as: Self.ana)
+        client.send(.touches(deviceId: id, touches: [down]))
+        client.send(.touches(deviceId: id, touches: [lift]))
+        try await eventually("the matching lift to reach the phone") {
+            device.events.contains { if case .touch(.cancelled, _) = $0 { true } else { false } }
+        }
+        client.send(.touches(deviceId: id, touches: [down]))
+        try await eventually("a second finger to reach the phone") {
+            device.events.filter { if case .touch(.began, _) = $0 { true } else { false } }.count == 2
+        }
+        try await pair.ana.endSession(on: id)
+        try #require(await pair.sessions.state(of: id) == nil)
+        client.send(.touches(deviceId: id, touches: [lift]))
+        _ = try await client.request { .listTools(requestId: $0) }
+        #expect(await pair.sessions.state(of: id) == nil)
+        try await pair.hold(pair.ana, as: Self.ana)
+        client.send(.touches(deviceId: id, touches: [lift]))
+        // A new finger on the same connection does not own the old finger's lift.
+        client.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 1, phase: .began, x: 0.5, y: 0.5)]))
+        client.send(.touches(deviceId: id, touches: [lift]))
+        client.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 1, phase: .ended, x: 0.5, y: 0.5)]))
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+        #expect(Self.recordedTouches(in: device).last?.phase == .ended)
+        #expect(device.events.filter { if case .touch(.cancelled, _) = $0 { true } else { false } }.count == 1)
+    }
+
+    @Test func inputFromAReleasedWatchCannotOpenTheDevice() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        let id = Self.phone
+        let client = pair.ana.core
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
+        let request = StreamRequest(deviceId: id, maxFps: 20, maxLongSide: 576, codecs: [.mjpeg])
+        try #require(await pair.sessions.agentCall(id) == nil)
+        let other = "FAKE-IPAD"
+        client.send(.showDeviceViews(deviceIds: [other, id], previewIds: [id]))
+        let result = try await client.request { .previewStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = result else { throw TestFailure("missing watched picture") }
+        let otherHold = try #require(await pair.sessions.state(of: other)?.sessionID)
+        let stream = try #require(client.stream(info.streamId))
+        try #require(await pair.sessions.agentDone(id))
+        try #require(await pair.sessions.state(of: id) == nil)
+        // Input queued while watching can arrive after the release.
+        let down = RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)
+        pair.ana.press(.home, on: id)
+        client.send(.touches(deviceId: id, touches: [down]))
+        _ = try await client.request { .listTools(requestId: $0) }
+        #expect(await pair.sessions.state(of: id) == nil)
+        #expect(!stream.isEnded)
+        #expect(await pair.sessions.state(of: other)?.sessionID == otherHold)
+        #expect(!device.events.contains(.button(.home)))
+        #expect(Self.recordedTouches(in: device).isEmpty)
+
+        pair.ana.show([other, id])
+        _ = try await client.request { .listTools(requestId: $0) }
+        try #require(await pair.sessions.state(of: id)?.holder.person?.memberID == Self.ana.id)
+        pair.ana.press(.home, on: id)
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+        try await eventually("the newly requested Home press") { device.events.contains(.button(.home)) }
+        #expect(device.events.filter { $0 == .button(.home) }.count == 1)
+        #expect(Self.recordedTouches(in: device).isEmpty)
+        #expect(await pair.sessions.state(of: other)?.sessionID == otherHold)
+    }
+
+    @Test func anAutomaticBrowserPreviewCannotOpenAReleasedDevice() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        let client = pair.ana.core
+        let id = Self.phone
+        let request = StreamRequest(deviceId: id, maxFps: 20, maxLongSide: 576, codecs: [.mjpeg])
+        try #require(pair.ana.protocolVersion >= 15)
+        try #require(await pair.sessions.agentCall(id) == nil)
+        client.send(.showDeviceViews(deviceIds: [id], previewIds: [id]))
+        let watching = try await client.request { .previewStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = watching else { throw TestFailure("missing spectator stream") }
+        let stream = try #require(client.stream(info.streamId))
+        #expect(await pair.sessions.state(of: id)?.holder == .anAgent)
+        try #require(await pair.sessions.agentDone(id))
+        try #require(await pair.sessions.state(of: id) == nil)
+        // A replacement requested from the old report must not take the free device.
+        let stale = try await client.request { .previewStream(requestId: $0, request: request) }
+        guard case .failed(let error) = stale else { throw TestFailure("opened a stale preview") }
+        #expect(error.code == .busy)
+        #expect(!stream.isEnded)
+        #expect(await pair.sessions.state(of: id) == nil)
+
+        // Re-adding the free device as a preview also leaves it free. A subsequent explicit
+        // opening needs to work even when the set of visible devices did not change.
+        pair.ana.show([])
+        client.send(.showDeviceViews(deviceIds: [id], previewIds: [id]))
+        _ = try await client.request { .listTools(requestId: $0) }
+        #expect(await pair.sessions.state(of: id) == nil)
+        pair.ana.show([id])
+        _ = try await client.request { .listTools(requestId: $0) }
+        #expect(await pair.sessions.state(of: id)?.holder.person?.memberID == Self.ana.id)
+    }
+
     @Test func takingControlOpensAFreshPictureAfterBothSpectatorStreamsEnd() async throws {
         let fleet = try await HostSessionsTests.Fleet()
         let (ana, _) = try await fleet.pair("Ana's Browser", member: Self.ana)
@@ -827,5 +932,367 @@ extension SessionHandoverTests {
             while call.tool == "network_requests", !state.withLock({ $0.answered }) { try await Task.sleep(for: .milliseconds(5)) }
             return RemoteToolOutput(text: #"{"capturing":\#(capturing)}"#)
         }
+    }
+}
+
+/// Touch continuation and cleanup regressions around revoked and re-opened browser sessions.
+extension SessionHandoverTests {
+    private static let tablet = "FAKE-IPAD"
+
+    private static func extraBrowser(
+        of member: FleetMember, name: String, on loop: BrowserLoopback
+    ) async throws -> RemoteSession {
+        guard case .open(let code, _, _, _) = try loop.server.beginPairing(member: member) else {
+            throw TestFailure("pairing did not open")
+        }
+        let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: name)
+        return try await RemoteSession.open(
+            endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: loop.httpPort)!),
+            connection: try RemoteClientConnection.pair(config: credentials.config, code: code),
+            credentials: credentials, timeout: .seconds(10), channel: loop.webSocketChannel(origin: loop.origin)
+        )
+    }
+
+    private static func bootedDevices() -> [DeviceDescriptor] {
+        [
+            DeviceDescriptor(
+                id: DeviceID(Self.phone), name: "Fake iPhone", kind: .simulator, platform: .iOS, osVersion: "26.3",
+                modelName: "iPhone 17", modelIdentifier: "iPhone18,3", state: .booted, backendID: "fake"
+            ),
+            DeviceDescriptor(
+                id: DeviceID(Self.tablet), name: "Fake iPad", kind: .simulator, platform: .iPadOS, osVersion: "26.3",
+                modelName: "iPad (A16)", modelIdentifier: "iPad15,7", state: .booted, backendID: "fake"
+            ),
+        ]
+    }
+
+    private static func recordedTouches(in device: FakeSession) -> [TouchPoint] {
+        device.events.compactMap { event in
+            switch event {
+            case .touch(let phase, let location): TouchPoint(finger: 0, phase: phase, location: location)
+            case .extraTouch(let point): point
+            default: nil
+            }
+        }
+    }
+
+    private static func point(_ x: Float, _ y: Float, on device: FakeSession) -> CGPoint {
+        let size = device.fakeDisplay.info.pointSize
+        return CGPoint(x: Double(x) * size.width, y: Double(y) * size.height)
+    }
+
+    @Test func multiFingerTouchSequencesCompleteOnTheOriginalGrant() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        let client = pair.ana.core
+        let id = Self.phone
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
+        try await pair.hold(pair.ana, as: Self.ana)
+
+        // Same-phase two-finger pinch, interleaved touch-screen pointers, then mixed-phase batches.
+        let batches: [[RemoteTouch]] = [
+            [
+                RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.25),
+                RemoteTouch(finger: 1, phase: .began, x: 0.75, y: 0.75),
+            ],
+            [
+                RemoteTouch(finger: 0, phase: .moved, x: 0.375, y: 0.375),
+                RemoteTouch(finger: 1, phase: .moved, x: 0.625, y: 0.625),
+            ],
+            [
+                RemoteTouch(finger: 0, phase: .ended, x: 0.375, y: 0.375),
+                RemoteTouch(finger: 1, phase: .ended, x: 0.625, y: 0.625),
+            ],
+            [RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.5)],
+            [RemoteTouch(finger: 1, phase: .began, x: 0.75, y: 0.5)],
+            [RemoteTouch(finger: 0, phase: .moved, x: 0.375, y: 0.5)],
+            [RemoteTouch(finger: 1, phase: .ended, x: 0.75, y: 0.5)],
+            [RemoteTouch(finger: 0, phase: .ended, x: 0.375, y: 0.5)],
+            [RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)],
+            [
+                RemoteTouch(finger: 0, phase: .moved, x: 0.375, y: 0.75),
+                RemoteTouch(finger: 1, phase: .began, x: 0.625, y: 0.25),
+            ],
+            [
+                RemoteTouch(finger: 0, phase: .ended, x: 0.375, y: 0.75),
+                RemoteTouch(finger: 1, phase: .moved, x: 0.5, y: 0.25),
+            ],
+            [RemoteTouch(finger: 1, phase: .ended, x: 0.5, y: 0.25)],
+        ]
+        for batch in batches {
+            client.send(.touches(deviceId: id, touches: batch))
+        }
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+
+        let expected: [TouchPoint] = batches.flatMap { batch in
+            batch.map { touch in
+                let phase: TouchPhase = switch touch.phase {
+                case .began: .began
+                case .moved: .moved
+                case .ended: .ended
+                case .cancelled: .cancelled
+                }
+                return TouchPoint(finger: Int(touch.finger), phase: phase, location: Self.point(touch.x, touch.y, on: device))
+            }
+        }
+        #expect(Self.recordedTouches(in: device) == expected)
+        #expect(await pair.sessions.state(of: id)?.holder.person?.memberID == Self.ana.id)
+    }
+
+    @Test func aMultiFingerLiftIsRejectedAfterRemoteEndAndAcrossAReopenedGrant() async throws {
+        let pair = try await Pair()
+        let second = try await Self.extraBrowser(of: Self.ana, name: "Ana's Second Browser", on: pair.loop)
+        defer {
+            second.close()
+            pair.close()
+        }
+        let client = pair.ana.core
+        let id = Self.phone
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
+        try await pair.hold(pair.ana, as: Self.ana)
+        let stream = try await pair.ana.startStream(deviceID: id)
+
+        let down = [
+            RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.25),
+            RemoteTouch(finger: 1, phase: .began, x: 0.75, y: 0.75),
+        ]
+        let stalePairCancel = [
+            RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.25),
+            RemoteTouch(finger: 1, phase: .cancelled, x: 0.75, y: 0.75),
+        ]
+        let staleExtraCancel = [RemoteTouch(finger: 1, phase: .cancelled, x: 0.75, y: 0.75)]
+        client.send(.touches(deviceId: id, touches: down))
+        try await eventually("both fingers to reach the phone") { Self.recordedTouches(in: device).count == 2 }
+        let initialTouches = Self.recordedTouches(in: device)
+
+        // End from the person's other connection, matching the two-tab Canvas teardown sequence.
+        try await second.endSession(on: id)
+        try #require(await pair.sessions.state(of: id) == nil)
+        try await eventually("Ana's stream to end after remote End") { stream.isEnded }
+
+        client.send(.touches(deviceId: id, touches: stalePairCancel))
+        client.send(.touches(deviceId: id, touches: staleExtraCancel))
+        _ = try await client.request { .listTools(requestId: $0) }
+        #expect(await pair.sessions.state(of: id) == nil)
+        #expect(Self.recordedTouches(in: device) == initialTouches)
+
+        try await pair.hold(pair.ana, as: Self.ana)
+        client.send(.touches(deviceId: id, touches: stalePairCancel))
+        client.send(.touches(deviceId: id, touches: staleExtraCancel))
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+        #expect(Self.recordedTouches(in: device) == initialTouches)
+
+        // Fresh multi-finger input on the re-opened grant must still work end to end.
+        let freshDown = [
+            RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5),
+            RemoteTouch(finger: 1, phase: .began, x: 0.75, y: 0.5),
+        ]
+        let freshMove = [
+            RemoteTouch(finger: 0, phase: .moved, x: 0.5, y: 0.375),
+            RemoteTouch(finger: 1, phase: .moved, x: 0.75, y: 0.375),
+        ]
+        let freshUp = [
+            RemoteTouch(finger: 0, phase: .ended, x: 0.5, y: 0.375),
+            RemoteTouch(finger: 1, phase: .ended, x: 0.75, y: 0.375),
+        ]
+        client.send(.touches(deviceId: id, touches: freshDown))
+        client.send(.touches(deviceId: id, touches: freshMove))
+        client.send(.touches(deviceId: id, touches: freshUp))
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+
+        #expect(Self.recordedTouches(in: device) == initialTouches + [
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.5, 0.5, on: device)),
+            TouchPoint(finger: 1, phase: .began, location: Self.point(0.75, 0.5, on: device)),
+            TouchPoint(finger: 0, phase: .moved, location: Self.point(0.5, 0.375, on: device)),
+            TouchPoint(finger: 1, phase: .moved, location: Self.point(0.75, 0.375, on: device)),
+            TouchPoint(finger: 0, phase: .ended, location: Self.point(0.5, 0.375, on: device)),
+            TouchPoint(finger: 1, phase: .ended, location: Self.point(0.75, 0.375, on: device)),
+        ])
+    }
+
+    @Test func aMixedStaleContinuationCannotClaimOrCrossIntoANewGrant() async throws {
+        let pair = try await Pair()
+        let second = try await Self.extraBrowser(of: Self.ana, name: "Ana's Second Browser", on: pair.loop)
+        defer {
+            second.close()
+            pair.close()
+        }
+        let client = pair.ana.core
+        let id = Self.phone
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
+        try await pair.hold(pair.ana, as: Self.ana)
+
+        client.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)]))
+        try await eventually("the initial finger to reach the phone") { Self.recordedTouches(in: device).count == 1 }
+        let initialTouches = Self.recordedTouches(in: device)
+
+        try await second.endSession(on: id)
+        try #require(await pair.sessions.state(of: id) == nil)
+
+        let staleMixedMove = [
+            RemoteTouch(finger: 0, phase: .moved, x: 0.375, y: 0.75),
+            RemoteTouch(finger: 1, phase: .began, x: 0.625, y: 0.25),
+        ]
+        let staleMixedCancel = [
+            RemoteTouch(finger: 0, phase: .cancelled, x: 0.375, y: 0.75),
+            RemoteTouch(finger: 1, phase: .began, x: 0.625, y: 0.25),
+        ]
+        client.send(.touches(deviceId: id, touches: staleMixedMove))
+        client.send(.touches(deviceId: id, touches: staleMixedCancel))
+        _ = try await client.request { .listTools(requestId: $0) }
+        #expect(await pair.sessions.state(of: id) == nil)
+        #expect(Self.recordedTouches(in: device) == initialTouches)
+
+        // Even after Ana re-opens the device, a mixed batch before a fresh began-only touch is rejected.
+        try await pair.hold(pair.ana, as: Self.ana)
+        client.send(.touches(deviceId: id, touches: staleMixedMove))
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+        #expect(Self.recordedTouches(in: device) == initialTouches)
+
+        // A fresh began-only touch establishes the new grant, after which mixed batches work again.
+        client.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5)]))
+        client.send(.touches(deviceId: id, touches: [
+            RemoteTouch(finger: 0, phase: .moved, x: 0.625, y: 0.5),
+            RemoteTouch(finger: 1, phase: .began, x: 0.25, y: 0.25),
+        ]))
+        client.send(.touches(deviceId: id, touches: [
+            RemoteTouch(finger: 0, phase: .ended, x: 0.625, y: 0.5),
+            RemoteTouch(finger: 1, phase: .ended, x: 0.25, y: 0.25),
+        ]))
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: id) }
+
+        #expect(Self.recordedTouches(in: device) == initialTouches + [
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.5, 0.5, on: device)),
+            TouchPoint(finger: 0, phase: .moved, location: Self.point(0.625, 0.5, on: device)),
+            TouchPoint(finger: 1, phase: .began, location: Self.point(0.25, 0.25, on: device)),
+            TouchPoint(finger: 0, phase: .ended, location: Self.point(0.625, 0.5, on: device)),
+            TouchPoint(finger: 1, phase: .ended, location: Self.point(0.25, 0.25, on: device)),
+        ])
+    }
+
+    @Test func aStaleLiftFromTheEndedConnectionCannotCancelTheOtherConnectionsNewTouch() async throws {
+        let pair = try await Pair()
+        let second = try await Self.extraBrowser(of: Self.ana, name: "Ana's Second Browser", on: pair.loop)
+        defer {
+            second.close()
+            pair.close()
+        }
+        let id = Self.phone
+        let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
+        try await pair.hold(pair.ana, as: Self.ana)
+
+        pair.ana.core.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)]))
+        try await eventually("Ana's first touch to reach the phone") { Self.recordedTouches(in: device).count == 1 }
+
+        try await second.endSession(on: id)
+        try #require(await pair.sessions.state(of: id) == nil)
+        try await pair.hold(second, as: Self.ana)
+
+        second.core.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5)]))
+        try await eventually("Ana's second connection touch to reach the phone") { Self.recordedTouches(in: device).count == 2 }
+
+        // The first connection's late cancel must not reach the new grant even though it still lists the device.
+        pair.ana.core.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.75)]))
+        let fence = try await pair.ana.core.request { .screenshot(requestId: $0, deviceId: id) }
+        guard case .screenshot = fence else { throw TestFailure("expected screenshot fence on the active grant") }
+
+        second.core.send(.touches(deviceId: id, touches: [RemoteTouch(finger: 0, phase: .ended, x: 0.5, y: 0.5)]))
+        _ = try await second.core.request { .screenshot(requestId: $0, deviceId: id) }
+
+        #expect(Self.recordedTouches(in: device) == [
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.25, 0.75, on: device)),
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.5, 0.5, on: device)),
+            TouchPoint(finger: 0, phase: .ended, location: Self.point(0.5, 0.5, on: device)),
+        ])
+    }
+
+    @Test func remoteEndDropsOnlyTheEndedDeviceAndPreservesIndependentTouchInput() async throws {
+        let pair = try await Pair(backend: FakeBackend(devices: Self.bootedDevices()))
+        let second = try await Self.extraBrowser(of: Self.ana, name: "Ana's Second Browser", on: pair.loop)
+        defer {
+            second.close()
+            pair.close()
+        }
+        let client = pair.ana.core
+        let phoneID = Self.phone
+        let tabletID = Self.tablet
+        let phoneDevice = try #require(try await pair.loop.registry.session(for: DeviceID(phoneID)) as? FakeSession)
+        let tabletDevice = try #require(try await pair.loop.registry.session(for: DeviceID(tabletID)) as? FakeSession)
+
+        pair.ana.show([phoneID, tabletID])
+        try await HostSessionsTests.eventuallyAsync("Ana to hold both devices") {
+            let phone = await pair.sessions.state(of: phoneID)
+            let tablet = await pair.sessions.state(of: tabletID)
+            return phone?.holder.person?.memberID == Self.ana.id && tablet?.holder.person?.memberID == Self.ana.id
+        }
+        let phoneStream = try await pair.ana.startStream(deviceID: phoneID)
+        let tabletStream = try await pair.ana.startStream(deviceID: tabletID)
+
+        client.send(.touches(deviceId: phoneID, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)]))
+        client.send(.touches(deviceId: tabletID, touches: [
+            RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.25),
+            RemoteTouch(finger: 1, phase: .began, x: 0.75, y: 0.75),
+        ]))
+        try await eventually("both devices to receive initial touches") {
+            Self.recordedTouches(in: phoneDevice).count == 1 && Self.recordedTouches(in: tabletDevice).count == 2
+        }
+        let initialPhone = Self.recordedTouches(in: phoneDevice)
+
+        try await second.endSession(on: phoneID)
+        try #require(await pair.sessions.state(of: phoneID) == nil)
+        try await eventually("Ana's phone stream to end") { phoneStream.isEnded }
+        #expect(await pair.sessions.state(of: tabletID)?.holder.person?.memberID == Self.ana.id)
+        #expect(!tabletStream.isEnded)
+
+        // Ending the phone must block its stale cancel while the tablet finishes its own multi-finger gesture.
+        client.send(.touches(deviceId: phoneID, touches: [RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.75)]))
+        client.send(.touches(deviceId: tabletID, touches: [
+            RemoteTouch(finger: 0, phase: .moved, x: 0.375, y: 0.375),
+            RemoteTouch(finger: 1, phase: .moved, x: 0.625, y: 0.625),
+        ]))
+        client.send(.touches(deviceId: tabletID, touches: [
+            RemoteTouch(finger: 0, phase: .ended, x: 0.375, y: 0.375),
+            RemoteTouch(finger: 1, phase: .ended, x: 0.625, y: 0.625),
+        ]))
+        _ = try await client.request { .listTools(requestId: $0) }
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: tabletID) }
+
+        #expect(await pair.sessions.state(of: phoneID) == nil)
+        #expect(Self.recordedTouches(in: phoneDevice) == initialPhone)
+        #expect(await pair.sessions.state(of: tabletID)?.holder.person?.memberID == Self.ana.id)
+        #expect(!tabletStream.isEnded)
+        let tabletAfterHandover: [TouchPoint] = [
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.25, 0.25, on: tabletDevice)),
+            TouchPoint(finger: 1, phase: .began, location: Self.point(0.75, 0.75, on: tabletDevice)),
+            TouchPoint(finger: 0, phase: .moved, location: Self.point(0.375, 0.375, on: tabletDevice)),
+            TouchPoint(finger: 1, phase: .moved, location: Self.point(0.625, 0.625, on: tabletDevice)),
+            TouchPoint(finger: 0, phase: .ended, location: Self.point(0.375, 0.375, on: tabletDevice)),
+            TouchPoint(finger: 1, phase: .ended, location: Self.point(0.625, 0.625, on: tabletDevice)),
+        ]
+        #expect(Self.recordedTouches(in: tabletDevice) == tabletAfterHandover)
+
+        // Re-open only the phone while keeping the tablet selected; stale cancel stays blocked and both accept fresh input.
+        pair.ana.show([tabletID])
+        pair.ana.show([phoneID, tabletID])
+        try await HostSessionsTests.eventuallyAsync("Ana to re-open the phone") {
+            await pair.sessions.state(of: phoneID)?.holder.person?.memberID == Self.ana.id
+        }
+        client.send(.touches(deviceId: phoneID, touches: [RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.75)]))
+        client.send(.touches(deviceId: phoneID, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5)]))
+        client.send(.touches(deviceId: phoneID, touches: [RemoteTouch(finger: 0, phase: .ended, x: 0.5, y: 0.5)]))
+        client.send(.touches(deviceId: tabletID, touches: [RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5)]))
+        client.send(.touches(deviceId: tabletID, touches: [RemoteTouch(finger: 0, phase: .ended, x: 0.5, y: 0.5)]))
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: phoneID) }
+        _ = try await client.request { .screenshot(requestId: $0, deviceId: tabletID) }
+
+        #expect(Self.recordedTouches(in: phoneDevice) == initialPhone + [
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.5, 0.5, on: phoneDevice)),
+            TouchPoint(finger: 0, phase: .ended, location: Self.point(0.5, 0.5, on: phoneDevice)),
+        ])
+        #expect(Self.recordedTouches(in: tabletDevice) == tabletAfterHandover + [
+            TouchPoint(finger: 0, phase: .began, location: Self.point(0.5, 0.5, on: tabletDevice)),
+            TouchPoint(finger: 0, phase: .ended, location: Self.point(0.5, 0.5, on: tabletDevice)),
+        ])
+        #expect(!tabletStream.isEnded)
     }
 }

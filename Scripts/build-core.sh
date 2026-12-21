@@ -24,6 +24,7 @@ SWIFT_MODULE="TetherCoreFFI"
 STAMP_NAME="bindings"
 HEADERS_SUBDIR=""
 
+use_ci_bindings "${1:-}"
 rust_setup "${1:-}"
 rust_build -p tether-ffi -p tether-mcp -p tether-cli
 install_helper "${TARGETS[0]}" tether-mcp

@@ -734,6 +734,7 @@ const CanvasDevice = memo(function CanvasDevice({
       canvas,
       codecPreference,
       keepsEnded: () => pageSessions.keepsSessions,
+      canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
       onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
       modelCanvas: modelCanvasRef.current,
       modelOverlay: modelOverlayRef.current,
@@ -772,9 +773,9 @@ const CanvasDevice = memo(function CanvasDevice({
       },
     });
     mirror.setShowsFrame(showsFrameRef.current);
-    // A device whose stream the host ended before the connection dropped is shown as it ended,
-    // not started again, now that the canvas made its mirror again.
-    const carriedEnd = pageSessions.takeCarriedEnd(id);
+    // The page outlives a mirror on every layout or codec change, even without a disconnect.
+    const carriedEnd = pageSessions.keepsSessions
+      ? pageSessions.takeCarriedEnd(id) ?? pageSessions.endedStreams.getSnapshot().get(id) : undefined;
     if (carriedEnd !== undefined) mirror.restoreEnded(id, carriedEnd);
     const controller = createInput(mirror, stage, touches);
     input = controller;
@@ -787,8 +788,10 @@ const CanvasDevice = memo(function CanvasDevice({
       highlight: highlightRef.current!,
       restart: () => {
         controller.cancelAll();
+        pageSessions.open(id);
         mirror.stop();
-        if (deviceRef.current.state === 'booted') void mirror.show(id, deviceRef.current);
+        const kind = pageSessions.view(id);
+        if (kind !== 'idle' && deviceRef.current.state === 'booted') void mirror.show(id, deviceRef.current, kind === 'preview');
       },
     };
     engineRef.current = engine;
@@ -810,6 +813,7 @@ const CanvasDevice = memo(function CanvasDevice({
   const sessions = useSessions();
   const takingOver = useTakingOver(id);
   const hold = sessions.byDevice.get(id);
+  const intent = pageSessions.view(id);
   const cover = heldCover(name, hold, useSessionClock(sessions));
 
   // The picture runs while the device does, unless the person stopped it. A stream that ended
@@ -823,13 +827,15 @@ const CanvasDevice = memo(function CanvasDevice({
       lost: engine.mirror.endedByConnection, kept: pageSessions.keepsSessions, takingOver,
     });
     if (step === 'start') {
+      const kind = pageSessions.view(id);
+      if (kind === 'idle' || (pageSessions.keepsSessions && pageSessions.endedStreams.getSnapshot().has(id))) return;
       engine.input.cancelAll();
-      void engine.mirror.show(id, deviceRef.current);
+      void engine.mirror.show(id, deviceRef.current, kind === 'preview');
     } else if (step === 'stop') {
       engine.input.cancelAll();
       engine.mirror.stop();
     }
-  }, [streamable, hold, takingOver, id, connection, protocol, codecPreference]);
+  }, [streamable, hold, takingOver, id, connection, protocol, codecPreference, intent]);
 
   // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {
@@ -849,6 +855,9 @@ const CanvasDevice = memo(function CanvasDevice({
     title: cover.title,
     text: cover.text,
     button: cover.takeOver ? { label: 'Take Over…', action: () => pageSessions.askTakeOver(device, hold) } : undefined,
+  } : streamable && view.status === 'idle' && intent === 'idle' ? {
+    title: name,
+    button: { label: 'Open', action: () => engineRef.current?.restart() },
   } : deviceMessage(device, view.status, view.reason, { booting, shuttingDown, mirrorStopped }, {
     boot: () => onBoot(deviceRef.current),
     startMirroring: () => onStartMirroring(deviceRef.current),

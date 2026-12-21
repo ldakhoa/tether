@@ -36,6 +36,11 @@ export function useSessions(): SessionsSnapshot {
   return useSyncExternalStore(pageSessions.book.subscribe, pageSessions.book.getSnapshot);
 }
 
+export function useEnding(deviceId: string | undefined): boolean {
+  const pending = useSyncExternalStore(pageSessions.ending.subscribe, pageSessions.ending.getSnapshot);
+  return deviceId !== undefined && pending.has(deviceId);
+}
+
 /** Whether this person ended their session on the device here, so the page does not call it a failure. */
 export function useEndedHere(deviceId: string | undefined): boolean {
   const ended = useSyncExternalStore(pageSessions.endedHere.subscribe, pageSessions.endedHere.getSnapshot);
@@ -78,6 +83,7 @@ export function useSessionClock(snapshot: SessionsSnapshot): number {
 export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'name'> | null; onEnd: () => void }) {
   const snapshot = useSessions();
   const takingOver = useTakingOver(device?.id);
+  const ending = useEnding(device?.id);
   const session = device ? snapshot.byDevice.get(device.id) : undefined;
   const bar = device && session ? sessionBar(device.name, session) : null;
   return (
@@ -95,9 +101,9 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
               key={bar.action.kind}
               type="button"
               className="push-button"
-              disabled={takingOver}
+              disabled={takingOver || ending}
               onClick={() => {
-                if (takingOver) return;
+                if (takingOver || ending) return;
                 if (bar.action?.kind === 'end') {
                   onEnd();
                   void pageSessions.endSession(device.id);

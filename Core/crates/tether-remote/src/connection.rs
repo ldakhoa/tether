@@ -1691,7 +1691,7 @@ mod tests {
         for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)]
             .into_iter()
             .chain((10..14).flat_map(|old| [(old, 14), (14, old)]))
-            .chain([(14, 14)])
+            .chain([(14, 14), (14, 15), (15, 14), (15, 15)])
         {
             let mut host_config = host_config(&host_key);
             host_config.versions.max = host_max;
@@ -1713,6 +1713,37 @@ mod tests {
             pair.pump().unwrap();
             let version = host_max.min(client_max);
             assert_eq!(pair.client.version(), Some(version));
+
+            let views = ClientMessage::ShowDeviceViews {
+                device_ids: vec!["A".into(), "B".into()],
+                preview_ids: vec!["B".into()],
+            };
+            let preview = ClientMessage::PreviewStream {
+                request_id: 3,
+                request: crate::StreamRequest {
+                    device_id: "B".into(),
+                    max_fps: 20,
+                    max_long_side: 576,
+                    codecs: vec![crate::VideoCodec::Mjpeg],
+                },
+            };
+            for (message, index) in [(views, 33), (preview, 34)] {
+                if version < 15 {
+                    assert_eq!(
+                        pair.client.send(&message),
+                        Err(ProtocolError::NeedsVersion {
+                            needed: 15,
+                            session: version,
+                        })
+                    );
+                    assert!(pair.client.take_outgoing().is_empty());
+                } else {
+                    assert_eq!(postcard::to_allocvec(&message).unwrap()[0], index);
+                    pair.client.send(&message).unwrap();
+                    pair.pump().unwrap();
+                    assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(message)));
+                }
+            }
 
             let show = ClientMessage::TakeOver {
                 request_id: 1,

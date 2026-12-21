@@ -53,6 +53,13 @@ enum SimulatorOrientation {
         return device
     }
 
+    /// Where the simulator hit-tests a point that is upright for an interface of `interfaceSize`
+    /// while the device is in `device`: hit tests take the display's own space.
+    static func hitTestPoint(_ point: CGPoint, interfaceSize: CGSize, device: DeviceOrientation, nativeSize: CGSize, platform: DevicePlatform) -> CGPoint {
+        let interface = interfaceOrientation(device: device, applicationFrame: CGRect(origin: .zero, size: interfaceSize), platform: platform)
+        return interface.nativePoint(for: point, in: nativeSize)
+    }
+
     /// The native rectangle that appears as `uprightRect` in an interface in `orientation`.
     static func nativeRect(fromUpright uprightRect: CGRect, orientation: DeviceOrientation, nativeSize: CGSize) -> CGRect {
         guard orientation != .portrait else { return uprightRect }

@@ -158,7 +158,7 @@ import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
 import { ACTING_SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
-import { pageSessions, SessionBar, SessionLayer, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions, useTakingOverDevices } from './components/Sessions.tsx';
+import { pageSessions, SessionBar, SessionLayer, useEnding, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions, useTakingOverDevices } from './components/Sessions.tsx';
 import { deviceControlState, endedStays, heldCover, heldReason, mayShow, shownDevices, streamStep, takeControlStreamStep } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
@@ -385,7 +385,7 @@ function RemoteApp() {
   const [hostId, setHostId] = useState<string | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [devicesReady, setDevicesReady] = useState(false);
-  const [selectedId, setSelectedId] = useState(() => readSelection());
+  const [chosenId, setSelectedId] = useState(() => readSelection());
   const [gridActive, setGridActive] = useState(false);
   const [devicesLayout, setDevicesLayout] = useState<DevicesLayout>(() => {
     try {
@@ -406,8 +406,28 @@ function RemoteApp() {
   const [toolsTabRequest, setToolsTabRequest] = useState<{ id: string } | null>(null);
   const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
   const [sessionLinks, setSessionLinks] = useState<ReadonlyMap<string, string> | null>(null);
-  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame, linkedDevice !== null || initialSession !== null);
+  const sessionsSnapshot = useSessions();
+  const canvas = useCanvasModel(
+    hostId,
+    devices,
+    devicesReady,
+    showsFrame,
+    linkedDevice !== null || initialSession !== null,
+    {
+      sessions: sessionsSnapshot,
+      keepsSessions: pageSessions.keepsSessions,
+      fleetHub: connectionRef.current?.config?.fleetHub === true,
+      protocolVersion: connectionRef.current?.protocolVersion ?? 0,
+    },
+  );
   const canvasActive = canvas.active && !gridActive;
+  // A saved choice is a navigation preference. Actions need an actual, visible target.
+  const connected = connectionState.name === 'connected';
+  const canvasReady = connected && devicesReady && !canvas.waitingForSessions;
+  const selectedId = gridActive || (canvasActive && (!canvasReady || !canvas.isMember(chosenId))) ? null : chosenId;
+  // Clicking the selected row again can change permission without changing
+  // its ID, including when the device is off and has no mirror to refresh.
+  const [openRevision, setOpenRevision] = useState(0);
   // Shown when the page opens, as it was left.
   if (canvasActive && !canvasActiveRef.current && !gridActiveRef.current) canvasActiveRef.current = true;
   const canvasMembersRef = useRef(canvas.members);
@@ -669,8 +689,8 @@ function RemoteApp() {
   devicesRef.current = devices;
   const offeredToolsRef = useRef(offeredTools);
   offeredToolsRef.current = offeredTools;
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
+  const selectedIdRef = useRef(chosenId);
+  selectedIdRef.current = chosenId;
 
   const syncMirror = useCallback((list = devicesRef.current, chosenId = selectedIdRef.current) => {
     const connection = connectionRef.current;
@@ -693,10 +713,20 @@ function RemoteApp() {
     });
     if (step === 'stop') {
       input.cancelAll();
-      mirror.stop();
+      mirror.stop(true);
     } else if (step === 'start' && device) {
       input.cancelAll();
-      mirror.show(device.id, device);
+      const ended = pageSessions.endedStreams.getSnapshot().get(device.id);
+      if (pageSessions.keepsSessions && ended !== undefined) {
+        mirror.restoreEnded(device.id, ended);
+        return;
+      }
+      const intent = pageSessions.view(device.id);
+      if (intent === 'idle') {
+        if (mirror.deviceId) mirror.stop(true);
+        return;
+      }
+      mirror.show(device.id, device, intent === 'preview');
     }
   }, []);
 
@@ -732,6 +762,7 @@ function RemoteApp() {
       return;
     }
     gridActiveRef.current = true;
+    pageSessions.leave();
     setReviewActive(false);
     if (canvasActiveRef.current) {
       canvasActiveRef.current = false;
@@ -773,11 +804,13 @@ function RemoteApp() {
 
   const toggleCanvas = useCallback(() => {
     if (canvasActiveRef.current) {
+      pageSessions.leave();
       focusStageOnReturn.current = true;
       canvas.setActive(false);
       return;
     }
     canvasActiveRef.current = true;
+    pageSessions.leave();
     // The single view's mirror stops: the canvas draws the selected device itself.
     if (gridActiveRef.current) setGridActive(false);
     else syncMirror();
@@ -835,11 +868,11 @@ function RemoteApp() {
   // On the canvas the selection is one of its devices, while it has any, unless a click on the
   // empty space selected nothing.
   useEffect(() => {
-    if (!canvasActive || !canvas.members.length) return;
-    if (selectedId === null && canvasDeselectedRef.current) return;
-    const next = selectionOnEntering(canvas.members, selectedId);
-    if (next && next !== selectedId) chooseSelection(next);
-  }, [canvasActive, canvas.members, selectedId, chooseSelection]);
+    if (!canvasActive || !canvasReady || !canvas.members.length) return;
+    if (chosenId === null && canvasDeselectedRef.current) return;
+    const next = selectionOnEntering(canvas.members, chosenId);
+    if (next && next !== chosenId) chooseSelection(next);
+  }, [canvasActive, canvasReady, canvas.members, chosenId, chooseSelection]);
 
   const canvasEngine = useCallback((id: string, engine: CanvasEngine | null) => {
     if (engine) canvasEnginesRef.current.set(id, engine);
@@ -891,6 +924,7 @@ function RemoteApp() {
         canvas,
         codecPreference: streamCodecRef.current,
         keepsEnded: () => pageSessions.keepsSessions,
+        canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
         onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
         modelCanvas: modelCanvasRef.current,
         modelOverlay: modelOverlayRef.current,
@@ -961,9 +995,12 @@ function RemoteApp() {
       mainInputRef.current = input;
 
       let devicesArrived = false;
+      let firstLink = linkedDevice;
       let toolsSession = 0;
 
       const unsubscribers = [
+        // Update the list and invalidate obsolete choices before syncing mirrors.
+        pageSessions.attach(connection, showToast),
         connection.on('state', (state: ConnectionState) => {
           setConnectionState(state);
           if (connection.config?.storageKey) setHostId(connection.config.storageKey);
@@ -1028,11 +1065,24 @@ function RemoteApp() {
           let chosen = selectedIdRef.current;
           if (!devicesArrived) {
             devicesArrived = true;
-            // A saved preference may fall back. A device link must never open a sibling.
-            if (!linkedDevice && !initialSession && !list.some((d) => d.id === chosen)) {
-              chosen = list.find((d) => d.state === 'booted')?.id ?? null;
+            const managed = pageSessions.keepsSessions || connection.config?.fleetHub;
+            const resume = connection.resumeTarget;
+            const hold = chosen ? pageSessions.book.session(chosen) : undefined;
+            const resumed = resume && resume !== 'invalid' && resume.deviceId === chosen
+              && hold?.holder.kind === 'you' && hold.waitingUntilMs === undefined;
+            // A fresh device link is an explicit choice once. A resume has
+            // already passed the host's exact session check. A stored ID
+            // alone is never permission to open a device on a managed Mac.
+            if (chosen && list.some(d => d.id === chosen) && !canvasActiveRef.current && !gridActiveRef.current
+                && !pageSessions.endedStreams.getSnapshot().has(chosen)
+                && (resumed || (!initialSession && firstLink === chosen))) {
+              pageSessions.open(chosen);
+            } else if (!managed && !canvasActiveRef.current && !gridActiveRef.current
+                && !linkedDevice && !initialSession && !list.some(d => d.id === chosen)) {
+              chosen = list.find(d => d.state === 'booted')?.id ?? null;
               selectId(chosen);
             }
+            firstLink = null;
           }
           syncMirror(list, chosen);
         }),
@@ -1041,7 +1091,6 @@ function RemoteApp() {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
           showToast(inputRefusedNotice(device?.name, message));
         }),
-        pageSessions.attach(connection, showToast),
         connection.on('sessionLinks', ({ links }: { links: [string, string][] }) => setSessionLinks(new Map(links))),
         pageSound.attach(connection),
         pageMicrophone.attach(connection, showToast),
@@ -1123,48 +1172,57 @@ function RemoteApp() {
     };
   }, [layoutHighlight, publishMirror, selectId, syncMirror, touchStore, statisticsStore, mirrorRef, showToast]);
 
-  const selectedDevice = useMemo(
+  const visibleDevice = useMemo(
     () => devices.find((device) => device.id === selectedId) ?? null,
     [devices, selectedId],
   );
-  const connected = connectionState.name === 'connected';
+  // A free tile left by an automatic layout has an Open button, no action target.
+  const unopened = visibleDevice && !sessionsSnapshot.byDevice.has(visibleDevice.id)
+    && !pageSessions.endedStreams.getSnapshot().has(visibleDevice.id) && pageSessions.view(visibleDevice.id) === 'idle' ? visibleDevice : null;
+  const selectedDevice = unopened ? null : visibleDevice;
+  const selectedDeviceRef = useRef(selectedDevice);
+  selectedDeviceRef.current = selectedDevice;
 
   // One person per device: the page shows no picture of a device someone else has, and tells the
   // host which devices it shows (`lib/sessions.ts`).
-  const sessionsSnapshot = useSessions();
   const sessionNow = useSessionClock(sessionsSnapshot);
   const endedStreams = useEndedStreams();
   const takingOverDevices = useTakingOverDevices();
   useEffect(() => syncMirror(), [sessionsSnapshot, takingOverDevices, syncMirror]);
   useEffect(() => {
+    if (!connected || !devicesReady || ((gridActive || canvasActive) && !canvasReady)) return;
     pageSessions.show(shownDevices({
       view: gridActive ? 'grid' : canvasActive ? 'canvas' : 'single',
       selectedId: selectedDevice?.id ?? null,
       canvasIds: canvas.members.map((member) => member.id),
       gridIds: devices.map((device) => device.id),
-    }, sessionsSnapshot, endedStreams, takingOverDevices));
-  }, [gridActive, canvasActive, selectedDevice, canvas.members, devices, sessionsSnapshot, endedStreams, takingOverDevices]);
+    }, sessionsSnapshot, endedStreams, takingOverDevices), !gridActive && !canvasActive ? selectedDevice?.id : undefined);
+  }, [connected, devicesReady, gridActive, canvasActive, canvasReady, selectedDevice, canvas.members, devices,
+    sessionsSnapshot, endedStreams, takingOverDevices, openRevision]);
 
-  const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const canTouchFingerprintSelected =
     Boolean(selectedDevice && canTouchFingerprint(selectedDevice)) && toolNameSet.has('system_action');
-  const liveDevice = !gridActive && connected && selectedDevice?.state === 'booted' ? selectedDevice : null;
+  const liveDevice = connected && selectedDevice?.state === 'booted' ? selectedDevice : null;
   // Why this person may not act on the selected device: someone else holds it.
   const selectedHeld = selectedDevice
     ? heldReason(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id)) : null;
   const fleet = connectionRef.current?.config?.fleetHub === true && fleetRoute(location.pathname);
-  const holder = liveDevice ? sessionsSnapshot.byDevice.get(liveDevice.id) : null;
+  const holder = selectedDevice ? sessionsSnapshot.byDevice.get(selectedDevice.id) : null;
   const control = deviceControlState({
     connected,
     devicesReady,
     fleet,
     keepsSessions: sessionsSnapshot.kept || pageSessions.keepsSessions,
-    device: liveDevice,
+    device: selectedDevice,
     selectedHeld,
     session: holder ?? undefined,
-    takingOver: Boolean(liveDevice && takingOverDevices.has(liveDevice.id)),
+    takingOver: Boolean(selectedDevice && takingOverDevices.has(selectedDevice.id)),
   });
-  const controlReady = control.ready;
+  const ending = useEnding(selectedDevice?.id);
+  const endedHere = useEndedHere(selectedDevice?.id);
+  const ended = ending || endedHere || Boolean(selectedDevice && pageSessions.keepsSessions && endedStreams.has(selectedDevice.id));
+  const controlReady = Boolean(liveDevice && control.ready && !ended);
+  const canShakeSelected = controlReady && Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const clipboardTarget = useRef<{ deviceId: string } | null>(null);
   const clipboardDeviceId = controlReady && liveDevice ? liveDevice.id : null;
   useLayoutEffect(() => {
@@ -1225,8 +1283,15 @@ function RemoteApp() {
   const appInstall = useAppInstall(connectionRef.current, toolNameSet, fleetTarget);
   /** Installs files on a device by its ID, when that device is running. */
   const installApps = (id: string | null, files: File[], folders: string[]) => {
-    const device = connected ? devices.find((entry) => entry.id === id && entry.state === 'booted') : null;
-    void appInstall.install(device ?? null, files, folders);
+    const visible = canvasActive
+      ? canvasReady && canvasActiveRef.current && id && canvasEnginesRef.current.has(id)
+      : !gridActiveRef.current && !canvasActiveRef.current && id === selectedIdRef.current;
+    const device = connected && visible ? devicesRef.current.find(entry => entry.id === id && entry.state === 'booted') : null;
+    const ready = device && deviceControlState({
+      connected, devicesReady, fleet, keepsSessions: pageSessions.keepsSessions,
+      device, selectedHeld: null, session: pageSessions.book.session(device.id), takingOver: pageSessions.isTakingOver(device.id),
+    }).ready;
+    void appInstall.install(ready ? device : null, files, folders);
   };
 
   const handleThemeModeChange = useCallback((mode: ThemeMode) => {
@@ -1291,7 +1356,20 @@ function RemoteApp() {
     });
   }, [compact]);
 
+  // A hidden Single mirror can still remember the end of this device.
+  // Clear only that mirror on a deliberate return from Canvas or Grid.
+  const openSingle = useCallback((id: string) => {
+    pageSessions.leave();
+    pageSessions.open(id);
+    const mirror = mainMirrorRef.current;
+    if (mirror?.deviceId === id && mirror.status === 'ended') mirror.stop();
+    setOpenRevision(n => n + 1);
+  }, []);
+
   const selectDevice = useCallback((id: string) => {
+    const inCanvas = canvasActiveRef.current && canvasMembersRef.current.some(member => member.id === id);
+    if (inCanvas) pageSessions.open(id);
+    else openSingle(id);
     chooseSelection(id);
     if (compact) {
       setSidebarState('');
@@ -1303,10 +1381,10 @@ function RemoteApp() {
     }
     if (canvasActiveRef.current) {
       // A device on the canvas is selected there; another shows alone, leaving the canvas.
-      if (canvasMembersRef.current.some((member) => member.id === id)) {
+      if (inCanvas) {
         canvasHandleRef.current?.reveal(id);
         const engine = canvasEnginesRef.current.get(id);
-        if (engine?.mirror.status === 'ended') engine.restart();
+        if (engine && (engine.mirror.status === 'ended' || engine.mirror.status === 'idle')) engine.restart();
         if (compact) engine?.stage.focus({ preventScroll: true });
         return;
       }
@@ -1315,12 +1393,8 @@ function RemoteApp() {
       return;
     }
     if (compact) stageRef.current?.focus({ preventScroll: true });
-    const mirror = mirrorRef.current;
-    if (mirror && mirror.deviceId === id && mirror.status === 'ended') {
-      mirror.stop();
-    }
     syncMirror(devicesRef.current, id);
-  }, [compact, syncMirror, chooseSelection, canvas]);
+  }, [compact, syncMirror, chooseSelection, canvas, openSingle]);
 
   const bootDevice = useCallback(async (device: Device) => {
     const connection = connectionRef.current;
@@ -1524,7 +1598,7 @@ function RemoteApp() {
 
   const screenshotUrlRef = useRef<string[]>([]);
   const takeScreenshot = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     setCapturingScreenshot(true);
@@ -1572,7 +1646,7 @@ function RemoteApp() {
   }, [connectionState.name, recording]);
 
   const toggleHostRecording = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     const stopping = Boolean(recording && recording.deviceId === device.id);
@@ -1644,7 +1718,6 @@ function RemoteApp() {
 
   const tapScreen = useCallback((point: Point, treeScreen: Size) => inputRef.current?.tapAt(point, treeScreen) ?? false, []);
 
-  const endedHere = useEndedHere(selectedDevice?.id);
   // Stage overlay message.
   const stageMessage = useMemo<StageMessage>(() => {
     if (fatalError) {
@@ -1679,6 +1752,10 @@ function RemoteApp() {
       if (connectionState.name === 'failed' && connectionRef.current?.resumeTarget) {
         ({ title, text, link } = resumeFailedCover(connectionState, location.href, connectionRef.current.resumeTarget));
       }
+    } else if (unopened && devicesReady && !canvasActive) {
+      device = unopened;
+      title = device.name;
+      button = { label: 'Open', action: () => selectDevice(unopened.id) };
     } else if (devicesReady && linkedDevice && selectedId === linkedDevice && !selectedDevice) {
       title = 'Device Unavailable';
       text = 'The linked device is no longer listed on this Mac. Choose another device in the sidebar or wait for it to return.';
@@ -1742,6 +1819,9 @@ function RemoteApp() {
         title = 'Mirroring Stopped';
         text = 'The device keeps running, and agents can still use it.';
         button = { label: 'Start Mirroring', action: () => runRowActionRef.current(selectedDevice, 'reconnect') };
+      } else if (mirrorView.status === 'idle' && pageSessions.view(selectedDevice.id) === 'idle') {
+        title = selectedDevice.name;
+        button = { label: 'Open', action: () => selectDevice(selectedDevice.id) };
       } else if (mirrorView.status === 'starting') {
         style = 'busy';
         text = 'Starting the picture…';
@@ -1762,7 +1842,7 @@ function RemoteApp() {
     }
     return { visible: Boolean(title || text || button || link), title, text, button, secondary, link, device, style };
   }, [
-    fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, mirrorView.status, mirrorView.reason,
+    fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, unopened, canvasActive, mirrorView.status, mirrorView.reason,
     connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
     sessionsSnapshot, sessionNow, endedHere,
   ]);
@@ -1784,9 +1864,34 @@ function RemoteApp() {
     setToolsTabRequest({ id: 'agent' });
   }, []);
 
+  const reviewTargetId = controlReady && liveDevice ? liveDevice.id : null;
+  const reviewControlKey = reviewTargetId && control.settingsKey
+    ? pageSessions.controlKey(reviewTargetId)
+    : null;
+  const reviewTargetRef = useRef<string | null>(reviewTargetId);
+  reviewTargetRef.current = reviewTargetId;
+  const reviewControlKeyRef = useRef<string | null>(reviewControlKey);
+  reviewControlKeyRef.current = reviewControlKey;
+  const reviewActiveRef = useRef(reviewActive);
+  reviewActiveRef.current = reviewActive;
+  const reviewActionRef = useRef(0);
+  const reviewDraftVersionRef = useRef(0);
+  const reviewSubmitRef = useRef(0);
+  const reviewSessionKeyRef = useRef<string | null>(null);
+
+  const reviewingCurrentScreen = reviewActive && reviewControlKey !== null
+    && reviewSessionKeyRef.current === reviewControlKey;
+
+  // An external End can replace the hold without changing the selected
+  // device. Retire the old screenshot and its callbacks before paint.
   // Keep the empty draft stable so a selection without a review doesn't
   // render the entire canvas again just to clear three empty arrays.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    reviewActionRef.current += 1;
+    reviewDraftVersionRef.current += 1;
+    reviewSubmitRef.current += 1;
+    reviewSessionKeyRef.current = null;
+    reviewActiveRef.current = false;
     setReviewActive(false);
     setReviewEditingReviewId(null);
     setReviewFrozenUrl(null);
@@ -1797,37 +1902,57 @@ function RemoteApp() {
     setReviewEditingId(null);
     setReviewAddingToId(null);
     setReviewPending(null);
+    setReviewSubmitting(false);
     setReviewError(null);
-  }, [selectedId]);
+    setReviewContext(DEFAULT_REVIEW_CONTEXT);
+  }, [selectedId, reviewControlKey]);
 
   // An agent's `request_review` on the selected device shows up in the pushed agent activity; fetch
   // the pending request then (so the banner appears without opening the Review tab first) and
   // bring the Review tab forward. When the call ends (answered here, in a terminal, or withdrawn),
   // drop the banner.
   useEffect(() => {
+    if (!reviewTargetId || !reviewControlKey) {
+      setReviewPending(null);
+      return;
+    }
     if (!agentStore) return;
-    let waitingOn: string | null = null;
+    const devId = reviewTargetId;
+    const controlKey = reviewControlKey;
+    let cancelled = false;
+    let waitingOn: string | null | undefined = undefined;
+    const isCurrent = (conn: Connection) =>
+      !cancelled
+      && !gridActiveRef.current
+      && selectedIdRef.current === devId
+      && connectionRef.current === conn
+      && reviewTargetRef.current === devId
+      && reviewControlKeyRef.current === controlKey
+      && pageSessions.controlKey(devId) === controlKey;
     const update = () => {
-      const running = runningReviewRequest(agentStore.getSnapshot(), selectedId);
+      if (cancelled) return;
+      const running = runningReviewRequest(agentStore.getSnapshot(), devId);
       if (running === waitingOn) return;
-      const ended = waitingOn !== null && running === null;
+      const ended = running === null;
       waitingOn = running;
       if (ended) {
         setReviewPending(null);
         return;
       }
       const conn = connectionRef.current;
-      if (!running || !selectedId || !conn) return;
-      const devId = selectedId;
+      if (!conn || !isCurrent(conn)) return;
       void (async () => {
         try {
           const reply = await conn.request((requestId) =>
             callToolMessage(requestId, devId, 'list_reviews', { format: 'json', limit: 1 }),
           );
-          if (waitingOn !== running) return;
+          if (waitingOn !== running || !isCurrent(conn)) return;
           const listed = parseReviewList(reply).pending;
-          const pending = listed.find((p) => p.deviceId === devId) ?? listed[0];
-          if (!pending) return;
+          const pending = listed.find((p) => p.deviceId === devId) ?? listed.find((p) => !p.deviceId) ?? null;
+          if (!pending) {
+            setReviewPending(null);
+            return;
+          }
           setReviewPending(pending);
           // Opened for the person, not by them: it is not remembered as their choice.
           setToolsOpen(true);
@@ -1838,33 +1963,71 @@ function RemoteApp() {
       })();
     };
     update();
-    return agentStore.subscribe(update);
-  }, [agentStore, selectedId]);
+    const unsubscribe = agentStore.subscribe(update);
+    return () => {
+      cancelled = true;
+      waitingOn = null;
+      unsubscribe();
+    };
+  }, [agentStore, reviewTargetId, reviewControlKey]);
 
   // A 3D mirror only paints its WebGL surface. Wait for the upright host image before
   // enabling drawing, and discard late replies when the user leaves or switches reviews.
   useEffect(() => {
     const conn = connectionRef.current;
-    if (!reviewActive || reviewFrozenUrl || reviewEditingReviewId || !conn || !selectedId) return;
+    if (!reviewActive || reviewFrozenUrl || reviewEditingReviewId || !conn || !reviewTargetId || !reviewControlKey) return;
+    if (reviewSessionKeyRef.current !== reviewControlKey) return;
+    const devId = reviewTargetId;
+    const controlKey = reviewControlKey;
+    if (pageSessions.controlKey(devId) !== controlKey) return;
+    const action = reviewActionRef.current;
     let cancelled = false;
-    void conn.request((requestId) => ({ type: 'screenshot', requestId, deviceId: selectedId }))
+    const isCurrent = () =>
+      !cancelled
+      && reviewActionRef.current === action
+      && reviewSessionKeyRef.current === controlKey
+      && !gridActiveRef.current
+      && selectedIdRef.current === devId
+      && connectionRef.current === conn
+      && reviewTargetRef.current === devId
+      && reviewControlKeyRef.current === controlKey
+      && pageSessions.controlKey(devId) === controlKey;
+    void conn.request((requestId) => ({ type: 'screenshot', requestId, deviceId: devId }))
       .then((shot) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         if (shot.type !== 'screenshot' || !shot.png.length) throw new Error('Missing screenshot');
         setReviewFrozenUrl(bytesToDataUrl(shot.png));
       })
       .catch(() => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
+        reviewActiveRef.current = false;
+        reviewSessionKeyRef.current = null;
         setReviewActive(false);
         showToast('Couldn’t capture the screen for review. Try again.');
       });
     return () => { cancelled = true; };
-  }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, selectedId, showToast]);
+  }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, reviewTargetId, reviewControlKey, showToast]);
 
   const startReview = useCallback((request?: PendingReviewRequest | null) => {
     const conn = connectionRef.current;
-    const devId = selectedId;
-    if (!conn || !devId) return;
+    const devId = reviewTargetRef.current;
+    const controlKey = reviewControlKeyRef.current;
+    if (!conn || !devId || !controlKey || gridActiveRef.current || selectedIdRef.current !== devId
+      || pageSessions.controlKey(devId) !== controlKey) return;
+    const action = ++reviewActionRef.current;
+    reviewDraftVersionRef.current += 1;
+    reviewSessionKeyRef.current = controlKey;
+    reviewActiveRef.current = true;
+    const isCurrent = () =>
+      reviewActionRef.current === action
+      && reviewActiveRef.current
+      && reviewSessionKeyRef.current === controlKey
+      && !gridActiveRef.current
+      && selectedIdRef.current === devId
+      && connectionRef.current === conn
+      && reviewTargetRef.current === devId
+      && reviewControlKeyRef.current === controlKey
+      && pageSessions.controlKey(devId) === controlKey;
     const frozen = captureReviewCanvas(canvasActiveRef.current
       ? activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null
       : canvasRef.current);
@@ -1898,25 +2061,33 @@ function RemoteApp() {
         const uiReply = await conn.request((requestId) =>
           callToolMessage(requestId, devId, 'describe_ui', { refs: true, format: 'json' }),
         );
+        if (!isCurrent()) return;
         setReviewElements(parseRefElements(uiReply).elements);
       } catch {
         // Element snapping is best-effort; freehand/rect annotations still work without refs.
       }
-      if (!request) {
+      if (!request && isCurrent()) {
         try {
           const listReply = await conn.request((requestId) =>
             callToolMessage(requestId, devId, 'list_reviews', { format: 'json', limit: 1 }),
           );
+          if (!isCurrent()) return;
           const parsed = parseReviewList(listReply);
-          if (parsed.pending[0]) setReviewPending(parsed.pending[0]);
+          const pending = parsed.pending.find((p) => p.deviceId === devId)
+            ?? parsed.pending.find((p) => !p.deviceId)
+            ?? null;
+          if (pending) setReviewPending(pending);
         } catch {
           // Ignore pending check failure.
         }
       }
     })();
-  }, [selectedId, activeEngine, canvas]);
+  }, [activeEngine, canvas]);
 
   const endReview = useCallback(() => {
+    reviewActionRef.current += 1;
+    reviewSessionKeyRef.current = null;
+    reviewActiveRef.current = false;
     setReviewActive(false);
     setReviewEditingReviewId(null);
     setReviewEditingId(null);
@@ -1925,8 +2096,19 @@ function RemoteApp() {
 
   const editSavedReview = useCallback(async (reviewId: string, initialNoteNumber?: number) => {
     const conn = connectionRef.current;
-    const devId = selectedId;
-    if (!conn || !devId) return;
+    const devId = reviewTargetRef.current;
+    const controlKey = reviewControlKeyRef.current;
+    if (!conn || !devId || !controlKey || gridActiveRef.current || selectedIdRef.current !== devId
+      || pageSessions.controlKey(devId) !== controlKey) return;
+    const action = ++reviewActionRef.current;
+    const isCurrent = () =>
+      reviewActionRef.current === action
+      && !gridActiveRef.current
+      && selectedIdRef.current === devId
+      && connectionRef.current === conn
+      && reviewTargetRef.current === devId
+      && reviewControlKeyRef.current === controlKey
+      && pageSessions.controlKey(devId) === controlKey;
     setReviewError(null);
     try {
       const reply = await conn.request((requestId) =>
@@ -1937,6 +2119,7 @@ function RemoteApp() {
           format: 'json',
         }),
       );
+      if (!isCurrent()) return;
       const saved = parseReviewDetail(reply);
       if (!saved) {
         showToast(`Couldn’t open Review ${reviewId} for editing.`);
@@ -1957,6 +2140,9 @@ function RemoteApp() {
         ? drafts.find((n) => n.number === initialNoteNumber) ?? null
         : null;
 
+      reviewDraftVersionRef.current += 1;
+      reviewSessionKeyRef.current = controlKey;
+      reviewActiveRef.current = true;
       setReviewEditingReviewId(saved.id);
       setReviewFrozenUrl(rawUrl);
       setReviewElements(firstScreen?.elements ?? []);
@@ -1973,12 +2159,14 @@ function RemoteApp() {
       try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
       setToolsTabRequest({ id: 'review' });
     } catch (error) {
+      if (!isCurrent()) return;
       showToast(errorMessage(error));
     }
-  }, [selectedId, canvas, showToast]);
+  }, [canvas, showToast]);
 
   const uprightPointsRef = useRef<Size | null>(null);
   const addReviewShape = useCallback((shape: ReviewShape, explicitElements?: ReviewElementAnchor[]) => {
+    reviewDraftVersionRef.current += 1;
     const matched = explicitElements ?? matchedElementsForShape(shape, reviewElements, uprightPointsRef.current, reviewSnap);
     setReviewNotes((prev) => {
       setReviewUndoStack((stack) => [...stack.slice(-39), prev]);
@@ -1991,6 +2179,7 @@ function RemoteApp() {
   }, [reviewElements, reviewSnap, reviewAddingToId]);
 
   const updateReviewNote = useCallback((id: string, mutate: (note: DraftReviewNote) => DraftReviewNote) => {
+    reviewDraftVersionRef.current += 1;
     setReviewNotes((prev) => prev.map((n) => {
       if (n.id !== id) return n;
       const updated = mutate(n);
@@ -2004,6 +2193,7 @@ function RemoteApp() {
   }, []);
 
   const deleteReviewNote = useCallback((id: string) => {
+    reviewDraftVersionRef.current += 1;
     setReviewNotes((prev) => {
       setReviewUndoStack((stack) => [...stack.slice(-39), prev]);
       return deleteAndRenumberNotes(prev, id);
@@ -2014,6 +2204,7 @@ function RemoteApp() {
   }, []);
 
   const undoReview = useCallback(() => {
+    reviewDraftVersionRef.current += 1;
     setReviewUndoStack((stack) => {
       if (stack.length === 0) return stack;
       const last = stack[stack.length - 1];
@@ -2029,8 +2220,26 @@ function RemoteApp() {
     overrideRequestId?: string | null,
   ): Promise<SavedReviewRecord | null> => {
     const conn = connectionRef.current;
-    const devId = selectedId;
-    if (!conn || !devId) return null;
+    const devId = reviewTargetRef.current;
+    const controlKey = reviewControlKeyRef.current;
+    if (!conn || !devId || !controlKey || gridActiveRef.current || selectedIdRef.current !== devId
+      || pageSessions.controlKey(devId) !== controlKey) return null;
+    // A pending request can be approved without starting a draft. All
+    // draft actions must still belong to the screen that was annotated.
+    if (reviewControlKey !== controlKey || reviewActive !== reviewActiveRef.current) return null;
+    if (reviewActive ? reviewSessionKeyRef.current !== controlKey : overrideOutcome !== 'approved') return null;
+    const action = reviewActionRef.current;
+    const draftVersion = reviewDraftVersionRef.current;
+    const submitId = ++reviewSubmitRef.current;
+    const isCurrent = () =>
+      reviewSubmitRef.current === submitId
+      && reviewActionRef.current === action
+      && !gridActiveRef.current
+      && selectedIdRef.current === devId
+      && connectionRef.current === conn
+      && reviewTargetRef.current === devId
+      && reviewControlKeyRef.current === controlKey
+      && pageSessions.controlKey(devId) === controlKey;
     setReviewSubmitting(true);
     setReviewError(null);
     try {
@@ -2051,29 +2260,38 @@ function RemoteApp() {
       if (reply.type === 'tool' && reply.isError) {
         throw new Error(reply.text);
       }
+      if (!isCurrent()) return null;
       const saved = parseReviewDetail(reply);
-      setReviewActive(false);
-      setReviewEditingReviewId(null);
-      setReviewNotes([]);
-      setReviewUndoStack([]);
-      setReviewEditingId(null);
-      setReviewSelectedId(null);
-      setReviewAddingToId(null);
-      setReviewPending(null);
+      if (reviewDraftVersionRef.current === draftVersion) {
+        reviewActionRef.current += 1;
+        reviewSessionKeyRef.current = null;
+        reviewActiveRef.current = false;
+        setReviewActive(false);
+        setReviewEditingReviewId(null);
+        setReviewNotes([]);
+        setReviewUndoStack([]);
+        setReviewEditingId(null);
+        setReviewSelectedId(null);
+        setReviewAddingToId(null);
+      }
+      setReviewPending((cur) => (reqId === null || cur?.id === reqId ? null : cur));
       if (isUpdate) showToast(saved ? `Review ${saved.id} Updated.` : 'Review Updated.');
       else if (outcome === 'approved') showToast('Review Approved.');
       else if (outcome === 'declined') showToast('Review Declined.');
       else showToast(saved ? `Review ${saved.id} Saved.` : 'Review Saved.');
       return saved;
     } catch (error) {
+      if (!isCurrent()) return null;
       const msg = errorMessage(error);
       setReviewError(msg);
       showToast(msg);
       return null;
     } finally {
-      setReviewSubmitting(false);
+      if (reviewSubmitRef.current === submitId) {
+        setReviewSubmitting(false);
+      }
     }
-  }, [selectedId, reviewEditingReviewId, reviewPending, reviewNotes, reviewContext, showToast]);
+  }, [reviewActive, reviewControlKey, reviewEditingReviewId, reviewPending, reviewNotes, reviewContext, showToast]);
 
   const copyReviewText = useCallback(async (text: string) => {
     try {
@@ -2195,7 +2413,7 @@ function RemoteApp() {
   }, []);
 
   const copyScreen = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
@@ -2217,7 +2435,7 @@ function RemoteApp() {
 
   // Send Clipboard: the browser's clipboard text onto the device's pasteboard, without pasting.
   const sendTextToPasteboard = useCallback(async (text: string) => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection || clipboardTarget.current?.deviceId !== device.id) return;
     try {
@@ -2246,7 +2464,7 @@ function RemoteApp() {
 
   // Get Clipboard: the device pasteboard's text onto the browser's clipboard.
   const getClipboard = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     const target = clipboardTarget.current;
     if (!device || !connection || target?.deviceId !== device.id) return;
@@ -2268,7 +2486,7 @@ function RemoteApp() {
   }, [showToast]);
 
   const goBack = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     try {
@@ -2280,7 +2498,7 @@ function RemoteApp() {
   }, [showToast]);
 
   const hideKeyboard = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     try {
@@ -2294,12 +2512,12 @@ function RemoteApp() {
 
   const keyboardTogglable = canToggleKeyboard(selectedDevice, toolNameSet);
   const toggleSoftwareKeyboard = useCallback(() => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     if (device) void toggleKeyboard(callDeviceTool, device, showToast);
   }, [callDeviceTool, showToast]);
 
   const shake = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     try {
@@ -2312,7 +2530,7 @@ function RemoteApp() {
   }, [showToast]);
 
   const touchFingerprint = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
     try {
@@ -2389,6 +2607,7 @@ function RemoteApp() {
     const id = selectedIdRef.current;
     const mirror = mirrorRef.current;
     if (!id || (!mirror && !canvasActiveRef.current)) return;
+    pageSessions.open(id);
     if (stoppedMirrorIdRef.current === id) {
       stoppedMirrorIdRef.current = null;
       setStoppedMirrorId(null);
@@ -2485,6 +2704,7 @@ function RemoteApp() {
       showToast(refusal);
       return;
     }
+    pageSessions.open(device.id);
     if (start) void bootDevice(device);
     if (canvasActiveRef.current) chooseSelection(device.id);
   };
@@ -2495,16 +2715,21 @@ function RemoteApp() {
   const removeFromCanvas = (id: string) => {
     const next = selectionAfterRemoval(canvas.members, id, selectedIdRef.current);
     canvas.remove(id);
-    if (canvasActiveRef.current && next && next !== selectedIdRef.current) chooseSelection(next);
+    pageSessions.leave(id);
+    if (canvasActiveRef.current && next !== selectedIdRef.current) {
+      if (next) chooseSelection(next);
+      else selectId(null);
+    }
   };
   const removeFromCanvasRef = useRef(removeFromCanvas);
   removeFromCanvasRef.current = removeFromCanvas;
 
   const openAlone = useCallback((id: string) => {
+    openSingle(id);
     chooseSelection(id);
     focusStageOnReturn.current = true;
     canvas.setActive(false);
-  }, [chooseSelection, canvas]);
+  }, [chooseSelection, canvas, openSingle]);
 
   const createCanvasInput = useCallback(
     (mirror: Mirror, stage: HTMLDivElement, touches: TouchStore) => inputFactoryRef.current!(mirror, stage, touches),
@@ -2512,7 +2737,7 @@ function RemoteApp() {
   );
 
   const systemAction = useCallback(async (action: SystemActionName) => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     if (!device) return;
     try {
       replyText(await callDeviceTool(device.id, SYSTEM_ACTION_TOOL, { action }), 'system action reply');
@@ -2523,7 +2748,7 @@ function RemoteApp() {
 
   /** Mute turns a simulator's volume to 0 and remembers the one it had; Unmute brings it back. */
   const toggleMute = useCallback(async () => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     if (!device || mutingIds.has(device.id)) return;
     const muted = mutedVolumes.has(device.id);
     setMutingIds((prev) => new Set(prev).add(device.id));
@@ -2652,7 +2877,7 @@ function RemoteApp() {
   }, [gridActive, capturesKeyboard, canShakeSelected, shake]);
 
   const showOpenURL = useCallback(() => {
-    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const device = selectedDeviceRef.current;
     const refusal = openURLRefusal(device);
     if (refusal) showToast(refusal);
     else if (device) setOpenURLDevice(device);
@@ -2774,7 +2999,7 @@ function RemoteApp() {
       agents={agentStore}
       onShowAgentActivity={showAgentActivity}
       canReview={canReview}
-      reviewing={reviewActive}
+      reviewing={reviewingCurrentScreen}
       onToggleReview={() => (reviewActive ? endReview() : startReview())}
     />
   );
@@ -2932,7 +3157,7 @@ function RemoteApp() {
               showReview={() => {
                 setReviewEnded(false);
                 setToolsOpen(true);
-                setToolsTabRequest({ id: 'review' });
+                setToolsTabRequest({ id: 'build-review' });
               }}
               busy={appInstall.busy}
               install={() => {
@@ -2983,7 +3208,7 @@ function RemoteApp() {
             onInspectLeave={handleInspectLeave}
             message={stageMessage}
             showsFrame={showsFrame}
-            reviewOverlay={reviewActive && (reviewFrozenUrl || reviewEditingReviewId) && screenGeometry.rect && uprightPoints ? (
+            reviewOverlay={reviewingCurrentScreen && (reviewFrozenUrl || reviewEditingReviewId) && screenGeometry.rect && uprightPoints ? (
               <ReviewOverlay
                 screenRect={screenGeometry.rect}
                 screenRadius={screenGeometry.radius}
@@ -3034,10 +3259,11 @@ function RemoteApp() {
               connection={connectionRef.current}
               protocol={protocolRef.current}
               codecPreference={streamCodec}
-              waiting={!connected || !devicesReady}
+              waiting={!connected || !devicesReady || canvas.waitingForSessions}
               waitingMessage={connected ? 'Loading devices…' : connectionState.message}
               bootingIds={bootingIds}
               shuttingDownIds={shuttingDownIds}
+              stoppedMirrorId={stoppedMirrorId}
               onFocus={selectDevice}
               onBoot={bootDevice}
               onShutdown={askToShutDown}
@@ -3049,7 +3275,7 @@ function RemoteApp() {
               connection={connectionRef.current}
               protocol={protocolRef.current}
               codecPreference={streamCodec}
-              ready={connected && devicesReady}
+              ready={canvasReady}
               waitingMessage={connected ? 'Loading devices…' : connectionState.message}
               selectedId={selectedId}
               showsFrame={showsFrame}
@@ -3098,15 +3324,19 @@ function RemoteApp() {
               cycling: cyclesRef.current.has(id),
               mainMirror: mainMirrorRef.current,
               hasCanvasEngine: canvasEnginesRef.current.has(id),
+              endedStream: pageSessions.endedStreams.getSnapshot().has(id),
             });
             if (step.main === 'clearEnded') {
+              pageSessions.streamEnded(id, null);
               mainInputRef.current?.cancelAll();
               mainMirrorRef.current?.stop();
             } else if (step.main === 'restart') {
+              pageSessions.streamEnded(id, null);
               mainInputRef.current?.cancelAll();
               mainMirrorRef.current?.stop();
               syncMirror(devicesRef.current, id);
             }
+            if (step.clearEndedStream) pageSessions.streamEnded(id, null);
             if (step.canvasId) canvasEnginesRef.current.get(step.canvasId)?.restart();
           }} />
         </main>
@@ -3115,15 +3345,16 @@ function RemoteApp() {
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
           reviewBuildId={reviewEnded ? null : sharedBuild}
-          settingsUnavailable={control.settingsUnavailable}
-          settingsKey={control.settingsKey}
+          settingsUnavailable={control.settingsUnavailable ?? (ended ? 'Open this device again to inspect it.' : null)}
+          settingsKey={controlReady ? control.settingsKey : null}
+          canReadInfo={control.ready && !ended}
           logHold={!fleet ? 'direct' : controlReady && !(reviewEnded && sharedBuild !== null) ? holder?.sinceMs ?? null : null}
           reviewProcess={!reviewEnded && sharedBuild !== null ? buildProcess(build) : null}
           reviewBundleID={!reviewEnded && sharedBuild === build?.id ? build.bundle_id ?? null : null}
           waitingForBuild={buildId !== null && !build && !buildDetails.error}
           uploadRevision={browserRecording.uploadRevision}
           selectedDevice={selectedDevice}
-          device={liveDevice}
+          device={controlReady ? liveDevice : null}
           connection={connectionRef.current}
           appInstall={appInstall}
           mirrorView={mirrorView}
@@ -3142,7 +3373,7 @@ function RemoteApp() {
           agents={agentStore}
           tabRequest={toolsTabRequest}
           review={canReview ? {
-            isReviewing: reviewActive,
+            isReviewing: reviewingCurrentScreen,
             editingReviewId: reviewEditingReviewId,
             notes: reviewNotes,
             selectedNoteId: reviewSelectedId,

@@ -27,6 +27,10 @@ MANIFEST = json.loads((HERE / "apps.json").read_text())
 IOS_NATIVE = {"swiftui": ("BenchSwiftUI", "SwiftUI"), "uikit": ("BenchUIKit", "UIKit"), "web": ("BenchWeb", "Web")}
 
 
+ORIENTATIONS = ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
+                "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]
+
+
 def run(*args, **kwargs):
     print("+", " ".join(str(a) for a in args), flush=True)
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
@@ -52,10 +56,13 @@ def build_ios_native(app_id):
         "CFBundleShortVersionString": "1.0",
         "CFBundlePackageType": "APPL",
         "UILaunchScreen": {},
-        "UIDeviceFamily": [1],
+        # iPhone and iPad, every orientation: the suite runs on both and in landscape, and an
+        # iPhone-only or portrait-only app would be letterboxed or stay upright there.
+        "UIDeviceFamily": [1, 2],
         "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
         "MinimumOSVersion": "26.0",
-        "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
+        "UISupportedInterfaceOrientations": ORIENTATIONS,
+        "UISupportedInterfaceOrientations~ipad": ORIENTATIONS,
     }
     if not swiftui:
         plist["UIApplicationSceneManifest"] = {
@@ -102,6 +109,12 @@ def build_ios_rn():
         pbx.write_text(pbx.read_text().replace(
             '"org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)"', bundle_of("rn")))
     shutil.copy(HERE / "fixtures" / "react-native" / "App.tsx", project / "App.tsx")
+    # The template's iPhone app stays upright; let it turn like the other fixtures.
+    info_path = project / "ios" / "BenchRN" / "Info.plist"
+    info = plistlib.loads(info_path.read_bytes())
+    info["UISupportedInterfaceOrientations"] = ORIENTATIONS
+    info["UISupportedInterfaceOrientations~ipad"] = ORIENTATIONS
+    info_path.write_bytes(plistlib.dumps(info))
     derived = root / "derived"
     run("xcodebuild", "-jobs", "8", "-project", project / "ios" / "BenchRN.xcodeproj", "-scheme", "BenchRN",
         "-configuration", "Release", "-sdk", "iphonesimulator", "-destination", "generic/platform=iOS Simulator",

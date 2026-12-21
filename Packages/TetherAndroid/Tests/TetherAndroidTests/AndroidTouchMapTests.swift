@@ -59,8 +59,28 @@ struct AndroidTouchMapTests {
             node("inside", parent: 2, order: 99),
         ])
         #expect(report.hit(at: middle)?.identifier == "front")
+        #expect(report.hit(at: CGPoint(x: 35, y: 100)) == nil)
+        #expect(report.hit(at: CGPoint(x: 65, y: 100)) == nil)
         #expect(report.hit(at: CGPoint(x: 34, y: 100))?.identifier == "inside")
-        #expect(report.hit(at: CGPoint(x: 65, y: 100))?.identifier == "inside")
+        #expect(report.hit(at: CGPoint(x: 66, y: 100))?.identifier == "inside")
+    }
+
+    @Test func aWebPageWithoutADrawingOrderIsInFrontOfTheViewsNumberedBeforeIt() throws {
+        // As Android reports a web page laid over native buttons: the page first, numbered 0
+        // (its node comes from a node provider), the buttons' parent numbered 1.
+        let web = ["class": "android.webkit.WebView"]
+        let rows: [Row] = [
+            root,
+            node("export", order: 0, extra: web),
+            node("title", parent: 1, order: 0, bounds: "[0,0][200,300]", extra: ["class": "android.widget.TextView"]),
+            node("content", order: 1, extra: ["class": "android.widget.LinearLayout"]),
+            node("apply", parent: 3, order: 1, bounds: "[0,0][200,300]", extra: ["clickable": "true"]),
+        ]
+        #expect(try map(rows).hit(at: middle)?.identifier == "title")
+        // Numbered 2, the content leaves room for the page below it: the order is unclear.
+        var gap = rows
+        gap[3] = node("content", order: 2, extra: ["class": "android.widget.LinearLayout"])
+        #expect(try map(gap).hit(at: middle) == nil)
     }
 
     @Test func tiedLeadersAreInconclusiveButATieUnderTheLeaderDoesNotHideIt() throws {
@@ -129,6 +149,27 @@ struct AndroidTouchMapTests {
         let expected = geometry.nativePoints(forShownPixels: CGRect(x: 31, y: 111, width: 86, height: 34))
         let hit = try #require(report.hit(at: CGPoint(x: expected.midX, y: expected.midY)))
         #expect(hit.frame == expected)
+    }
+
+    @Test(arguments: DeviceOrientation.allCases)
+    func aClippedControlOnePixelHighCannotBeVerified(orientation: DeviceOrientation) throws {
+        var geometry = portrait
+        geometry.scale = 2.75
+        geometry.orientation = orientation
+        let screen = orientation.isLandscape ? "[0,0][400,200]" : "[0,0][200,400]"
+        let report = try map([
+            node("page", parent: -1, bounds: screen),
+            node("row", order: 1, bounds: "[10,20][190,120]"),
+            node("button", order: 2, bounds: "[10,120][190,121]"),
+        ], rotation: AndroidParsing.rotation(for: orientation), geometry: geometry)
+
+        let row = geometry.nativePoints(forShownPixels: CGRect(x: 10, y: 20, width: 180, height: 100))
+        #expect(report.hit(at: CGPoint(x: row.midX, y: row.midY))?.identifier == "row")
+        for y in [120.2, 120.5, 120.8] {
+            let pixel = CGPoint(x: 100, y: y)
+            let native = orientation.nativePoint(for: pixel, in: geometry.nativePixelSize)
+            #expect(report.hit(at: CGPoint(x: native.x / geometry.scale, y: native.y / geometry.scale)) == nil)
+        }
     }
 
     @Test func nestedScrollAreasClipTheVisibleTargetWithoutEnablingIt() throws {

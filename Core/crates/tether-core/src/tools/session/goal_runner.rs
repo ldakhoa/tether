@@ -41,6 +41,7 @@ use super::super::step_text::{self, Command, Line, Target};
 use super::super::{Content, ToolFailure, ToolOutput};
 use super::step_runner::{Finished, Flow, StepRun};
 use super::{SCREEN_NOT_SHOWN, ToolSession, no_longer_held_alone, unless_cancelled};
+use crate::device::{current_cancellation, with_cancellation};
 use crate::goal::model::ProgramStarter;
 use crate::goal::{Conversation, ModelSetup, ModelStarter, Piece, prompt};
 use crate::model::{DeviceDescriptor, UiElement};
@@ -391,6 +392,15 @@ impl<'a> ReplyRun<'a> {
     }
 }
 
+fn check_budget(deadline: tokio::time::Instant) -> Result<(), ToolFailure> {
+    if tokio::time::Instant::now() >= deadline
+        || current_cancellation().is_some_and(|t| t.is_cancelled())
+    {
+        return Err(ToolFailure::Cancelled);
+    }
+    Ok(())
+}
+
 impl ToolSession {
     /// Drives `device` toward `goal` with a model of the calling agent: see the module comment.
     pub(super) async fn run_goal(
@@ -403,6 +413,47 @@ impl ToolSession {
     ) -> Result<ToolOutput, ToolFailure> {
         let device =
             device.ok_or_else(|| ToolFailure::Invalid("run_goal needs a device.".into()))?;
+        let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+        let parent = current_cancellation().unwrap_or_default();
+        let stop = parent.child_token();
+        let work = with_cancellation(
+            stop.clone(),
+            self.drive_goal(goal, app, max_steps, save, device, deadline),
+        );
+        tokio::pin!(work);
+        // Dropping a device operation can abandon a gesture mid-touch.
+        // Signal normal cancellation and keep the device turn until it settles.
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => {
+                stop.cancel();
+                let _ = work.await;
+            }
+            result = &mut work => {
+                if tokio::time::Instant::now() < deadline {
+                    return result;
+                }
+            }
+        }
+        if parent.is_cancelled() {
+            return Err(ToolFailure::Cancelled);
+        }
+        Err(ToolFailure::Failed(
+            "Status: timeout\nThe goal reached its ten-minute limit. An action may have been sent. \
+             Check the device before continuing. Do not repeat uncertain input.".into(),
+        ))
+    }
+
+    async fn drive_goal(
+        &self,
+        goal: &str,
+        app: Option<&str>,
+        max_steps: usize,
+        save: Option<&Path>,
+        device: &DeviceDescriptor,
+        deadline: tokio::time::Instant,
+    ) -> Result<ToolOutput, ToolFailure> {
         // Refused before the model writes a reply; `save_privately` checks again when it writes.
         if let Some(path) = save
             && let Err(why) = check_save(path)
@@ -430,7 +481,7 @@ impl ToolSession {
             .goals
             .starter()
             .unwrap_or_else(|| Arc::new(ProgramStarter));
-        let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+        check_budget(deadline)?;
         let started = Instant::now();
         let mut log = GoalLog::default();
 
@@ -501,6 +552,7 @@ impl ToolSession {
         let mut last = opening;
         let mut idle = 0;
         let status = loop {
+            check_budget(deadline)?;
             if log.replies == max_steps {
                 break Status::StepLimit;
             }
@@ -513,7 +565,13 @@ impl ToolSession {
                 break Status::ModelError(error.to_string());
             }
             let turn = self
-                .goal_turn(conversation.as_mut(), device, screen.take(), &shown)
+                .goal_turn(
+                    conversation.as_mut(),
+                    device,
+                    screen.take(),
+                    &shown,
+                    deadline,
+                )
                 .await?;
             log.add(&format!("Reply {}", log.replies), &turn.finished.report);
             log.commands += turn.ran;
@@ -555,6 +613,7 @@ impl ToolSession {
             }
         };
         drop(conversation);
+        check_budget(deadline)?;
         log.repeat(matches!(status, Status::Done(_)).then_some(script), save);
         Ok(log.output(status, &last, &model_name, started))
     }
@@ -566,11 +625,14 @@ impl ToolSession {
         device: &DeviceDescriptor,
         screen: Option<UiElement>,
         shown: &Shown,
+        deadline: tokio::time::Instant,
     ) -> Result<Turn, ToolFailure> {
         let mut reply = ReplyRun::new(StepRun::from_screen(self, device, screen), shown);
         let mut buffer = String::new();
         let mut model_error = None;
         loop {
+            // An always-ready stream need not yield to the outer timer.
+            check_budget(deadline)?;
             let piece = match unless_cancelled(conversation.next()).await? {
                 Ok(piece) => piece,
                 Err(error) => {
@@ -579,23 +641,27 @@ impl ToolSession {
                     break;
                 }
             };
+            check_budget(deadline)?;
             match piece {
                 Piece::Text(text) => {
                     buffer.push_str(&text);
                     while let Some(end) = buffer.find('\n') {
                         let line: String = buffer.drain(..=end).collect();
+                        check_budget(deadline)?;
                         reply.line(&line).await?;
                     }
                 }
                 Piece::End => {
                     if !buffer.trim().is_empty() {
                         let line = std::mem::take(&mut buffer);
+                        check_budget(deadline)?;
                         reply.line(&line).await?;
                     }
                     break;
                 }
             }
         }
+        check_budget(deadline)?;
         if !reply.stopped {
             reply.flush().await?;
         }

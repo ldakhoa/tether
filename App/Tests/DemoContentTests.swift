@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import SwiftUI
 import Testing
 import TetherCore
@@ -154,18 +155,21 @@ struct DemoDuoTests {
         }
     }
 
-    @Test func theMirrorShowsTheDuosInnerScreenWhenItOpens() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func theMirrorShowsTheDuosInnerScreenWhenItOpens() async throws {
         try await withDefaults(duo: true) { defaults in
             let registry = DeviceRegistry(backends: [DemoContent.backend(options: Self.app, defaults: defaults)])
             _ = await registry.refresh()
             let mirror = MirrorModel(device: Lakeside.duo(), registry: registry)
             mirror.connect()
+            defer { mirror.stopMirroring() }
             try await waitUntil { mirror.phase == .live && mirror.posture != nil }
             #expect(mirror.activeDisplayName == "Cover")
             #expect(mirror.display?.info.pointSize == CGSize(width: 466, height: 678))
             #expect(mirror.orientation == .portrait)
 
             mirror.fold(.posture(.open))
+            try #require(mirror.pendingFold == .posture(.open))
             try await waitUntil { mirror.pendingFold == nil }
             #expect(mirror.activeDisplayName == "Inner")
             #expect(mirror.display?.info.pointSize == CGSize(width: 669, height: 951))
@@ -174,17 +178,17 @@ struct DemoDuoTests {
             #expect(mirror.posture?.posture == .open)
 
             mirror.fold(.posture(.closed))
+            try #require(mirror.pendingFold == .posture(.closed))
             try await waitUntil { mirror.pendingFold == nil }
             #expect(mirror.activeDisplayName == "Cover")
             #expect(mirror.orientation == .portrait)
-            mirror.stopMirroring()
+            #expect(mirror.posture?.posture == .closed)
         }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<300 where !condition() {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(condition())
+    private func waitUntil(_ condition: @escaping @MainActor @Sendable () -> Bool) async throws {
+        let changes = Observations { condition() }
+        let ready = await changes.first { @Sendable in $0 }
+        try #require(ready == true)
     }
 }

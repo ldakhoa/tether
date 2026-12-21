@@ -9,6 +9,7 @@ import {
   heldCover,
   heldReason,
   endedStays,
+  mayPreview,
   mayShow,
   minutesLeft,
   sessionAccess,
@@ -160,7 +161,7 @@ test('a device whose stream ended is not shown to the host, whatever the view, u
   assert.deepEqual(shownDevices({ ...view, view: 'single' }, snapshot, new Map()), [B], 'started again: shown');
 });
 
-test('what the page shows is sent once per change, again after a reconnection, and never to an older host', () => {
+test('the page sends a fresh view once per change, never replaying a list from another connection', () => {
   const sent: string[][] = [];
   let version = 9;
   let connected = true;
@@ -173,6 +174,8 @@ test('what the page shows is sent once per change, again after a reconnection, a
   assert.deepEqual(sent, [], 'a host before version 10 cannot read it');
   version = 10;
   sender.established();
+  assert.deepEqual(sent, [], 'wait for this connection to say what is visible');
+  sender.set([A]);
   assert.deepEqual(sent, [[A]]);
   sender.set([A]);
   assert.deepEqual(sent, [[A]], 'the same devices again say nothing');
@@ -185,7 +188,117 @@ test('what the page shows is sent once per change, again after a reconnection, a
   // resumes the session.
   connected = true;
   sender.established();
+  assert.deepEqual(sent, [[A], [A, B]], 'neither the old list nor the disconnected update can take a device');
+  sender.set([B]);
   assert.deepEqual(sent, [[A], [A, B], [B]]);
+});
+
+test('a passive declaration stays passive, including a version change and promotion of one visible device', () => {
+  const sent: object[] = [];
+  let version = 15;
+  const sender = new ShownDevicesSender(message => { sent.push(message); return true; }, () => version);
+  sender.set([A, D], [A, D]);
+  sender.set([A, D], [A, D]);
+  sender.set([A, D], [D]);
+  version = 14;
+  sender.established();
+  sender.set([A, D], [D]);
+  assert.deepEqual(sent, [
+    { type: 'showDevices', deviceIds: [A, D], previewIds: [A, D] },
+    { type: 'showDevices', deviceIds: [A, D], previewIds: [D] },
+    { type: 'showDevices', deviceIds: [A] },
+  ]);
+});
+
+test('a saved layout waits for fresh devices and holds, then omits a released agent and an ended picture', () => {
+  const { page, link, report, emit } = control(15);
+  const sent: object[] = [];
+  Object.assign(link, { config: { fleetHub: true }, send(message: object) { sent.push(message); return true; } });
+  const devices = [A, B, C, D].map(id => ({ id }));
+  const show = () => page.show([A, B, C, D]);
+  emit('devices', { devices });
+  report(...fromHost);
+  show();
+  assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [A, C, D], previewIds: [A, C, D] }]);
+  assert.equal(page.view(C), 'idle', 'only the waiting cover can be shown');
+  page.open('free');
+  emit('disconnected');
+  emit('established');
+  show();
+  assert.equal(sent.length, 1);
+  emit('devices', { devices });
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [] });
+  report(fromHost[0]);
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [A], previewIds: [A] });
+  assert.equal(page.view(D), 'idle');
+  page.open(D);
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [A, D], previewIds: [A] });
+  report(fromHost[0], { ...fromHost[0], deviceId: D });
+  assert.equal(page.view(D), 'preview');
+  page.streamEnded(D, 'Ended');
+  show();
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [A], previewIds: [A] });
+  report(fromHost[0]);
+  assert.equal(page.view(D), 'idle');
+  page.open(D);
+  assert.equal(page.endedStreams.getSnapshot().has(D), false);
+  emit('devices', { devices: [{ id: A }] });
+  emit('devices', { devices });
+  assert.equal(page.view(D), 'idle', 'returning device needs another choice');
+});
+
+test('an explicit legacy Add lasts through its own hold only', () => {
+  const { page, link, report, emit } = control(14);
+  const sent: object[] = [];
+  Object.assign(link, { send(message: object) { sent.push(message); return true; } });
+  emit('devices', { devices: [{ id: A }, { id: D }] });
+  const show = () => page.show([A, D]);
+  report(fromHost[3]);
+  show();
+  page.open(A);
+  report(fromHost[0], fromHost[3]);
+  show();
+  report(...fromHost);
+  show();
+  assert.equal(page.view(A), 'open');
+  assert.deepEqual(sent, [
+    { type: 'showDevices', deviceIds: [] },
+    { type: 'showDevices', deviceIds: [A] },
+  ]);
+  report(fromHost[3]);
+  show();
+  assert.equal(page.view(A), 'idle');
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [] });
+  report({ ...fromHost[0], sinceMs: NOW });
+  assert.equal(page.view(A), 'idle');
+  page.open(A);
+  assert.equal(page.view(A), 'open');
+  report({ ...fromHost[0], sinceMs: NOW + 1 });
+  assert.equal(page.view(A), 'idle');
+  page.open(A);
+  page.leave(A);
+  assert.equal(page.view(A), 'idle');
+  page.open(A);
+  page.streamEnded(A, 'Ended');
+  assert.equal(page.view(A), 'idle');
+});
+
+test('a waiting cover is visible to the host without starting a picture or claiming the device', () => {
+  const { page, link, report, emit } = control(15);
+  const sent: object[] = [];
+  Object.assign(link, { send(message: object) { sent.push(message); return true; } });
+  emit('devices', { devices: [{ id: C }] });
+  report(fromHost[2]);
+  page.show([C]);
+  assert.equal(page.view(C), 'idle');
+  assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [C], previewIds: [C] }]);
+  report();
+  page.show([C]);
+  assert.equal(page.view(C), 'idle');
+  assert.deepEqual(sent.at(-1), { type: 'showDevices', deviceIds: [] });
 });
 
 test('the book changes only when the sessions do, and redraws minutes only while something waits', () => {
@@ -297,6 +410,191 @@ function deferredControl(protocolVersion = 14) {
   emit('established');
   return { page, link, requests, toasts, sent, detach, emit, report, ask };
 }
+
+test('returning to my waiting device keeps only the same active legacy hold', () => {
+  const { page, emit, report, sent } = deferredControl(14);
+  emit('devices', { devices: [{ id: A }] });
+  const mine: DeviceSessionMessage = { deviceId: A, holder: { kind: 'you' }, sinceMs: NOW };
+  const waiting = { ...mine, waitingMsLeft: 30_000 };
+  report(waiting);
+  page.open(A);
+  page.show([A]);
+  report(mine);
+  page.show([A]);
+  assert.equal(page.view(A), 'open');
+  assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [A] }]);
+  report(waiting);
+  assert.equal(page.view(A), 'idle', 'a new waiting period needs another choice');
+  page.open(A);
+  report({ ...mine, sinceMs: NOW + 1 });
+  assert.equal(page.view(A), 'idle', 'a different hold cannot inherit the choice');
+  page.open(A);
+  report();
+  assert.equal(page.view(A), 'idle');
+});
+
+test('confirmed Take Control from a continuously visible saved Single cover opens its v14 picture', async () => {
+  for (const left of [false, true]) {
+    const { page, emit, report, requests, ask, sent } = deferredControl(14);
+    emit('devices', { devices: [{ id: D }] });
+    report(fromHost[3]);
+    page.show([D], D);
+    assert.equal(page.view(D), 'idle');
+    const question = ask(D);
+    assert.ok(question);
+    const pending = page.takeOver(question);
+    if (left) {
+      page.show([]);
+      page.show([D], D);
+    }
+    report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+    page.show([D], D);
+    assert.equal(page.view(D), 'idle');
+    assert.deepEqual(sent, [{ type: 'showDevices', deviceIds: [] }]);
+    requests[0].resolve({ type: 'done' });
+    await pending;
+    assert.equal(page.view(D), left ? 'idle' : 'open');
+  }
+});
+
+for (const version of [14, 15]) {
+  for (const offer of [fromHost[2], fromHost[3]]) {
+    test(`a new ${offer.holder.kind} offer in Single after End on v${version} needs one visible transfer`, async () => {
+      for (const outcome of ['success', 'refused', 'left', 'replaced']) {
+        const { page, requests, report, ask, emit, sent } = deferredControl(version);
+        const id = offer.deviceId;
+        emit('devices', { devices: [{ id, name: 'Phone' }] });
+        const mine: DeviceSessionMessage = { deviceId: id, holder: { kind: 'you' }, sinceMs: NOW - 100 };
+        report(mine);
+        page.open(id);
+        const show = () => page.show(shownDevices({
+          view: 'single', selectedId: id, gridIds: [], canvasIds: [],
+        }, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()), id);
+        show();
+        const ending = page.endSession(id);
+        page.streamEnded(id, 'You ended your session.');
+        report();
+        requests[0].resolve({ type: 'done' });
+        await ending;
+        show();
+        report(offer);
+        show();
+        assert.deepEqual((sent.at(-1) as { deviceIds: string[] }).deviceIds, []);
+        const question = ask(id);
+        assert.ok(question);
+        const restarted: string[] = [];
+        const transfer = page.takeOver(question, target => {
+          restarted.push(target);
+          page.streamEnded(target, null);
+        });
+        show();
+        if (outcome === 'left') {
+          page.leave(id);
+          page.show([]);
+          show();
+        }
+        report({ ...mine, sinceMs: NOW + 1 });
+        show();
+        assert.deepEqual(restarted, []);
+        if (outcome === 'replaced') report({ ...mine, sinceMs: NOW + 2 });
+        requests[1].resolve(outcome === 'refused' ? { type: 'failed', message: 'Refused' } : { type: 'done' });
+        await transfer;
+        show();
+        assert.deepEqual(restarted, outcome === 'success' ? [id] : [], outcome);
+        assert.equal(page.endedStreams.getSnapshot().has(id), outcome !== 'success', outcome);
+        if (outcome === 'success') {
+          assert.equal(page.view(id), version === 14 ? 'open' : 'preview');
+          assert.deepEqual((sent.at(-1) as { deviceIds: string[] }).deviceIds, [id]);
+        }
+      }
+    });
+  }
+}
+
+test('a legacy waiting cover opens only its confirmed hold while still visible', async () => {
+  for (const result of ['success', 'refusal', 'replacement', 'left', 'never shown', 'reconnect', 'no report']) {
+    const { page, requests, report, ask, emit, sent } = deferredControl(14);
+    const list = () => emit('devices', { devices: [{ id: C }] });
+    list();
+    report(fromHost[2]);
+    page.open(C);
+    const ids = result === 'never shown' ? [] : [C];
+    page.show(ids);
+    const empty = { type: 'showDevices', deviceIds: [] };
+    assert.deepEqual(sent, [empty], 'a waiting cover must not claim a device');
+    const question = ask(C);
+    assert.ok(question);
+    const pending = page.takeOver(question, () => assert.fail('no spectator stream to restart'));
+    if (result === 'left') {
+      page.leave(C);
+      page.show([]);
+    }
+    if (result === 'reconnect') {
+      emit('disconnected');
+      emit('established');
+      list();
+    }
+    const mine: DeviceSessionMessage = { deviceId: C, holder: { kind: 'you' }, sinceMs: NOW };
+    if (result !== 'no report') report(mine);
+    page.show([C]);
+    assert.deepEqual(sent.at(-1), empty);
+    assert.equal(page.view(C), 'idle', 'wait for the final host reply');
+    if (result === 'replacement') report({ ...mine, sinceMs: NOW + 1 });
+    requests[0].resolve(result === 'refusal' ? { type: 'failed', message: 'Refused.' } : { type: 'done' });
+    await pending;
+    if (result === 'no report') report(mine);
+    page.show([C]);
+    assert.equal(page.view(C), result === 'success' ? 'open' : 'idle', result);
+    assert.deepEqual(sent.at(-1), result === 'success' ? { type: 'showDevices', deviceIds: [C] } : empty);
+    assert.equal(requests.length, 1);
+    report();
+    assert.equal(page.view(C), 'idle', 'a later release does not invite a new claim');
+  }
+});
+
+test('an explicitly shown legacy tile stays declared through the exact transfer only', async () => {
+  for (const result of ['success', 'refusal', 'replacement', 'leave', 'never shown']) {
+    const { page, requests, report, ask, emit, sent } = deferredControl(14);
+    const show = (ids = [D]) => page.show(ids);
+    emit('devices', { devices: [{ id: D }] });
+    report(fromHost[3]);
+    const shown = { type: 'showDevices', deviceIds: [D] };
+    const empty = { type: 'showDevices', deviceIds: [] };
+    const initial = result === 'never shown' ? empty : shown;
+    if (result !== 'never shown') page.open(D);
+    show();
+    assert.deepEqual(sent, [initial]);
+    const question = ask(D);
+    assert.ok(question);
+    const starts: string[] = [];
+    const pending = page.takeOver(question, id => starts.push(id));
+    page.streamEnded(D, 'The spectator stream ended.');
+    show();
+    const claimed: DeviceSessionMessage = { deviceId: D, holder: { kind: 'you' }, sinceMs: NOW };
+    report(claimed);
+    show();
+    assert.deepEqual(sent, [initial], 'changing holder before confirmation must not change the view');
+    if (result === 'replacement') report({ ...claimed, sinceMs: NOW + 1 });
+    if (result === 'leave') {
+      page.leave(D);
+      show([]);
+      show();
+      assert.deepEqual(sent.at(-1), empty, 'a tile that left must not be opened again');
+    }
+    requests[0].resolve(result === 'refusal' ? { type: 'failed', message: 'Refused.' } : { type: 'done' });
+    await pending;
+    show();
+    if (result === 'success') {
+      assert.deepEqual(starts, [D]);
+    } else if (result === 'replacement' || result === 'refusal') {
+      assert.deepEqual(starts, []);
+      assert.deepEqual(sent.at(-1), empty);
+    } else {
+      assert.deepEqual(sent.at(-1), empty);
+    }
+    assert.equal(requests.length, 1);
+  }
+});
 
 test('cancelling Take Control sends nothing and keeps the cancelled prompt inert even after reopening', async () => {
   const { page, requests, toasts, report, ask } = deferredControl();
@@ -540,36 +838,218 @@ test('Take Control restarts only the stream that still shows that device across 
   };
 
   // Single view: restart only when D is still selected and not stopped or cycling.
-  assert.deepEqual(takeControlStreamStep(base), { main: 'restart', canvasId: null });
-  assert.deepEqual(takeControlStreamStep({ ...base, mainMirror: { deviceId: null, status: 'idle' } }), { main: 'restart', canvasId: null });
-  assert.deepEqual(takeControlStreamStep({ ...base, selectedId: B, mainMirror: { deviceId: B, status: 'live' } }), { main: 'leave', canvasId: null });
-  assert.deepEqual(takeControlStreamStep({ ...base, stoppedMirrorId: D }), { main: 'leave', canvasId: null });
-  assert.deepEqual(takeControlStreamStep({ ...base, cycling: true }), { main: 'leave', canvasId: null });
-  assert.deepEqual(takeControlStreamStep({ ...base, deviceState: 'shutdown' }), { main: 'leave', canvasId: null });
+  assert.deepEqual(takeControlStreamStep(base), { main: 'restart', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, mainMirror: { deviceId: null, status: 'idle' } }), { main: 'restart', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, selectedId: B, mainMirror: { deviceId: B, status: 'live' } }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, stoppedMirrorId: D }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, cycling: true }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, deviceState: 'shutdown' }), { main: 'leave', canvasId: null, clearEndedStream: false });
 
   // Canvas view: restart D's canvas engine even when another device is selected, never the selected device.
   assert.deepEqual(
     takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: true, mainMirror: { deviceId: null, status: 'idle' } }),
-    { main: 'leave', canvasId: D },
+    { main: 'leave', canvasId: D, clearEndedStream: false },
   );
   assert.deepEqual(
     takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: true, mainMirror: { deviceId: D, status: 'ended' } }),
-    { main: 'clearEnded', canvasId: D },
+    { main: 'clearEnded', canvasId: D, clearEndedStream: false },
   );
   assert.deepEqual(
     takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: false, mainMirror: { deviceId: null, status: 'idle' } }),
-    { main: 'leave', canvasId: null },
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  // A device removed from Canvas never clears an ended stream or main mirror.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, canvasActive: true, selectedId: A, hasCanvasEngine: false, mainMirror: { deviceId: D, status: 'ended' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
   );
 
-  // Grid view: clear an ended hidden single-view mirror for D without starting a hidden main stream.
+  // Grid view: clear an ended hidden single-view mirror for D without starting a hidden main stream,
+  // or clear only D's orphaned endedStreams entry when the ended spectator was Canvas.
   assert.deepEqual(
-    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: D, status: 'ended' } }),
-    { main: 'clearEnded', canvasId: null },
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: D, status: 'ended' }, endedStream: true }),
+    { main: 'clearEnded', canvasId: null, clearEndedStream: false },
   );
   assert.deepEqual(
-    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: B, status: 'ended' } }),
-    { main: 'leave', canvasId: null },
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: true },
   );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: false }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: B, status: 'ended' }, endedStream: false }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, mainMirror: { deviceId: B, status: 'ended' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: true },
+  );
+  // Expressly stopped, cycling, or non-booted devices never clear endedStreams in Grid.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, stoppedMirrorId: D, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, cycling: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: true, deviceState: 'shutdown', mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+  // Leaving Grid for another Single device never clears D's endedStreams.
+  assert.deepEqual(
+    takeControlStreamStep({ ...base, gridActive: false, selectedId: B, mainMirror: { deviceId: B, status: 'live' }, endedStream: true }),
+    { main: 'leave', canvasId: null, clearEndedStream: false },
+  );
+});
+
+test('Canvas spectator stream ending then moving to Grid before confirmed Take Control retains the device without touching other ended streams', async () => {
+  const { page, requests, report, ask } = deferredControl();
+  const shownHistory: string[][] = [];
+  const mainActions: string[] = [];
+  const gridView = { view: 'grid' as const, selectedId: D, canvasIds: [], gridIds: [A, B, D] };
+  const recordShown = () => shownHistory.push(
+    shownDevices(gridView, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+  );
+  page.endedStreams.subscribe(recordShown);
+  page.takingOver.subscribe(recordShown);
+
+  // B is an unrelated ended device; A is free; D is agent-held on Canvas.
+  report({ deviceId: B, holder: { kind: 'you' }, sinceMs: NOW - 5_000 }, fromHost[3]);
+  page.streamEnded(B, 'Unrelated session ended.');
+  const question = ask(D);
+  assert.ok(question);
+  const pending = page.takeOver(question, (id) => {
+    const step = takeControlStreamStep({
+      deviceId: id,
+      deviceState: 'booted',
+      gridActive: true,
+      canvasActive: false,
+      selectedId: D,
+      stoppedMirrorId: null,
+      cycling: false,
+      mainMirror: { deviceId: null, status: 'idle' },
+      hasCanvasEngine: false,
+      endedStream: page.endedStreams.getSnapshot().has(id),
+    });
+    mainActions.push(step.main);
+    if (step.clearEndedStream) page.streamEnded(id, null);
+  });
+
+  // Canvas spectator stream ends during Take Control, then user switches Canvas -> Grid before done.
+  page.streamEnded(D, 'You no longer have access to Phone.');
+  assert.deepEqual(
+    shownDevices(gridView, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [D],
+    'D stays shown in Grid while Take Control is in flight; free A and unrelated ended B stay out',
+  );
+  report({ deviceId: B, holder: { kind: 'you' }, sinceMs: NOW - 5_000 }, { deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+  requests[0].resolve({ type: 'done' });
+  await pending;
+
+  assert.deepEqual(mainActions, ['leave'], 'idle hidden single mirror is neither stopped nor restarted');
+  assert.equal(page.endedStreams.getSnapshot().has(D), false, 'confirmed Take Control clears D from endedStreams');
+  assert.equal(page.endedStreams.getSnapshot().has(B), true, 'unrelated ended device B stays ended');
+  assert.deepEqual(
+    shownDevices(gridView, page.book.getSnapshot(), page.endedStreams.getSnapshot(), page.takingOver.getSnapshot()),
+    [D],
+    'D remains shown in Grid after takingOver clears',
+  );
+  assert.ok(
+    shownHistory.slice(-2).every((ids) => ids.length === 1 && ids[0] === D),
+    'D never flickers out of shownDevices during handoff settlement',
+  );
+});
+
+test('refused, stale, late, removed, or expressly ended Canvas->Grid takeovers never clear endedStreams or reclaim the device', async () => {
+  const scenarios = ['refused', 'other-then-you', 'removed', 'endSession', 'reconnected'] as const;
+  for (const kind of scenarios) {
+    const { page, requests, emit, report, ask } = deferredControl();
+    let callbacks = 0;
+    emit('devices', { devices: [{ id: D, name: 'Phone' }] });
+    report(fromHost[3]);
+    const question = ask(D);
+    assert.ok(question);
+    const pending = page.takeOver(question, (id) => {
+      callbacks += 1;
+      const step = takeControlStreamStep({
+        deviceId: id,
+        deviceState: 'booted',
+        gridActive: true,
+        canvasActive: false,
+        selectedId: D,
+        stoppedMirrorId: null,
+        cycling: false,
+        mainMirror: { deviceId: null, status: 'idle' },
+        hasCanvasEngine: false,
+        endedStream: page.endedStreams.getSnapshot().has(id),
+      });
+      if (step.clearEndedStream) page.streamEnded(id, null);
+    });
+    page.streamEnded(D, 'You no longer have access to Phone.');
+    if (kind === 'refused') {
+      requests[0].resolve({ type: 'failed', code: 'busy', message: 'Refused.' });
+    } else if (kind === 'other-then-you') {
+      report({ ...fromHost[1], deviceId: D });
+      report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+      requests[0].resolve({ type: 'done' });
+    } else if (kind === 'removed') {
+      emit('devices', { devices: [] });
+      requests[0].resolve({ type: 'done' });
+    } else if (kind === 'endSession') {
+      report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+      const ended = page.endSession(D);
+      requests[1].resolve({ type: 'done' });
+      await ended;
+      requests[0].resolve({ type: 'done' });
+    } else if (kind === 'reconnected') {
+      emit('disconnected');
+      emit('established');
+      report({ deviceId: D, holder: { kind: 'you' }, sinceMs: NOW });
+      requests[0].resolve({ type: 'done' });
+    }
+    await pending;
+    assert.equal(callbacks, 0, `${kind}: onTakeControl must not run`);
+    assert.equal(page.endedStreams.getSnapshot().has(D), true, `${kind}: endedStreams must keep D`);
+    assert.deepEqual(
+      shownDevices(
+        { view: 'grid', selectedId: D, canvasIds: [], gridIds: [D] },
+        page.book.getSnapshot(),
+        page.endedStreams.getSnapshot(),
+        page.takingOver.getSnapshot(),
+      ),
+      [],
+      `${kind}: D must stay excluded from Grid shownDevices`,
+    );
+  }
+});
+
+test('Automatic previews take no free device on a sessions host, even before the first report', () => {
+  const snapshot = book(fromHost);
+  const free = snapshot.session('unlisted');
+  assert.equal(mayPreview(free, false), true, 'a direct host keeps the running devices visible');
+  assert.equal(mayPreview(free, true), false, 'an empty or pending report grants no preview');
+  assert.equal(mayPreview(snapshot.session(A), true), true, 'your device');
+  assert.equal(mayPreview(snapshot.session(B), true), false, 'another person');
+  assert.equal(mayPreview(snapshot.session(C), true), false, 'waiting for someone else');
+  assert.equal(mayPreview(snapshot.session(D), true), true, 'watch an agent');
+});
+
+test('GridPanel and App wire endedStreams and stoppedMirrorId guards alongside targeted clearEndedStream', () => {
+  const gridSource = readFileSync(new URL('../../Web/src/components/GridPanel.tsx', import.meta.url), 'utf8');
+  assert.match(gridSource, /useEndedStreams/, 'GridPanel reads endedStreams so ended devices do not resume in Grid');
+  assert.match(gridSource, /stoppedMirrorId/, 'GridPanel respects stoppedMirrorId so expressly stopped devices do not resume in Grid');
+  assert.match(gridSource, /keepsEnded:\s*\(\)\s*=>\s*pageSessions\.keepsSessions/, 'GridTile Mirror preserves host-ended streams on a sessions host');
+  assert.match(gridSource, /onEnded:\s*\(deviceId,\s*reason\)\s*=>\s*pageSessions\.streamEnded\(deviceId,\s*reason\)/, 'GridTile Mirror reports stream ends to pageSessions');
+
+  const appSource = readFileSync(new URL('../../Web/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /endedStream:\s*pageSessions\.endedStreams\.getSnapshot\(\)\.has\(id\)/, 'App passes endedStream for targeted Canvas->Grid cleanup');
+  assert.match(appSource, /if\s*\(step\.clearEndedStream\)\s*pageSessions\.streamEnded\(id,\s*null\)/, 'App clears only the confirmed device endedStreams entry');
+  assert.match(appSource, /<GridPanel[^>]*waiting=\{!connected \|\| !devicesReady \|\| canvas\.waitingForSessions\}/, 'Grid waits for the same session report as Canvas');
+  assert.match(appSource, /<GridPanel[\s\S]*stoppedMirrorId=\{stoppedMirrorId\}/, 'App passes stoppedMirrorId to GridPanel');
 });
 
 test('streamStep waits for in-flight Take Over cleanup before starting a previously unshown mirror', () => {
@@ -730,7 +1210,7 @@ test('end-to-end Take Control flow coordinates confirmation, stream restart and 
 test('SessionBar, SessionLayer and ToolsPanel wire repeat-confirmation guards and holder-keyed Settings', () => {
   const sessionsSource = readFileSync(new URL('../../Web/src/components/Sessions.tsx', import.meta.url), 'utf8');
   assert.match(sessionsSource, /key=\{bar\.action\.kind\}/, 'SessionBar keys its button by action kind so focus never morphs into End Session');
-  assert.match(sessionsSource, /disabled=\{takingOver\}/, 'SessionBar disables the action button while Take Control is in flight');
+  assert.match(sessionsSource, /disabled=\{takingOver \|\| ending\}/, 'SessionBar disables the action button during Take Control and End Session');
   assert.match(sessionsSource, /onClose=\{\(\) => \{[\s\S]*pageSessions\.question\.set\(null\)/, 'SessionLayer clears stale questions when the dialog closes');
 
   const toolsSource = readFileSync(new URL('../../Web/src/components/ToolsPanel.tsx', import.meta.url), 'utf8');
