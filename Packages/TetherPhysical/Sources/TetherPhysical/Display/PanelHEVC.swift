@@ -161,6 +161,13 @@ final class PanelHEVC {
     private var session: VTDecompressionSession?
     private var adaptive = false
     private var lastResolution: PanelResolution?
+    /// Whether the sender may code pictures smaller than the stream's size (the standard
+    /// profile's resolution adaptation). Strips of the Remote Desktop profile are always whole.
+    private let adaptiveResolution: Bool
+
+    init(adaptiveResolution: Bool = true) {
+        self.adaptiveResolution = adaptiveResolution
+    }
 
     deinit {
         if let session { VTDecompressionSessionInvalidate(session) }
@@ -191,14 +198,20 @@ final class PanelHEVC {
             let session else { return false }
         format = description
         VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        adaptive = VTSessionSetProperty(session, key: "NegotiationDetails" as CFString, value: "RVRA1:0;SW:1;FLS" as CFString) == noErr
+        adaptive = adaptiveResolution && VTSessionSetProperty(session, key: "NegotiationDetails" as CFString, value: "RVRA1:0;SW:1;FLS" as CFString) == noErr
             && VTSessionSetProperty(session, key: "VideoResolutionAdaptationType" as CFString, value: 3 as CFNumber) == noErr
         return true
     }
 
-    func decode(_ units: [Data], receive: @escaping @Sendable (IOSurface) -> Void) -> Bool {
+    /// Decodes one picture and hands its pixels to `receive`, scaled up to the full picture when
+    /// the sender coded it smaller. `resolution` is the coded size when the caller already read it
+    /// from the control trailer (and removed the trailer); otherwise the last slice is searched for
+    /// one. With `display` false the picture is decoded as a reference only and `receive` is not
+    /// called.
+    func decode(_ units: [Data], resolution: PanelResolution? = nil, display: Bool = true,
+                receive: @escaping @Sendable (IOSurface) -> Void) -> Bool {
         var bytes = Data()
-        var active: PanelResolution?
+        var active = resolution
         let lastSlice = units.lastIndex { $0.count >= 2 && ($0[$0.startIndex] >> 1) & 63 < 32 }
         for (index, unit) in units.enumerated() where unit.count >= 2 {
             let kind = Int((unit[unit.startIndex] >> 1) & 63)
@@ -206,8 +219,8 @@ final class PanelHEVC {
                 if parameters[kind] != unit { parameters[kind] = unit; format = nil }
             } else if kind < 32 {
                 if (16...21).contains(kind) { lastResolution = nil }
-                let trailer = index == lastSlice ? PanelResolution.trailer(in: unit) : nil
-                active = trailer?.resolution
+                let trailer = index == lastSlice && resolution == nil ? PanelResolution.trailer(in: unit) : nil
+                if trailer != nil { active = trailer?.resolution }
                 let size = unit.count - (trailer?.length ?? 0)
                 withUnsafeBytes(of: UInt32(size).bigEndian) { bytes.append(contentsOf: $0) }
                 bytes.append(unit.prefix(size))
@@ -231,9 +244,13 @@ final class PanelHEVC {
                 sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1,
                 sampleSizeArray: [bytes.count], sampleBufferOut: &sample) == noErr, let sample else { return false }
         let decoded = Mutex(false)
-        let result = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
+        let result = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: display ? [] : [._DoNotOutputFrame],
             frameOptions: adaptive ? options as CFDictionary : nil, infoFlagsOut: nil) {
             status, flags, image, _, _ in
+            if !display {
+                decoded.withLock { $0 = status == noErr }
+                return
+            }
             guard status == noErr, !flags.contains(.frameDropped), let image,
                   let surface = CVPixelBufferGetIOSurface(image)?.takeUnretainedValue(),
                   let output = coded.expanded(unsafeBitCast(surface, to: IOSurface.self), to: full) else { return }
