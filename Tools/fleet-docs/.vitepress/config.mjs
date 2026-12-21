@@ -38,7 +38,7 @@ const groups = [
   ['Architecture', [
     ['fleet-architecture.md', 'Engineering handbook'],
     ['fleet-architecture-c4.md', 'C4 architecture views'],
-    ['fleet-architecture-runtime.md', 'Sequences and state machines'],
+    ['fleet-architecture-runtime.md', 'Device Router and runtime'],
     ['fleet-architecture-data.md', 'Data model and persistence'],
     ['fleet-architecture-operations.md', 'Deployment and capacity'],
     ['fleet-architecture-decisions.md', 'Decision records'],
