@@ -325,13 +325,14 @@ final class AndroidVideoDisplay: DeviceDisplay {
             sampleBuffer: sampleBuffer,
             flags: [],
             infoFlagsOut: &infoFlags
-        ) { [weak self] status, _, imageBuffer, _, _ in
+        ) { [weak self] status, _, imageBuffer, presentationTime, _ in
             guard status == noErr, let imageBuffer else { return }
-            self?.deliver(pixelBuffer: imageBuffer)
+            self?.deliver(pixelBuffer: imageBuffer, sourceTime: presentationTime.isNumeric ? presentationTime.seconds : nil)
         }
     }
 
-    private func deliver(pixelBuffer: CVPixelBuffer) {
+    /// - Parameter sourceTime: When the device drew the picture, on its own clock.
+    private func deliver(pixelBuffer: CVPixelBuffer, sourceTime: TimeInterval?) {
         let geometry = state.withLock { $0.geometry }
         let rotation = geometry?.rotation ?? 0
         let turns = AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: rotation)
@@ -346,7 +347,7 @@ final class AndroidVideoDisplay: DeviceDisplay {
         let frame = state.withLock { state -> DisplayFrame? in
             guard !state.invalidated else { return nil }
             state.sequence += 1
-            return DisplayFrame(surface: surface, sequence: state.sequence)
+            return DisplayFrame(surface: surface, sequence: state.sequence, sourceTime: sourceTime)
         }
         if let frame {
             broadcaster.send(frame)

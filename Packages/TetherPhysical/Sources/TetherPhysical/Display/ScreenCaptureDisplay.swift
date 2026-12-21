@@ -362,8 +362,10 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
         else { return }
         let surface = unsafeBitCast(surfaceRef, to: IOSurface.self)
         let presentation = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
-        let latency = presentation.isValid ? CMTimeGetSeconds(CMTimeSubtract(hostNow, presentation)) : nil
+        let arrival = HostClock.now
+        // On the host clock, unless the session follows another one: the figure is then out of
+        // range and is left out below.
+        let latency = presentation.isNumeric ? arrival - presentation.seconds : nil
         let primaries = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String
         let transfer = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -386,7 +388,10 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
             if let primaries {
                 state.info.colorSpaceName = Self.colorSpaceName(primaries: primaries)
             }
-            return DisplayFrame(surface: surface, sequence: state.sequence)
+            return DisplayFrame(
+                surface: surface, sequence: state.sequence,
+                sourceTime: presentation.isNumeric ? presentation.seconds : nil, arrivalTime: arrival
+            )
         }
         broadcaster.send(frame)
     }

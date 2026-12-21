@@ -407,9 +407,9 @@ final class AndroidDisplay: DeviceDisplay {
         guard converted else { return }
 
         let now = ContinuousClock.now
-        let delay: Double? =
-            image.timestampMicroseconds > 0
-            ? Date().timeIntervalSince1970 - Double(image.timestampMicroseconds) / 1e6 : nil
+        // The emulator stamps each picture with the time of day it took it.
+        let sourceTime = image.timestampMicroseconds > 0 ? Double(image.timestampMicroseconds) / 1e6 : nil
+        let delay = sourceTime.map { Date().timeIntervalSince1970 - $0 }
         let frame = state.withLock { state -> DisplayFrame? in
             guard state.stream?.token == token, state.stream?.ended == false else { return nil }
             state.stream?.receivedFrame = true
@@ -417,7 +417,7 @@ final class AndroidDisplay: DeviceDisplay {
             state.transport.receivedMMAPFrame = !usesInlinePixels
             state.retryDelay = 0.5
             state.sequence += 1
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
+            let frame = DisplayFrame(surface: surface, sequence: state.sequence, sourceTime: sourceTime)
             state.latest = frame
             state.lastFrameAt = now
             if state.fingerprint != fingerprint {

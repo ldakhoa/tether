@@ -32,6 +32,21 @@ struct PanelStreamHealth {
     }
 }
 
+/// Turns a stream's RTP timestamps, 32 bits of a 24 kHz clock that wrap after two days, into
+/// seconds that keep counting.
+struct PanelMediaTime {
+    static let ticksPerSecond = 24_000.0
+
+    private var last: UInt32?
+    private var ticks: Int64 = 0
+
+    mutating func seconds(at timestamp: UInt32) -> TimeInterval {
+        if let last { ticks += Int64(Int32(bitPattern: timestamp &- last)) }
+        last = timestamp
+        return TimeInterval(ticks) / Self.ticksPerSecond
+    }
+}
+
 struct PanelStream: Sendable {
     let helper: URL
     let identifier: String
@@ -103,6 +118,7 @@ struct PanelStream: Sendable {
         remote.sin6_port = port.bigEndian
         guard withUnsafePointer(to: &remote, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, size) } }) == 0 else { return false }
         var stream = PanelRTP()
+        var mediaTime = PanelMediaTime()
         let decoder = PanelHEVC()
         let health = Mutex(PanelStreamHealth(opened: .now))
         var packet = [UInt8](repeating: 0, count: 65536)
@@ -145,8 +161,11 @@ struct PanelStream: Sendable {
                 feedback = now
             }
             let sequence = UInt64(stream.sequence ?? 0)
+            let sourceTime = mediaTime.seconds(at: timestamp)
             if !decoder.decode(units, receive: { surface in
-                if receive(DisplayFrame(surface: surface, sequence: sequence)) { health.withLock { $0.picture(at: .now) } }
+                if receive(DisplayFrame(surface: surface, sequence: sequence, sourceTime: sourceTime)) {
+                    health.withLock { $0.picture(at: .now) }
+                }
             }) { stream.decoderFailed() }
         }
         return health.withLock { $0.delivered }

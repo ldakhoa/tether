@@ -104,8 +104,9 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         return publish(surface, video: false)
     }
 
+    /// - Parameter source: The frame the picture came in, for its times. Nil for a screenshot.
     @discardableResult
-    func publish(_ surface: IOSurface, video: Bool, pending: Bool = false) -> DisplayFrame {
+    func publish(_ surface: IOSurface, video: Bool, pending: Bool = false, from source: DisplayFrame? = nil) -> DisplayFrame {
         state.withLock { state -> DisplayFrame in
             if let last = state.lastVideo, state.liveStream || ContinuousClock.now - last < .seconds(1),
                 !video || pending, let latestFrame { return latestFrame }
@@ -114,7 +115,10 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
             state.lastError = nil
             state.frameTimes.append(.now)
             if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
+            let frame = DisplayFrame(
+                surface: surface, sequence: state.sequence,
+                sourceTime: source?.sourceTime, arrivalTime: source?.arrivalTime ?? HostClock.now
+            )
             broadcaster.send(frame)
             return frame
         }

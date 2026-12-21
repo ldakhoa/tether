@@ -356,7 +356,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         guard let target, let native = PanelVideo.nativeSurface(surface, for: target.info, orientation: orientation,
             allowBlack: selectedPanel != nil),
             self.display === target else { return false }
-        target.publish(native, video: true)
+        target.publish(native, video: true, from: frame)
         return true
     }
 
@@ -619,7 +619,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         if let old {
             if let pending, ContinuousClock.now - pending.received < .milliseconds(400),
                 let native = PanelVideo.nativeSurface(pending.frame.surface, for: panel.info, orientation: orientation) {
-                display.publish(native, video: true, pending: true)
+                display.publish(native, video: true, pending: true, from: pending.frame)
             }
             announceDisplay()
             old.stop()

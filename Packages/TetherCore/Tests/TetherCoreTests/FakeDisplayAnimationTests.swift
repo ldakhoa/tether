@@ -182,7 +182,7 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         let publishedLastFrame = DispatchSemaphore(value: 0)
         let animator = FakeDisplayAnimator(
             width: width, height: 120, scale: 1, framesPerSecond: 60, jitterMicroseconds: 6000
-        ) { surface in
+        ) { surface, _ in
             let count = received.withLock { bars in
                 bars.append(barPosition(in: surface, row: 100))
                 return bars.count
@@ -206,14 +206,18 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
 
     @Test func coalescedTicksAdvanceOneFrameAndCountEachMiss() {
         let received = Mutex<[Int?]>([])
-        let animator = FakeDisplayAnimator(width: 240, height: 120, scale: 1, framesPerSecond: 60) { surface in
+        let drawn = Mutex<[Int]>([])
+        let animator = FakeDisplayAnimator(width: 240, height: 120, scale: 1, framesPerSecond: 60) { surface, drawnAt in
             received.withLock { $0.append(barPosition(in: surface, row: 100)) }
+            drawn.withLock { $0.append(Int((drawnAt * 60).rounded())) }
         }
 
         #expect(animator.start(tickCounts: [1, 4, 2, 1]) == 5)
         let statistics = animator.statistics
         let expected: [Int?] = (0...4).map { $0 * FakeDisplay.animationBarStep }
         #expect(received.withLock { $0 } == expected)
+        // A frame's time counts the ticks that were merged away before it.
+        #expect(drawn.withLock { $0 } == [0, 1, 5, 7, 8])
         #expect(statistics.frames == 5)
         #expect(statistics.missedTicks == 4)
         #expect(statistics.longestDelayMicros == 0)

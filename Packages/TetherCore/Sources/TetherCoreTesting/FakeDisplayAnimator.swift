@@ -56,19 +56,24 @@ extension FakeDisplay {
     /// generator seeded with `seed`, so a run can be repeated. The picture still advances one step
     /// a frame. The delay is kept below the frame interval, so frames stay in order and none is
     /// skipped.
-    public func startAnimating(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1) {
+    ///
+    /// With `stampsFrames`, each frame carries the time it was drawn at as its `sourceTime`, as the
+    /// video of a real device does. Without it the display cannot tell, as a simulator's cannot.
+    public func startAnimating(
+        framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1, stampsFrames: Bool = false
+    ) {
         let rate = min(max(framesPerSecond.isFinite ? framesPerSecond : 60, 1), 1000)
         let jitter = min(max(jitterMilliseconds.isFinite ? jitterMilliseconds : 0, 0), 0.8 * 1000 / rate)
         let animator = FakeDisplayAnimator(
             width: Int(info.pixelSize.width), height: Int(info.pixelSize.height), scale: info.scale,
             framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed, still: pictureImage()
-        ) { [weak self] surface in
+        ) { [weak self] surface, drawnAt in
             guard let self else { return }
             let next = sequence.withLock { value -> UInt64 in
                 value += 1
                 return value
             }
-            broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+            broadcaster.send(DisplayFrame(surface: surface, sequence: next, sourceTime: stampsFrames ? drawnAt : nil))
         }
         let previous = self.animator.withLock { current -> FakeDisplayAnimator? in
             defer { current = animator }
@@ -102,14 +107,17 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let intervalNanoseconds: Int
     private let jitterMicroseconds: Int
     private var random: SplitMix64
-    private let publish: @Sendable (IOSurface) -> Void
+    /// Takes a frame and when it was due, on `HostClock`.
+    private let publish: @Sendable (IOSurface, TimeInterval) -> Void
     private let queue = DispatchQueue(label: "dev.tether.fake-display-animation", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     // The animation queue tallies the raw tick counts from the timer.
     private var timerTicks = 0
     private var deliveries = 0
+    /// When frame 0 was drawn: frame times are counted from it.
+    private var startedAt: TimeInterval = 0
     // Only the animation queue reads or replaces this frame.
-    private var pendingFrame: IOSurface?
+    private var pendingFrame: (surface: IOSurface, drawnAt: TimeInterval)?
     private let ring: [IOSurface]
     /// The prepared picture: the rows pattern, `height + period` rows tall, with the surfaces' row stride.
     private let pattern: UnsafeMutableRawPointer
@@ -125,7 +133,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     init(
         width: Int, height: Int, scale: Double, framesPerSecond: Double, jitterMicroseconds: Int = 0, seed: UInt64 = 1,
-        still: CGImage? = nil, publish: @escaping @Sendable (IOSurface) -> Void
+        still: CGImage? = nil, publish: @escaping @Sendable (IOSurface, TimeInterval) -> Void
     ) {
         self.width = width
         self.height = height
@@ -157,7 +165,10 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     /// Draws frame 0 now, then one frame every interval.
     func start() {
-        queue.sync { drawNextFrame() }
+        queue.sync {
+            startedAt = HostClock.now
+            drawNextFrame()
+        }
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         // A repeating timer's fire times are `start + n * interval`, with no leeway.
         // A late handler can still receive several elapsed ticks in one delivery.
@@ -209,9 +220,9 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     }
 
     private func publishPendingFrame() {
-        guard let surface = pendingFrame else { return }
+        guard let frame = pendingFrame else { return }
         pendingFrame = nil
-        publish(surface)
+        publish(frame.surface, frame.drawnAt)
         counts.withLock { $0.frames += 1 }
     }
 
@@ -267,7 +278,7 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1000)
         // Keep the drawing timer free to fire while a finished frame waits for delivery.
         let delay = jitterMicroseconds > 0 && number > 0 ? Int(random.next() % UInt64(jitterMicroseconds + 1)) : 0
-        pendingFrame = surface
+        pendingFrame = (surface, startedAt + Double(timerTicks) * Double(intervalNanoseconds) / 1e9)
         if delay == 0 {
             publishPendingFrame()
         } else {

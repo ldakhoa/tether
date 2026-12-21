@@ -19,9 +19,10 @@ extension DeviceSession {
 /// A frame that arrives too early is held until it may go, so the last picture after a burst
 /// of changes is always sent. An idle screen produces no frames at all, so a picture the encoder
 /// gives no frame for is encoded again from the display's latest picture unless a newer one
-/// follows it (see `encoderLost`). The capture time usually records delivery. If the display
-/// rewrites a held surface before it is encoded, the capture time records when the new pixels
-/// are sampled.
+/// follows it (see `encoderLost`). The capture time says when the device drew the picture, put on
+/// this Mac's clock (`FrameClock`), or when it was delivered if the source does not say. If the
+/// display rewrites a held surface before it is encoded, the capture time records when the new
+/// pixels are sampled.
 ///
 /// Congestion: while the socket has more than a few frames' worth of bytes queued, new pictures
 /// wait instead of being encoded, and the bitrate controller lowers the target.
@@ -66,8 +67,10 @@ actor StreamPipeline {
     private var mjpegEncoder: MjpegEncoder?
     private var sourceSize: CGSize = .zero
     private var pacer: FramePacer
-    /// The frame waiting for its turn, its arrival time, and its surface seed when first held.
-    private var pending: (frame: DisplayFrame, arrivedMicros: UInt64, seed: UInt32)?
+    /// The frame waiting for its turn, its times, and its surface seed when first held.
+    private var pending: (frame: DisplayFrame, times: PictureTimes, seed: UInt32)?
+    /// Puts the times the display's source stamps its frames with on this Mac's clock.
+    private var frameClock = FrameClock()
     /// The capture time of the last frame encoded, so that every frame's is later.
     private var lastCaptureMicros: UInt64 = 0
     /// When the display delivered its last picture (`RemoteClock`), for the statistics.
@@ -230,7 +233,7 @@ actor StreamPipeline {
             if reportsFoldableModel {
                 statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) stand-in")
             }
-            submit(standIn, arrivedMicros: RemoteClock.nowMicros())
+            submit(standIn, times: .now)
         }
         frameTask = Task { [weak self] in
             for await frame in frames {
@@ -315,6 +318,7 @@ actor StreamPipeline {
             resend?.cancel()
             resend = nil
             pending = nil
+            frameClock.reset()
             pacer.reset()
             try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
             let info = info()
@@ -468,10 +472,10 @@ actor StreamPipeline {
         forceKeyframe = true
         if let pending {
             pacer.reset()
-            submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+            submit(pending.frame, times: pending.times, heldSeed: pending.seed)
         } else if let latest = display.latestFrame ?? display.standInFrame {
             pacer.reset()
-            submit(latest, arrivedMicros: RemoteClock.nowMicros())
+            submit(latest, times: .now)
         }
     }
 
@@ -723,9 +727,9 @@ actor StreamPipeline {
         // As for a keyframe request: the pictures the silent encoder lost do not hold this one back.
         pacer.reset()
         if let pending {
-            submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+            submit(pending.frame, times: pending.times, heldSeed: pending.seed)
         } else if let latest = display.latestFrame ?? display.standInFrame {
-            submit(latest, arrivedMicros: RemoteClock.nowMicros())
+            submit(latest, times: .now)
         }
     }
 
@@ -755,7 +759,7 @@ actor StreamPipeline {
         guard !Task.isCancelled else { return }
         resend = nil
         guard !stopped, pending == nil, let latest = display.latestFrame ?? display.standInFrame else { return }
-        submit(latest, arrivedMicros: RemoteClock.nowMicros())
+        submit(latest, times: .now)
     }
 
     private nonisolated func send(_ frame: EncodedFrame) {
@@ -813,10 +817,19 @@ actor StreamPipeline {
             if let gap { counts.arrivalGaps.append(gap) }
             counts.mostQueued = max(counts.mostQueued, queued)
         }
-        submit(frame, arrivedMicros: arrivedMicros)
+        submit(frame, times: PictureTimes(drawnMicros: drawnMicros(frame, now: arrivedMicros), arrivedMicros: arrivedMicros))
     }
 
-    private func submit(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32? = nil) {
+    /// When the device drew a picture that has just come from the display. The browser and the iOS
+    /// app space the pictures by it, so it is the source's own time where there is one: the time the
+    /// picture came would carry the unevenness of its way here into their timeline.
+    private func drawnMicros(_ frame: DisplayFrame, now: UInt64) -> UInt64 {
+        let drawn = UInt64(max(0, frameClock.hostTime(of: frame)) * 1_000_000)
+        // The picture a display kept from before the stream began is what the device shows now.
+        return now &- drawn < 100_000 ? min(drawn, now) : now
+    }
+
+    private func submit(_ frame: DisplayFrame, times: PictureTimes, heldSeed: UInt32? = nil) {
         guard !stopped, !foldable || session.display === display else { return }
         let now = ContinuousClock.now
         var wait: Duration?
@@ -835,9 +848,9 @@ actor StreamPipeline {
                 if congested { counts.congested += 1 } else { counts.paced += 1 }
             }
             if congested, reportsFoldableModel {
-                statisticsLog?("model video \(streamID) \(arrivedMicros) congested")
+                statisticsLog?("model video \(streamID) \(times.arrivedMicros) congested")
             }
-            pending = (frame, arrivedMicros, heldSeed ?? frame.surface.seed)
+            pending = (frame, times, heldSeed ?? frame.surface.seed)
             if trailing == nil {
                 trailing = Task { [weak self] in
                     // The wait is a few milliseconds: wake close to its end, not whenever the
@@ -852,7 +865,7 @@ actor StreamPipeline {
             // A newer picture than the one waiting, allowed before the waiting one's timer fired.
             statistics.update { $0.replaced += 1 }
         }
-        encode(frame, arrivedMicros: arrivedMicros, heldSeed: heldSeed)
+        encode(frame, times: times, heldSeed: heldSeed)
     }
 
     private func flushPending() {
@@ -860,10 +873,10 @@ actor StreamPipeline {
         trailing = nil
         guard let pending else { return }
         self.pending = nil
-        submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+        submit(pending.frame, times: pending.times, heldSeed: pending.seed)
     }
 
-    private func encode(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32?) {
+    private func encode(_ frame: DisplayFrame, times: PictureTimes, heldSeed: UInt32?) {
         trailing?.cancel()
         trailing = nil
         resend?.cancel()
@@ -880,18 +893,18 @@ actor StreamPipeline {
             pacer.encoded(at: .now)
             statistics.update { $0.encoded += 1 }
             let pixelsChanged = heldSeed.map { $0 != frame.surface.seed } ?? false
-            let sampledMicros = pixelsChanged ? RemoteClock.nowMicros() : arrivedMicros
+            let sampledMicros = pixelsChanged ? RemoteClock.nowMicros() : times.drawnMicros
             let captureMicros = max(sampledMicros, lastCaptureMicros + 1)
             lastCaptureMicros = captureMicros
             if let mjpegEncoder {
                 let data = try mjpegEncoder.encode(frame.surface, colorSpace: display.info.colorSpace)
                 send(EncodedFrame(
-                    keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros
+                    keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: times.arrivedMicros
                 ))
             } else {
                 pictureTag &+= 1
                 try encoder?.encode(
-                    frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force, tag: pictureTag
+                    frame.surface, captureMicros: captureMicros, arrivedMicros: times.arrivedMicros, forceKeyframe: force, tag: pictureTag
                 )
             }
         } catch let failure as VideoEncoder.EncodeFailure {
@@ -916,6 +929,18 @@ actor StreamPipeline {
             encoder?.setBitrate(Int(target))
             mjpegEncoder?.adjustQuality(congested: target < previous)
         }
+    }
+}
+
+/// When a picture was drawn and when it came, on `RemoteClock`.
+private struct PictureTimes {
+    var drawnMicros: UInt64
+    var arrivedMicros: UInt64
+
+    /// A picture sent again, or one the display had before the stream began.
+    static var now: PictureTimes {
+        let now = RemoteClock.nowMicros()
+        return PictureTimes(drawnMicros: now, arrivedMicros: now)
     }
 }
 

@@ -43,10 +43,20 @@ public struct DisplayFrame: @unchecked Sendable {
     public let surface: IOSurface
     /// Increases by one for every frame this display delivers.
     public let sequence: UInt64
+    /// When the device drew the picture, in seconds on a steady clock of the source's choosing: only
+    /// the time between two frames of the same display means anything (`FrameClock` puts it on this
+    /// Mac's clock). Nil when the source cannot tell, as with screenshots and simulators.
+    public let sourceTime: TimeInterval?
+    /// When the picture was ready on this Mac, on `HostClock`.
+    public let arrivalTime: TimeInterval
 
-    public init(surface: IOSurface, sequence: UInt64) {
+    public init(
+        surface: IOSurface, sequence: UInt64, sourceTime: TimeInterval? = nil, arrivalTime: TimeInterval = HostClock.now
+    ) {
         self.surface = surface
         self.sequence = sequence
+        self.sourceTime = sourceTime
+        self.arrivalTime = arrivalTime
     }
 
     public var pixelSize: CGSize {
