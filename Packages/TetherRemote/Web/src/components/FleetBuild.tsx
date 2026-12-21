@@ -21,12 +21,13 @@ export function useFleetBuild(id: number | null) {
   return { build: build?.id === id ? build : null, error, retry: () => setRevision((value) => value + 1) };
 }
 
-export function FleetBuildBar({ id, details, refusal, device, showReview, busy, install }: {
+export function FleetBuildBar({ id, details, refusal, device, showReview, busy, qa, install }: {
   id: number;
   details: ReturnType<typeof useFleetBuild> | null;
   refusal: string | null;
-  device: { hostName: string; name: string } | null;
-  showReview: () => void;
+  device: { hostName: string | null; name: string } | null;
+  showReview?: () => void;
+  qa?: React.ReactNode;
   busy: boolean;
   install: () => void;
 }) {
@@ -40,21 +41,23 @@ export function FleetBuildBar({ id, details, refusal, device, showReview, busy, 
           {build && <><a className="hover:underline" href={build.app_id ? `/?app=${build.app_id}#builds` : '/#builds'}>{build.name}</a>
             <span aria-hidden className="text-secondary">›</span></>}
           <a className="hover:underline" href={review}>{build ? version || `Build ${id}` : 'Back to build'}</a>
-          {device && <>
+          {device?.hostName && <>
             <span aria-hidden className="text-secondary">›</span>
             <a className="hover:underline" href={`/?find=${encodeURIComponent(device.hostName)}#macs`}>{device.hostName}</a>
+          </>}
+          {device && <>
             <span aria-hidden className="text-secondary">›</span>
             <span className="text-primary" aria-current="page">{device.name}</span>
           </>}
         </nav>
         <span role={error ? 'alert' : 'status'}>
-          {build ? [refusal, device && 'Recordings are shared with this build.'].filter(Boolean).join(' ')
+          {build ? [refusal, showReview && 'Recordings are shared with this build.'].filter(Boolean).join(' ')
             : details ? error ?? 'Loading build…' : 'Select the linked device to use this build.'}
         </span>
       </div>
-      {device && <button type="button" className="push-button" onClick={showReview}>Build Review</button>}
+      {showReview && <button type="button" className="push-button" onClick={showReview}>Build Review</button>}
       {error && <button type="button" className="push-button" onClick={retry}>Retry</button>}
-      {build && !refusal && <button type="button" className="push-button" disabled={busy} onClick={install}>
+      {qa !== undefined ? qa : build && !refusal && <button type="button" className="push-button" disabled={busy} onClick={install}>
         Install Build
       </button>}
     </div>

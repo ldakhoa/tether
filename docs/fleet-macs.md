@@ -169,6 +169,10 @@ holds is one a member can open.
 
 ### The fleet page
 
+Open **Resources** in the sidebar to see all Macs, including disconnected ones.
+Use **Open Mac** on an available Mac or **Rescan** to refresh its inventory when permitted.
+The charts below the cards show changes over time.
+
 Each Mac's card shows whether it is connected, its processor and memory use, its free devices
 out of all of them, and one mark for its load, from the higher of processor and memory use:
 

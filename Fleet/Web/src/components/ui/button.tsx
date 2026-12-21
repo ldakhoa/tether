@@ -8,18 +8,22 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'border-transparent bg-primary text-primary-foreground shadow-xs hover:bg-primary-hover',
-        outline: 'border-input bg-card text-foreground shadow-xs hover:bg-accent',
+        tab: 'fleet-tab rounded-full border-transparent',
+        default: 'rounded-full border-transparent bg-primary text-primary-foreground shadow-xs hover:bg-primary-hover',
+        outline: 'rounded-full border-border bg-muted text-foreground shadow-xs hover:bg-accent',
         ghost: 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent',
         link: 'border-transparent text-foreground hover:underline underline-offset-4',
       },
       size: {
-        default: 'h-8 px-3',
+        default: 'h-7 px-2.5',
         sm: 'h-7 px-2.5',
-        icon: 'size-8',
-        'icon-sm': 'size-7',
+        icon: 'size-7 rounded-lg',
+        'icon-sm': 'size-7 rounded-lg',
       },
     },
+    compoundVariants: [
+      { variant: 'outline', size: ['icon', 'icon-sm'], className: 'border-transparent bg-transparent text-muted-foreground shadow-none hover:bg-accent hover:text-foreground' },
+    ],
     defaultVariants: { variant: 'default', size: 'default' },
   },
 );

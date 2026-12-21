@@ -16,6 +16,7 @@ import {
 } from '../../Web/src/lib/frameButtons.ts';
 import {
   decoding,
+  streamStatus,
   keysGoToDevice,
   pictureActivity,
 } from '../../Web/src/lib/sessionStatus.ts';
@@ -140,4 +141,18 @@ test('a held click holds a simulator’s button for as long, and presses anythin
   assert.deepEqual(frameClick({ holds: false }, 3_000, true), { type: 'press' });
   assert.equal(toolButtonName('volumeUp'), 'volume_up');
   assert.equal(toolButtonName('lock'), 'lock');
+});
+
+test('a quiet picture belongs in Info and only a detected stall interrupts mirroring', () => {
+  assert.equal(streamStatus(null).activity, 'Live');
+  assert.equal(streamStatus({ fps: 0 }).activity, 'Idle');
+  for (const fps of [0, 1, 30]) {
+    assert.equal(streamStatus({ fps }).warning, null);
+    for (const stall of ['host', 'picture'] as const) {
+      const state = streamStatus({ fps, stall });
+      assert.equal(state.activity, 'Stalled');
+      assert.ok(state.warning);
+      assert.equal(state.warning, state.note);
+    }
+  }
 });

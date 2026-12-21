@@ -1,6 +1,7 @@
 import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Choice, SearchField } from './Filters.tsx';
+import { AppsResize } from './SidebarResize.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { ArrowLeft, Box, Boxes, ChevronRight, Eye, Image, ListChecks, MonitorSmartphone, Timer } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
@@ -28,16 +29,17 @@ function Apps({ catalog }: { catalog: Catalog }) {
     <div className="fleet-app-list">
       {filterable && <div className="mb-2 flex"><SearchField group="apps" value={search} placeholder="Find an app" ariaLabel="Find an app" onChange={setSearch} /></div>}
       {visible.map(app => <button type="button" key={app.id} data-list-item="apps" data-list-key={`app:${app.id}`} aria-pressed={selected === app.id} onClick={() => selectApp(app.id)}
-        className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-hover aria-pressed:bg-selection aria-pressed:font-medium aria-pressed:text-accent-text">
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-muted aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-accent-text">
         <Box size={15} className="shrink-0" aria-hidden /><span className="min-w-0 wrap-anywhere">{app.name}</span>
       </button>)}
       {!visible.length && <p className="px-2 py-1.5 text-xs text-secondary">No matching apps</p>}
+      <AppsResize />
     </div>
   </>;
 }
 
 function Build({ build, review = false, preview }: { build: BuildRow; review?: boolean; preview?: () => void }) {
-  return <article className="flex flex-wrap items-center gap-3 px-4 py-3">
+  return <article className="flex flex-wrap items-center gap-2 px-3 py-2.5 hover:bg-muted/60">
     <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
       {review ? <h2 className="text-base font-semibold">{build.title}</h2> :
         <button type="button" data-list-item="main" data-list-key={`build:${build.id}`} onClick={build.open}
@@ -116,7 +118,7 @@ function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: Ab
 
 function Releases({ catalog }: { catalog: Catalog }) {
   const { selected, select, close } = usePreviewSelection<number>('build');
-  if (selected !== null && !catalog.items?.some(item => item.id === selected)) select(null);
+  if (selected !== null && (catalog.loading || !catalog.items?.some(item => item.id === selected))) select(null);
   if (!catalog.items) return null;
   const versions = new Map<string, BuildRow[]>();
   for (const build of catalog.items) {
@@ -127,14 +129,14 @@ function Releases({ catalog }: { catalog: Catalog }) {
   const ordered = [...versions.values()].flat();
   const index = ordered.findIndex(item => item.id === selected);
   const current = ordered[index];
-  return <div className="mt-3 grid min-w-0 gap-3">
-    {[...versions].map(([version, items], index) => <details key={version} open={index === 0} className="fleet-card group min-w-0">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 font-semibold">
+  return <div className={`mt-3 grid min-w-0${catalog.loading ? ' opacity-50 transition-opacity delay-150 duration-100 motion-reduce:duration-0' : ''}`}>
+    {[...versions].map(([version, items], index) => <details key={version} open={index === 0} className="fleet-group group min-w-0">
+      <summary className="fleet-heading">
         <ChevronRight size={14} className="shrink-0 text-secondary group-open:rotate-90" aria-hidden />
         <span className="min-w-0 wrap-anywhere">{version}</span>
-        <span className="ml-auto text-xs font-normal text-secondary">{items.length} {items.length === 1 ? 'build' : 'builds'}</span>
+        <span className="text-xs font-normal text-secondary">{items.length} {items.length === 1 ? 'build' : 'builds'}</span>
       </summary>
-      <div className="divide-y divide-separator border-t border-separator">
+      <div className="divide-y divide-separator border-b border-separator">
         {items.map(build => <Build key={build.id} build={build} preview={catalog.preview && (() => select(build.id))} />)}
       </div>
     </details>)}
@@ -143,7 +145,7 @@ function Releases({ catalog }: { catalog: Catalog }) {
       action={<Button size="sm" onClick={current.open}>Open Build <kbd>↵</kbd></Button>}>
       <ReviewPreview id={current.id} load={catalog.preview} />
     </PreviewDialog>}
-    {!catalog.items.length && <div className="fleet-card flex flex-col items-center gap-2 p-7 text-center text-secondary">
+    {!catalog.items.length && <div className="fleet-empty">
       <Boxes size={26} aria-hidden />{catalog.empty}
     </div>}
     {(catalog.previous || catalog.next) && <div className="flex flex-wrap items-center gap-2">
@@ -164,7 +166,7 @@ export const Builds = memo(function Builds({ library }: { library: BuildLibrary 
         <h3 className="text-sm font-semibold">No builds yet</h3>
         <p className="mt-1 text-[13px] text-muted-foreground">Shared builds appear here for testing and review. You can already explore the fleet without a build.</p>
       </div>
-      <a className={buttonVariants({ variant: 'outline' })} href="#macs"><MonitorSmartphone size={14} aria-hidden />Browse Devices</a>
+      <a className={buttonVariants()} href="#macs"><MonitorSmartphone size={14} aria-hidden />Browse Devices</a>
     </div>, waiting,
   );
   if ('review' in library) return createPortal(<>

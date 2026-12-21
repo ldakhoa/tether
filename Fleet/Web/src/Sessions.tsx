@@ -3,7 +3,7 @@ import { CopyLink } from './CopyLink.tsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { Choice, FilterShortcuts, SearchField } from './Filters.tsx';
+import { FilterTabs, FilterShortcuts, SearchField } from './Filters.tsx';
 import { listMove, recoverListFocus } from './listKeys.ts';
 import { filterSessions, sessionFilters, sessionNeighbors, sessionSearch, sessionSearchLink, shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
 
@@ -55,8 +55,8 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
   const expired = row.expires !== null && now >= row.expires;
   const visit = expired ? null : row.resume ?? row.review;
   return <div role="listitem" ref={item} tabIndex={-1} data-list-key={`session-row:${row.key}`}
-    className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:px-4">
-    <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
+    className="fleet-session-row hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring">
+    <div className="min-w-0 wrap-anywhere">
       <div className="font-medium">{row.href && context !== 'detail' ? <a data-list-item={context === 'list' ? 'main' : undefined}
         data-list-key={`session:${row.key}`} className="fleet-inline-link hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
       <div className="text-xs text-secondary">{row.detail}</div>
@@ -65,13 +65,13 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
         {context === 'detail' && row.build.bundle && <div className="mt-0.5 font-mono">{row.build.bundle}</div>}
       </div>}
     </div>
-    <div className="min-w-0 flex-1 basis-44 text-xs wrap-anywhere">
+    <div className="session-state min-w-0 wrap-anywhere">
       <div className="flex items-center gap-1.5 tabular-nums">
-        <Symbol size={14} className={row.waiting ? 'text-warning' : 'text-accent-text'} aria-hidden />{row.state(now)}
+        <Symbol size={14} className={row.waiting ? 'shrink-0 text-warning' : 'shrink-0 text-accent-text'} aria-hidden />{row.state(now)}
       </div>
-      <div className="mt-0.5 text-secondary">{row.holder}{row.started && ` · Started ${row.started}`}</div>
+      <div className="text-xs text-secondary">{row.holder}{row.started && ` · Started ${row.started}`}</div>
     </div>
-    {!expired && (share || row.end || row.transfer || visit) && <div className="flex min-w-0 flex-wrap items-center gap-2">
+    {!expired && (share || row.end || row.transfer || visit) && <div className="session-actions flex min-w-0 flex-wrap items-center gap-2">
       {share && <CopyLink kind="session" url={share} name={row.name} />}
       {row.end && <Button hub ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
         aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={() => setConfirming('end')}>End…</Button>}
@@ -138,7 +138,7 @@ function ReminderLink({ waiting, now, current }: { waiting: ActiveSession[]; now
 
 export function SessionList({ rows, context }: { rows: ActiveSession[]; context: SessionContext }) {
   const now = useSessionTime(rows);
-  return <div role="list" className="fleet-card divide-y divide-separator">
+  return <div role="list" className={`fleet-session-list divide-y divide-separator ${context === 'list' ? 'border-b border-border' : 'fleet-card'}`}>
     {rows.map(row => <Session key={`${row.key}:${row.waiting}:${row.expires !== null && now >= row.expires}`} row={row} context={context} now={now} />)}
   </div>;
 }
@@ -149,7 +149,8 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
   const shortcuts = useContext(FilterShortcuts);
   const [fromWaiting, setFromWaiting] = useState(recovery);
   const heading = useRef<HTMLHeadingElement>(null);
-  const previous = useRef(selected);
+  // A detail opened directly from workspace search also needs a keyboard target for Escape.
+  const previous = useRef<string | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const from = previous.current;
@@ -189,7 +190,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
   const detail = selected && !recovery;
   const visible = detail ? rows.filter(row => selected === row.href) : results;
   const neighbors = detail ? sessionNeighbors(results, selected, now) : null;
-  return <div ref={panel} className="flex flex-col gap-4" onKeyDown={event => {
+  return <div ref={panel} className={selected ? 'flex flex-col gap-3 pt-3' : ''} onKeyDown={event => {
     if (!selected || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="listbox"]')) return;
     const move = listMove(event.nativeEvent, false, shortcuts);
     if (event.key === 'Escape' && move === 'search') {
@@ -215,8 +216,8 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
           disabled={!neighbors.next} onClick={() => neighbors.next && location.replace(neighbors.next)}><ChevronDown size={15} aria-hidden /></Button>
       </div>}
     </div>}
-    <div className="flex items-center justify-between gap-2">
-      <div>
+    <div className="fleet-page-header">
+      <div className="flex flex-1 flex-wrap items-baseline gap-x-3">
         <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
         <p className="text-xs text-secondary" role="status">
           {visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}
@@ -226,12 +227,12 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
         <RefreshCw size={15} aria-hidden />
       </Button></Tooltip>
     </div>
-    {!selected && <div role="search" aria-label="Sessions" className="flex flex-wrap gap-2">
-      <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={words => change({ filter, words: words.slice(0, 500) })} />
-      <Choice value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />
+    {!selected && <div role="search" aria-label="Sessions" className="fleet-filters">
+      <FilterTabs value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />
+      <SearchField compact className="ml-auto" value={words} ariaLabel="Find a session" placeholder="Find sessions…" onChange={words => change({ filter, words: words.slice(0, 500) })} />
       {(filter || words) && <CopyLink key={back} kind="view" name="filtered sessions" url={new URL('/' + back, location.origin).href} />}
     </div>}
-    {visible.length ? <SessionList rows={visible} context={selected && !recovery ? 'detail' : 'list'} /> : <div className="fleet-card px-4 py-6 text-center text-secondary">
+    {visible.length ? <SessionList rows={visible} context={selected && !recovery ? 'detail' : 'list'} /> : <div className="fleet-empty">
       {recovery ? 'No sessions waiting for you.' : selected ? 'Session no longer available.' : !rows.length ? 'No active sessions.' : 'No matching sessions.'}
       {!selected && (filter || words) && <Button size="sm" variant="ghost" onClick={() => change({ filter: '', words: '' })}>Clear filters</Button>}
     </div>}

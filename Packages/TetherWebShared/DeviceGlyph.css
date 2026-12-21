@@ -1,0 +1,54 @@
+.device-glyph {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.glyph-screen {
+  fill: var(--tertiary-text);
+  fill-opacity: 0.16;
+}
+
+.glyph-light {
+  fill: none;
+}
+
+.glyph-outline,
+.glyph-line {
+  fill: none;
+  stroke: var(--tertiary-text);
+  stroke-width: 1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.glyph-line {
+  stroke-width: 1.25;
+}
+
+.glyph-mark {
+  fill: var(--tertiary-text);
+}
+
+:is(.device, .fleet-device-tile)[data-state="booted"] .glyph-screen {
+  fill: var(--glyph-accent, var(--accent));
+  fill-opacity: 1;
+}
+
+:is(.device, .fleet-device-tile)[data-state="booted"] .glyph-light {
+  fill: url("#glyph-light-gradient");
+}
+
+:is(.device, .fleet-device-tile)[data-state="booted"] .glyph-outline {
+  stroke: rgb(0 0 0 / 0.85);
+  stroke-width: 1.25;
+}
+
+:is(.device, .fleet-device-tile)[data-state="booted"] .glyph-mark {
+  fill: rgb(0 0 0 / 0.85);
+}
+
+:is(.device, .fleet-device-tile)[data-state="booted"] .glyph-line {
+  stroke: var(--glyph-accent, var(--accent));
+}

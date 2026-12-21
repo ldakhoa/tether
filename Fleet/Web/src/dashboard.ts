@@ -11,6 +11,8 @@ export interface DeviceRow {
   host: string;
   platform?: string;
   factor?: string;
+  model?: string;
+  state?: string;
   detail: string;
   status: { tone: string; text: string };
   waiting: string;
@@ -152,12 +154,13 @@ export interface DeviceViews {
 }
 
 export interface FleetView {
-  view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions';
+  view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions' | 'search';
   sessions: { rows: ActiveSession[]; selected: string | null; grace: string };
   runs: RunResults | null;
   library: BuildLibrary | null;
   picker?: BuildPicker | null;
   title: string;
+  logo?: string | null;
   member: string;
   memberId: string;
   role?: string;
@@ -174,6 +177,7 @@ export interface FleetView {
   hidden: boolean;
   versions: SelectOption[];
   find: (next: FleetView['finding'], hidden: boolean) => void;
+  searchCatalog?: (path: string, method: 'GET', body: undefined, signal: AbortSignal) => Promise<unknown>;
   searchDevices?: (words: string) => { key: string; name: string; detail: string; open: () => void }[];
   groups: { key: string; label: string; entries: DeviceRow[] }[];
   waiting: ActiveSession[];
@@ -313,7 +317,7 @@ export interface RunList {
 
 export type RunResults = { run: RunDetails; returning?: boolean } | RunList | { loading: true };
 
-const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+export const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 export function runSearchLink(context: string) {
   return `/?${new URLSearchParams({ context })}#runs`;
@@ -467,7 +471,8 @@ export interface TeamMember {
   email: string;
   role: string;
   joined: string;
-  change: ((button: HTMLButtonElement, action: MemberAction, role?: string) => Promise<boolean>) | null;
+  emailDelivery?: boolean;
+  change: ((button: HTMLButtonElement, action: MemberAction, role?: string, emailLink?: boolean) => Promise<boolean>) | null;
 }
 
 export function memberFocusOrder(visible: TeamMember[], id: string) {
@@ -487,6 +492,7 @@ export function filterMembers(members: TeamMember[], query: string) {
 
 export interface SettingsView {
   view: 'settings';
+  leave?: () => void;
   profile?: import('./profileSettings.ts').ProfileSettings | null;
   tokens?: import('./tokenSettings.ts').TokenSettings | null;
   hooks?: import('./hookSettings.ts').HookSettings | null;
@@ -494,6 +500,8 @@ export interface SettingsView {
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; reset?: boolean; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];
   title: string;
+  workspace?: string;
+  logo?: string | null;
   member: string;
   role: string;
   tabs: { label: string; href: string; active: boolean }[];
@@ -589,7 +597,7 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
     for (const app of library.apps) {
       add({ key: `app:${app.id}`, group: 'Apps', label: app.name, icon: '/#builds', run: () => library.selectApp(app.id) });
     }
-    for (const build of library.items ?? []) {
+    for (const build of library.loading ? [] : library.items ?? []) {
       add({ key: `build:${build.id}`, group: 'Builds', label: build.title, detail: build.version, icon: '/#builds', run: build.open });
     }
   }

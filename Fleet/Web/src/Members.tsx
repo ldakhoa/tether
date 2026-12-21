@@ -2,6 +2,7 @@ import { Ellipsis, KeyRound, UserMinus } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './components/ui/button.tsx';
+import { Switch } from './components/ui/switch.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { filterMembers, memberFocusOrder, roleName, type MemberAction, type TeamMember } from './dashboard.ts';
@@ -10,9 +11,10 @@ const roles = ['admin', 'developer', 'qa', 'viewer'].map(value => ({ value, labe
 type Change = { member: TeamMember; action: MemberAction; role?: string };
 
 function ConfirmChange({ change, cancel, confirm }: {
-  change: Change; cancel: () => void; confirm: (button: HTMLButtonElement) => void;
+  change: Change; cancel: () => void; confirm: (button: HTMLButtonElement, emailLink: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [emailLink, setEmailLink] = useState(false);
   useLayoutEffect(() => {
     const sheet = dialog.current!;
     sheet.showModal();
@@ -32,10 +34,13 @@ function ConfirmChange({ change, cancel, confirm }: {
       {member.role === 'admin' && action !== 'reset' && ' Invitations and reset links they issued will stop working.'}
       {action === 'role' && role === 'admin' && ' They will be able to manage members and reset passwords.'}
     </p>
+    {action === 'reset' && member.emailDelivery && <label className="email-option mt-3">
+      Email reset link<Switch aria-label="Email reset link" checked={emailLink} onCheckedChange={setEmailLink} />
+    </label>}
     <div className="mt-5 flex flex-wrap justify-end gap-2">
       <Button variant="outline" onClick={cancel}>Cancel</Button>
       <Button className={action === 'remove' ? 'bg-destructive text-white hover:bg-destructive/90' : undefined}
-        onClick={event => confirm(event.currentTarget)}>
+        onClick={event => confirm(event.currentTarget, emailLink)}>
         {action === 'remove' ? 'Remove member' : action === 'reset' ? 'Create reset link' : 'Change role'}
       </Button>
     </div>
@@ -77,12 +82,12 @@ export function Members({ members }: { members: TeamMember[] }) {
     returnTo.current = { ids: memberFocusOrder(visible, next.member.id), control: next.action === 'role' ? 'select' : 'button' };
     setChange(next);
   }
-  async function confirm(control: HTMLButtonElement) {
+  async function confirm(control: HTMLButtonElement, emailLink: boolean) {
     if (!change?.member.change || pending) return;
     setChange(null);
     setPending(true);
     try {
-      await change.member.change(control, change.action, change.role);
+      await change.member.change(control, change.action, change.role, emailLink);
     } finally { setPending(false); }
   }
   return <>

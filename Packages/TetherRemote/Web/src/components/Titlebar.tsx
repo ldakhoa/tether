@@ -63,7 +63,7 @@ import {
   MacMenuNote,
   MacMenuSeparator,
 } from '../ui/MacMenu.tsx';
-import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import { DesignToolsPopover } from './DesignToolsPopover.tsx';
 import { OfflineButton } from './OfflineToggle.tsx';
 import { Icon } from './Icon.tsx';
@@ -198,6 +198,7 @@ interface TitlebarProps {
   onShowSidebar: () => void;
   showSidebarButtonRef: Ref<HTMLButtonElement>;
   capturesKeyboard: boolean;
+  keyboardDestination: string | null;
   onToggleCaptureKeyboard: () => void;
   zoom: ZoomControlsState;
   onZoomOut: () => void;
@@ -280,6 +281,7 @@ export function Titlebar({
   onShowSidebar,
   showSidebarButtonRef,
   capturesKeyboard,
+  keyboardDestination,
   onToggleCaptureKeyboard,
   zoom,
   onZoomOut,
@@ -367,6 +369,7 @@ export function Titlebar({
   const viewsInMenu = overflow >= 2;
 
   return (
+    <MacTooltipGroup>
     <header ref={headerRef} className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
       {fleetHome && (
         <MacTooltip label={fleetHome.label}>
@@ -432,13 +435,15 @@ export function Titlebar({
         </MacContextMenu>
         {!viewsInMenu && (
           <div ref={viewsRef} className="flex flex-none items-center gap-2">
-            <MacTooltip label={keyboardLabel}>
+            <MacTooltip label={keyboardDestination ? `${keyboardLabel} · Typing on ${keyboardDestination}` : keyboardLabel}>
               <button
                 id="button-capture-keyboard"
                 type="button"
                 className={`glass-button ${capturesKeyboard ? 'bg-accent! text-on-accent! border-accent!' : ''}`}
                 aria-label={keyboardLabel}
                 aria-pressed={capturesKeyboard}
+                aria-description={keyboardDestination ? `Keys go to ${keyboardDestination}.` : undefined}
+                data-routing={keyboardDestination ? 'true' : undefined}
                 hidden={gridActive}
                 disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
                 onClick={onToggleCaptureKeyboard}
@@ -534,13 +539,13 @@ export function Titlebar({
           </MacTooltip>
 
           <MacMenu
+            tooltip="More Actions"
             trigger={(
               <button
                 id="button-more-actions"
                 type="button"
                 className="capsule-button"
                 aria-label="More Actions"
-                title="More Actions"
               >
                 <Icon name="ellipsis" className="icon w-4 h-4" />
               </button>
@@ -565,12 +570,16 @@ export function Titlebar({
                 />
                 <MacMenuCheckboxItem
                   label="Zoom to Fit"
+                  shortcut="⌘0"
+                  closeOnClick
                   checked={zoom.mode === 'fit'}
                   disabled={!canZoom}
                   onCheckedChange={onZoomFit}
                 />
                 <MacMenuCheckboxItem
                   label="Actual Size"
+                  shortcut="⌘1"
+                  closeOnClick
                   checked={zoom.mode === 1}
                   disabled={!canZoom}
                   onCheckedChange={onZoomActual}
@@ -859,5 +868,6 @@ export function Titlebar({
         </MacTooltip>
       </div>
     </header>
+    </MacTooltipGroup>
   );
 }

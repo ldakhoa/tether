@@ -1,5 +1,6 @@
 // macOS frosted-glass popover menu built on Base UI Menu.
 
+import { MacTooltip } from './MacTooltip.tsx';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { Menu } from '@base-ui/react/menu';
 import { Check } from 'lucide-react';
@@ -7,18 +8,20 @@ import type { ReactElement, ReactNode } from 'react';
 
 export function MacMenu({
   trigger,
+  tooltip,
   align = 'end',
   side = 'bottom',
   children,
 }: {
   trigger: ReactElement;
+  tooltip?: string;
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'bottom';
   children: ReactNode;
 }) {
   return (
     <Menu.Root modal={false}>
-      <Menu.Trigger render={trigger} />
+      <MacTooltip label={tooltip ?? ''} side={side}><Menu.Trigger render={trigger} /></MacTooltip>
       <Menu.Portal>
         <Menu.Positioner align={align} side={side} sideOffset={6} className="z-50 outline-none">
           <Menu.Popup className="mac-popover min-w-[180px] max-w-[320px] max-h-[min(70vh,var(--available-height))] overflow-y-auto thin-scroll p-1 outline-none">
@@ -100,17 +103,22 @@ export function MacMenuSeparator() {
 export function MacMenuCheckboxItem({
   label,
   checked,
+  shortcut,
+  closeOnClick,
   disabled,
   onCheckedChange,
 }: {
   label: string;
   checked: boolean;
+  shortcut?: string;
+  closeOnClick?: boolean;
   disabled?: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
     <Menu.CheckboxItem
       checked={checked}
+      closeOnClick={closeOnClick}
       disabled={disabled}
       onCheckedChange={onCheckedChange}
       className="flex items-center gap-2 min-h-[26px] px-2 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
@@ -121,6 +129,7 @@ export function MacMenuCheckboxItem({
         </Menu.CheckboxItemIndicator>
       </span>
       <span className="flex-1 truncate">{label}</span>
+      {shortcut && <span aria-hidden className="text-[11px] opacity-60 tabular-nums">{shortcut}</span>}
     </Menu.CheckboxItem>
   );
 }

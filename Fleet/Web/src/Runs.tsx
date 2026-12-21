@@ -39,7 +39,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
   const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, failed, `${run.skipped} skipped`];
   if (run.finishedAt != null) counts.push(run.finishedAt === run.createdAt ? '<1 s' : elapsed((run.finishedAt - run.createdAt) * 1000));
   return (
-    <article className="fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere">
+    <article className={expanded ? 'fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere' : 'fleet-run-row wrap-anywhere'}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Outcome result={run} />
         <div className="ml-auto flex min-w-0 items-center gap-2">
@@ -63,7 +63,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
           aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>{ci.commit.slice(0, 10)}</a></>}
       </p>}
       {services && <p className="text-xs text-secondary">{services}</p>}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-separator pt-2.5 text-xs tabular-nums">
+      <div className="run-stats flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-separator pt-2.5 text-xs tabular-nums">
         <span className="mr-auto">{counts.join(' · ')}</span>
         {patch && <a href={patch} className="fleet-inline-link -my-1 py-1 font-medium text-accent-text hover:underline">
           Review selector patch
@@ -513,7 +513,7 @@ function Listing({ results }: { results: RunList }) {
   const run = results.items[index];
   const url = run && `/?run=${encodeURIComponent(run.id)}#runs`;
   if (selected && !run) select(null);
-  return <div ref={list} className="flex flex-col gap-3" onClick={event => {
+  return <div ref={list} className="fleet-run-list flex flex-col" onClick={event => {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const href = (event.target as Element).closest('a')?.getAttribute('href');
     if (href && results.open?.(href)) event.preventDefault();
@@ -521,7 +521,7 @@ function Listing({ results }: { results: RunList }) {
     {toolbar && results.toggle && createPortal(<label className="flex items-center gap-2 text-xs text-secondary">
       Live updates <Switch checked={results.live} onCheckedChange={results.toggle} aria-label="Live updates" />
     </label>, toolbar)}
-    {results.updates && <div className="sticky bottom-4 z-10 order-last flex justify-center" role="status">
+    {results.updates && <div className="fleet-bottom-action sticky bottom-4 z-10 order-last flex justify-center" role="status">
       <Button className="shadow-md" size="sm" onClick={() => {
         flushSync(() => results.updates?.());
         const row = list.current?.querySelector<HTMLElement>('[data-list-key]');
@@ -536,12 +536,12 @@ function Listing({ results }: { results: RunList }) {
       <Summary run={run} expanded />
       <PreviewFlows id={run.id} load={results.preview} />
     </PreviewDialog>}
-    {!results.items.length && <div className="fleet-card flex flex-col items-center gap-2 p-7 text-center text-secondary">
+    {!results.items.length && <div className="fleet-empty">
       <ListChecks size={26} aria-hidden />
       <h3 className="text-sm font-medium text-foreground">No runs found</h3>
       <p>Change the filters or record a run from the command line.</p>
     </div>}
-    <div className="flex gap-2">
+    <div className="mt-3 flex gap-2">
       {results.newer && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={results.newer}>Newer</a>}
       {results.older && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={results.older}>Older</a>}
     </div>

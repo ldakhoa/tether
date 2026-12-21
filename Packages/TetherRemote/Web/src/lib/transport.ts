@@ -17,6 +17,9 @@ export interface HostConfig {
    */
   fleetHub: boolean;
   fleetMember?: string;
+  /** Per-member actions supported by the hub serving this page. */
+  fleetQA?: boolean;
+  fleetCapture?: boolean;
   fleetVideoLink?: 'local' | 'lan' | 'external';
   streamSizes?: StreamSizes;
   /**
@@ -108,6 +111,8 @@ export async function loadConfig(page: string = pageAddress(), signal?: AbortSig
     versions: config.versions ?? { min: 1, max: 1 },
     fleetHub,
     ...(member ? { fleetMember: member } : {}),
+    ...(member && config.fleetQA === true ? { fleetQA: true } : {}),
+    ...(member && config.fleetCapture === true ? { fleetCapture: true } : {}),
     ...(fleetHub && (link === 'local' || link === 'lan' || link === 'external') ? { fleetVideoLink: link } : {}),
     ...(sizes ? { streamSizes: sizes } : {}),
     storageKey: fleetHub ? `${new URL('./', page).pathname}${member ? `${member}/` : ''}${config.hostId}` : config.hostId,

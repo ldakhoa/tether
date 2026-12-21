@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
+import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import {
   REVIEW_COLORS,
   elementAtPoint,
@@ -155,6 +156,7 @@ export function ReviewOverlay({
   const [hovered, setHovered] = useState<ReviewElementAnchor | null>(null);
   const [showColors, setShowColors] = useState(false);
   const [showLinkMenu, setShowLinkMenu] = useState(false);
+  const colorButton = useRef<HTMLButtonElement>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -174,7 +176,10 @@ export function ReviewOverlay({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (editingNoteId) onCloseEditor();
+        if (showColors) {
+          setShowColors(false);
+          colorButton.current?.focus();
+        } else if (editingNoteId) onCloseEditor();
         else if (addingToNoteId) onCancelAddRegion();
         else onDone();
         return;
@@ -221,6 +226,8 @@ export function ReviewOverlay({
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [
+    submitting,
+    showColors,
     editingNoteId,
     addingToNoteId,
     selectedNoteId,
@@ -622,7 +629,7 @@ export function ReviewOverlay({
       </div>
 
       {/* Top overlay: pending agent request banner + Markup floating toolbar */}
-      <div className="absolute top-3 inset-x-4 flex flex-col items-center gap-2 pointer-events-none">
+      <div className="absolute top-3 inset-x-2 sm:inset-x-4 flex flex-col items-center gap-2 pointer-events-none">
         {pendingRequest && (
           <div className="pointer-events-auto flex items-center gap-2.5 max-w-[540px] w-full px-3 py-2 rounded-2xl border border-accent/40 bg-card/90 backdrop-blur-xl shadow-lg">
             <span className="grid place-items-center w-6 h-6 rounded-full bg-gradient-to-br from-pink-500 to-purple-500 text-white flex-none">
@@ -658,7 +665,7 @@ export function ReviewOverlay({
               <button
                 type="button"
                 className="grid place-items-center w-6 h-6 rounded-full text-secondary hover:text-primary hover:bg-hover"
-                title="Decline Review"
+                aria-label="Decline Review"
                 disabled={submitting}
                 onClick={onDecline}
               >
@@ -668,131 +675,146 @@ export function ReviewOverlay({
           </div>
         )}
 
-        <div className="pointer-events-auto flex items-center gap-2">
-          <div className="capsule flex items-center gap-0.5 p-1">
-            {TOOLS.map(({ id, label, key, icon: ToolIcon }) => (
-              <button
-                key={id}
-                type="button"
-                title={`${label} (${key})`}
-                aria-label={label}
-                aria-pressed={tool === id}
-                className={`grid place-items-center w-[30px] h-[30px] rounded-full border-0 transition-colors ${
-                  tool === id ? 'bg-accent text-white' : 'bg-transparent text-primary hover:bg-hover'
-                }`}
-                onClick={() => {
-                  onToolChange(id);
-                  if (addingToNoteId) onCancelAddRegion();
-                }}
-              >
-                <ToolIcon className="w-3.5 h-3.5" strokeWidth={1.9} />
-              </button>
-            ))}
-          </div>
-
-          <div className="capsule relative flex items-center gap-0.5 p-1">
-            <button
-              type="button"
-              title="Annotation Color"
-              aria-label="Annotation Color"
-              className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent hover:bg-hover"
-              onClick={() => setShowColors((prev) => !prev)}
-            >
-              <span
-                className="w-3.5 h-3.5 rounded-full border border-white/70"
-                style={{ backgroundColor: color }}
-              />
-            </button>
-            {showColors && (
-              <div className="absolute top-10 left-0 flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-card-border bg-card/95 backdrop-blur-xl shadow-lg">
-                {REVIEW_COLORS.map((preset) => (
+        <MacTooltipGroup disabled={submitting || showColors}>
+          <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 sm:gap-2">
+            <fieldset disabled={submitting} className="capsule flex items-center gap-0.5 p-1">
+              {TOOLS.map(({ id, label, key, icon: ToolIcon }) => (
+                <MacTooltip key={id} label={label} shortcut={key} side="top">
                   <button
-                    key={preset.hex}
                     type="button"
-                    title={preset.label}
-                    className={`w-5 h-5 rounded-full border-2 ${
-                      color === preset.hex ? 'border-white scale-110' : 'border-transparent'
+                    aria-label={label}
+                    aria-pressed={tool === id}
+                    className={`grid place-items-center w-[30px] h-[30px] rounded-full border-0 transition-colors ${
+                      tool === id ? 'bg-accent text-white' : 'bg-transparent text-primary hover:bg-hover'
                     }`}
-                    style={{ backgroundColor: preset.hex }}
                     onClick={() => {
-                      onColorChange(preset.hex);
-                      setShowColors(false);
+                      onToolChange(id);
+                      if (addingToNoteId) onCancelAddRegion();
                     }}
-                  />
-                ))}
-              </div>
-            )}
+                  >
+                    <ToolIcon className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  </button>
+                </MacTooltip>
+              ))}
+            </fieldset>
 
-            <button
-              type="button"
-              title={snapToElements ? 'Snap to Elements (S · On)' : 'Snap to Elements (S · Off)'}
-              aria-label="Snap to Elements"
-              aria-pressed={snapToElements}
-              className={`grid place-items-center w-[30px] h-[30px] rounded-full border-0 transition-colors ${
-                snapToElements ? 'bg-accent text-white' : 'bg-transparent text-primary hover:bg-hover'
-              }`}
-              onClick={onToggleSnap}
-            >
-              <Crosshair className="w-3.5 h-3.5" strokeWidth={1.9} />
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-2">
+              <fieldset disabled={submitting} className="capsule relative flex items-center gap-0.5 p-1">
+                <MacTooltip label="Annotation Color" side="top">
+                  <button
+                    type="button"
+                    ref={colorButton}
+                    aria-label="Annotation Color"
+                    aria-expanded={showColors}
+                    className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent hover:bg-hover"
+                    onClick={() => setShowColors((prev) => !prev)}
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border border-white/70"
+                      style={{ backgroundColor: color }}
+                    />
+                  </button>
+                </MacTooltip>
+                {showColors && (
+                  <div className="absolute z-10 top-10 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-card-border bg-card/95 backdrop-blur-xl shadow-lg">
+                    {REVIEW_COLORS.map((preset) => (
+                      <button
+                        key={preset.hex}
+                        type="button"
+                        aria-label={preset.label}
+                        aria-pressed={color === preset.hex}
+                        className={`w-5 h-5 rounded-full border-2 ${
+                          color === preset.hex ? 'border-white scale-110' : 'border-transparent'
+                        }`}
+                        style={{ backgroundColor: preset.hex }}
+                        onClick={() => {
+                          onColorChange(preset.hex);
+                          setShowColors(false);
+                          colorButton.current?.focus();
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
 
-            <button
-              type="button"
-              title="Undo (⌘Z)"
-              aria-label="Undo"
-              disabled={!canUndo}
-              className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent text-primary hover:bg-hover disabled:opacity-35"
-              onClick={onUndo}
-            >
-              <Undo2 className="w-3.5 h-3.5" strokeWidth={1.9} />
-            </button>
+                <MacTooltip label="Snap to Elements" shortcut="S" side="top">
+                  <button
+                    type="button"
+                    aria-label="Snap to Elements"
+                    aria-pressed={snapToElements}
+                    className={`grid place-items-center w-[30px] h-[30px] rounded-full border-0 transition-colors ${
+                      snapToElements ? 'bg-accent text-white' : 'bg-transparent text-primary hover:bg-hover'
+                    }`}
+                    onClick={onToggleSnap}
+                  >
+                    <Crosshair className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  </button>
+                </MacTooltip>
 
-            <button
-              type="button"
-              title="Delete Selected Note (⌫)"
-              aria-label="Delete Selected Note"
-              disabled={!selectedNoteId}
-              className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent text-primary hover:text-error hover:bg-hover disabled:opacity-35"
-              onClick={() => {
-                if (selectedNoteId) onDeleteNote(selectedNoteId);
-              }}
-            >
-              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.9} />
-            </button>
+                <MacTooltip label="Undo" shortcut="⌘Z" side="top">
+                  <button
+                    type="button"
+                    aria-label="Undo"
+                    disabled={!canUndo}
+                    className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent text-primary hover:bg-hover disabled:opacity-35"
+                    onClick={onUndo}
+                  >
+                    <Undo2 className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  </button>
+                </MacTooltip>
+
+                <MacTooltip label="Delete Selected Note" shortcut="⌫" side="top">
+                  <button
+                    type="button"
+                    aria-label="Delete Selected Note"
+                    disabled={!selectedNoteId}
+                    className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent text-primary hover:text-error hover:bg-hover disabled:opacity-35"
+                    onClick={() => {
+                      if (selectedNoteId) onDeleteNote(selectedNoteId);
+                    }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.9} />
+                  </button>
+                </MacTooltip>
+              </fieldset>
+
+              {editingReviewId ? (
+                <>
+                  <MacTooltip label="Discard Edits" shortcut="Esc" side="top">
+                    <button
+                      type="button"
+                      className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
+                      disabled={submitting}
+                      onClick={onDone}
+                    >
+                      Cancel
+                    </button>
+                  </MacTooltip>
+                  <MacTooltip label={`Save Changes to ${editingReviewId}`} side="top">
+                    <button
+                      type="button"
+                      className="px-4 h-[38px] rounded-full bg-accent text-white text-[12px] font-semibold hover:brightness-110 disabled:opacity-45 transition"
+                      disabled={notes.length === 0 || submitting}
+                      onClick={onSend}
+                    >
+                      {submitting ? 'Saving…' : 'Save'}
+                    </button>
+                  </MacTooltip>
+                </>
+              ) : (
+                <MacTooltip label="Exit Review Mode" shortcut="Esc" side="top">
+                  <button
+                    type="button"
+                    className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
+                    onClick={onDone}
+                  >
+                    Done
+                  </button>
+                </MacTooltip>
+              )}
+            </div>
           </div>
-
-          {editingReviewId ? (
-            <>
-              <button
-                type="button"
-                title="Discard Edits (Esc)"
-                className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
-                disabled={submitting}
-                onClick={onDone}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                title={`Save Changes to ${editingReviewId}`}
-                className="px-4 h-[38px] rounded-full bg-accent text-white text-[12px] font-semibold hover:brightness-110 disabled:opacity-45 transition"
-                disabled={notes.length === 0 || submitting}
-                onClick={onSend}
-              >
-                {submitting ? 'Saving…' : 'Save'}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              title="Exit Review Mode (Esc)"
-              className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
-              onClick={onDone}
-            >
-              Done
-            </button>
-          )}
-        </div>
+        </MacTooltipGroup>
 
         <div className="pointer-events-none px-2.5 py-0.5 rounded-full bg-black/55 text-white/90 text-[11px] backdrop-blur-md">
           <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5 align-middle" />

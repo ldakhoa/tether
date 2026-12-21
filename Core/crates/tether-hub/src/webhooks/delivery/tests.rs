@@ -191,7 +191,7 @@ fn destinations_reject_ambiguous_urls_and_nonpublic_addresses() {
         "2001:db8::1",
         "ff02::1",
     ] {
-        assert!(!public(address.parse().unwrap()), "{address}");
+        assert!(!public_https::public(address.parse().unwrap()), "{address}");
     }
 }
 

@@ -1,14 +1,12 @@
-// Beside the frame rate: whether keys go to the device now, and how the picture is decoded. Both
-// keep their place and width whatever they say, so nothing moves when they change.
+// The inspector shows the connection details. Keep keyboard routing and
+// stalled-picture warnings available even when the inspector is closed.
 
-import { Popover } from '@base-ui/react/popover';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { RefObject } from 'react';
-import { keyboardSummary, keysGoToDevice } from '../lib/sessionStatus.ts';
-import type { Decoding } from '../lib/sessionStatus.ts';
+import { keyboardSummary, keysGoToDevice, streamStatus } from '../lib/sessionStatus.ts';
+import type { SessionStatus } from '../lib/sessionStatus.ts';
+import type { StatisticsStore } from '../lib/liveStore.ts';
 import { isEditableTarget } from '../lib/input.ts';
-import { MacTooltip } from '../ui/MacTooltip.tsx';
-import { Icon } from './Icon.tsx';
 
 /** Follows the page's focus to tell whether a key pressed now would reach the device. */
 export function useKeysToDevice(
@@ -51,57 +49,28 @@ export function useKeysToDevice(
   return keysGoToDevice({ ready, captures, ...focus });
 }
 
-export function KeyboardIndicator({ keys, device }: { keys: boolean; device: string }) {
-  const summary = keyboardSummary(keys, device);
+/** Keep the screen description up to date without announcing every frame-rate change. */
+export function SessionIndicators({ statistics, session }: {
+  statistics: StatisticsStore;
+  session: SessionStatus | null;
+}) {
+  const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
+  const { activity, warning } = streamStatus(stats);
   return (
     <>
-      <MacTooltip label={summary} side="top" wrap>
-        <span id="session-keyboard" className="session-chip" data-on={keys} role="img" aria-label={summary}>
-          <Icon name="keyboard" className="icon w-3.5 h-3.5" />
-          <span className="session-word" aria-hidden="true">{keys ? 'Device' : 'Page'}</span>
-        </span>
-      </MacTooltip>
-      {/* Said when it changes, to someone who cannot see the chip. */}
-      <span className="visually-hidden" role="status">
-        {keys ? `Keyboard input goes to ${device}.` : 'Keyboard input stays on this page.'}
+      <span id="mirror-state" className="visually-hidden">
+        {activity}{stats && ` · ${stats.text}`}
       </span>
-    </>
-  );
-}
-
-export function DecodingIndicator({ decoding }: { decoding: Decoding }) {
-  if (!decoding.advice) {
-    return (
-      <MacTooltip label={decoding.summary} side="top" wrap>
-        <span id="session-decoding" className="session-chip session-codec" role="img" aria-label={`${decoding.label}: ${decoding.summary}`}>
-          {decoding.label}
+      {session && (
+        <span className="visually-hidden" role="status">
+          {keyboardSummary(session.keys, session.deviceName)}
         </span>
-      </MacTooltip>
-    );
-  }
-  const software = decoding.label !== 'JPEG';
-  return (
-    <Popover.Root modal={false}>
-      <Popover.Trigger
-        id="session-decoding"
-        type="button"
-        className="session-chip session-codec"
-        data-fallback="true"
-        data-software={software}
-        aria-label={software ? `${decoding.label}: about software H.264 decoding` : 'JPEG fallback: how to get H.264'}
-      >
-        {decoding.label}
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="top" sideOffset={10} className="z-50 outline-none">
-          <Popover.Popup className="mac-popover w-[260px] p-3 flex flex-col gap-1.5 outline-none text-[12px]">
-            <Popover.Title className="font-semibold text-primary">{software ? 'Software H.264 decoding' : 'JPEG fallback'}</Popover.Title>
-            <Popover.Description className="text-secondary">
-              {decoding.summary} {decoding.advice}
-            </Popover.Description>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+      )}
+      {warning && (
+        <p role="status" className="m-0 px-4 py-1.5 text-center text-[12px] text-primary bg-warning/10">
+          {warning}
+        </p>
+      )}
+    </>
   );
 }

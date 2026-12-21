@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../../../TetherWebShared/DeviceGlyph.css" layer(components);
 @source "../../../TetherWebShared/*.tsx";
 
 /* Tether in a browser, styled after Tether's macOS Tahoe / Liquid Glass window:
@@ -607,6 +608,51 @@
     transform: scale(0.96);
   }
 
+  /* Base UI measures the next label while the visible popup catches up. */
+  .mac-tool-tip {
+    width: var(--positioner-width);
+    height: var(--positioner-height);
+  }
+
+  .mac-tool-tip .mac-tooltip {
+    width: var(--popup-width);
+    height: var(--popup-height);
+    transition: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mac-tool-tip {
+      transition: left 180ms ease-out, top 180ms ease-out;
+    }
+
+    .mac-tool-tip .mac-tooltip {
+      transition: width 180ms ease-out, height 180ms ease-out, opacity 100ms ease;
+    }
+
+    .mac-tool-tip [data-transitioning] {
+      --slide: 16px;
+    }
+
+    .mac-tool-tip [data-activation-direction~="left"] {
+      --slide: -16px;
+    }
+
+    .mac-tool-tip [data-current],
+    .mac-tool-tip [data-previous] {
+      transition: transform 150ms ease-out, opacity 110ms ease;
+    }
+
+    .mac-tool-tip [data-current][data-starting-style] {
+      opacity: 0;
+      transform: translateX(var(--slide));
+    }
+
+    .mac-tool-tip [data-previous][data-ending-style] {
+      opacity: 0;
+      transform: translateX(calc(-1 * var(--slide)));
+    }
+  }
+
   /* Base UI Collapsible height transition */
   .mac-collapsible-panel {
     height: var(--collapsible-panel-height);
@@ -935,61 +981,6 @@
     border-radius: 50%;
     /* The Mac's DeviceTile: the pressed fill, with no outline. */
     background: var(--pressed-fill);
-  }
-
-  .device-glyph {
-    display: block;
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-  }
-
-  .glyph-screen {
-    fill: var(--tertiary-text);
-    fill-opacity: 0.16;
-  }
-
-  .glyph-light {
-    fill: none;
-  }
-
-  .glyph-outline,
-  .glyph-line {
-    fill: none;
-    stroke: var(--tertiary-text);
-    stroke-width: 1;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .glyph-line {
-    stroke-width: 1.25;
-  }
-
-  .glyph-mark {
-    fill: var(--tertiary-text);
-  }
-
-  .device[data-state="booted"] .glyph-screen {
-    fill: var(--accent);
-    fill-opacity: 1;
-  }
-
-  .device[data-state="booted"] .glyph-light {
-    fill: url("#glyph-light-gradient");
-  }
-
-  .device[data-state="booted"] .glyph-outline {
-    stroke: rgb(0 0 0 / 0.85);
-    stroke-width: 1.25;
-  }
-
-  .device[data-state="booted"] .glyph-mark {
-    fill: rgb(0 0 0 / 0.85);
-  }
-
-  .device[data-state="booted"] .glyph-line {
-    stroke: var(--accent);
   }
 
   /* The selected row is the Mac sidebar's: a neutral fill, with the tile, glyph and text as on
@@ -1431,7 +1422,7 @@
   }
 
   #toolbar {
-    padding: 8px 16px 14px;
+    padding: 8px clamp(4px, 50% - 184px, 16px) 14px;
     overflow: hidden;
   }
 
@@ -1451,6 +1442,51 @@
     padding: 0;
     overflow: visible;
     container-type: normal;
+  }
+
+  .device-view-controls {
+    display: flex;
+    flex: none;
+    align-items: center;
+    column-gap: inherit;
+  }
+
+  .device-utilities:empty {
+    display: none;
+  }
+
+  /* A single group stays mounted as the pane changes size, so a resize
+     preserves keyboard focus and does not interrupt a microphone stream. */
+  main > #stage:has(~ #toolbar:not([hidden]) > .device-utilities[data-docked]:not(:empty)) {
+    margin-inline: 64px;
+  }
+
+  main > #toolbar:has(> .device-utilities[data-docked]) {
+    overflow: visible;
+  }
+
+  main > #toolbar > .device-utilities[data-docked] {
+    position: absolute;
+    flex-direction: column;
+    translate: 0 50%;
+  }
+
+  #button-capture-keyboard[data-routing="true"][aria-pressed="false"] {
+    color: var(--accent-text);
+  }
+
+  @media (max-width: 440px) {
+    main > #toolbar:has(#button-microphone) {
+      padding-inline: 4px;
+      column-gap: 4px;
+    }
+  }
+
+  @media (max-width: 360px) {
+    main > #toolbar {
+      padding-inline: 4px;
+      column-gap: 4px;
+    }
   }
 
   /* A phone on its side has little height: the device screen gets what the bar's padding took. */
@@ -1797,140 +1833,29 @@
     pointer-events: none;
   }
 
-  /* MARK: Status Pill & Recording */
-
-  .status-pill-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--tertiary-text);
-  }
-
-  .status-pill[data-state="live"] .status-pill-dot {
-    background: var(--success);
-    box-shadow: 0 0 6px color-mix(in srgb, var(--success) 55%, transparent);
-  }
-
-  .status-pill[data-state="starting"] .status-pill-dot {
-    background: var(--caution);
-    animation: pulse 1.2s ease-in-out infinite alternate;
-  }
-
-  .status-pill[data-state="ended"] .status-pill-dot {
-    background: var(--error);
-  }
-
-  /* A still screen: a ring where the live dot is filled. */
-  .status-pill[data-activity="idle"] .status-pill-dot {
-    background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--success);
-  }
-
-  .status-pill[data-activity="stalled"] .status-pill-dot {
-    background: var(--warning);
-    box-shadow: none;
-  }
-
-  /* Each word keeps the same room, so nothing beside it moves when it changes. */
-  .session-activity {
-    display: inline-block;
-    min-width: 4ch;
-  }
-
-  .session-chip {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    height: 22px;
-    margin-right: 4px;
-    padding: 0 7px;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: transparent;
-    color: var(--secondary-text);
-    font-size: 11px;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
-  .session-chip[data-on="true"] {
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    color: var(--accent-text);
-  }
-
-  .session-word {
-    display: inline-block;
-    min-width: 6ch;
-  }
-
-  .session-codec {
-    min-width: 7ch;
-  }
-
-  .session-codec[data-fallback="true"] {
-    background: color-mix(in srgb, var(--warning) 18%, transparent);
-    color: var(--primary-text);
-    cursor: pointer;
-  }
-
-  .session-codec[data-software="true"] {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    color: var(--accent-text);
-  }
-
   /* The bar is measured by its own room, which a sidebar or the inspector takes from the window. In
      the floating canvas bar it takes the width of its buttons and has no room to measure. */
   #toolbar {
     container: device-bar / inline-size;
   }
 
-  /* Short of room, first the word beside the keyboard goes; then the dot alone says live or idle
-     and only the fallback names the decoder; at a phone's width the buttons close up too, so the bar
-     is no wider than without the indicators. The words stay for assistive technology. The widths are
-     the bar's without its padding. */
-  @container device-bar (max-width: 567px) {
-    .session-word {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      min-width: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-
-    .session-chip {
-      min-width: 0;
-      margin-right: 2px;
-      padding: 0 5px;
-    }
-  }
-
-  @container device-bar (max-width: 507px) {
-    .session-activity {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      min-width: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-
-    .session-gap,
-    .session-codec:not([data-fallback="true"]) {
+  /* On a narrow foldable, use the room for actions the device supports.
+     A disabled Rotate button and its divider would push MCP to another line. */
+  @container device-bar (max-width: 480px) {
+    .device-view-controls .capsule:has(#posture-controls) #button-rotate:disabled {
       display: none;
+    }
+
+    .device-view-controls .capsule:has(#button-rotate:disabled) #posture-controls {
+      margin-inline-start: 0;
+      padding-inline-start: 0;
+      border-inline-start: none;
     }
   }
 
   @container device-bar (max-width: 407px) {
     .capsule {
       --capsule-button-size: 28px;
-    }
-
-    .session-chip {
-      margin-right: 0;
-      padding: 0 3px;
     }
   }
 
@@ -1995,18 +1920,6 @@
 
   .record-button[data-recording="true"]:hover:not(:disabled) {
     background: color-mix(in srgb, var(--error) 22%, transparent);
-  }
-
-  /* Inspector Icon Tab Dividers */
-  .inspector-icon-tab[data-divider="true"]::before {
-    position: absolute;
-    top: 7px;
-    bottom: 7px;
-    left: 0;
-    width: 1px;
-    background: var(--separator);
-    content: "";
-    pointer-events: none;
   }
 
   .inspector-status > span + span:not(:empty)::before {

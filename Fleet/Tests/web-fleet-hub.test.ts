@@ -604,6 +604,22 @@ test('a reading over several minutes names its span', async () => {
   assert.equal(stepReading(undefined, 'End', 0), undefined);
 });
 
+test('Resources includes current Mac cards and refreshes disconnected hosts without a device action', async () => {
+  const fleet = mixedFleet({ hosts: [mac('Lab', {}), mac('Studio', { connected: false })] });
+  const page = fleetPage(address => address.startsWith('/api/resources')
+    ? { status: 200, body: resources() } : { status: 200, body: fleet });
+  await settle();
+  const view = dashboard(page);
+  page.location.hash = '#resources';
+  page.showView();
+  await settle();
+  assert.equal(view.workspace().view, 'resources');
+  assert.deepEqual(view.workspace().hosts.map(host => [host.name, host.connected]), [['Lab', true], ['Studio', false]]);
+  page.render({ ...fleet, hosts: [mac('Lab', { connected: false })] });
+  assert.deepEqual(view.workspace().hosts.map(host => [host.name, host.connected]), [['Lab', false]]);
+  assert.ok(page.asked.every(path => !path.includes('/pairing') && !path.startsWith('/h/')));
+});
+
 test('the page shows the Macs or the Resources view by its address', async () => {
   const page = fleetPage((address) => address.startsWith('/api/resources')
     ? { status: 200, body: resources() }
@@ -658,6 +674,7 @@ async function uploadingBuild() {
   const requests: RequestStub[] = [];
   let size = 524288000;
   class RequestStub {
+    source: FormDataEntryValue | null = null;
     upload = {
       onprogress(_event: { lengthComputable: boolean; loaded: number; total: number }) {},
       onload() {},
@@ -669,7 +686,11 @@ async function uploadingBuild() {
     onabort() {}
     ontimeout() {}
     open(method: string, path: string) { assert.deepEqual([method, path], ['POST', '/api/v1/builds']); }
-    send(body: FormData) { assert.equal(body.get('label'), 'nightly'); requests.push(this); }
+    send(body: FormData) {
+      assert.equal(body.get('label'), 'nightly');
+      this.source = body.has('url') ? body.get('url') : null;
+      requests.push(this);
+    }
     abort() { this.onabort(); }
   }
   page.context.FormData = class {
@@ -684,6 +705,91 @@ async function uploadingBuild() {
   control('upload-build').onclick();
   return { page, control, submit, requests, fleet, links, resize: (next: number) => { size = next; } };
 }
+
+test('build links are explicit, mutually exclusive with files and kept out of progress and history', async () => {
+  const { page, control, requests, submit, links } = await uploadingBuild();
+  const fields = control('library-fields');
+  const [file, url] = byClass(fields, 'build-source-choice');
+  const [drop] = byClass(fields, 'build-drop');
+  const [remote] = byClass(fields, 'build-url');
+  assert.equal(file.getAttribute('aria-pressed'), 'true');
+  url.listeners.get('click')!({});
+  assert.equal(control('library-submit').textContent, 'Import');
+  assert.equal(drop.children.at(-1)?.disabled, true);
+  assert.equal(remote.children[0].children[0].disabled, false);
+  assert.equal(requests.length, 0);
+
+  let value = '';
+  let both = false;
+  page.context.URL = URL;
+  page.context.FormData = class extends FormData {
+    constructor() {
+      super();
+      this.set('label', 'nightly');
+      this.set('url', value);
+      if (both) this.set('file', new Blob(['file']));
+    }
+  };
+  for (value of ['bad link', 'https://localhost/test.zip', 'http://files.example.org/demo.zip',
+    'https://files.example.org/demo.app/', 'https://files.example.org/demo.ipa']) {
+    await submit();
+    assert.equal(control('library-feedback').className, 'detail failure');
+    assert.equal(requests.length, 0);
+  }
+  value = 'https://files.example.org/Notes.app?test=a%2Bb';
+  both = true;
+  await submit();
+  assert.equal(requests.length, 0);
+  both = false;
+  const waiting = submit();
+  assert.equal(requests[0].source, value);
+  assert.equal(control('build-filename').textContent, 'files.example.org');
+  assert.equal(control('library-cancel').textContent, 'Stop waiting');
+  control('library-cancel').onclick();
+  await waiting;
+  assert.match(control('library-feedback').textContent, /Check Builds before retrying/);
+  assert.deepEqual(links, []);
+  assert.equal(requests.length, 1);
+  const confirmed = submit();
+  requests[1].onload();
+  await confirmed;
+  assert.deepEqual(links, ['/?build=23#builds']);
+  assert.equal(fields.children.length, 0);
+});
+
+test('dropping a build updates the picker without submitting or replacing it on an ambiguous drop', async () => {
+  const { control, requests } = await uploadingBuild();
+  const fields = control('library-fields');
+  const area = fields.children.find((node: FakeNode) => node.className === 'build-drop');
+  const picker = area.children.find((node: FakeNode) => node.type === 'file');
+  const caption = area.children.find((node: FakeNode) => node.className === 'build-caption');
+  assert.equal(focus.active, picker);
+  assert.equal(picker.required, true);
+  assert.match(texts(area).join(' '), /500 MiB/);
+  const first = { name: 'Test <1>.apk', size: 2048 };
+  const second = { name: 'Notes.app.zip', size: 4096 };
+  const drop = (...files: (typeof first)[]) => {
+    let prevented = false;
+    area.ondrop({ preventDefault() { prevented = true; }, dataTransfer: { files } });
+    assert.equal(prevented, true);
+  };
+  drop(first);
+  assert.equal(caption.textContent, first.name);
+  assert.match(texts(area).join(' '), /2 KB/);
+  for (const invalid of [[], [first, second]]) {
+    drop(...invalid);
+    assert.match(control('library-feedback').textContent, /one build file/);
+    assert.deepEqual(picker.files, [first]);
+  }
+  picker.files = [second];
+  picker.onchange();
+  assert.equal(caption.textContent, second.name);
+  assert.equal(control('library-feedback').textContent, '');
+  fields.disabled = true;
+  drop(first);
+  assert.deepEqual(picker.files, [second]);
+  assert.equal(requests.length, 0);
+});
 
 test('build upload checks the hub limit, cancels once and waits for a confirmed build before navigating', async () => {
   const { control, submit, requests, resize, links } = await uploadingBuild();
@@ -2135,10 +2241,10 @@ function groupsOf(page: ReturnType<typeof fleetPage>): Array<[string, string[]]>
   });
 }
 
-function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false) {
+function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false, search = false) {
   const history: Dashboard[] = [];
   page.context.connectFleetDashboard((snapshot: Dashboard) => history.push(snapshot), {
-    buildReview: sharedBuilds, buildPicker: sharedBuilds,
+    buildReview: sharedBuilds, buildPicker: sharedBuilds, search,
   });
   return {
     latest: () => history.at(-1)!,
@@ -2257,6 +2363,29 @@ test('saved device views reopen live filters, keep names private and ignore old 
   command.run();
   assert.equal(model.workspace().finding.words, '');
   assert.equal(page.posted.length, 1);
+});
+
+test('workspace search is opt-in for the dashboard and never opens a device on arrival or refresh', async () => {
+  const page = fleetPage(undefined, '', '#search');
+  await settle();
+  const old = dashboard(page);
+  page.render(mixedFleet({ accounts: false }));
+  assert.equal(old.workspace().view, 'macs');
+  const view = dashboard(page, false, true);
+  assert.equal(view.workspace().view, 'search');
+  assert.equal(page.element('macs').hidden, true);
+  assert.equal(view.workspace().searchCatalog, undefined);
+  const result = view.workspace().searchDevices?.('pixel')?.[0];
+  assert.ok(result);
+  page.render(mixedFleet({ accounts: false, page: false }));
+  assert.equal(view.workspace().view, 'search');
+  assert.equal(view.workspace().canOpen, false);
+  await result.open();
+  assert.deepEqual(page.asked, ['/api/fleet']);
+  assert.deepEqual(page.posted, []);
+  page.location.hash = '#macs';
+  page.showView();
+  assert.equal(view.workspace().view, 'macs');
 });
 
 test('command search spans device filters, matches all terms and never pairs on a stale result', async () => {
@@ -2390,8 +2519,19 @@ test('the app breadcrumb selects its catalog and lets the user change apps', asy
   const library = view.workspace().library;
   assert.ok(library && 'apps' in library);
   assert.equal(library.selected, 4);
+  const previousRequests = page.asked.length;
+  library.selectApp(4);
+  assert.equal(page.asked.length, previousRequests);
   library.selectApp(3);
+  const pending = view.workspace().library;
+  assert.ok(pending && 'apps' in pending && pending.loading);
+  assert.equal(pending.selected, 3);
+  assert.equal(pending.items, library.items);
+  assert.equal(page.element('app-title').textContent, 'Notes');
+  assert.equal(page.element('library-message').className, 'sr-only');
   await settle();
+  assert.equal(page.element('app-title').textContent, 'Other');
+  assert.equal(page.asked.length, previousRequests + 1);
   assert.equal(page.location.search, '?app=3');
   assert.match(page.asked.at(-1)!, /app_id=3/);
 });

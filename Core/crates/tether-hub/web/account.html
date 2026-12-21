@@ -23,6 +23,7 @@
   </nav>
 </header>
 <main>
+  <div id="settings-heading"></div>
   <p id="message" role="status"></p>
   <p id="loading" class="detail">Loading…</p>
   <section id="access" hidden>
@@ -44,6 +45,11 @@
         <button type="submit">Save</button>
       </form>
     </section>
+    <section id="manual-capture" hidden>
+      <h2>Manual QA</h2>
+      <p id="capture-detail" class="detail">Capture actions including touch positions while you control a device. Drafts stay in this tab for up to 30 seconds after a disconnect. Turning this off discards them.</p>
+      <button type="button" id="capture-toggle" aria-describedby="capture-detail" role="switch" aria-checked="false">Capture actions automatically</button>
+    </section>
     <section>
       <h2>Change password</h2>
       <p class="detail">Changing your password signs you out on other browsers. Your tokens keep working.</p>
@@ -58,6 +64,17 @@
   <div id="team" hidden>
     <section>
       <h2>Workspace</h2>
+      <div class="workspace-logo" id="workspace-logo-settings" hidden>
+        <img id="logo-preview" src="/fleet-icon.png" width="44" height="44" alt="Workspace logo">
+        <div>
+          <div class="logo-actions">
+            <input id="logo-file" type="file" accept="image/png,image/jpeg" aria-label="Workspace logo" hidden>
+            <button type="button" id="choose-logo" aria-describedby="logo-hint">Upload Logo…</button>
+            <button type="button" id="remove-logo" hidden>Remove Logo</button>
+          </div>
+          <p class="detail" id="logo-hint">PNG or JPEG up to 2 MB. Visible to everyone in this workspace.</p>
+        </div>
+      </div>
       <form id="workspace-form" method="post" class="row">
         <label>Fleet name<input name="name" maxlength="60" placeholder="Tether fleet" required></label>
         <button type="submit">Save</button>
@@ -69,6 +86,9 @@
       <form id="invite-form" method="post" class="row">
         <label>Email<input name="email" type="email" maxlength="254" required></label>
         <label>Role<select name="role"></select></label>
+        <label id="invite-delivery" class="email-option" hidden>
+          Email invitation<input id="invite-email-link" type="checkbox" role="switch" autocomplete="off">
+        </label>
         <button type="submit">Create Link</button>
       </form>
     </section>
@@ -148,7 +168,18 @@
       </form>
     </section>
   </div>
-  <dialog id="secret" aria-labelledby="secret-title">
+  <dialog id="reset-link" aria-labelledby="reset-link-title" aria-describedby="reset-link-impact">
+    <h2 id="reset-link-title">Create a reset link?</h2>
+    <p id="reset-link-impact" class="detail"></p>
+    <label class="email-option">
+      Email reset link<input id="reset-email-link" type="checkbox" role="switch" autocomplete="off">
+    </label>
+    <div class="actions">
+      <button type="button" id="cancel-reset">Cancel</button>
+      <button type="button" id="confirm-reset" class="primary">Create reset link</button>
+    </div>
+  </dialog>
+  <dialog id="secret" aria-labelledby="secret-title" aria-describedby="secret-hint">
     <h2 id="secret-title"></h2>
     <p class="detail" id="secret-hint"></p>
     <input readonly id="secret-value" aria-labelledby="secret-title" autocomplete="off" spellcheck="false">

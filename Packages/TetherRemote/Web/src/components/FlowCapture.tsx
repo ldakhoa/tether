@@ -20,6 +20,7 @@ import { ExpectedChanges, ObservedChanges } from './ExpectedChanges.tsx';
 import { AfterTap, ExpectedLabels } from './AfterTap.tsx';
 
 interface CaptureProps {
+  automatic?: { draft: { capture: FlowCapture }; check: () => Promise<boolean>; valid: () => boolean };
   connection: Connection;
   frame: FrameSource;
   screen: CaptureScreen;
@@ -63,6 +64,8 @@ export function FlowCaptureLayer(props: CaptureProps) {
   const [detect, setDetect] = useState(false);
   const [remember, setRemember] = useState(false);
   const canDetect = props.canMatch && !!props.keyboardDevice;
+  if (props.automatic) return <CaptureBar {...props} capture={props.automatic.draft.capture}
+    suggest={false} pictures={false} detect={false} stopDetecting={() => {}} remember={false} />;
   if (capture) return <CaptureBar {...props} capture={capture} suggest={suggest} pictures={pictures && props.canMatch}
     detect={detect} stopDetecting={() => setDetect(false)} remember={remember && canDetect} />;
   return (
@@ -161,7 +164,7 @@ function FieldValue({ capture, steps, index, connection, deviceId, canRead }: {
 }
 
 function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, kept, keyboardDevice, build,
-  onClose, capture, suggest, pictures, detect, stopDetecting, remember }: CaptureProps & {
+  onClose, automatic, capture, suggest, pictures, detect, stopDetecting, remember }: CaptureProps & {
   capture: FlowCapture; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void; remember: boolean;
 }) {
   const { steps, paused, grouping, matching, omitted, dropped, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
@@ -253,6 +256,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     };
     cancelMatch();
     const stopInput = connection.on('flowInput', (event: FlowInput) => {
+      if (automatic && !automatic.valid()) return;
       if ('deviceId' in event ? event.deviceId !== deviceId : event.streamId !== streamId || event.displayRevision !== displayRevision) return;
       const now = performance.now();
       const previous = capture.getSnapshot();
@@ -315,7 +319,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       });
     });
     const stopRefused = connection.on('inputRefused', (event: { deviceId: string }) => {
-      if (event.deviceId !== deviceId || capture.getSnapshot().paused) return;
+      if ((automatic && !automatic.valid()) || event.deviceId !== deviceId || capture.getSnapshot().paused) return;
       cancelMatch();
       before.current = null;
       capture.refused();
@@ -337,7 +341,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       capture.screenChanged();
       document.removeEventListener('visibilitychange', pauseHidden);
     };
-  }, [capture, connection, canMatch, deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight, pictures, frame, preparePicture, detect, remember]);
+  }, [automatic, capture, connection, canMatch, deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight, pictures, frame, preparePicture, detect, remember]);
 
   useLayoutEffect(() => {
     if (!pictures || paused || !capture.canPhotograph) return;
@@ -396,7 +400,8 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     }
   }
 
-  function review() {
+  async function review() {
+    if (automatic && !await automatic.check()) return;
     pause(true);
     setIndex(Math.max(0, steps.length - 1));
     setPage('edit');
@@ -459,7 +464,9 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     const actions = additions ? selection.steps.map(step => isPress(step) ? withChecks(step, additions) : step) : selection.steps;
     return flowFile(name, tags, actions, launch, clear, selection.rotation, capture.fields);
   }, [reviewing, remaining, name, tags, selection, launch, clear, additions, capture]);
-  const showExport = () => { setExportNotice(''); setIncludeChanges(false); setPage('export'); };
+  const showExport = async () => {
+    if (automatic && !await automatic.check()) return;
+    setExportNotice(''); setIncludeChanges(false); setPage('export'); };
   const note = [dropped ? `${dropped} older steps dropped` : '', omitted ? `${omitted} omitted` : '', refused ? 'Input refused' : ''].filter(Boolean).join(' · ');
   const validLaunch = !launch.trim() || /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(launch.trim());
   const canRun = validLaunch && selection.steps.length > 0 && remaining >= 0 && !file?.tooLarge && (!clear || canClear);
@@ -650,7 +657,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       </Sheet>}
       {replay && canReplay && <Sheet title={page === 'match' ? 'Match Controls' : 'Verify Flow'}
         onCancel={() => running ? stopReplay.current?.abort() : setPage('edit')}>
-        <ReplayFlow mode={page} connection={connection} screen={screen} capture={capture} selection={selection} launch={launch} clear={clear}
+        <ReplayFlow authorize={automatic?.check} mode={page} connection={connection} screen={screen} capture={capture} selection={selection} launch={launch} clear={clear}
           simulatorKeyboard={kept && keyboardDevice === 'ios'} frame={pictures ? frame : undefined}
           network={network} observe={observations} verification={verifiedChanges} stop={stopReplay}
           onStart={() => { setVerified(null); setRunning(true); }}
@@ -696,13 +703,15 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="push-button mr-auto" onClick={() => setPage('edit')}>Back</button>
           <button type="button" className="push-button" disabled={!canRun} onClick={async () => {
+            if (automatic && !await automatic.check()) return;
             const field = preview.current;
             const copied = await copyText(file.yaml);
             if (!field || field !== preview.current || field.value !== file.yaml) return;
             if (!copied) field.select();
             setExportNotice(copied ? 'YAML copied.' : 'YAML selected. Use your browser’s Copy command.');
           }}>Copy YAML</button>
-          <button type="button" className="push-button primary" disabled={!canRun} onClick={() => {
+          <button type="button" className="push-button primary" disabled={!canRun} onClick={async () => {
+            if (automatic && !await automatic.check()) return;
             saveBlob(new Blob([file.yaml], { type: 'application/yaml' }), file.name);
             setExportNotice('Download requested. Go back to edit or save another version.');
           }}>Save Flow</button>

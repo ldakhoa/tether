@@ -1006,6 +1006,7 @@ function card(host, canOpen, now) {
 function connectFleetDashboard(draw, features) {
   dashboard = draw;
   dashboardFeatures = features ?? {};
+  if (dashboardFeatures.search && location.hash === '#search') macsView.hidden = true;
   for (const view of [waitingList, sessionList, devicesView, hostsView, document.getElementById('run-content'), document.getElementById('run-pages')]) view.replaceChildren();
   publishDashboard();
 }
@@ -1018,7 +1019,8 @@ function publishDashboard() {
     return;
   }
   const now = fleet.now ?? Date.now() / 1000;
-  const overview = !macsView.hidden;
+  const searching = location.hash === '#search' && dashboardFeatures.search;
+  const overview = !macsView.hidden && !searching;
   const manage = (host, device) => {
     if (!overview || host.browser_disabled || fleet.role !== 'admin' || fleet.page === false || !host.connected || !host.sessions || !host.manages_devices) return null;
     if (device && (device.session || device.start || !['booted', 'shutdown'].includes(device.state)
@@ -1032,10 +1034,10 @@ function publishDashboard() {
   const versions = [...result.versions];
   if (finding.version && !versions.includes(finding.version)) versions.push(finding.version);
   const me = fleet.member_id;
-  const view = !macsView.hidden ? 'macs' : !sessionsView.hidden ? 'sessions' : !resourcesView.hidden ? 'resources'
+  const view = searching ? 'search' : !macsView.hidden ? 'macs' : !sessionsView.hidden ? 'sessions' : !resourcesView.hidden ? 'resources'
     : !document.getElementById('builds').hidden ? 'builds' : 'runs';
   dashboard({
-    view, title: fleet.workspace || 'Tether fleet', member: fleet.member, memberId: me,
+    view, title: fleet.workspace || 'Tether fleet', logo: fleet.logo, member: fleet.member, memberId: me,
     library: buildLibrary?.snapshot() ?? null,
     picker: view === 'builds' && dashboardFeatures.buildPicker ? buildLibrary?.picker() : null,
     runs: runHistory?.snapshot() ?? null,
@@ -1044,6 +1046,7 @@ function publishDashboard() {
     finding, found: foundText(result, finding), total: result.total, allHidden: result.allHidden, hidden: !!showHidden.checked,
     groupings: choices(GROUPINGS), availability: choices(AVAILABILITY), factors: choices(FACTOR_OPTIONS), deviceViews: deviceViews(fleet),
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
+    searchCatalog: searching && fleet.accounts ? buildLibrary?.api : undefined,
     searchDevices: words => {
       if (fleet !== lastFleet || fleet.page === false) return [];
       const { groups } = findDevices(fleet, { words });
@@ -1065,7 +1068,8 @@ function publishDashboard() {
     groups: result.groups.map(group => ({
       key: group.key, label: group.label,
       entries: group.entries.map(({ host, device }) => ({
-        key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name, factor: formFactor(device),
+        key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name,
+        model: device.model, state: device.state, factor: formFactor(device),
         detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
         waiting: startText(device, host, me), favorite: !!device.favorite, hidden: !!device.hidden,
         browserDisabled: !!host.browser_disabled,
@@ -1076,7 +1080,7 @@ function publishDashboard() {
       })),
     })),
     waiting: overview || view === 'builds' ? waitingSessions(sessions.rows) : [],
-    hosts: overview ? fleet.hosts.map(host => ({
+    hosts: overview || view === 'resources' ? fleet.hosts.map(host => ({
       ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),
       create: manage(host, null), rescan: rescanControl(fleet, host),
     })) : [],
@@ -1111,6 +1115,9 @@ function render(fleet) {
   document.getElementById('tab-builds').hidden = !fleet.accounts;
   document.getElementById('tab-runs').hidden = !fleet.accounts;
   document.getElementById('workspace').textContent = fleet.workspace || 'Tether fleet';
+  const icon = document.getElementById('workspace-logo');
+  const logo = fleet.logo || '/fleet-icon.png';
+  if (icon.getAttribute('src') !== logo) icon.src = logo;
   memberView.hidden = false;
   viewsNav.hidden = false;
   const canOpen = fleet.page !== false;
@@ -1374,7 +1381,7 @@ function showSections() {
   const showRuns = joined && lastFleet?.accounts && location.hash === '#runs';
   const showSessions = joined && /^#sessions(?:$|[/?])/.test(location.hash);
   sessionsView.hidden = !showSessions;
-  macsView.hidden = !joined || showResources || !!showBuilds || !!showRuns || showSessions;
+  macsView.hidden = !joined || (dashboardFeatures.search && location.hash === '#search') || showResources || !!showBuilds || !!showRuns || showSessions;
   document.getElementById('builds').hidden = !showBuilds;
   document.getElementById('runs').hidden = !showRuns;
   resourcesView.hidden = !joined || !showResources;
@@ -1407,6 +1414,7 @@ async function signedOut(response) {
   signIn.href = here === '/' ? '/account' : `/account?next=${encodeURIComponent(here)}`;
   signIn.hidden = false;
   document.getElementById('workspace').textContent = 'Tether fleet';
+  document.getElementById('workspace-logo').src = '/fleet-icon.png';
   lastFleet = null;
   showSections();
   memberView.hidden = true;

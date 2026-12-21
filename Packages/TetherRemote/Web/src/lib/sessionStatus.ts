@@ -124,3 +124,20 @@ export function decoding({ codec, preference, secure, webCodecs, decoderFailed, 
     advice,
   };
 }
+
+/** Only a single, active mirror can receive the page's keyboard. */
+export interface SessionStatus {
+  keys: boolean;
+  deviceName: string;
+  decoding: Decoding;
+}
+
+/** A still screen is healthy. Only a detected stall needs to interrupt the picture. */
+export function streamStatus(stats: { fps: number; stall?: Stall | null } | null) {
+  const activity = stats ? pictureActivity(stats.fps, stats.stall) : 'Live';
+  return {
+    activity,
+    note: stats?.stall ? STALL_NOTES[stats.stall] : activity === 'Idle' ? IDLE_NOTE : null,
+    warning: stats?.stall ? STALL_NOTES[stats.stall] : null,
+  };
+}

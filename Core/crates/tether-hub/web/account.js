@@ -7,6 +7,8 @@ const linkAction = route === '/accept' || route === '/reset';
 const secret = linkAction ? location.hash.slice(1) : '';
 if (linkAction) history.replaceState(null, '', route);
 let profile;
+let workspaceName;
+let workspaceLogo = null;
 let otherSessions = 0;
 let enhancedProfile = false;
 let busy = false;
@@ -14,6 +16,7 @@ let dashboard = null;
 let invitations = [];
 let teamMembers = [];
 let enhancedMembers = false;
+let emailDelivery = false;
 let tokenSettings = null;
 let enhancedTokens = false;
 let enhancedHooks = false;
@@ -61,7 +64,8 @@ function publishSettings() {
     return;
   }
   const tabs = Array.from(byId('tabs').querySelectorAll('a')).filter(tab => !tab.hidden);
-  dashboard({ view: 'settings', title, member: profile.name, role: roles[profile.role],
+  dashboard({ view: 'settings', title, workspace: workspaceName, logo: workspaceLogo, member: profile.name, role: roles[profile.role],
+    leave: () => byId('sign-out').click(),
     profile: enhancedProfile && !byId('profile').hidden ? { id: profile.id, name: profile.name, email: profile.email,
       role: roles[profile.role], joined: date(profile.joined), otherSessions, save: saveProfile } : null,
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
@@ -78,10 +82,12 @@ function announce(text, failed = false) {
 }
 
 async function request(action, fields = {}) {
-  const response = await fetch(action === 'leave' ? '/api/leave' : '/api/account', {
+  const upload = action === 'upload_logo';
+  const url = upload ? '/api/account/logo' : action === 'leave' ? '/api/leave' : '/api/account';
+  const response = await fetch(url, {
     cache: 'no-store',
-    ...(action ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, ...fields }) } : {}),
+    ...(action ? { method: 'POST', headers: { 'Content-Type': upload ? fields.file.type : 'application/json' },
+      body: upload ? fields.file : JSON.stringify({ action, ...fields }) } : {}),
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
@@ -100,17 +106,31 @@ function showSecret(result, action) {
   byId('secret-title').textContent = token ? 'Your new token' : action === 'reset' ? 'Password reset link' : 'Invitation link';
   byId('secret-hint').textContent = token ? 'Save this token somewhere private. You won’t see it again.'
     : `Share this link only with the intended recipient. It expires ${action === 'reset' ? 'in two hours' : 'in seven days'}.`;
+  if (result.delivery === 'unconfirmed') {
+    byId('secret-hint').textContent = 'Delivery is unconfirmed. The email may already have arrived. '
+      + byId('secret-hint').textContent;
+  }
   byId('secret-value').value = token ? result.token : new URL(result.link, location.origin).href;
   byId('copy').textContent = 'Copy';
   byId('secret').showModal();
   byId('secret-value').select();
 }
 
-byId('secret').addEventListener('close', () => {
+// The close event arrives on a later task. Clear the link immediately on
+// Done or Escape and leave any newly opened dialog alone.
+function clearSecret() {
   byId('secret-value').value = '';
+}
+byId('secret').addEventListener('cancel', clearSecret);
+byId('secret').addEventListener('close', () => {
+  if (byId('secret').open) return;
+  clearSecret();
   if (enhancedTokens && location.hash === '#tokens') byId('new-token')?.focus();
 });
-byId('done').addEventListener('click', () => byId('secret').close());
+byId('done').addEventListener('click', () => {
+  clearSecret();
+  byId('secret').close();
+});
 byId('copy').addEventListener('click', async () => {
   const value = byId('secret-value');
   try {
@@ -182,18 +202,21 @@ async function submit(control, action, fields, redirect = false) {
       location.replace(action === 'leave' ? '/' : returnPath());
       return true;
     }
-    if (result.token || result.link) showSecret(result, action);
+    const accepted = result.delivery === 'accepted';
+    if (accepted) announce(`Mail server accepted the email. The link expires ${expiry(result.expires)}.`);
+    else if (result.token || result.link) showSecret(result, action);
     else if (action === 'revoke') announce('Token revoked.');
     else if (action === 'revoke_reset') announce('Password reset link revoked.');
     else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');
     try { await load(); }
     catch (error) {
-      if (!memberChange) throw error;
-      announce('Saved. Reload the page to see the latest team.', true);
+      if (!memberChange && !result.delivery) throw error;
+      const saved = accepted ? 'Mail server accepted the email.' : 'Saved.';
+      announce(`${saved} Reload the page to see the latest team.`, true);
     }
     return true;
   } catch (error) {
-    announce(error.message, true);
+    announce(fields.email_link ? `${error.message} Check pending links before creating another link.` : error.message, true);
     return false;
   } finally {
     busy = false;
@@ -209,7 +232,29 @@ function bind(form, action, fields = values => values, redirect = false) {
   };
 }
 
+function drawLogo(path) {
+  workspaceLogo = path || null;
+  byId('logo-preview').src = workspaceLogo || '/fleet-icon.png';
+  byId('choose-logo').textContent = workspaceLogo ? 'Replace Logo…' : 'Upload Logo…';
+  byId('remove-logo').hidden = !workspaceLogo;
+}
+
+const logoFile = byId('logo-file');
+byId('choose-logo').onclick = () => { if (!busy) logoFile.click(); };
+logoFile.onchange = async () => {
+  const file = logoFile.files[0];
+  logoFile.value = '';
+  if (!file || busy) return;
+  if (!['image/png', 'image/jpeg'].includes(file.type) || !file.size || file.size > 2 * 1024 * 1024) {
+    announce('Choose a PNG or JPEG logo up to 2 MB.', true);
+    return;
+  }
+  await submit(byId('choose-logo'), 'upload_logo', { file });
+};
+byId('remove-logo').onclick = () => submit(byId('remove-logo'), 'remove_logo', {});
+
 function entry(data) {
+  drawLogo(null);
   const reset = route === '/reset';
   const setup = !linkAction && data.setup;
   const signIn = !linkAction && data.initialized;
@@ -286,15 +331,36 @@ function button(actions, name, action, id, question) {
   control.type = 'button';
   control.textContent = name;
   if (['remove', 'revoke', 'revoke_invitation', 'revoke_reset'].includes(action)) control.className = 'failure';
-  control.onclick = () => { if (confirm(question)) submit(control, action, { id }); };
+  control.onclick = () => {
+    if (action === 'reset' && emailDelivery) {
+      const dialog = byId('reset-link');
+      const toggle = byId('reset-email-link');
+      byId('reset-link-impact').textContent = question;
+      toggle.checked = false;
+      byId('cancel-reset').onclick = () => dialog.close();
+      byId('confirm-reset').onclick = () => {
+        dialog.close();
+        submit(control, action, { id, ...emailChoice(toggle.checked) });
+      };
+      dialog.showModal();
+    } else if (confirm(question)) submit(control, action, { id });
+  };
   actions.append(control);
+}
+
+function emailChoice(checked) {
+  return emailDelivery && checked === true ? { email_link: true } : {};
+}
+
+function expiry(seconds) {
+  return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 function drawPendingLinks(links, resets, members) {
   const people = new Map(members.map(member => [member.id, member.name]));
   function entry(link, reset) {
     const issuer = link.issuer === profile.id ? 'you' : people.get(link.issuer);
-    const expires = new Date(link.expires * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const expires = expiry(link.expires);
     const action = reset ? 'revoke_reset' : 'revoke_invitation';
     const issued = issuer ? `${reset ? 'Created' : 'Invited'} by ${issuer}` : 'Issuer unknown';
     const detail = `${reset ? 'Password reset' : 'Invitation'} · ${roles[link.role]} · ${issued} · Expires ${expires}`;
@@ -315,8 +381,10 @@ function drawPendingLinks(links, resets, members) {
 function drawTeam(members) {
   teamMembers = members.map(member => ({
     id: member.id, name: member.name, email: member.email, role: member.role, joined: date(member.joined),
-    change: member.id === profile.id ? null : (control, action, role) =>
-      submit(control, action, { id: member.id, ...(action === 'role' && { role }) }),
+    emailDelivery,
+    change: member.id === profile.id ? null : (control, action, role, emailLink) =>
+      submit(control, action, { id: member.id, ...(action === 'role' && { role }),
+        ...(action === 'reset' && emailChoice(emailLink)) }),
   }));
   if (enhancedMembers) return;
   const list = byId('members');
@@ -585,6 +653,14 @@ function drawGrace(policy) {
 async function load() {
   const data = await request();
   profile = data.profile;
+  emailDelivery = profile?.role === 'admin' && !!data.members && data.email_delivery === true;
+  byId('invite-delivery').hidden = !emailDelivery;
+  byId('invite-email-link').checked = false;
+  const toggle = byId('capture-toggle');
+  byId('manual-capture').hidden = !data.member_id || typeof data.manual_capture !== 'boolean';
+  toggle.setAttribute('aria-checked', String(data.manual_capture === true));
+  toggle.textContent = data.manual_capture ? 'Automatic capture · On' : 'Automatic capture · Off';
+  toggle.onclick = () => submit(toggle, 'manual_capture', { member: data.member_id, enabled: !data.manual_capture });
   otherSessions = data.other_sessions ?? 0;
   if (!profile || linkAction) { entry(data); return; }
   byId('tabs').hidden = false;
@@ -595,7 +671,10 @@ async function load() {
   byId('title').textContent = 'Settings';
   byId('identity').textContent = `${profile.email} · ${roles[profile.role]}`;
   byId('profile-form').elements.name.value = profile.name;
-  byId('workspace-form').elements.name.value = data.workspace;
+  workspaceName = data.workspace;
+  byId('workspace-form').elements.name.value = workspaceName;
+  byId('workspace-logo-settings').hidden = !Object.hasOwn(data, 'logo');
+  drawLogo(data.logo);
   drawGrace(profile.role === 'admin' ? data.disconnect_grace : null);
   for (const option of tokenForm.elements.access.options) {
     option.disabled = option.value === 'host' ? profile.role !== 'admin' : option.value !== 'view' && profile.role === 'viewer';
@@ -607,7 +686,14 @@ async function load() {
   showTab();
 }
 
-for (const action of ['profile', 'password', 'workspace', 'invite']) bind(byId(`${action}-form`), action);
+for (const action of ['profile', 'password', 'workspace']) bind(byId(`${action}-form`), action);
+const inviteEmail = byId('invite-email-link');
+byId('invite-form').elements.email.oninput = () => { inviteEmail.checked = false; };
+bind(byId('invite-form'), 'invite', values => {
+  const choice = emailChoice(inviteEmail.checked);
+  inviteEmail.checked = false;
+  return { ...values, ...choice };
+});
 roleOptions(byId('invite-form').elements.role, 'qa');
 const tokenForm = byId('token-form');
 tokenForm.elements.access.onchange = () => { byId('devices-hint').hidden = tokenForm.elements.access.value !== 'devices'; };

@@ -32,11 +32,23 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 In **Devices**, group by system version, form factor or Mac. Select a group heading to
 collapse it. Favorites appear once, above the groups. Filter by version, status and form factor
 independently of grouping. Select the star next to the filters for **Favorites only**. This
-groups your favorites by the same setting as the full list. On a phone, open **Filters** to
-adjust these choices. The address remembers them and the search text. **Show hidden** stays
-local to this page. **Free** means a Mac reports
-no holder or known load block for that device. Macs without session reporting don't claim
+groups your favorites by the same setting as the full list. Use **Add filter** for system
+and form factor and **Display options** for grouping. The address remembers these choices
+and the search text. **Show hidden devices** stays local to this page. **Free** means
+a Mac reports no holder or known load block for that device. Macs without session reporting don't claim
 their devices are free. The Mac still checks availability when you open a device.
+
+On a wide screen, opening a specific Fleet device starts with the device list hidden.
+Use **Show Sidebar** to pick another device. **Open Mac** in Resources starts with the
+list visible. The inspector keeps its own visibility setting.
+
+Select **Search** beside your name or press **/** outside a text field
+to find devices and sessions across the fleet. Team accounts can also find apps,
+builds by version or label, and runs by branch, commit, app, author or run ID.
+Choose a category to narrow the results. **Add filter** limits matches to names.
+**Display options** changes the sort order and shows or hides details.
+Use the arrow keys to select a result and Enter to open it. Escape clears the query.
+Press Escape again to return to Devices.
 
 Press **⌘K** (**Ctrl+K** on Windows or Linux) on the dashboard to switch pages, refresh
 the fleet or clear device filters. Search by device, system or Mac across connected Macs,
@@ -67,8 +79,10 @@ runs** to jump to the latest results. Turn off **Live updates** to hold the list
 You can still refresh it manually. Open reports continue to follow running jobs and
 unfinished videos. Automatic checks pause while the tab is hidden.
 
-On Devices, Sessions, Builds and Flow Runs, press **/** outside a text field to focus the
-list filter. **↓** and **↑** from the filter jump to the first and last available result.
+On Devices, Sessions, Builds and Flow Runs, choose the magnifying glass in the filter bar
+or press **⌘F** (**Ctrl+F** on Windows or Linux) to search the current list. Press **Escape**
+in that field to clear the query. From the filter, **↓** jumps to the first available
+result and **↑** to the last.
 Use the arrows to move, **Home** or **End** to jump, **Enter** to open, or **Escape** to
 return to the filter. Closed groups are skipped. Tab still reaches the other row actions.
 
@@ -76,7 +90,14 @@ From a build, choose **Test…** to see how many compatible devices you can open
 Mac. A busy Mac can still let you resume your own session. When several Macs match,
 choose **Browse devices on all Macs** to search by Mac, device or model, filter by
 system version and show **Available only**. Turn that filter off to see why a device
-is unavailable. Opening a device leaves installation for you to confirm on its page.
+is unavailable.
+
+On a hub with **Start QA**, opening a build link lets you review the target first.
+Choose **Start QA…** and check the Mac, device and build before confirming. A clean
+start, when offered for a disposable simulator or emulator, clears the selected app’s
+data after installation. Leave it unchecked to keep existing data. Approve installation
+on the Mac. After installation, choose **Launch** to open the app. If the connection
+drops, check the device and session before starting again.
 
 The dashboard estimates form factor from the model and platform, not the display name.
 Unrecognized devices appear under **Other**. An admin can choose **Edit Device Details**
@@ -155,18 +176,23 @@ browsers until the server stops or five attempts fail.
   In a single Fleet mirror, choose **More Actions ▸ Volume Up** or **Volume Down**.
   The menu stays open so you can click again or press Enter repeatedly. Escape returns
   focus to More Actions.
-- Beside the frame rate, the bar below the mirror says whether the picture is **Live**, **Idle**
-  (few frames arrive, as from a still screen) or **Stalled** (Tether has stopped answering, or
-  frames arrive and none is shown), whether the keys you type go to the **Device** or stay on the
-  **Page**, and how the picture is decoded. **H.264** (Fleet: **Smooth**) uses the browser's
-  decoder; **H.264 SW** (Fleet: **Standard**) uses Tether's software decoder. Click the software
-  label or **JPEG** for details. Where the bar is short of room, the dot and the keyboard's icon
-  stand for the activity and keyboard labels.
+- Open the inspector (⌥⌘I) and choose **Info ▸ Session** to see the frame rate,
+  latency, bitrate, keyboard destination (**Device** or **Page**) and decoder.
+  **Idle** means the screen is still. A **Stalled** warning also appears above the
+  device when Tether stops answering or frames arrive without being displayed.
+  **H.264** (**Smooth** in Fleet) uses the browser’s decoder. **H.264 SW**
+  (**Standard** in Fleet) uses Tether’s software decoder. Click the info button
+  beside the decoder for details and advice about JPEG fallback.
 - Shake, Mute, Control Center, Notification Center and Spotlight for iPhone and iPad simulators;
   Quick Settings and the notification shade for Android emulators; Siri or Assistant.
 - The Digital Crown of a watchOS simulator: scroll over its screen, or press ⌘↑ and ⌘↓.
 - The Design Tools' Magnifier and an orientation picker.
-- **Open URL** (the link button below the mirror, or ⌃⌘U): a custom scheme, a universal link or an
+- **Home**, screenshot, recording and rotation sit below the device with stream
+  status and MCP. In a wide window, **Open URL**, sound, microphone and screen
+  review sit together beside the right edge of the device. Opening the Inspector
+  moves these controls below the mirror. They also stay below it in smaller windows
+  and in Canvas.
+- **Open URL** (the link button or ⌃⌘U): a custom scheme, a universal link or an
   Android intent URL, opened in whatever app the device chooses. It opens without a question on the
   Mac, since the person in the browser typed it, and shows in the activity list.
 - **Toggle Software Keyboard** (More Actions, or ⌘K) on an iPhone or iPad simulator: a simulator
@@ -285,7 +311,7 @@ host sends none until whoever runs it turns it on, with **Let Browsers Hear Devi
 app's Settings ▸ Remote or `tether serve --device-sound`. With it off, Tether records nothing and
 macOS asks for no permission.
 
-The speaker button under the device turns the sound on or off for that browser, which remembers
+The speaker button turns the sound on or off for that browser, which remembers
 the choice. Browsers play nothing before a click, so a page opened with the sound on waits for the
 first click or key press anywhere on it. The button says its state in words as well, in its
 tooltip and to screen readers: off, on, waiting for a click, that the device has no sound and why,
@@ -672,6 +698,14 @@ Allow Debugging Tools in the Browser controls access to the panel.
   `--browser-network-capture`, and otherwise says so.
 
 ### Recording a test
+
+On team hubs that offer it, turn on **Settings ▸ Profile ▸ Manual QA ▸ Automatic capture** to
+record eligible actions as you work in a device session you control. This setting is
+off by default. Use **Pause** to stop recording or **Review…** to choose a range
+and save a flow. A draft stays in the current tab for up to 30 seconds during a
+disconnect. Recording stops while disconnected. The tab can recover the draft only
+if you regain control of the same session. Save the flow before leaving the page
+or turning off automatic capture.
 
 On a live device you control, choose **More Actions ▸ Capture Flow…**. Review the actions,
 add checks and save a YAML file for the CLI. Optional [step pictures](flows.md#step-pictures)
