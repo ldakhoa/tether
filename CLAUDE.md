@@ -28,6 +28,11 @@ a Mac of your own the wrappers cost nothing.
 - Wrap every build and test run in `Scripts/heavy.sh` (one at a time, low priority). Cap jobs at
   8 (`-j 8`, `-jobs 8`) and never use `swift test --parallel`. Do not wrap anything long-running
   (the app, a server, a log stream): it would hold the lock and stop everyone else.
+- When several agents work on one change, assign one agent to run the full checks. Keep a single
+  build or test request in the queue for that change. Share results for the same revision.
+  For an optional local check, use `Scripts/heavy.sh --try <command>`. If the lock is busy it
+  exits with status 75 without running the command. Continue other work instead of retrying in
+  a loop. Required checks use the normal blocking command.
 - Boot simulators only through `Scripts/with-simulator.sh <udid>[,<udid>...] <command>`. It accepts
   only devices named `TetherTest-...`; create your own and delete only the UDIDs you created. Take
   the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run

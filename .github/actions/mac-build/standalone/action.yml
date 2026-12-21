@@ -1,0 +1,27 @@
+name: Check the standalone Release build
+description: Build the host and both browser pages and check first start against a demo hub.
+runs:
+  using: composite
+  steps:
+    - name: Build the host and both browser pages
+      shell: bash
+      run: |
+        xcodebuild -version
+        make standalone
+    - name: Start a hub with this Mac joined and wait for both
+      shell: bash
+      run: |
+        set -eo pipefail
+        state="$(mktemp -d)"
+        build/standalone/bin/tether hub serve --join --demo --name "CI Mac" --json \
+          --state-dir "$state/hub" --mac-state-dir "$state/mac" --socket "$state/mcp.sock" \
+          > "$state/log" 2>&1 &
+        hub_pid=$!
+        trap 'kill "$hub_pid" 2>/dev/null || true; sed -E "s/#[^\"]+/#redacted/g" "$state/log"' EXIT
+        for _ in $(seq 60); do
+          if build/standalone/bin/tether hub status --state-dir "$state/hub" --json \
+            | jq -e '[.. | .connected? | select(. == true)] | length == 1'; then exit 0; fi
+          sleep 1
+        done
+        echo 'The Mac did not join its own hub.' >&2
+        exit 1

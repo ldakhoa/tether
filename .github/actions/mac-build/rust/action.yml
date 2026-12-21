@@ -1,0 +1,50 @@
+name: Prepare Cargo for a Mac build
+description: Install the pinned Rust toolchain and restore dependencies for the matching profile.
+inputs:
+  toolchain:
+    description: Architecture, Xcode build, Rust toolchain and profile
+    required: true
+  web:
+    description: Prepare wasm-bindgen for jobs that build the browser client
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Install Rust and the required targets
+      shell: bash
+      env:
+        WEB: ${{ inputs.web }}
+      run: |
+        targets=aarch64-apple-darwin
+        if [[ "$WEB" == true ]]; then
+          targets+=,aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
+        fi
+        rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$targets"
+        rustup default "$RUST_TOOLCHAIN"
+
+    - uses: actions/cache@v6
+      if: inputs.web == 'true'
+      with:
+        path: ~/.cargo/bin/wasm-bindgen
+        key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+
+    - name: Match wasm-bindgen to the browser client
+      if: inputs.web == 'true'
+      shell: bash
+      run: |
+        version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)
+        test -n "$version"
+        if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
+          Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
+        fi
+
+    # Cargo validates changes to the workspace itself. Never mix Fleet's debug
+    # libraries with the release libraries used by the app and standalone build.
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          Core/target
+        key: cargo-${{ inputs.toolchain }}-${{ hashFiles('Core/Cargo.lock') }}

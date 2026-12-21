@@ -50,6 +50,7 @@ for option in "$@"; do
         *) echo "Unknown option: $option" >&2; exit 64 ;;
     esac
 done
+use_ci_bindings "$profile_flag"
 rust_setup "$profile_flag"
 
 WEB_OUT="$PACKAGE/Sources/TetherRemoteHost/Web"

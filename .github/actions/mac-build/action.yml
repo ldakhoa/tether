@@ -1,0 +1,31 @@
+name: Prepare a Mac build
+description: Set up Node, identify the SDK and prepare Cargo when needed.
+inputs:
+  rust:
+    description: Prepare all Rust targets, just the native client, or defer setup until a cache miss
+    default: all
+outputs:
+  key:
+    description: Architecture, Xcode build, Rust toolchain and build profile.
+    value: ${{ steps.build.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        package-manager-cache: false
+        node-version: 26
+
+    - name: Identify the compiler and SDK
+      id: build
+      shell: bash
+      run: |
+        sdk=$(xcodebuild -version | awk '/Build version/ {print $3}')
+        test -n "$sdk"
+        echo "key=mac-${RUNNER_ARCH}-$sdk-$RUST_TOOLCHAIN-${DEBUG:-release}" >> "$GITHUB_OUTPUT"
+
+    - uses: ./.github/actions/mac-build/rust
+      if: inputs.rust != 'defer'
+      with:
+        toolchain: ${{ steps.build.outputs.key }}
+        web: ${{ inputs.rust == 'all' }}
