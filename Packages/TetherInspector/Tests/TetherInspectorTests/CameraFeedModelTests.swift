@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 import TetherCore
 import TetherCoreTesting
@@ -132,13 +133,22 @@ struct CameraFeedModelTests {
         #expect(session.calls.isEmpty)
     }
 
-    @Test func watchingListsTheCamerasAndFollowsTheSession() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func watchingListsTheCamerasAndFollowsTheSession() async throws {
         let (model, session) = make()
-        let task = Task { await model.watch(every: .milliseconds(10)) }
-        defer { task.cancel() }
-        await waitUntil { model.cameras.count == 2 }
+        // Observe the model itself. On a busy main actor a polling deadline can pass
+        // before the watch task gets its first turn.
+        async let _: Void = model.watch(every: .milliseconds(10))
+        let cameras = Observations { model.cameras.map(\.id) }
+        let ids = await cameras.first { @Sendable in !$0.isEmpty }
+        #expect(ids == ["built-in", "desk"])
+        #expect(model.choice == .off)
+
         // A change made elsewhere, e.g. by an agent, shows up in the card.
         try await session.setCameraFeedSource(.video(URL(filePath: "/tmp/clip.mp4")))
-        await waitUntil { model.choice == .video }
+        let choices = Observations { model.choice }
+        let choice = await choices.first { @Sendable in $0 != .off }
+        #expect(choice == .video)
+        #expect(model.sourceTitle == "clip.mp4")
     }
 }
