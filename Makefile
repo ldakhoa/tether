@@ -202,6 +202,7 @@ test-android-display: ## Exercise gRPC recovery and H.264 on a disposable emulat
 
 .PHONY: test-packages
 # Keep frame timers, video encoders and remote sockets from competing within each test run.
+# Inspector layouts also occupy the main actor while model tests wait for updates.
 test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
 	@failed=(); \
 	for tests in Packages/$(if $(PACKAGE),$(PACKAGE),*)/Tests; do \
@@ -210,7 +211,7 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 		echo "==> $$package"; \
 		options=(); \
 		if [[ -n "$${TETHER_CI_SWIFT_SCRATCH:-}" ]]; then options+=(--scratch-path "$$TETHER_CI_SWIFT_SCRATCH"); fi; \
-		case "$$package" in Packages/TetherCore|Packages/TetherRecording|Packages/TetherRemote) options+=(--no-parallel) ;; esac; \
+		case "$$package" in Packages/TetherCore|Packages/TetherInspector|Packages/TetherRecording|Packages/TetherRemote) options+=(--no-parallel) ;; esac; \
 		(cd "$$package" && $(if $(GITHUB_ACTIONS),../../Scripts/report-stuck.py --after 600) ../../$(HEAVY) swift test -j $(JOBS) "$${options[@]}" -Xswiftc -warnings-as-errors \
 			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \
 	done; \
