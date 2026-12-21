@@ -225,6 +225,9 @@ public final class HierarchyReader {
                 xml.attribute(null, "password", Boolean.toString(node.isPassword()));
             }
             xml.attribute(null, "bounds", frame.toShortString());
+            // Among its siblings, a higher order is drawn later, in front. The host uses it to
+            // leave out controls that a view drawn over them hides (a web page over buttons).
+            xml.attribute(null, "drawing-order", Integer.toString(node.getDrawingOrder()));
             int beforeChildren = count;
             for (int i = 0; i < children; i++) {
                 AccessibilityNodeInfo child = node.getChild(i);

@@ -206,6 +206,8 @@ Tether may offer more tools than this file lists.
   after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
   and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
   `ref`, is refused and nothing is sent.
+  On Android emulators a target with only a pixel visible can return `unstable`. Scroll more of the
+  target into view and read fresh refs.
   A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
   exactly that text (on a simulator a field with no label is named by its placeholder instead,
   and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
