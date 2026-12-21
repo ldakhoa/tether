@@ -101,9 +101,9 @@ struct DeviceSidebar: View {
         }
     }
 
-    var body: some View {
+    private var sidebar: some View {
         @Bindable var devices = model.devices
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             deviceList
             FilterField(text: $devices.filterText, isFocused: $isFilterFocused) {
                 SidebarOptionsMenu()
@@ -143,47 +143,52 @@ struct DeviceSidebar: View {
                 }
             }
         }
-        .alert("Rename Device", isPresented: isPresented($renaming), presenting: renaming) { device in
-            TextField("Name", text: $newName)
-            Button("Rename") { devices.rename(device.id, to: newName) }
-                .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        } message: { device in
-            Text("Enter a new name for “\(device.name)”.")
-        }
-        .confirmationDialog(
-            "Delete “\(deleting?.name ?? "")”?", isPresented: isPresented($deleting), presenting: deleting
-        ) { device in
-            Button("Delete", role: .destructive) { devices.delete(device.id) }
-        } message: { device in
-            Text(device.kind == .emulator
-                ? "The Android emulator and all of its apps and data will be deleted. This can’t be undone."
-                : "The simulator and all of its apps and data will be deleted. This can’t be undone.")
-        }
-        .confirmationDialog(
-            WipeDataPrompt.title(for: wiping?.name ?? "", simulator: wiping?.kind == .simulator),
-            isPresented: isPresented($wiping), presenting: wiping
-        ) { device in
-            Button(device.kind == .simulator ? "Erase" : WipeDataPrompt.buttonTitle, role: .destructive) {
-                devices.wipeData(device.id)
+    }
+
+    var body: some View {
+        let devices = model.devices
+        sidebar
+            .alert("Rename Device", isPresented: isPresented($renaming), presenting: renaming) { device in
+                TextField("Name", text: $newName)
+                Button("Rename") { devices.rename(device.id, to: newName) }
+                    .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: { device in
+                Text("Enter a new name for “\(device.name)”.")
             }
-        } message: { device in
-            Text(WipeDataPrompt.message(for: device.name, simulator: device.kind == .simulator))
-        }
-        .confirmationDialog(
-            UnpairPrompt.title(for: unpairing?.name ?? ""), isPresented: isPresented($unpairing), presenting: unpairing
-        ) { device in
-            Button(UnpairPrompt.buttonTitle, role: .destructive) { model.unpair(device.id) }
-        } message: { device in
-            Text(UnpairPrompt.message(for: device.name))
-        }
-        .confirmationDialog(
-            "Shut Down “\(shuttingDown?.name ?? "")”?", isPresented: isPresented($shuttingDown), presenting: shuttingDown
-        ) { device in
-            Button("Shut Down") { devices.shutdown(device.id) }
-        } message: { _ in
-            Text("Apps running on it, and any agent using it, will stop.")
-        }
+            .confirmationDialog(
+                "Delete “\(deleting?.name ?? "")”?", isPresented: isPresented($deleting), presenting: deleting
+            ) { device in
+                Button("Delete", role: .destructive) { devices.delete(device.id) }
+            } message: { device in
+                Text(device.kind == .emulator
+                    ? "The Android emulator and all of its apps and data will be deleted. This can’t be undone."
+                    : "The simulator and all of its apps and data will be deleted. This can’t be undone.")
+            }
+            .confirmationDialog(
+                WipeDataPrompt.title(for: wiping?.name ?? "", simulator: wiping?.kind == .simulator),
+                isPresented: isPresented($wiping), presenting: wiping
+            ) { device in
+                Button(device.kind == .simulator ? "Erase" : WipeDataPrompt.buttonTitle, role: .destructive) {
+                    devices.wipeData(device.id)
+                }
+            } message: { device in
+                Text(WipeDataPrompt.message(for: device.name, simulator: device.kind == .simulator))
+            }
+            .confirmationDialog(
+                UnpairPrompt.title(for: unpairing?.name ?? ""), isPresented: isPresented($unpairing), presenting: unpairing
+            ) { device in
+                Button(UnpairPrompt.buttonTitle, role: .destructive) { model.unpair(device.id) }
+            } message: { device in
+                Text(UnpairPrompt.message(for: device.name))
+            }
+            .confirmationDialog(
+                "Shut Down “\(shuttingDown?.name ?? "")”?", isPresented: isPresented($shuttingDown), presenting: shuttingDown
+            ) { device in
+                Button("Shut Down") { devices.shutdown(device.id) }
+            } message: { _ in
+                Text("Apps running on it, and any agent using it, will stop.")
+            }
     }
 
     /// A section's disclosure, remembered between launches.

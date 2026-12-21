@@ -96,12 +96,6 @@ extension FakeDisplay {
 final class FakeDisplayAnimator: @unchecked Sendable {
     private static let ringSize = 6
 
-    private static let timebase: mach_timebase_info_data_t = {
-        var info = mach_timebase_info_data_t()
-        mach_timebase_info(&info)
-        return info
-    }()
-
     private let width: Int
     private let height: Int
     private let scale: Double
@@ -111,6 +105,8 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let publish: @Sendable (IOSurface) -> Void
     private let queue = DispatchQueue(label: "dev.tether.fake-display-animation", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
+    // Only the animation queue reads or replaces this frame.
+    private var pendingFrame: IOSurface?
     private let ring: [IOSurface]
     /// The prepared picture: the rows pattern, `height + period` rows tall, with the surfaces' row stride.
     private let pattern: UnsafeMutableRawPointer
@@ -184,7 +180,16 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
     var statistics: FakeDisplayAnimationStatistics { counts.withLock { $0 } }
 
+    private func publishPendingFrame() {
+        guard let surface = pendingFrame else { return }
+        pendingFrame = nil
+        publish(surface)
+        counts.withLock { $0.frames += 1 }
+    }
+
     private func drawNextFrame() {
+        // If a delayed callback woke late, publish its frame before drawing the next one.
+        publishPendingFrame()
         let started = DispatchTime.now().uptimeNanoseconds
         let number = frameNumber
         frameNumber += 1
@@ -232,22 +237,18 @@ final class FakeDisplayAnimator: @unchecked Sendable {
 
         surface.unlock(options: [], seed: nil)
         let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1000)
-        // Uneven delivery: hold the finished frame back on this queue. The next tick waits for
-        // it, which keeps the frames in order; the delay stays below the interval, so the strict
-        // timer does not merge ticks.
-        var delay = 0
-        if jitterMicroseconds > 0, number > 0 {
-            delay = Int(random.next() % UInt64(jitterMicroseconds + 1))
-            // usleep can coalesce a short delay with the next frame on a virtual Mac.
-            // Use the same monotonic time base as the display timer for the deadline.
-            if delay > 0 {
-                let ticks = UInt64(delay) * 1000 * UInt64(Self.timebase.denom) / UInt64(Self.timebase.numer)
-                mach_wait_until(mach_absolute_time() + ticks)
+        // Keep the drawing timer free to fire while a finished frame waits for delivery.
+        let delay = jitterMicroseconds > 0 && number > 0 ? Int(random.next() % UInt64(jitterMicroseconds + 1)) : 0
+        pendingFrame = surface
+        if delay == 0 {
+            publishPendingFrame()
+        } else {
+            queue.asyncAfter(deadline: .now() + .microseconds(delay)) { [weak self] in
+                guard let self, frameNumber == number + 1 else { return }
+                publishPendingFrame()
             }
         }
-        publish(surface)
         counts.withLock { counts in
-            counts.frames += 1
             counts.slowestDrawMicros = max(counts.slowestDrawMicros, spent)
             counts.longestDelayMicros = max(counts.longestDelayMicros, delay)
         }
