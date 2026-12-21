@@ -49,6 +49,15 @@ class MacScheduling(unittest.TestCase):
                      "Scripts/test-flow-fleet.mjs", "Makefile"):
             self.assertFalse(fleet.portable_only("pull_request", files + [path]), path)
 
+    def test_portable_fixtures_do_not_hide_native_or_demo_checks(self):
+        files = ["Scripts/fixtures/test_flow_simulator.py"]
+        self.assertEqual(fleet.mac_checks("pull_request", files), "none")
+        self.assertEqual(fleet.mac_checks("workflow_dispatch", files), "both")
+        self.assertEqual(fleet.mac_checks("pull_request", files + ["Scripts/fixtures/heavy.test.mjs"]), "demo")
+        for path in ("Core/crates/tether-fleet/tests/cli.rs", "Core/Cargo.lock",
+                     ".github/workflows/fleet-host.yml"):
+            self.assertEqual(fleet.mac_checks("pull_request", files + [path]), "both", path)
+
     def test_fixture_and_middleware_edits_do_not_mask_app_or_shared_changes(self):
         files = ["Scripts/fixtures/test_check_fleet_slots.py", "Tools/tether-middleware/index.mjs"]
         self.assertEqual(ci.plan("pull_request", files)[0], [])
@@ -90,6 +99,24 @@ class Selection(unittest.TestCase):
 
     def test_docs_and_rust_integration_tests_need_no_swift_runner(self):
         self.assertEqual(self.targets("README.md", "docs/cli.md", "Core/crates/x/tests/a.rs"), [])
+
+    def test_linux_checks_do_not_request_swift_or_release_builds(self):
+        files = [".github/workflows/core.yml", ".github/actions/fleet-flow/run.sh",
+                 "Tools/tether-middleware/src/index.mjs"]
+        jobs, _, _ = ci.plan("pull_request", files)
+        self.assertEqual(jobs, [])
+        jobs, _, tests = ci.plan("pull_request", files + ["Packages/TetherCore/Tests/A.swift"])
+        self.assertEqual([job["target"] for job in jobs], ["test-packages"])
+        self.assertEqual(tests, {"TetherCore"})
+
+    def test_fleet_reuses_its_mac_for_native_rust(self):
+        tests = ["Core/crates/tether-fleet/tests/cli/external.rs"]
+        swift = ["Packages/TetherRemote/Sources/Server.swift"]
+        self.assertEqual(fleet.mac_checks("pull_request", tests), "rust")
+        self.assertEqual(fleet.mac_checks("pull_request", swift), "demo")
+        for files in ([], tests + swift, ["Core/Cargo.lock"], ["Core/crates/tether-mcp/src/lib.rs"],
+                      [".github/workflows/fleet-host.yml"]):
+            self.assertEqual(fleet.mac_checks("pull_request", files), "both", files)
 
     def test_app_only(self):
         self.assertEqual(self.targets("App/Sources/Pane.swift", "README.md"), ["test-app"])

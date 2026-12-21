@@ -164,15 +164,21 @@ JavaScript with no build step and no third-party requests).
 
 ## Sending a change
 
-The Core workflow runs `Scripts/check.sh` on every pull request and on pushes that touch its
-listed paths. The Swift workflow checks the app and packages on separate Macs. On pull requests,
+The Core workflow runs `Scripts/check.sh` on Linux for every pull request and on a Mac for
+manual runs and pushes to `main` that touch its listed paths. On pull requests that change
+Rust sources, manifests or the Fleet CLI's integration tests, Fleet host also runs the checks
+on its Mac to exercise Apple-specific code. A change confined to the Fleet CLI's Rust tests
+skips the demo build. Changes confined to the middleware, the Fleet action or the Core
+workflow need only Linux.
+
+The Swift workflow checks the app and packages on separate Macs. On pull requests,
 an app-only change runs the app tests, and an edit to package tests runs that package. A change
 to Swift sources also tests packages that depend on them and the app. Changes to Rust sources
 follow both bindings into their Swift consumers. Changes to shared build inputs, pushes to
 `main` and manual Swift runs test the app and every package.
 
-Fleet host runs portable Node and Python tests on Linux. Changes confined to those tests skip
-the Fleet and Swift Mac jobs. The lock, process and XML report checks run on macOS alongside
+Fleet host runs portable Node and Python tests on Linux. Changes confined to those tests
+need only Linux. The lock, process and XML report checks run on macOS alongside
 the demo integration tests using Debug libraries. `make test-flow-fleet` still runs both groups
 of Node tests locally.
 

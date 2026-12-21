@@ -375,3 +375,19 @@ struct SimulatorReadinessTests {
         #expect(attempts == 2)
     }
 }
+
+struct HitTestSamplingTests {
+    @Test func aRowScrolledUnderTheBarsLeavesTheirStripToHitTests() {
+        let height: CGFloat = 874
+        // A form row scrolled under a navigation bar, level with its toolbar buttons.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 71, width: 370, height: 74), height) == NSRect(x: 16, y: 120, width: 370, height: 25))
+        // A heading wholly under the bars covers nothing.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 28, width: 370, height: 42), height) == .zero)
+        // Content clear of the bars covers all of its frame.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 328, width: 370, height: 74), height) == NSRect(x: 16, y: 328, width: 370, height: 74))
+        // A list row running under a tab bar covers only its part above the bar's band.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 760, width: 370, height: 54), height) == NSRect(x: 16, y: 760, width: 370, height: 24))
+        // A row wholly under the tab bar covers nothing.
+        #expect(TSBAXLeafCover(NSRect(x: 16, y: 816, width: 370, height: 54), height) == .zero)
+    }
+}

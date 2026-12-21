@@ -230,6 +230,53 @@ fn scrolls(node: &UiElement, target: &UiElement) -> bool {
             .is_some_and(|child| scrolls(child, target))
 }
 
+fn centered_heading(element: &UiElement, content: Rect) -> bool {
+    std::iter::once(&element.role)
+        .chain(&element.traits)
+        .any(|role| matches!(role_key(role).as_str(), "heading" | "header"))
+        && (element.frame.center().x - content.center().x).abs() <= content.width * 0.08
+}
+
+/// UIKit can list a scroll view's rows directly beside a group for the navigation bar. The
+/// group has the bar's full frame and an identifier matching its heading.
+fn bar_over_flat_rows<'a>(node: &'a UiElement, target: &UiElement) -> Option<TopBar<'a>> {
+    let content = node.frame;
+    if target.frame.width < content.width * 0.8
+        || target.frame.y >= content.y + TOP_BAR_REACH
+        || !scrolls(node, target)
+    {
+        return None;
+    }
+    node.children.iter().find_map(|group| {
+        let frame = group.frame;
+        if std::ptr::eq(group, target)
+            || role_key(&group.role) != "group"
+            || frame.width < content.width * 0.8
+            || frame.height <= 0.0
+            || frame.height > BAR_ITEM_HEIGHT
+            || bottom_of(frame) > content.y + TOP_BAR_REACH
+            || !inside(frame, content)
+            || intersection(frame, target.frame).height <= 0.0
+        {
+            return None;
+        }
+        let name = group
+            .identifier
+            .as_deref()
+            .filter(|name| !name.is_empty())?;
+        let title = node.children.iter().chain(&group.children).find(|item| {
+            item.label.as_deref() == Some(name)
+                && inside(item.frame, frame)
+                && centered_heading(item, content)
+        })?;
+        Some(TopBar {
+            bottom: bottom_of(frame),
+            beside: title,
+            certain: true,
+        })
+    })
+}
+
 /// The bar over the top of the content that holds `target`, as it bears on a touch at `point`.
 pub(super) fn top_bar<'a>(
     tree: &'a UiElement,
@@ -242,6 +289,11 @@ pub(super) fn top_bar<'a>(
         let Some(on_path) = node.children.iter().find(|child| contains(child, target)) else {
             break;
         };
+        if std::ptr::eq(on_path, target)
+            && let Some(bar) = bar_over_flat_rows(node, target)
+        {
+            return Some(bar);
+        }
         let content = on_path.frame;
         let items: Vec<&UiElement> = if content.width > 0.0 && content.height > TOP_BAR_REACH * 2.0
         {
@@ -265,12 +317,7 @@ pub(super) fn top_bar<'a>(
                 && e.frame.x <= content.x + content.width * 0.15
                 && e.frame.width <= content.width * 0.3
         };
-        let title = |e: &UiElement| {
-            std::iter::once(&e.role)
-                .chain(&e.traits)
-                .any(|t| matches!(role_key(t).as_str(), "heading" | "header"))
-                && (e.frame.center().x - content.center().x).abs() <= content.width * 0.08
-        };
+        let title = |e: &UiElement| centered_heading(e, content);
         // The row of the lowest navigation item: every item level with it.
         let row = items
             .iter()
@@ -416,6 +463,41 @@ pub(super) fn check_bar(
         ))),
         _ => Ok(()),
     }
+}
+
+/// The least height of a target a touch beside a navigation bar may use. The bar's items say
+/// where it ends only roughly.
+const CLEAR_OF_BAR: f64 = 20.0;
+
+/// Where a touch on `target` may go when the elements show a navigation bar over the top of the
+/// content: `clip` without the part under the bar, and the target's tap point, or the middle of
+/// what shows of it below the bar when the tap point is under it. Refuses a target that shows too
+/// little below the bar to be touched clear of it.
+pub(super) fn clear_of_bar(
+    tree: &UiElement,
+    target: &UiElement,
+    clip: Rect,
+) -> Result<(Rect, Point), ToolFailure> {
+    let wanted = target.tap_point();
+    let Some(bar) = top_bar(tree, target, wanted).filter(|bar| bar.certain) else {
+        return Ok((clip, wanted));
+    };
+    let top = clip.y.max(bar.bottom);
+    let clip = Rect::new(clip.x, top, clip.width, (bottom_of(clip) - top).max(0.0));
+    let visible = intersection(clip, target.frame);
+    if visible.width <= 0.0 || visible.height < CLEAR_OF_BAR {
+        return Err(ToolFailure::Failed(format!(
+            "{} is under the bar at the top of the screen, beside {}. Scroll it into view first. No touch was sent.",
+            ui::display_name(target),
+            ui::display_name(bar.beside)
+        )));
+    }
+    let point = if visible.contains(wanted) {
+        wanted
+    } else {
+        visible.center()
+    };
+    Ok((clip, point))
 }
 
 pub(super) async fn check_point(

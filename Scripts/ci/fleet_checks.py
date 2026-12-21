@@ -3,6 +3,7 @@
 import os
 from functools import lru_cache
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -29,6 +30,19 @@ def portable_only(event, files):
     """Deleted or unknown inputs and manual runs retain the full Mac check."""
     covered = set(portable_node()).union(path for path in PORTABLE_PYTHON if Path(path).is_file())
     return event == "pull_request" and bool(files) and set(files) <= covered
+
+
+def mac_checks(event, files):
+    """Choose Fleet work once on Linux. Unknown diffs and manual runs keep both checks."""
+    if event != "pull_request" or not files:
+        return "both"
+    if portable_only(event, files):
+        return "none"
+    if all(re.fullmatch(r"Core/crates/[^/]+/tests/.+", path) for path in files):
+        return "rust"
+    if any(path.startswith("Core/") or path == ".github/workflows/fleet-host.yml" for path in files):
+        return "both"
+    return "demo"
 
 
 def fixture_test(path):

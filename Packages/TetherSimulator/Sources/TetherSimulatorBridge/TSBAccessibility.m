@@ -378,15 +378,30 @@ static BOOL TSBAXIsContainerRole(NSString *_Nullable role) {
     return role && [roles containsObject:role];
 }
 
-static void TSBAXCollect(TSBAXNode *node, CGFloat screenArea, NSMutableSet<NSString *> *keys, NSMutableArray<NSValue *> *covered) {
+/// How far down the screen the status bar and an inline navigation bar reach, and how far up a
+/// tab bar or a bottom toolbar does. Content that scrolls under them keeps its frame in the tree,
+/// while what the bars show there (the status items, toolbar buttons, titles and tabs the app's
+/// tree may not list) answers the hit tests.
+static const CGFloat TSBAXTopBarsReach = 120;
+static const CGFloat TSBAXBottomBarsReach = 90;
+
+NSRect TSBAXLeafCover(NSRect frame, CGFloat screenHeight) {
+    CGFloat top = MAX(NSMinY(frame), TSBAXTopBarsReach);
+    CGFloat bottom = MIN(NSMaxY(frame), screenHeight - TSBAXBottomBarsReach);
+    if (bottom <= top) return NSZeroRect;
+    return NSMakeRect(NSMinX(frame), top, NSWidth(frame), bottom - top);
+}
+
+static void TSBAXCollect(TSBAXNode *node, CGFloat screenArea, CGFloat screenHeight, NSMutableSet<NSString *> *keys, NSMutableArray<NSValue *> *covered) {
     [keys addObject:TSBAXKey(node.role, node.label, node.frame)];
     CGFloat area = node.frame.size.width * node.frame.size.height;
     // Leaves cover their area. Containers do not: web content and remote views hide inside
     // containers whose children the translator does not list.
     if (node.children.count == 0 && !TSBAXIsContainerRole(node.role) && area > 0 && area < screenArea / 4) {
-        [covered addObject:[NSValue valueWithRect:node.frame]];
+        NSRect cover = TSBAXLeafCover(node.frame, screenHeight);
+        if (!NSIsEmptyRect(cover)) [covered addObject:[NSValue valueWithRect:cover]];
     }
-    for (TSBAXNode *child in node.children) TSBAXCollect(child, screenArea, keys, covered);
+    for (TSBAXNode *child in node.children) TSBAXCollect(child, screenArea, screenHeight, keys, covered);
 }
 
 /// Hit-test sampling first probes a coarse grid, then a fine grid only inside coarse cells where
@@ -1024,7 +1039,7 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     NSMutableDictionary<NSString *, id> *offsets = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSString *> *unplaced = [NSMutableDictionary dictionary];
     CGFloat screenArea = size.width * size.height;
-    TSBAXCollect(*rootInOut, screenArea, keys, [NSMutableArray array]);
+    TSBAXCollect(*rootInOut, screenArea, size.height, keys, [NSMutableArray array]);
     BOOL foreign = NO, partial = NO;
     NSSet<TSBAXNode *> *occluded = TSBAXOccludedLeaves(translator, token, *rootInOut, size, keys, offsets, context, start + TSBAXSampleBudget / 2, &foreign, &partial);
     // A page that has just been attached covers the app before it answers, and a small one can sit
@@ -1050,7 +1065,7 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
         [keys removeAllObjects];
     }
     TSBAXNode *root = *rootInOut;
-    TSBAXCollect(root, screenArea, keys, covered);
+    TSBAXCollect(root, screenArea, size.height, keys, covered);
     TSBAXSampler sampler = {
         .translator = translator, .token = token, .context = context, .keys = keys, .occludedKeys = occludedKeys,
         .covered = covered, .found = found, .offsets = offsets, .unplaced = unplaced,

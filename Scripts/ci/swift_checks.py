@@ -1,4 +1,4 @@
-"""Select Swift checks for a PR's merge commit. Pushes and manual runs verify everything."""
+"""Select Mac checks for a PR's merge commit. Pushes and manual runs verify everything."""
 
 import json
 import os
@@ -34,14 +34,18 @@ def select(files):
             "Project.swift", "Tuist.swift", "mise.toml", ".package.resolved"
         ):
             app = True
-        elif fleet_checks.fixture_test(path) or path.startswith("Tools/tether-middleware/"):
-            continue  # Exercised by Fleet host and Core, respectively.
+        elif fleet_checks.fixture_test(path):
+            continue  # Fleet host exercises these tests.
         elif path.startswith(("docs/", ".github/ISSUE_TEMPLATE/", ".claude/")) or (
             "/" not in path and path.endswith(".md")
         ):
             continue
+        elif path == ".github/workflows/core.yml" or path.startswith((
+            ".github/actions/fleet-flow/", "Tools/tether-middleware/",
+        )):
+            continue  # The Core workflow checks these without building Swift.
         elif re.fullmatch(r"Core/crates/[^/]+/tests/.+", path):
-            continue  # Rust integration tests run in Core.
+            continue  # Rust integration tests run in Core and, for the Fleet CLI, on its Mac.
         elif path.startswith("Core/crates/tether-cli/skill/"):
             app = True  # The app bundles the agent guide.
         elif re.fullmatch(r"Core/crates/[^/]+/src/.+", path):
@@ -169,7 +173,7 @@ if __name__ == "__main__":
         files = changed_files() if event == "pull_request" else []
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             if sys.argv[1:] == ["fleet"]:
-                print(f"demo={'false' if fleet_checks.portable_only(event, files) else 'true'}", file=output)
+                print(f"checks={fleet_checks.mac_checks(event, files)}", file=output)
                 sys.exit(0)
             checks, sources, tests = plan(event, files)
             jobs = runners(checks)

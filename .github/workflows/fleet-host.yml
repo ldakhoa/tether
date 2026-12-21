@@ -11,6 +11,8 @@ on:
       - "Packages/**"
       - "!Packages/*/Tests/**"
       - "!Core/crates/*/tests/**"
+      # The Fleet CLI has macOS-only integration tests.
+      - "Core/crates/tether-fleet/tests/**"
       - "Tools/panel-preview/**"
       - ".github/actions/mac-build/**"
       - "Scripts/**"
@@ -39,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      demo: ${{ steps.plan.outputs.demo }}
+      checks: ${{ steps.plan.outputs.checks }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,7 +59,7 @@ jobs:
     name: Packages and demo fleet
     needs: fixtures
     # A failed Linux test must not hide independent host failures.
-    if: ${{ !cancelled() && needs.fixtures.outputs.demo != 'false' }}
+    if: ${{ !cancelled() && needs.fixtures.outputs.checks != 'none' }}
     runs-on: macos-26
     timeout-minutes: 75
     steps:
@@ -65,12 +67,23 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mac-build
+        id: setup
+        with:
+          rust: ${{ needs.fixtures.outputs.checks == 'rust' && 'native' || 'all' }}
       - name: Check stuck process reports with macOS sample
+        if: needs.fixtures.outputs.checks != 'rust'
         run: /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
       - name: Run both CLIs, the hub and MCP clients against demo hosts
+        if: needs.fixtures.outputs.checks != 'rust'
         run: |
           make standalone-cli standalone-web fleet-cli
           Scripts/heavy.sh python3 -B Scripts/ci/fleet_checks.py mac
+      # Exercise Apple-only paths even if the demo fails, reusing its Debug dependencies.
+      - name: Check native Rust code
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.fixtures.outputs.checks != 'demo' }}
+        run: |
+          rustup component add clippy rustfmt
+          Scripts/check.sh
       - name: Print crash reports
         if: failure()
         run: |
