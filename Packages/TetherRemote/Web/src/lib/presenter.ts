@@ -36,17 +36,19 @@
 //   the frame must not be due at or before that refresh, or that refresh came up empty. A frame
 //   moved back to an earlier step notes it again against its new place, and if it was still
 //   waiting, against the refresh before the frame that moved it: until then it was due a step
-//   later, so it could not be shown on its own step any sooner. The delay meets all of the last two
-//   seconds' requirements but one and a half a second, plus half a refresh interval. So latency
-//   comes first while late frames are rare: a frame late now and then is shown a refresh late (a
-//   repeat, and a skip when the next one comes) and costs the others nothing, and once a burst of
-//   late frames is two seconds old the delay is down again. A source whose frames are late several
-//   times a second, or where every frame jitters, sets the delay to cover them, for as long as that
-//   goes on. Not while the person's hand is on the device, though (`interacted`, on every touch and
+//   later, so it could not be shown on its own step any sooner. The delay meets all of the last ten
+//   seconds' requirements but one every ten seconds, plus half a refresh interval: it is the
+//   smallest that loses about one or two frames in every 1,200 (a repeat, and a skip when the next
+//   one comes). Ordinary unevenness of encoding and decoding (a few ms) is then covered: where a
+//   refresh falls among the times frames are ready, the frames ready just before it wait for the
+//   next one, so that the frames ready just after it do not miss theirs. A rarer late frame is shown
+//   a refresh late and costs the others nothing, and once the late frames are ten seconds old the
+//   delay is down again. A source whose frames are late several times a second, or where every
+//   frame jitters, sets the delay to cover them, for as long as that goes on. Not while the person's hand is on the device, though (`interacted`, on every touch and
 //   key the page sends, and for a second after the last): what they watch then answers their own
 //   finger, and a delay that waits for the late frames holds every frame back by most of a refresh
-//   to save a repeat a few times a second. So then the delay leaves the latest twelve frames a
-//   second late by default. A caller can cap this allowance for a stream that needs more
+//   to save a repeat a few times a second. So then the delay meets only the last two seconds'
+//   requirements, and leaves the latest twelve frames a second of them late by default. A caller can cap this allowance for a stream that needs more
 //   smoothing even during input.
 //   While the requirements span less than the window, the allowance shrinks with them, but never to
 //   nothing: a stream that has just started (a burst of motion after a still screen) leaves its
@@ -108,6 +110,8 @@ export interface PresenterOptions {
   lateFramesPerSecond?: number;
   /** The same while the person's hand is on the device, when latency comes before smoothness. */
   interactiveLateFramesPerSecond?: number;
+  /** How long a requirement counts while the person's hand is on the device, in ms. */
+  interactiveRequirementWindowMs?: number;
   /** How long after the last touch or key the person's hand still counts as on the device, in ms. */
   interactiveHoldMs?: number;
   /** How long the quickest frame's delivery is remembered, in ms. */
@@ -192,14 +196,16 @@ class Allowance {
     this.#samples.push({ t, value });
   }
 
-  value(now: number, allowedPerSecond: number, at = now): number | null {
+  /** `windowMs` can be shorter than the window the samples are kept for, never longer. */
+  value(now: number, allowedPerSecond: number, at = now, windowMs = this.#window): number | null {
     this.#forget(now);
+    const window = Math.min(windowMs, this.#window);
     // A prediction must leave samples that still matter now in the window.
     let start = 0;
-    while (start < this.#samples.length && this.#samples[start].t < at - this.#window) start += 1;
+    while (start < this.#samples.length && this.#samples[start].t < at - window) start += 1;
     if (start === this.#samples.length) return null;
     const perMs = Math.max(0, allowedPerSecond) / 1000;
-    const allowance = Math.max(1, Math.floor(perMs * Math.min(this.#window, at - this.#samples[start].t)));
+    const allowance = Math.max(1, Math.floor(perMs * Math.min(window, at - this.#samples[start].t)));
     if (allowance >= this.#samples.length - start) return null;
     // The largest `allowance + 1` values in one pass, largest first.
     const top: number[] = [];
@@ -233,6 +239,8 @@ export class Presenter<T> {
   readonly #lateAllowed: number;
   readonly #interactiveLateAllowed: number;
   readonly #interactiveHold: number;
+  readonly #interactiveWindow: number;
+  readonly #requirementWindow: number;
   #queue: QueuedFrame<T>[] = [];
 
   // The smoothed timeline: recent frames' capture times (ms on the host's clock) and their number
@@ -280,10 +288,11 @@ export class Presenter<T> {
     maxQueue = 3,
     maxAddedDelayRefreshes = 2,
     marginRefreshes = 0.5,
-    requirementWindowMs = 2000,
-    lateFramesPerSecond = 1.5,
+    requirementWindowMs = 10_000,
+    lateFramesPerSecond = 0.1,
     interactiveLateFramesPerSecond = 12,
     interactiveHoldMs = 1000,
+    interactiveRequirementWindowMs = 2000,
     baseWindowMs = 2000,
     idleStopMs = 250,
   }: PresenterOptions = {}) {
@@ -294,7 +303,9 @@ export class Presenter<T> {
     this.#lateAllowed = lateFramesPerSecond;
     this.#interactiveLateAllowed = Math.max(lateFramesPerSecond, interactiveLateFramesPerSecond);
     this.#interactiveHold = interactiveHoldMs;
-    this.#requirements = new Allowance(requirementWindowMs);
+    this.#interactiveWindow = interactiveRequirementWindowMs;
+    this.#requirementWindow = requirementWindowMs;
+    this.#requirements = new Allowance(Math.max(requirementWindowMs, interactiveRequirementWindowMs));
     this.#base = new WindowMinimum(baseWindowMs);
   }
 
@@ -544,7 +555,9 @@ export class Presenter<T> {
     const base = this.#base.value(nowMs);
     if (base === null) return 0;
     const interactive = at - this.#interactedAt < this.#interactiveHold;
-    const requirement = this.#requirements.value(nowMs, interactive ? this.#interactionAllowance : this.#lateAllowed, at);
+    const requirement = interactive
+      ? this.#requirements.value(nowMs, this.#interactionAllowance, at, this.#interactiveWindow)
+      : this.#requirements.value(nowMs, this.#lateAllowed, at, this.#requirementWindow);
     const wanted = Math.min(
       requirement === null ? base : Math.max(base, requirement + this.#marginMs()),
       base + this.#maxAddedMs(),

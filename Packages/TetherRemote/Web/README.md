@@ -1396,19 +1396,24 @@ with a simulated stream and display:
   the presenter notes the refresh that came just before the frame was ready; the frame must be due
   after it, or that refresh came up empty. A frame moved back to its step notes this again from
   there, and if it was still waiting, against the refresh before the frame that moved it, since it
-  could not be shown on its step any sooner. The delay meets all of the last two seconds'
-  requirements but one and a half a second, plus half a refresh interval, which puts due times
+  could not be shown on its step any sooner. The delay meets all of the last ten seconds'
+  requirements but one every ten seconds, plus half a refresh interval, which puts due times
   midway between refreshes and costs nothing (a frame due anywhere between two refreshes is shown at
-  the second). So latency comes first while late frames are rare: a frame late now and then is shown
-  a refresh late (one repeat, and a skip when the next one comes) and costs the others nothing. A
-  source whose frames are late several times a second, or whose every frame jitters, gets a delay
-  that covers them for as long as that goes on, and two seconds after it stops the delay is down
-  again. Not while the person's hand is on the device (every touch and key the page sends, and for a
-  second after the last): what they watch then answers their own finger, and waiting for the late
-  frames would hold every frame back by most of a refresh to save a few repeats a second, so the
-  delay then leaves the latest twelve frames a second late by default. For a simulator or emulator streaming
+  the second). It is the smallest delay that loses about one or two frames in 1,200 (each lost frame
+  is a repeat, and a skip when the next one comes). Where a refresh falls among the times frames are
+  ready (encoding and decoding vary by a few milliseconds), the frames ready just before it wait for
+  the next one, so that the frames ready just after it do not miss theirs: that costs half a refresh
+  on average, and is what keeps every frame on screen for one refresh. A frame late more rarely than
+  once in ten seconds is shown a refresh late and costs the others nothing; a source whose frames
+  are late more often, or whose every frame jitters, gets a delay that covers them for as long as
+  that goes on, and ten seconds after it stops the delay is down again. Not while the person's hand
+  is on the device (every touch and key the page sends, and for a second after the last): what they
+  watch then answers their own finger, and waiting for the late frames would hold every frame back
+  by most of a refresh to save a few repeats a second, so the delay then meets only the last two
+  seconds' requirements (`interactiveRequirementWindowMs`) and leaves the latest twelve frames a
+  second of them late by default. For a simulator or emulator streaming
   H.264 at 60 FPS the mirror caps this allowance at five. Recurring bursts around a refresh then
-  get smoothed during gestures too. While the requirements span less than two seconds the
+  get smoothed during gestures too. While the requirements span less than the window the
   allowance shrinks with them. It always lets one frame arrive late so that a burst of motion
   after a still screen can start promptly. The delay rises at once and falls only by a
   quarter of a refresh interval or more, so that it does not flutter as requirements come and go. It

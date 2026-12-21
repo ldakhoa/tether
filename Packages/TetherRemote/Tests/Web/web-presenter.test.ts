@@ -47,6 +47,13 @@ interface Simulation {
   hidden?: { from: number; to: number };
   /** The page's clock minus the host's, in ms: the presenter must not depend on it. */
   clockOffsetMs?: number;
+  /** How much faster the host's clock runs than the page's, in parts per million. */
+  hostClockPpm?: number;
+  /**
+   * How much later than `latencyMs` frame `index`, captured at `captureMs`, is decoded, in place
+   * of up to `noiseMs`: a model of a link or a decoder. `next` gives repeatable numbers in [0, 1).
+   */
+  delivery?: (index: number, captureMs: number, next: () => number) => number;
   /** The person's finger is on the device in this period: the page says so at every refresh. */
   touching?: { from: number; to: number; lateLimit?: number };
   /** Submit an eligible frame between two animation callbacks. */
@@ -77,7 +84,8 @@ interface Outcome {
 
 function simulate({
   fps, hz = 60, phaseMs = 0, latencyMs = 8, noiseMs = 0.5, jitterMs = 0, seconds = 10, stalls = [],
-  hidden, clockOffsetMs = 123_456.789, seed = 1, late = {}, offCadence = {}, touching, earlyPaint = false,
+  hidden, clockOffsetMs = 123_456.789, hostClockPpm = 0, delivery, seed = 1, late = {}, offCadence = {}, touching,
+  earlyPaint = false,
 }: Simulation): Outcome {
   const next = random(seed);
   const presenter = new Presenter<number>();
@@ -100,7 +108,8 @@ function simulate({
   for (let index = 0; index * interval < end; index += 1) {
     const stamped = index * interval + next() * jitterMs + (offCadence[index] ?? 0);
     // In order, as a socket and a decoder deliver them.
-    const ready = Math.max(blockedUntil(stamped + latencyMs + next() * noiseMs + (late[index] ?? 0)), lastReady + 0.2);
+    const noise = delivery ? delivery(index, stamped, next) : next() * noiseMs;
+    const ready = Math.max(blockedUntil(stamped + latencyMs + noise + (late[index] ?? 0)), lastReady + 0.2);
     lastReady = ready;
     captureMs.push(stamped);
     readyMs.push(ready);
@@ -124,7 +133,8 @@ function simulate({
   let maxQueue = 0;
   for (const event of events) {
     if (event.kind === 'frame') {
-      const pushed = presenter.add((event.stamp + clockOffsetMs) * 1000, event.index, event.t, { hidden: isHidden(event.t) });
+      const hostMs = event.stamp * (1 + hostClockPpm / 1e6) + clockOffsetMs;
+      const pushed = presenter.add(hostMs * 1000, event.index, event.t, { hidden: isHidden(event.t) });
       for (const frame of pushed) skipped.add(frame.value);
       if (earlyPaint && !isHidden(event.t)) {
         const early = presenter.takeEarly(event.t);
@@ -192,6 +202,11 @@ function latencies(outcome: Outcome, fromMs = 1000): number[] {
 }
 
 const max = (values: number[]) => values.reduce((a, b) => Math.max(a, b), -Infinity);
+/** The value a fraction `q` of the way through the sorted values. */
+const quantile = (values: number[], q: number) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+};
 
 check('a stream at the refresh rate shows exactly one new frame per refresh in every phase', () => {
   for (let phase = 0; phase < 16.6; phase += 0.5) {
@@ -511,7 +526,7 @@ check('a frame stamped off the cadence now and then does not upset the timeline'
     assert.ok(skips(outcome) <= skips(even) + 4, `phase ${phase}: ${skips(outcome)} skips against ${skips(even)}`);
     for (const at of [200, 320, 440, 560]) {
       const t = outcome.captureMs[at];
-      assert.equal(repeats(outcome, t + 300, t + 1500), repeats(even, t + 300, t + 1500), `phase ${phase}: repeats after frame ${at}`);
+      assert.ok(repeats(outcome, t + 300, t + 1500) <= repeats(even, t + 300, t + 1500), `phase ${phase}: repeats after frame ${at}`);
     }
   }
 });
@@ -553,13 +568,13 @@ check('after a stall the first refresh shows the newest frame, and latency recov
 check('one frame that arrives very late does not raise the latency of the others', () => {
   for (const phase of [0, 6, 12]) {
     for (const lateMs of [12, 30]) {
-      // One frame (and so the frames queued behind it) late at 3 s, another at 9 s. (Late frames
-      // that recur within a few seconds do raise it: that is what the delay is for.)
-      const outcome = simulate({ fps: 60, phaseMs: phase, late: { 180: lateMs, 540: lateMs }, seconds: 12 });
-      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 12 });
+      // One frame (and so the frames queued behind it) late at 3 s, another at 15 s. (Late frames
+      // that recur within ten seconds do raise it: that is what the delay is for.)
+      const outcome = simulate({ fps: 60, phaseMs: phase, late: { 180: lateMs, 900: lateMs }, seconds: 18 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 18 });
       const after = (o: Outcome, from: number) => max(latencies(o, from));
       // From half a second after each, latency is what it is without them.
-      for (const at of [3000, 9000]) {
+      for (const at of [3000, 15_000]) {
         const window = (o: Outcome) => o.presentedAt
           .map((t, index) => (t !== undefined && t >= at + 500 && t < at + 2500 ? t - o.captureMs[index] : -Infinity));
         assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}, ${lateMs} ms late at ${at}: ${max(window(outcome))} ms against ${max(window(steady))}`);
@@ -926,17 +941,122 @@ check('late frames that recur are shown on the source\'s cadence, one refresh be
   }
 });
 
-check('a late frame now and then costs at most a repeat, never the latency of the others', () => {
+check('a late frame rarer than one in ten seconds costs at most a repeat, never the latency of the others', () => {
   for (const phase of [0, 4, 8, 12]) {
     for (const lateMs of [6, 12]) {
-      const offCadence: Record<number, number> = { 150: lateMs, 330: lateMs, 510: lateMs };
-      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 10, seed: phase + 1 });
-      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 10, seed: phase + 1 });
+      const offCadence: Record<number, number> = { 150: lateMs, 870: lateMs, 1590: lateMs };
+      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 28, seed: phase + 1 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 28, seed: phase + 1 });
       const label = `phase ${phase}, ${lateMs} ms late`;
       assert.ok(repeats(outcome) <= repeats(steady) + 3, `${label}: ${repeats(outcome)} repeats`);
       // Every other frame is shown as soon as without them.
-      const others = (o: Outcome) => latencies(o).filter((_, index) => ![150, 151, 330, 331, 510, 511].includes(index));
+      const others = (o: Outcome) => latencies(o).filter((_, index) => ![150, 151, 870, 871, 1590, 1591].includes(index));
       assert.ok(max(others(outcome)) <= max(others(steady)) + 0.5, `${label}: ${max(others(outcome))} ms against ${max(others(steady))}`);
+    }
+  }
+});
+
+check('late frames that recur within ten seconds raise the delay rather than each costing a repeat', () => {
+  for (const phase of [0, 4, 8, 12]) {
+    for (const lateMs of [6, 12]) {
+      // One late frame every three seconds, six in all: six repeats if each cost one.
+      const offCadence: Record<number, number> = {};
+      for (let index = 150; index < 1200; index += 180) offCadence[index] = lateMs;
+      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 20, seed: phase + 1 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 20, seed: phase + 1 });
+      const label = `phase ${phase}, ${lateMs} ms late`;
+      // The first is left late, the delay rises once the late frames recur (a rise shows the
+      // picture before one refresh longer), and the rest are covered.
+      assert.ok(repeats(outcome) <= repeats(steady) + 3, `${label}: ${repeats(outcome)} repeats, ${repeats(steady)} steady`);
+      // What it costs: the others wait at most one refresh more.
+      assert.ok(max(latencies(outcome)) <= max(latencies(steady)) + 1000 / 60 + lateMs + 0.5);
+    }
+  }
+});
+
+// Links and decoders as the page meets them, each a function of a seeded generator.
+const deliveries: Record<string, NonNullable<Simulation['delivery']>> = {
+  none: () => 0,
+  // Up to 0.6 ms, and one frame in a hundred 2 to 8 ms late.
+  'tails': (_index, _capture, next) => next() * 0.6 + (next() < 0.01 ? 2 + next() * 6 : 0),
+  '2 ms': (_index, _capture, next) => next() * 2,
+};
+
+/** Wi-Fi: twice a second the link holds everything back for `holdMs`, then delivers it at once. */
+function wifi(holdMs: number): NonNullable<Simulation['delivery']> {
+  return (_index, capture, next) => {
+    const period = 500;
+    const k = Math.floor(capture / period);
+    const from = k * period + (((k * 7919) % 9) / 9) * (period - holdMs);
+    return capture >= from && capture < from + holdMs ? from + holdMs - capture : next() * 0.6;
+  };
+}
+
+/**
+ * Frames passed over that the rates do not force (a faster source must skip), per 1,200 frames,
+ * and the cadence error of what was shown: frames captured from 1 s on, until 200 ms before the
+ * end (the last ones are still waiting when it comes).
+ */
+function evenness(outcome: Outcome, fps: number, hz: number): { lostPer1200: number; cadence: number[] } {
+  const end = outcome.refreshes[outcome.refreshes.length - 1].t - 200;
+  const counted = (capture: number) => capture >= 1000 && capture < end;
+  const shown = outcome.presentedAt
+    .map((at, index) => ({ at, index }))
+    .filter(({ at, index }) => at !== undefined && counted(outcome.captureMs[index])) as Array<{ at: number; index: number }>;
+  const frames = outcome.captureMs.filter(counted).length;
+  const forced = frames * Math.max(0, 1 - hz / fps);
+  const cadence = shown.slice(1).map((frame, k) => Math.abs(frame.at - shown[k].at - (outcome.captureMs[frame.index] - outcome.captureMs[shown[k].index])));
+  return { lostPer1200: ((frames - shown.length - forced) / frames) * 1200, cadence };
+}
+
+/** The cadence error of the best a display can do: each frame at the first refresh after a fixed delay. */
+function idealCadence(outcome: Outcome, hz: number, phaseMs: number): number[] {
+  const refresh = 1000 / hz;
+  const end = outcome.refreshes[outcome.refreshes.length - 1].t - 200;
+  const captures = outcome.captureMs.filter((capture) => capture >= 1000 && capture < end);
+  const at = captures.map((capture) => phaseMs + Math.ceil((capture + 20 - phaseMs) / refresh) * refresh);
+  const shown: Array<{ at: number; capture: number }> = [];
+  captures.forEach((capture, index) => {
+    if (shown.length && shown[shown.length - 1].at === at[index]) shown.pop();
+    shown.push({ at: at[index], capture });
+  });
+  return shown.slice(1).map((frame, k) => Math.abs(frame.at - shown[k].at - (frame.capture - shown[k].capture)));
+}
+
+check('sources at 59.94, 60 and 120 fps on 60, 90, 120 and 144 Hz, with jitter and clock drift, lose at most 2 frames in 1,200', () => {
+  for (const [name, delivery] of Object.entries(deliveries)) {
+    for (const fps of [59.94, 60, 120]) {
+      for (const hz of [60, 90, 120, 144]) {
+        for (const hostClockPpm of [-200, 0, 200]) {
+          const phaseMs = 3.3;
+          const outcome = simulate({ fps, hz, phaseMs, delivery, hostClockPpm, seconds: 21, seed: 5 });
+          const label = `${name}, ${fps} fps on ${hz} Hz, host clock ${hostClockPpm} ppm`;
+          const { lostPer1200, cadence } = evenness(outcome, fps, hz);
+          assert.ok(lostPer1200 <= 2, `${label}: ${lostPer1200.toFixed(1)} lost per 1,200`);
+          // As even as the rates allow: a 60 fps source on 90 Hz alternates one and two refreshes.
+          const ideal = quantile(idealCadence(outcome, hz, phaseMs), 0.95);
+          const p95 = quantile(cadence, 0.95);
+          assert.ok(p95 <= ideal + 0.5, `${label}: cadence error p95 ${p95.toFixed(2)} ms, ideal ${ideal.toFixed(2)} ms`);
+        }
+      }
+    }
+  }
+});
+
+check('Wi-Fi holds of up to 20 ms twice a second are covered; longer ones cost frames but never the latency', () => {
+  for (const fps of [60, 120]) {
+    for (const hz of [60, 120]) {
+      const label = `${fps} fps on ${hz} Hz`;
+      const covered = simulate({ fps, hz, phaseMs: 3.3, delivery: wifi(20), seconds: 21, seed: 5 });
+      const { lostPer1200 } = evenness(covered, fps, hz);
+      assert.ok(lostPer1200 <= 2, `${label}, 20 ms holds: ${lostPer1200.toFixed(1)} lost per 1,200`);
+      // A 50 ms hold is beyond the delay's bound: a stall, after which the newest frame is shown,
+      // and the frames between holds are shown as soon as without them.
+      const held = simulate({ fps, hz, phaseMs: 3.3, delivery: wifi(50), seconds: 21, seed: 5 });
+      const quiet = simulate({ fps, hz, phaseMs: 3.3, delivery: deliveries.tails, seconds: 21, seed: 5 });
+      const median = (o: Outcome) => quantile(latencies(o), 0.5);
+      assert.ok(median(held) <= median(quiet) + 0.5, `${label}, 50 ms holds: median latency ${median(held).toFixed(1)} ms against ${median(quiet).toFixed(1)}`);
+      assert.ok(held.maxQueue <= 3);
     }
   }
 });
@@ -1014,19 +1134,19 @@ check('frames are shown in order and never before they were ready, whatever the 
   }
 });
 
-check('after a brief disturbance the delay is back down within a few seconds', () => {
+check('after a brief disturbance the delay is back down within about ten seconds', () => {
   for (const phase of [0, 4, 8, 12]) {
     // A third of a second of frames held up 20 ms on the way, from 1 s on.
     const late: Record<number, number> = {};
     for (let index = 60; index < 80; index += 1) late[index] = 20;
-    const outcome = simulate({ fps: 60, phaseMs: phase, late, seconds: 6 });
-    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 6 });
+    const outcome = simulate({ fps: 60, phaseMs: phase, late, seconds: 14 });
+    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 14 });
     const during = max(outcome.refreshes.filter((r) => r.t >= 1000 && r.t < 2000).map((r) => r.addedDelay));
     assert.ok(during > max(steady.refreshes.filter((r) => r.t >= 1000).map((r) => r.addedDelay)) + 5, `phase ${phase}: the delay did not rise (${during} ms)`);
     const window = (o: Outcome) => o.presentedAt
-      .map((t, index) => (t !== undefined && t >= 3800 ? t - o.captureMs[index] : -Infinity));
-    assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}: ${max(window(outcome))} ms at 4 s against ${max(window(steady))}`);
-    assert.equal(repeats(outcome, 3800), 0, `phase ${phase}: repeats after the return`);
+      .map((t, index) => (t !== undefined && t >= 11_800 ? t - o.captureMs[index] : -Infinity));
+    assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}: ${max(window(outcome))} ms at 12 s against ${max(window(steady))}`);
+    assert.equal(repeats(outcome, 11_800), 0, `phase ${phase}: repeats after the return`);
   }
 });
 
