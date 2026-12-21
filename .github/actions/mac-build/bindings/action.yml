@@ -1,0 +1,101 @@
+name: Prepare Release bindings
+description: Build once for compatible jobs or restore this run's verified products.
+inputs:
+  toolchain:
+    description: Architecture, SDK, Rust toolchain and profile of the current runner
+    required: true
+  role:
+    description: Use producer to share, consumer to download, or single for an independent job
+    required: true
+  attempt:
+    description: The producer's run attempt, including when rerunning a failed consumer
+    required: true
+  expected:
+    description: Product fingerprint from the producer
+    required: false
+outputs:
+  fingerprint:
+    description: SHA-256 covering the generated files and their names
+    value: ${{ steps.verify.outputs.fingerprint }}
+runs:
+  using: composite
+  steps:
+    - name: Identify the binding inputs on this runner
+      id: inputs
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        ROLE: ${{ inputs.role }}
+      run: |
+        set -euo pipefail
+        case "$ROLE" in producer|consumer|single) ;; *) exit 64 ;; esac
+        case "$TOOLCHAIN" in
+          mac-ARM64-*-release) ;;
+          *) echo "The shared bindings require an arm64 Release runner." >&2; exit 64 ;;
+        esac
+        digest=$(git ls-tree -r -z HEAD -- Core Scripts Makefile .cargo \
+          Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web .github/actions/mac-build \
+          .github/workflows/swift.yml | shasum -a 256 | cut -d ' ' -f 1)
+        node_version=$(node --version)
+        npm_version=$(npm --version)
+        echo "key=bindings-v2-$TOOLCHAIN-$digest-$node_version-$npm_version" >> "$GITHUB_OUTPUT"
+
+    # Only one job can populate the cache on a cold run. The other Macs receive
+    # that job's artifact even if a different branch evicts the shared cache.
+    - uses: actions/cache@v6
+      id: cache
+      if: inputs.role != 'consumer'
+      with:
+        path: ${{ runner.temp }}/bindings.tar.gz
+        key: ${{ steps.inputs.outputs.key }}
+
+    - uses: ./.github/actions/mac-build/rust
+      if: inputs.role != 'consumer' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        toolchain: ${{ inputs.toolchain }}
+
+    - name: Build and package the Release products
+      if: inputs.role != 'consumer' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        make bindings
+        Scripts/heavy.sh python3 -B Scripts/ci/bindings.py pack "$RUNNER_TEMP/bindings.tar.gz"
+
+    - name: Download the matching build from this workflow run
+      if: inputs.role == 'consumer'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ steps.inputs.outputs.key }}-${{ inputs.attempt }}
+        path: ${{ runner.temp }}
+        digest-mismatch: error
+
+    - name: Check the restored products before using them
+      id: verify
+      shell: bash
+      env:
+        ROLE: ${{ inputs.role }}
+        EXPECTED: ${{ inputs.expected }}
+        HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        if [[ "$ROLE" == consumer || "$HIT" == true ]]; then
+          python3 -B Scripts/ci/bindings.py unpack "$RUNNER_TEMP/bindings.tar.gz"
+        fi
+        actual=$(python3 -B Scripts/ci/bindings.py fingerprint)
+        test -n "$actual"
+        if [[ "$ROLE" == consumer ]]; then
+          test "$actual" = "$EXPECTED"
+        fi
+        echo "fingerprint=$actual" >> "$GITHUB_OUTPUT"
+        echo "TETHER_CI_BINDINGS=$actual" >> "$GITHUB_ENV"
+        echo "Release bindings ($ROLE), SHA-256 $actual" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Share the Release products with this run's test jobs
+      if: inputs.role == 'producer'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.inputs.outputs.key }}-${{ inputs.attempt }}
+        path: ${{ runner.temp }}/bindings.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1

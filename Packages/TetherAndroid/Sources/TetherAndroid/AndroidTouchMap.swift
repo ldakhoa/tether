@@ -43,7 +43,8 @@ struct AndroidTouchMap: Sendable {
 
     private struct Node: Sendable {
         let element: UIElement
-        let order: Int
+        /// Nil when the order among its siblings cannot be known (see `drawingOrders`).
+        var order: Int?
         let depth: Int
         let clip: CGRect
         let takesTouches: Bool
@@ -99,6 +100,11 @@ struct AndroidTouchMap: Sendable {
                 takesTouches: takesTouches))
             if index != 0 { mapped[row.parent].children.append(index) }
         }
+        for parent in mapped.indices {
+            let children = mapped[parent].children
+            let orders = AndroidAccessibility.drawingOrders(children.map { mapped[$0].order })
+            for (child, order) in zip(children, orders) { mapped[child].order = order }
+        }
         for index in mapped.indices.dropFirst().reversed() where !mapped[index].isDecoration {
             mapped[report.nodes[index].parent].holdsTarget = true
         }
@@ -107,35 +113,50 @@ struct AndroidTouchMap: Sendable {
 
     /// The child drawn in front among `children`, and whether another is drawn at the same height.
     private func frontmost(_ children: [Int]) -> (node: Node?, tied: Bool) {
+        // A child whose place among the others is unknown leaves the order unclear.
+        if children.count > 1, children.contains(where: { nodes[$0].order == nil }) { return (nil, true) }
         var winner: Node?
         var tied = false
         for child in children.map({ nodes[$0] }) {
-            if child.order > (winner?.order ?? -1) {
+            let order = child.order ?? 0
+            if order > (winner?.order ?? -1) {
                 winner = child
                 tied = false
-            } else if child.order == winner?.order {
+            } else if order == winner?.order {
                 tied = true
             }
         }
         return (winner, tied)
     }
 
-    /// What a touch at `point` is for, or nil when the order of what lies there is unclear.
+    /// What a touch at `point` is for, or nil when its destination cannot be verified.
     func hit(at point: CGPoint) -> UIElement? {
-        if let cover = covers.first(where: { $0.contains(point) }) {
+        // Input is rounded to a physical pixel. Leave room for rounding on either axis so a
+        // clipped control, or a control beside an overlay, cannot verify a point on its edge.
+        let pixel = 1 / geometry.scale
+        let radius = pixel / 2
+        let footprint = CGRect(x: point.x - radius, y: point.y - radius, width: pixel, height: pixel)
+        func containsTouch(_ frame: CGRect) -> Bool {
+            point.x > frame.minX + radius && point.x < frame.maxX - radius
+                && point.y > frame.minY + radius && point.y < frame.maxY - radius
+        }
+        if let cover = covers.first(where: { $0.intersects(footprint) }) {
+            guard cover.contains(point) else { return nil }
             return UIElement(role: "Window", label: nil, frame: cover)
         }
         var front = nodes[0]
-        guard front.element.frame.contains(point) else { return nil }
+        guard containsTouch(front.element.frame) else { return nil }
         var owner = front
         while true {
-            let under = front.children.filter { nodes[$0].element.frame.contains(point) }
+            let under = front.children.filter { nodes[$0].element.frame.intersects(footprint) }
             let (top, tied) = frontmost(under)
             guard !tied else { return nil }
             guard var winner = top else { return owner.element }
+            guard containsTouch(winner.element.frame) else { return nil }
             if winner.isDecoration, owner.takesTouches,
                // A button's own decoration does not cover its text.
-               case let (text?, false) = frontmost(under.filter { !nodes[$0].isDecoration }), !text.takesTouches {
+               case let (text?, false) = frontmost(under.filter { !nodes[$0].isDecoration }),
+               !text.takesTouches, containsTouch(text.element.frame) {
                 winner = text
             }
             front = winner

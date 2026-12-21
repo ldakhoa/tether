@@ -21,50 +21,94 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  plan:
+    name: Select Swift checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      share: ${{ steps.plan.outputs.share }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      sources: ${{ steps.plan.outputs.sources }}
+      tests: ${{ steps.plan.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B Scripts/ci/test_swift_checks.py
+      - run: python3 -B Scripts/ci/test_bindings.py
+      - id: plan
+        run: python3 -B Scripts/ci/swift_checks.py
+
+  bindings:
+    name: Prepare Release bindings
+    needs: plan
+    if: needs.plan.outputs.share == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    outputs:
+      fingerprint: ${{ steps.products.outputs.fingerprint }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mac-build
+        id: build
+        with:
+          rust: defer
+      - uses: ./.github/actions/mac-build/bindings
+        id: products
+        with:
+          toolchain: ${{ steps.build.outputs.key }}
+          role: producer
+          attempt: ${{ github.run_attempt }}
+
   swift:
+    needs: [plan, bindings]
+    # A single selected job prepares its own inputs without queuing an extra Mac.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' &&
+          (needs.bindings.result == 'success' || needs.plan.outputs.share == 'false') }}
     name: ${{ matrix.name }}
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Swift packages
-            target: test-packages
-          - name: macOS app
-            target: test-app
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/mac-build
+        id: build
         with:
-          package-manager-cache: false
-          node-version: 26
+          # The standalone job still compiles the Fleet client.
+          rust: ${{ matrix.target == 'standalone' && 'native' || 'defer' }}
+
+      - uses: ./.github/actions/mac-build/bindings
+        with:
+          toolchain: ${{ steps.build.outputs.key }}
+          role: ${{ needs.plan.outputs.share == 'true' && 'consumer' || 'single' }}
+          attempt: ${{ needs.bindings.outputs.attempt || github.run_attempt }}
+          expected: ${{ needs.bindings.outputs.fingerprint }}
 
       # Only the app needs Tuist. mise.toml pins the version used by Xcode Cloud.
       - uses: jdx/mise-action@v3
         if: matrix.target == 'test-app'
 
-      - name: Install Rust and the targets for the Swift bindings and browser client
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
-            --target aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
-          rustup default "$RUST_TOOLCHAIN"
+      - uses: ./.github/actions/mac-build/standalone
+        if: matrix.target == 'standalone'
 
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('Core/crates/tether-remote-wasm/Cargo.toml') }}
+      - name: Test Swift packages
+        if: matrix.target == 'test-packages'
+        env:
+          SOURCES: ${{ needs.plan.outputs.sources }}
+          TESTS: ${{ needs.plan.outputs.tests }}
+        run: python3 -B Scripts/ci/swift_checks.py test-packages
 
-      - name: Match wasm-bindgen to the browser client
-        run: |
-          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' Core/crates/tether-remote-wasm/Cargo.toml)
-          test -n "$version"
-          if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
-            Scripts/heavy.sh cargo install wasm-bindgen-cli --version "=$version" --locked --bin wasm-bindgen -j 4 --force
-          fi
-
-      # On a fresh checkout both targets build the bindings. test-app also generates the workspace.
-      - run: make ${{ matrix.target }}
+      - name: Test the Mac app
+        if: matrix.target == 'test-app'
+        run: make test-app

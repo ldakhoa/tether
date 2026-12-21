@@ -435,6 +435,55 @@ struct HitTestPlacementTests {
     }
 }
 
+/// Deciding which of the app's elements another process draws over.
+struct CoveredElementTests {
+    private let screen = CGSize(width: 834, height: 1210)
+    // A native button on a wide screen, where a full-screen web page over the app has no element.
+    private let button = CGRect(x: 604, y: 74.5, width: 74, height: 30)
+
+    private func hidden(
+        _ frame: CGRect, role: String = "AXButton", inApp: Bool = true, answer: TSBAXHitAnswer,
+        cover: CGRect = .zero, coverIsWeb: Bool = false, webPageOnTop: Bool
+    ) -> Bool {
+        TSBAccessibility.isElementHidden(
+            withRole: role, frame: frame, inApp: inApp, answer: answer, coverFrame: cover, coverIsWeb: coverIsWeb,
+            webPageOnTop: webPageOnTop, screenSize: screen)
+    }
+
+    @Test func anElementWhereAPageOverTheAppAnswersNothingIsHidden() {
+        #expect(hidden(button, answer: .nothing, webPageOnTop: true))
+    }
+
+    @Test func anElementThatAnswersNothingWithoutAPageOnTopIsKept() {
+        #expect(!hidden(button, answer: .nothing, webPageOnTop: false))
+    }
+
+    @Test func anElementThatAnswersForItselfIsKept() {
+        #expect(!hidden(button, answer: .app, webPageOnTop: true))
+    }
+
+    @Test func anElementOutsideTheScreenIsKept() {
+        let below = button.offsetBy(dx: 0, dy: 2000)
+        #expect(!hidden(below, answer: .nothing, webPageOnTop: true))
+    }
+
+    @Test func containersAndOtherProcessesElementsAreKept() {
+        #expect(!hidden(button, role: "AXGroup", answer: .nothing, webPageOnTop: true))
+        #expect(!hidden(button, inApp: false, answer: .nothing, webPageOnTop: true))
+    }
+
+    @Test func anElementUnderAWebElementIsHidden() {
+        let heading = CGRect(x: 24, y: 56, width: 284, height: 51)
+        #expect(hidden(CGRect(x: 16, y: 74.5, width: 572, height: 30), answer: .other, cover: heading, coverIsWeb: true, webPageOnTop: true))
+    }
+
+    @Test func aContainerHostingAnotherProcessesElementIsKept() {
+        let widget = CGRect(x: 20, y: 100, width: 300, height: 300)
+        let inside = CGRect(x: 40, y: 120, width: 100, height: 100)
+        #expect(!hidden(widget, role: "AXGroup", answer: .other, cover: inside, webPageOnTop: false))
+    }
+}
+
 struct ContainerMergeTests {
     @Test func aNavigationPushCanExposeTwoPagesAtOnce() {
         let size = CGSize(width: 402, height: 874)
@@ -523,3 +572,42 @@ struct StrongPasswordSheetTests {
     }
 }
 
+
+/// A turned iPad's status bar answers hit tests with frames in the display's own portrait space,
+/// while the points and the app's elements are upright for the interface.
+struct UprightFrameTests {
+    // An iPad Pro 11-inch in landscape: the interface is wide, the display portrait.
+    private let landscape = CGSize(width: 1210, height: 834)
+
+    @Test func aStatusBarClockReportedInPortraitSpaceTurnsUpright() {
+        // The clock drawn at the top left of the landscape interface, reported tall and narrow
+        // at the right edge of the portrait display.
+        let reported = CGRect(x: 809.5, y: 25, width: 17, height: 54.5)
+        let upright = TSBAccessibility.uprightFrame(reported, hitAt: CGPoint(x: 52, y: 16), interfaceSize: landscape)
+        #expect(upright == CGRect(x: 25, y: 7.5, width: 54.5, height: 17))
+    }
+
+    @Test func theOtherQuarterTurnIsFoundToo() {
+        let reported = CGRect(x: 809.5, y: 25, width: 17, height: 54.5)
+        let upright = TSBAccessibility.uprightFrame(reported, hitAt: CGPoint(x: 1158, y: 818), interfaceSize: landscape)
+        #expect(upright == CGRect(x: 1130.5, y: 809.5, width: 54.5, height: 17))
+    }
+
+    @Test func aFrameThatHoldsThePointIsKept() {
+        let frame = CGRect(x: 556.5, y: 246, width: 97.5, height: 22.5)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 605, y: 257), interfaceSize: landscape) == frame)
+    }
+
+    @Test func aPortraitInterfaceIsNeverTurned() {
+        let frame = CGRect(x: 809.5, y: 25, width: 17, height: 54.5)
+        let portrait = CGSize(width: 834, height: 1210)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 52, y: 16), interfaceSize: portrait) == frame)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 52, y: 16), interfaceSize: .zero) == frame)
+    }
+
+    @Test func aFrameNoTurnPutsUnderThePointIsKept() {
+        // An element another window reports in its own space is placed by offset, not by turning.
+        let frame = CGRect(x: 100, y: 400, width: 200, height: 60)
+        #expect(TSBAccessibility.uprightFrame(frame, hitAt: CGPoint(x: 700, y: 300), interfaceSize: landscape) == frame)
+    }
+}
