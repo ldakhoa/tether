@@ -360,6 +360,10 @@ static NSString *TSBAXKey(NSString *_Nullable role, NSString *_Nullable label, C
     return [NSString stringWithFormat:@"%@|%@|%.0f,%.0f,%.0f,%.0f", role ?: @"", label ?: @"", frame.origin.x, frame.origin.y, frame.size.width, frame.size.height];
 }
 
+static NSString *TSBAXProcessKey(int pid, NSString *key) {
+    return [NSString stringWithFormat:@"%d/%@", pid, key];
+}
+
 /// Roles of elements that hold others. One that is listed without children still has them on
 /// screen: a segmented control reads as a tab group with no children, although hit tests inside
 /// it answer with its segments. Such an element covers nothing, so sampling looks inside it.
@@ -400,6 +404,7 @@ typedef struct {
     __unsafe_unretained NSString *token;
     __unsafe_unretained TSBAXReadContext *context;
     __unsafe_unretained NSMutableSet<NSString *> *keys;
+    __unsafe_unretained NSSet<NSString *> *occludedKeys;
     __unsafe_unretained NSMutableArray<NSValue *> *covered;
     __unsafe_unretained NSMutableArray<TSBAXNode *> *found;
     __unsafe_unretained NSMutableDictionary<NSString *, id> *offsets;
@@ -514,6 +519,11 @@ static void TSBAXPlaceLate(NSMutableArray<TSBAXNode *> *found, NSDictionary<NSNu
     }];
 }
 
+/// The hit cache is indexed by points in the display's native space.
+static NSValue *TSBAXHitCachePoint(TSBAXReadContext *context, CGPoint interfacePoint) {
+    return [NSValue valueWithPoint:context.nativePoint ? context.nativePoint(interfacePoint) : interfacePoint];
+}
+
 /// Asks the reader about every point no known leaf covers, in one message. The loops that follow
 /// still decide for themselves which points they look at, in their own order.
 static void TSBAXFetchHits(TSBAXReadContext *context, NSArray<NSValue *> *covered, NSArray<NSValue *> *points) {
@@ -526,7 +536,7 @@ static void TSBAXFetchHits(TSBAXReadContext *context, NSArray<NSValue *> *covere
         }
         if (known) continue;
         // The reader answers the hit tests that follow, which ask at native points.
-        [wanted addObject:context.nativePoint ? [NSValue valueWithPoint:context.nativePoint(point.pointValue)] : point];
+        [wanted addObject:TSBAXHitCachePoint(context, point.pointValue)];
     }
     if (![context.reader fetchHitsAt:wanted display:context.displayID deadline:context.deadline]) context.readerFailed = YES;
 }
@@ -553,12 +563,18 @@ static TSBAXSample TSBAXProbePoint(TSBAXSampler *sampler, NSPoint point, TSBAXNo
     sampler->probes += 1;
     NSString *unplacedSpace = nil;
     TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context, point, sampler->offsets, &unplacedSpace, nil);
-    if (nodeOut) *nodeOut = node;
+    if (nodeOut) *nodeOut = nil;
     if (!node) return TSBAXSampleSilent;
+    NSString *key = TSBAXKey(node.role, node.label, node.frame);
+    // A blank part of an overlay can still answer with the leaf behind it. Keep the cell
+    // open for nearby probes and don't let the hidden leaf mask what covers it.
+    if (sampler->occludedKeys.count && [sampler->occludedKeys containsObject:TSBAXProcessKey(node.pid, key)]) {
+        return TSBAXSampleWorthACloserLook;
+    }
+    if (nodeOut) *nodeOut = node;
     CGFloat area = node.frame.size.width * node.frame.size.height;
     if (area <= 0) return TSBAXSampleNothingNew;
     if (area < sampler->screenArea / 4 && !TSBAXIsContainerRole(node.role)) [sampler->covered addObject:[NSValue valueWithRect:node.frame]];
-    NSString *key = TSBAXKey(node.role, node.label, node.frame);
     BOOL isNew = ![sampler->keys containsObject:key];
     if (isNew) {
         [sampler->keys addObject:key];
@@ -871,7 +887,9 @@ static NSArray<NSValue *> *TSBAXBarPoints(TSBAXSampler *sampler, NSArray<NSValue
         return @[];
     }
     NSMutableArray<NSValue *> *centers = [NSMutableArray array];
-    for (NSValue *cell in cells) [centers addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(cell.rectValue), NSMidY(cell.rectValue))]];
+    for (NSValue *cell in cells) {
+        [centers addObject:TSBAXHitCachePoint(sampler->context, NSMakePoint(NSMidX(cell.rectValue), NSMidY(cell.rectValue)))];
+    }
     NSArray<NSArray<NSValue *> *> *bars = [sampler->context.reader barsAt:centers height:TSBAXBarHeight deadline:sampler->context.deadline];
     NSMutableArray<NSValue *> *points = [NSMutableArray array];
     for (NSUInteger index = 0; index < cells.count; index++) {
@@ -934,7 +952,7 @@ static NSArray<NSValue *> *TSBAXSamplePages(TSBAXSampler *sampler, NSArray<NSVal
                                    sampler->context.nativePoint ? sampler->context.nativePoint(center) : center, NULL);
         if (!node.webContent) continue;
         [pages addObject:cell];
-        [centers addObject:[NSValue valueWithPoint:center]];
+        [centers addObject:TSBAXHitCachePoint(sampler->context, center)];
     }
     if (pages.count == 0) return cells;
     NSRect screen = NSMakeRect(0, 0, size.width, size.height);
@@ -1022,7 +1040,11 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
         if (webStarting) [hidden unionSet:unanswered];
         occluded = hidden;
     }
+    __attribute__((objc_precise_lifetime)) NSMutableSet<NSString *> *occludedKeys = [NSMutableSet setWithCapacity:occluded.count];
     if (occluded.count > 0) {
+        for (TSBAXNode *node in occluded) {
+            [occludedKeys addObject:TSBAXProcessKey(node.pid, TSBAXKey(node.role, node.label, node.frame))];
+        }
         // Hidden elements are not on screen; sampling finds what covers them instead.
         *rootInOut = TSBAXWithout(*rootInOut, occluded);
         [keys removeAllObjects];
@@ -1030,7 +1052,8 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
     TSBAXNode *root = *rootInOut;
     TSBAXCollect(root, screenArea, keys, covered);
     TSBAXSampler sampler = {
-        .translator = translator, .token = token, .context = context, .keys = keys, .covered = covered, .found = found, .offsets = offsets, .unplaced = unplaced,
+        .translator = translator, .token = token, .context = context, .keys = keys, .occludedKeys = occludedKeys,
+        .covered = covered, .found = found, .offsets = offsets, .unplaced = unplaced,
         .screenArea = screenArea, .screenWidth = size.width, .rootPID = root.pid, .stop = start + TSBAXSampleBudget, .probes = 0,
     };
     BOOL stable = version && plan.currentVersion == version;
