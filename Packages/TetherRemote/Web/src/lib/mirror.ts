@@ -20,6 +20,7 @@ import {
   postureAngle,
   BARE_SHAPE,
 } from './frame.ts';
+import { PREVIEW_VERSION } from './sessions.ts';
 import type { FrameLayout, FrameShape, HingeBend } from './frame.ts';
 import {
   FOLDABLE_3D_PROTOCOL_VERSION,
@@ -166,6 +167,8 @@ export interface MirrorOptions {
    * reason the picture ended, and the page starts it again when the connection is back.
    */
   keepsEnded?: () => boolean;
+  /** Older hosts can only open a device. Recheck the original choice before each restart. */
+  canRestartLegacy?: (deviceId: string) => boolean;
   /**
    * Told when the stream of a device ends for a reason other than the connection dropping, with
    * that reason, and with `null` when it is started or stopped again: so the page knows which
@@ -298,6 +301,9 @@ export class Mirror {
   #hiddenTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   /** Set while the stream is given back because the page is hidden; it restarts when shown. */
   #released = false;
+  #previewOnly = false;
+  #keepsEnded: MirrorOptions['keepsEnded'];
+  #canRestartLegacy: MirrorOptions['canRestartLegacy'];
   #decoder: VideoDecoder | SoftwareVideoDecoder | null = null;
   #useSoftware = false;
   #jpegDecode: AbortController | null = null;
@@ -323,9 +329,11 @@ export class Mirror {
 
   constructor({
     protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview,
-    displayScale = 1, codecPreference = 'auto', keepsEnded, onEnded, onChange,
+    displayScale = 1, codecPreference = 'auto', keepsEnded, canRestartLegacy, onEnded, onChange,
   }: MirrorOptions) {
     this.#onEnded = onEnded;
+    this.#keepsEnded = keepsEnded;
+    this.#canRestartLegacy = canRestartLegacy;
     this.#maxFps = preview?.maxFps ?? 60;
     this.#displayScale = displayScale > 0 ? displayScale : 1;
     this.#protocol = protocol;
@@ -402,7 +410,8 @@ export class Mirror {
       }
       clearTimeout(this.#hiddenTimer);
       if (this.#released && this.deviceId) {
-        void this.show(this.deviceId, this.#device);
+        if (this.#canRestart(this.deviceId)) void this.show(this.deviceId, this.#device, this.#passiveRestart());
+        else this.stop(true);
       } else if (this.#streamId !== null) {
         // The decoder stays live during a short absence. Keep accepting its deltas
         // while the refresh request is in flight. A decoder reset still requires a key.
@@ -744,14 +753,27 @@ export class Mirror {
   setCodecPreference(preference: StreamCodecPreference): void {
     if (preference === this.#codecPreference) return;
     this.#codecPreference = preference;
-    if (this.deviceId && this.#connection.isConnected) void this.show(this.deviceId, this.#device);
+    if (this.deviceId && this.status !== 'ended' && this.#connection.isConnected && this.#canRestart(this.deviceId)) {
+      void this.show(this.deviceId, this.#device, this.#passiveRestart());
+    }
   }
 
-  async show(deviceId: string, device: Device | null = null): Promise<void> {
+  #canRestart(deviceId: string): boolean {
+    return this.#connection.protocolVersion >= PREVIEW_VERSION || !this.#keepsEnded?.()
+      || this.#canRestartLegacy?.(deviceId) === true;
+  }
+
+  // Reconfiguring or restoring a picture is never a request to open a new session.
+  #passiveRestart(): boolean {
+    return this.#previewOnly || (this.#connection.protocolVersion >= PREVIEW_VERSION && Boolean(this.#keepsEnded?.()));
+  }
+
+  async show(deviceId: string, device: Device | null = null, previewOnly = false): Promise<void> {
+    this.#previewOnly = previewOnly;
     const switching = deviceId !== this.deviceId;
     this.#switchingDevice = switching && this.status === 'live' && this.#stage.id === 'stage';
     if (this.#recording && deviceId === this.deviceId) this.#releaseStream();
-    else this.stop();
+    else this.stop(switching);
     this.#useSoftware = forceSoftware || !hasWebCodecs();
     this.#decoderGaveUp = false;
     if (switching) {
@@ -793,7 +815,7 @@ export class Mirror {
     this.#streamFps = this.#maxFps;
     try {
       await this.#connection.startStream(
-        { deviceId, maxFps: this.#maxFps, maxLongSide, codecs },
+        { deviceId, maxFps: this.#maxFps, maxLongSide, codecs, ...(previewOnly && { previewOnly }) },
         start.signal, (info) => this.#started(info), foreground,
       );
     } catch (error) {
@@ -809,7 +831,7 @@ export class Mirror {
    * again since: the person has not chosen the device again, so nothing starts.
    */
   restoreEnded(deviceId: string, reason: string): void {
-    this.stop();
+    this.stop(true);
     this.deviceId = deviceId;
     this.status = 'ended';
     this.reason = reason;
@@ -818,12 +840,14 @@ export class Mirror {
     this.#changed();
   }
 
-  stop(): void {
+  stop(preserveEnd = false): void {
     this.#recording?.fail(new Error('Recording discarded because the session ended.'));
     this.#recording = null;
     this.#releaseStream();
-    // A mirror taken down with its canvas is made again, and keeps what it showed ended.
-    if (this.deviceId && this.status === 'ended' && !this.#destroyed) this.#onEnded?.(this.deviceId, null);
+    // A view change can discard the mirror. A managed session's end belongs to the page.
+    if (this.deviceId && this.status === 'ended' && !this.#destroyed && !(preserveEnd && this.#keepsEnded?.())) {
+      this.#onEnded?.(this.deviceId, null);
+    }
     this.deviceId = null;
     this.#device = null;
     this.status = 'idle';
@@ -995,12 +1019,13 @@ export class Mirror {
 
   async #replaceStream(maxLongSide: number, codecs: VideoCodec[], previousQuality?: number): Promise<void> {
     const deviceId = this.deviceId;
-    if (!deviceId || codecs.length === 0) return;
+    if (!deviceId || codecs.length === 0 || !this.#canRestart(deviceId)) return;
     this.#pendingResize?.abort();
     const resize = this.#pendingResize = new AbortController();
     const maxFps = this.#targetFps();
     try {
-      await this.#connection.startStream({ deviceId, maxFps, maxLongSide, codecs }, resize.signal, (info) => {
+      const options = { deviceId, maxFps, maxLongSide, codecs, ...(this.#passiveRestart() && { previewOnly: true }) };
+      await this.#connection.startStream(options, resize.signal, (info) => {
         if (resize.signal.aborted || !this.#resized(info)) return false;
         this.#requestedLongSide = maxLongSide;
         this.#streamFps = maxFps;

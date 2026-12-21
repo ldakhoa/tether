@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import { Connection } from '../../Web/src/lib/connection.ts';
 import { HANDSHAKE_TIMEOUT_MS } from '../../Web/src/lib/transport.ts';
 
@@ -183,6 +184,198 @@ test('a foreground switch can pass a slow start, closes its late reply and never
   assert.deepEqual(shown, [2]);
   assert.deepEqual(sent.at(-1), { type: 'stopStream', streamId: 1 });
 });
+
+test('a watched key is refused locally without a race against release or replay after takeover', async t => {
+  const { connection, start, sent } = harness(t);
+  const sessions = new PageSessions();
+  const toasts: string[] = [];
+  t.after(sessions.attach(connection, message => toasts.push(message)));
+  const socket = await start();
+  connection.protocolVersion = 14;
+  const report = (...rows: object[]) => socket.deliver({ type: 'deviceSessions', sessions: rows });
+  report({ deviceId: 'B', holder: { kind: 'agent' }, sinceMs: 10, takeoverId: 'offer' });
+  socket.deliver({ type: 'devices', devices: [{ id: 'B', name: 'Phone' }] });
+  sessions.open('B');
+  sessions.show(['B']);
+  const key = { type: 'key', deviceId: 'B', usage: 4, modifiers: 0 };
+  const before = sent.length;
+  assert.equal(connection.send(key), false);
+  assert.deepEqual(toasts, ['An agent is driving Phone. Take control to use it.']);
+  for (const phase of ['moved', 'ended', 'cancelled']) {
+    assert.equal(connection.send({ type: 'touches', deviceId: 'B', touches: [{ finger: 0, phase }] }), false);
+  }
+  assert.equal(toasts.length, 1);
+  report();
+  assert.equal(connection.send(key), false);
+  report({ deviceId: 'B', holder: { kind: 'you' }, sinceMs: 11 });
+  assert.deepEqual(sent.slice(before), []);
+  const fresh = { ...key, usage: 5 };
+  assert.equal(connection.send(fresh), true);
+  assert.deepEqual(sent.slice(before), [fresh]);
+});
+
+test('a new personal hold in the same millisecond cannot reuse the old draft key', async t => {
+  const { connection, start } = harness(t);
+  const sessions = new PageSessions();
+  t.after(sessions.attach(connection, () => {}));
+  const socket = await start();
+  connection.protocolVersion = 15;
+  const report = (...ids: string[]) => socket.deliver({ type: 'deviceSessions',
+    sessions: ids.map(deviceId => ({ deviceId, holder: { kind: 'you' }, sinceMs: 42 })) });
+  socket.deliver({ type: 'devices', devices: [{ id: 'A' }, { id: 'B' }] });
+  report('A', 'B');
+  const a = sessions.controlKey('A');
+  const b = sessions.controlKey('B');
+  assert.ok(a && b);
+  report('A', 'B');
+  assert.equal(sessions.controlKey('B'), b);
+  report('A');
+  assert.equal(sessions.controlKey('B'), null);
+  report('A', 'B');
+  assert.equal(sessions.controlKey('A'), a);
+  assert.ok(sessions.controlKey('B'));
+  assert.notEqual(sessions.controlKey('B'), b);
+  assert.notEqual(a, b);
+});
+
+test('a folded display sends input only for its own active device and stream', async t => {
+  const { connection, start, sent } = harness(t);
+  const sessions = new PageSessions();
+  t.after(sessions.attach(connection, () => {}));
+  const socket = await start();
+  connection.protocolVersion = 15;
+  const report = (...rows: object[]) => socket.deliver({ type: 'deviceSessions', sessions: rows });
+  const owner = { deviceId: 'A', holder: { kind: 'you' }, sinceMs: 1 };
+  report(owner, { deviceId: 'B', holder: { kind: 'agent' }, sinceMs: 2 });
+  socket.deliver({ type: 'devices', devices: [{ id: 'A' }, { id: 'B' }] });
+  const show = async (deviceId: string, streamId: number) => {
+    const ready = connection.startStream(
+      { deviceId, maxLongSide: 720, maxFps: 30, codecs: ['mjpeg'] }, new AbortController().signal, () => true,
+    );
+    socket.deliver({ type: 'reply', requestId: sent.at(-1).requestId,
+      result: { type: 'streamStarted', info: { deviceId, streamId } } });
+    await ready;
+  };
+  await show('A', 3);
+  await show('B', 9);
+  const touch = (streamId: number) => ({ type: 'foldableTouches', streamId, displayRevision: 4,
+    touches: [{ finger: 0, phase: 'began', x: 0.5, y: 0.5 }] });
+  const before = sent.length;
+  assert.equal(connection.send(touch(9)), false);
+  report(owner);
+  assert.equal(connection.send(touch(9)), false);
+  assert.equal(connection.send(touch(3)), true);
+  assert.deepEqual(sent.slice(before), [touch(3)]);
+  socket.deliver({ type: 'streamEnded', streamId: 9 });
+  sessions.open('B');
+  report(owner, { deviceId: 'B', holder: { kind: 'you' }, sinceMs: 3 });
+  assert.equal(connection.send(touch(9)), false);
+  await show('B', 10);
+  assert.equal(connection.send(touch(10)), true);
+  connection.send({ type: 'stopStream', streamId: 10 });
+  assert.equal(connection.send(touch(10)), false);
+  assert.deepEqual(sent.slice(before).filter(m => m.type === 'foldableTouches'), [touch(3), touch(10)]);
+});
+
+test('ending a session blocks automatic reads immediately and leaves other devices alone', async t => {
+  const { connection, start, sent } = harness(t);
+  const sessions = new PageSessions();
+  t.after(sessions.attach(connection, () => {}));
+  const socket = await start();
+  connection.protocolVersion = 15;
+  const mine = (deviceId: string) => ({ deviceId, holder: { kind: 'you' }, sinceMs: 11 });
+  const report = (...rows: object[]) => socket.deliver({ type: 'deviceSessions', sessions: rows });
+  report(mine('A'), mine('B'));
+  socket.deliver({ type: 'devices', devices: [{ id: 'A' }, { id: 'B' }] });
+  const read = (deviceId: string, tool = 'describe_simulator') =>
+    connection.request(requestId => ({ type: 'callTool', requestId, deviceId, tool, argumentsJson: '{}' }));
+  const reply = (requestId: number, result: object) => socket.deliver({ type: 'reply', requestId, result });
+  const succeeds = async (id: string) => {
+    const request = read(id);
+    assert.equal(sent.at(-1).deviceId, id);
+    assert.equal(sent.at(-1).tool, 'describe_simulator');
+    reply(sent.at(-1).requestId, { type: 'tool', text: '{}' });
+    await request;
+  };
+  const blocked = async () => {
+    const before = sent.length;
+    for (const tool of ['describe_simulator', 'list_reviews', 'describe_ui']) {
+      const result = read('B', tool);
+      assert.equal(sent.length, before);
+      await assert.rejects(result, /Open this device/);
+    }
+    assert.equal(connection.send({ type: 'touches', deviceId: 'B', touches: [{ phase: 'cancelled' }] }), false);
+    assert.equal(sent.length, before);
+  };
+  await succeeds('B');
+  for (const result of [{ type: 'failed', message: 'Busy' }, { type: 'done' }]) {
+    const ending = sessions.endSession('B');
+    const end = sent.at(-1);
+    assert.equal(end.type, 'endSession');
+    await sessions.endSession('B');
+    assert.equal(sent.at(-1), end);
+    await blocked();
+    await succeeds('A');
+    reply(end.requestId, result);
+    await ending;
+    if (result.type === 'failed') await succeeds('B');
+    else await blocked();
+  }
+  report(mine('A'));
+  await blocked();
+  sessions.open('B');
+  report(mine('A'), { ...mine('B'), sinceMs: 12 });
+  await succeeds('B');
+});
+
+for (const version of [14, 15]) {
+  test(`a queued start rechecks the current session before sending on protocol ${version}`, async t => {
+    const { connection, start, sent } = harness(t);
+    const sessions = new PageSessions();
+    t.after(sessions.attach(connection, () => {}));
+    const socket = await start();
+    connection.protocolVersion = version;
+    const report = (...rows: object[]) => socket.deliver({ type: 'deviceSessions', sessions: rows });
+    const mine = { deviceId: 'B', holder: { kind: 'you' }, sinceMs: 1 };
+    const agent = { deviceId: 'B', holder: { kind: 'agent' }, sinceMs: 2, takeoverId: 'offer' };
+    report(...(version === 14 ? [agent] : []));
+    socket.deliver({ type: 'devices', devices: [{ id: 'A' }, { id: 'B' }] });
+    const starts = () => sent.filter(m => m.type === 'startStream');
+    const show = (deviceId: string, signal = new AbortController().signal) => connection.startStream(
+      { deviceId, maxLongSide: 720, maxFps: 30, codecs: ['mjpeg'] }, signal, () => true,
+    );
+    const answer = (index: number) => {
+      const { deviceId, requestId } = starts()[index];
+      socket.deliver({ type: 'reply', requestId, result: { type: 'streamStarted', info: { deviceId, streamId: index + 1 } } });
+    };
+    sessions.open('A');
+    sessions.open('B');
+    const owner = new AbortController();
+    const first = show(version === 14 ? 'B' : 'A', owner.signal);
+    owner.abort();
+    const queued = show('B').catch(() => {});
+    assert.equal(starts().length, 1);
+    if (version === 15) {
+      report(mine);
+      const ending = sessions.endSession('B');
+      const end = sent.at(-1);
+      assert.equal(end.type, 'endSession');
+      socket.deliver({ type: 'reply', requestId: end.requestId, result: { type: 'done' } });
+      await ending;
+    }
+    report();
+    answer(0);
+    await first;
+    await nextTurn();
+    assert.equal(starts().length, 1, 'the released device stays free');
+    await queued;
+    sessions.open('B');
+    const retry = show('B');
+    assert.equal(starts().length, 2);
+    answer(1);
+    await retry;
+  });
+}
 
 test('rapid foreground changes bound pending starts and serialize a return to the same device', async (t) => {
   const { connection, start, sent } = harness(t);

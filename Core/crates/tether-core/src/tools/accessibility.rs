@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::args::Args;
 use super::{ToolFailure, ToolHost, ToolOutput};
 use crate::accessibility::{self, AuditOptions, Scope};
-use crate::model::{DeviceDescriptor, Rect};
+use crate::model::{DeviceDescriptor, DeviceError, Rect};
 use crate::ui::ElementQuery;
 use crate::upright::UprightSession;
 
@@ -134,18 +134,25 @@ pub fn summary(call: &AccessibilityCall) -> String {
     format!("Audit accessibility{scope}{large}")
 }
 
+/// Runs the audit. With `largest_text` it changes the text size, which is input to the device:
+/// the caller holds the device's turn then (see `ToolSession::execute_on`). The first read of the
+/// screen can take a while, so `before_switch` asks the device's holder again between it and the
+/// switch (see `Executor::before_input`); if a person has taken the device meanwhile, the text
+/// size is left alone and the call fails with the holder's sentence, with nothing it read. The
+/// check at the largest size takes seconds, so `may_show` asks again before what it found is
+/// returned (see `Executor::may_show_screen`); if a person has taken the device since, the audit
+/// of the screen read before the switch (while the agents still held the device) is returned
+/// without it, as an error. Without a check before a switch, a late refusal withholds the
+/// whole audit. The text size is set back either way: the change was the agents'
+/// own. A plain audit asks nothing here: a call that took a second or more is asked about as a
+/// whole (`ToolSession::unless_read_late`).
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &AccessibilityCall,
-    holds_turn: bool,
+    before_switch: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    may_show: impl AsyncFnOnce() -> Result<Result<(), String>, ToolFailure>,
 ) -> Result<ToolOutput, ToolFailure> {
-    // Changing the text size is input to the device; reading is not.
-    let _turn = if call.options.largest_text && !holds_turn {
-        Some(host.locks.lock(&device.id).await)
-    } else {
-        None
-    };
     let session = UprightSession::wrap(host.registry.session(&device.id).await?).await;
     let screen = session.display_info().map(|info| {
         let size = info.point_size();
@@ -154,13 +161,69 @@ pub async fn run(
             "height": size.height,
         })
     });
-    let report = accessibility::run(session, &call.options).await?;
-    let summary = format!(
-        "Audit accessibility: {} errors, {} warnings, {} notices",
-        report.count(accessibility::Severity::Error),
-        report.count(accessibility::Severity::Warning),
-        report.count(accessibility::Severity::Notice)
-    );
+    let mut withheld = None;
+    let mut base_confirmed = false;
+    let mut refused = None;
+    let report = accessibility::run_then(
+        session,
+        &call.options,
+        async || match before_switch().await {
+            Ok(()) => {
+                base_confirmed = true;
+                Ok(true)
+            }
+            Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
+            Err(refusal) => {
+                refused = Some(refusal);
+                Ok(false)
+            }
+        },
+        async || match may_show().await {
+            Ok(Ok(())) => Ok(None),
+            Ok(Err(sentence)) => {
+                let note = format!(
+                    "The check at the largest text size is not shown: {}",
+                    super::session::no_longer_held(&sentence)
+                );
+                withheld = Some(sentence);
+                Ok(Some(note))
+            }
+            Err(ToolFailure::Cancelled) => Err(DeviceError::Cancelled),
+            Err(other) => Err(DeviceError::OperationFailed(other.to_string())),
+        },
+    )
+    .await;
+    if let Some(refusal) = refused {
+        return Err(refusal);
+    }
+    // Only the check immediately before a size change confirmed the first screen.
+    // If the size was already at its largest or could not change, no such check ran.
+    if let Some(sentence) = &withheld
+        && !base_confirmed
+        && !matches!(report, Err(DeviceError::Cancelled))
+    {
+        return Ok(super::exec::withheld(
+            call.json,
+            None,
+            super::exec::Withheld::Screen,
+            sentence,
+        ));
+    }
+    let report = report?;
+    let withheld = withheld.is_some();
+    let summary = if withheld {
+        format!(
+            "Largest text size not shown: {}",
+            super::session::NO_LONGER_HELD
+        )
+    } else {
+        format!(
+            "Audit accessibility: {} errors, {} warnings, {} notices",
+            report.count(accessibility::Severity::Error),
+            report.count(accessibility::Severity::Warning),
+            report.count(accessibility::Severity::Notice)
+        )
+    };
     let body = if call.json {
         let issues: Vec<Value> = report
             .issues
@@ -208,5 +271,7 @@ pub async fn run(
     } else {
         report.text()
     };
-    Ok(ToolOutput::text(body).with_summary(summary))
+    let mut output = ToolOutput::text(body).with_summary(summary);
+    output.is_error = withheld;
+    Ok(output)
 }

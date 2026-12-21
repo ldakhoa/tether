@@ -2,6 +2,7 @@
 // replies, the ping and feedback timer, and reconnecting when the connection drops.
 
 import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, SignedOut, loadConfig, openSocket, writeBytes } from './transport.ts';
+import type { PageSessions } from './pageSessions.ts';
 import type { HostConfig } from './transport.ts';
 import { fleetRoute } from './deviceLink.ts';
 import type { SessionTarget } from './deviceLink.ts';
@@ -121,6 +122,9 @@ export class Connection {
   #mode: ConnectionMode | null = null;
   #fallbackCode: string | null = null;
   #requests = new Map<number, PendingRequest>();
+  // A foldable touch names a stream instead of a device. Only active
+  // streams on this connection can supply the target for its session check.
+  #streamDevices = new Map<number, string>();
   #streamStarts = new Map<AbortSignal, { deviceId: string; reply: Promise<RemoteResult> }>();
   #nextRequestId = 1;
   #handshakeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -139,6 +143,7 @@ export class Connection {
 
   config: HostConfig | null = null;
   protocolVersion = 0;
+  sessionAccess?: Pick<PageSessions, 'view' | 'controlKey' | 'isTakingOver' | 'ending' | 'maySendInput'>;
   state: ConnectionState = { name: 'connecting', message: 'Connecting to Tether…' };
 
   constructor(protocol: Protocol, credentials: Credentials) {
@@ -475,6 +480,7 @@ export class Connection {
         if (++this.#receivedPongs === 5) this.#retries = 0;
         break;
       default:
+        if (event.type === 'streamEnded') this.#streamDevices.delete(event.streamId);
         this.#emit(event.type, event);
     }
   }
@@ -573,6 +579,7 @@ export class Connection {
     const requests = [...this.#requests.values()];
     this.#requests.clear();
     this.#video.clear();
+    this.#streamDevices.clear();
     for (const request of requests) request.reject(new Error(MESSAGES.lost));
     if (this.#established) {
       this.#established = false;
@@ -640,9 +647,19 @@ export class Connection {
 
   send(message: unknown): boolean {
     if (!this.#established || !this.#client) return false;
+    const { type, deviceId, touches, streamId } = message as {
+      type?: string; deviceId?: string; touches?: { phase: string }[]; streamId?: number;
+    };
+    const touch = type === 'touches' || type === 'foldableTouches';
+    if (this.sessionAccess && (touch || type === 'button' || type === 'text' || type === 'key')) {
+      const target = type === 'foldableTouches' ? streamId !== undefined && this.#streamDevices.get(streamId) : deviceId;
+      const continuation = touch && (!touches?.length || touches.some(touch => touch.phase !== 'began'));
+      if (!target || !this.sessionAccess.maySendInput(target, continuation)) return false;
+    }
+    if (type === 'stopStream' && streamId !== undefined) this.#streamDevices.delete(streamId);
     this.#client.send(message);
     this.#flush();
-    if ((message as { type?: string })?.type === 'stopStream') this.#emit('streamStopped', message);
+    if (type === 'stopStream') this.#emit('streamStopped', message);
     if (this.#listeners.get('flowInput')?.length) {
       const input = flowInput(message);
       if (input) this.#emit('flowInput', input);
@@ -659,6 +676,13 @@ export class Connection {
     const id = this.#nextRequestId;
     this.#nextRequestId = this.#nextRequestId >= 0xFFFF_FFFF ? 1 : this.#nextRequestId + 1;
     const message = build(id);
+    const { type, deviceId, tool } = message as { type?: string; deviceId?: string; tool?: string };
+    if (deviceId && this.sessionAccess && type === 'callTool'
+        && (this.sessionAccess.ending.getSnapshot().has(deviceId)
+          || (['describe_simulator', 'list_reviews', 'describe_ui'].includes(tool ?? '')
+            && !this.sessionAccess.controlKey(deviceId)))) {
+      return Promise.reject(new Error('Open this device again to inspect it.'));
+    }
     return new Promise((resolve, reject) => {
       this.#requests.set(id, { resolve, reject, acceptStream });
       try {
@@ -673,11 +697,12 @@ export class Connection {
   // MARK: Streams
 
   async startStream(
-    options: { deviceId: string; maxFps: number; maxLongSide: number; codecs: VideoCodec[] },
+    options: { deviceId: string; maxFps: number; maxLongSide: number; codecs: VideoCodec[]; previewOnly?: boolean },
     signal: AbortSignal,
     accept: (info: StreamInfo) => boolean,
     foreground = false,
   ): Promise<void> {
+    const attempt = this.#attempt;
     // A new single-device view need not wait for a slow start on another device.
     // Allow one such overlap. Never race a replacement on the same device or let
     // rapid clicks build up unlimited abandoned captures. Grid pages drain as a group.
@@ -689,9 +714,20 @@ export class Connection {
       else await Promise.allSettled(pending);
     }
     if (signal.aborted) return;
+    // Permission can change while another picture finishes starting. A
+    // managed opening may now be a preview or may have ended altogether.
+    const intent = this.sessionAccess?.view(options.deviceId);
+    if (attempt !== this.#attempt || intent === 'idle' || this.sessionAccess?.isTakingOver(options.deviceId)) {
+      throw new Error('Open this device again to show its screen.');
+    }
+    if (intent === 'preview') options = { ...options, previewOnly: true };
     const reply = this.#request(
       (requestId) => ({ type: 'startStream', requestId, ...options }),
-      (info) => !signal.aborted && accept(info),
+      (info) => {
+        if (signal.aborted) return false;
+        this.#streamDevices.set(info.streamId, options.deviceId);
+        return accept(info);
+      },
     );
     this.#streamStarts.set(signal, { deviceId: options.deviceId, reply });
     try {

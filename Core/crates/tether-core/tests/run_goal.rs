@@ -77,6 +77,7 @@ enum Reply {
     FailsAfter(Vec<&'static str>, &'static str),
     /// The model never answers.
     Hangs,
+    Streams,
 }
 
 #[derive(Default)]
@@ -119,6 +120,7 @@ impl ModelStarter for Starter {
             current: VecDeque::new(),
             failure: None,
             hangs: false,
+            pieces: 0,
         }))
     }
 }
@@ -128,6 +130,7 @@ struct Scripted {
     current: VecDeque<&'static str>,
     failure: Option<&'static str>,
     hangs: bool,
+    pieces: usize,
 }
 
 impl Drop for Scripted {
@@ -154,11 +157,24 @@ impl Conversation for Scripted {
                 self.failure = Some(why);
             }
             Reply::Hangs => self.hangs = true,
+            Reply::Streams => self.pieces = 21,
         }
         Ok(())
     }
 
     async fn next(&mut self) -> Result<Piece, ModelError> {
+        if self.pieces > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            self.pieces -= 1;
+            return Ok(Piece::Text(
+                if self.pieces == 0 {
+                    "tap \"Monthly\"\n"
+                } else {
+                    " "
+                }
+                .into(),
+            ));
+        }
         if self.hangs {
             std::future::pending::<()>().await;
         }
@@ -888,4 +904,66 @@ async fn an_agent_whose_program_cannot_be_found_is_not_offered_it() {
         "{refused}"
     );
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_goal_expires_during_silence_and_during_one_continuous_reply() {
+    use std::time::Duration;
+    for reply in [Reply::Hangs, Reply::Streams] {
+        let (h, script) = harness(vec![reply]);
+        h.phone().set_ui_tree(first_page());
+        let token = tokio_util::sync::CancellationToken::new();
+        let started = tokio::time::Instant::now();
+        let call = tether_core::device::with_cancellation(
+            token.clone(),
+            h.call("run_goal", json!({"goal":"Choose monthly"})),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(605), call)
+            .await
+            .expect("goal still holds the turn");
+        assert!(
+            matches!(result,Err(ToolFailure::Failed(ref reason)) if reason.starts_with("Status: timeout") && !reason.contains("Monthly"))
+        );
+        assert!(started.elapsed() >= Duration::from_secs(600));
+        assert!(!token.is_cancelled());
+        assert!(script.ended.load(Ordering::SeqCst));
+        assert_eq!(script.sent().len(), 1);
+        assert_eq!(taps(&h), 0);
+        let read = tokio::time::timeout(Duration::from_secs(1), h.call("describe_ui", json!({})))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!read.is_error);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn goal_timeout_finishes_an_inflight_touch_and_never_sends_the_next_one() {
+    use std::time::Duration;
+    let (h, script) = harness(vec![Reply::Pieces(vec!["tap \"Monthly\"\ntap \"Next\"\n"])]);
+    h.phone().set_ui_tree(first_page());
+    // Finger down completes at 301s. The deadline arrives while the
+    // matching lift is in flight. Retain the turn until the lift settles.
+    h.phone().set_touch_delay(Duration::from_secs(301));
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(610),
+        h.call("run_goal", json!({"goal":"Choose monthly then next"})),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result,Err(ToolFailure::Failed(ref reason)) if reason.starts_with("Status: timeout"))
+    );
+    assert!(started.elapsed() >= Duration::from_secs(602));
+    assert!(script.ended.load(Ordering::SeqCst));
+    assert_eq!(script.sent().len(), 1);
+    assert_eq!(
+        h.phone()
+            .touches()
+            .iter()
+            .map(|(phase, _)| *phase)
+            .collect::<Vec<_>>(),
+        [TouchPhase::Began, TouchPhase::Ended]
+    );
 }

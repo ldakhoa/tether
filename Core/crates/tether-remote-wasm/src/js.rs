@@ -256,6 +256,8 @@ pub enum ClientMessage {
         max_long_side: u32,
         #[serde(default = "default_codecs")]
         codecs: Vec<VideoCodec>,
+        #[serde(default)]
+        preview_only: bool,
     },
     StopStream {
         stream_id: u32,
@@ -365,6 +367,8 @@ pub enum ClientMessage {
     /// The devices the page shows now; needs version 10.
     ShowDevices {
         device_ids: Vec<String>,
+        #[serde(default)]
+        preview_ids: Vec<String>,
     },
     /// Ends this person's session on a device; needs version 10.
     EndSession {
@@ -459,15 +463,26 @@ impl From<ClientMessage> for remote::ClientMessage {
                 max_fps,
                 max_long_side,
                 codecs,
-            } => R::StartStream {
-                request_id,
-                request: remote::StreamRequest {
+                preview_only,
+            } => {
+                let request = remote::StreamRequest {
                     device_id,
                     max_fps: max_fps.clamp(1, 60),
                     max_long_side,
                     codecs: codecs.into_iter().map(Into::into).collect(),
-                },
-            },
+                };
+                if preview_only {
+                    R::PreviewStream {
+                        request_id,
+                        request,
+                    }
+                } else {
+                    R::StartStream {
+                        request_id,
+                        request,
+                    }
+                }
+            }
             ClientMessage::StopStream { stream_id } => R::StopStream { stream_id },
             ClientMessage::RequestKeyframe { stream_id } => R::RequestKeyframe { stream_id },
             ClientMessage::Feedback {
@@ -555,7 +570,19 @@ impl From<ClientMessage> for remote::ClientMessage {
                 data: data.into_vec(),
             },
             ClientMessage::CancelAppUpload { device_id } => R::CancelAppUpload { device_id },
-            ClientMessage::ShowDevices { device_ids } => R::ShowDevices { device_ids },
+            ClientMessage::ShowDevices {
+                device_ids,
+                preview_ids,
+            } => {
+                if preview_ids.is_empty() {
+                    R::ShowDevices { device_ids }
+                } else {
+                    R::ShowDeviceViews {
+                        device_ids,
+                        preview_ids,
+                    }
+                }
+            }
             ClientMessage::ResumeSession {
                 request_id,
                 device_id,
@@ -688,6 +715,18 @@ impl From<remote::ClientMessage> for ClientMessage {
                 request,
             } => ClientMessage::StartStream {
                 request_id,
+                preview_only: false,
+                device_id: request.device_id,
+                max_fps: request.max_fps,
+                max_long_side: request.max_long_side,
+                codecs: request.codecs.into_iter().map(Into::into).collect(),
+            },
+            R::PreviewStream {
+                request_id,
+                request,
+            } => ClientMessage::StartStream {
+                request_id,
+                preview_only: true,
                 device_id: request.device_id,
                 max_fps: request.max_fps,
                 max_long_side: request.max_long_side,
@@ -771,7 +810,17 @@ impl From<remote::ClientMessage> for ClientMessage {
                 data: ByteBuf::from(data),
             },
             R::CancelAppUpload { device_id } => ClientMessage::CancelAppUpload { device_id },
-            R::ShowDevices { device_ids } => ClientMessage::ShowDevices { device_ids },
+            R::ShowDevices { device_ids } => ClientMessage::ShowDevices {
+                device_ids,
+                preview_ids: vec![],
+            },
+            R::ShowDeviceViews {
+                device_ids,
+                preview_ids,
+            } => ClientMessage::ShowDevices {
+                device_ids,
+                preview_ids,
+            },
             R::ResumeSession {
                 request_id,
                 device_id,
@@ -1872,6 +1921,19 @@ mod tests {
             remote::ClientMessage::ShowDevices {
                 device_ids: vec!["A".into(), "B".into()],
             },
+            remote::ClientMessage::ShowDeviceViews {
+                device_ids: vec!["A".into(), "B".into()],
+                preview_ids: vec!["B".into()],
+            },
+            remote::ClientMessage::PreviewStream {
+                request_id: 19,
+                request: remote::StreamRequest {
+                    device_id: "B".into(),
+                    max_fps: 20,
+                    max_long_side: 576,
+                    codecs: vec![remote::VideoCodec::Mjpeg],
+                },
+            },
             remote::ClientMessage::ResumeSession {
                 request_id: 17,
                 device_id: "A".into(),
@@ -2191,6 +2253,26 @@ mod tests {
                 takeover_id: "marker".into(),
             }
         );
+    }
+
+    #[test]
+    fn page_previews_are_never_sent_as_ordinary_opens() {
+        let show: ClientMessage = serde_json::from_value(json!({
+            "type": "showDevices", "deviceIds": ["A", "B"], "previewIds": ["B"]
+        }))
+        .unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(show),
+            remote::ClientMessage::ShowDeviceViews {
+                device_ids: vec!["A".into(), "B".into()],
+                preview_ids: vec!["B".into()],
+            }
+        );
+        let start: ClientMessage = serde_json::from_value(json!({
+            "type": "startStream", "requestId": 5, "deviceId": "B", "maxFps": 20, "previewOnly": true
+        })).unwrap();
+        assert!(matches!(remote::ClientMessage::from(start),
+            remote::ClientMessage::PreviewStream { request_id: 5, request } if request.device_id == "B"));
     }
 
     #[test]

@@ -36,6 +36,11 @@ export function useSessions(): SessionsSnapshot {
   return useSyncExternalStore(pageSessions.book.subscribe, pageSessions.book.getSnapshot);
 }
 
+export function useEnding(deviceId: string | undefined): boolean {
+  const pending = useSyncExternalStore(pageSessions.ending.subscribe, pageSessions.ending.getSnapshot);
+  return deviceId !== undefined && pending.has(deviceId);
+}
+
 /** Whether this person ended their session on the device here, so the page does not call it a failure. */
 export function useEndedHere(deviceId: string | undefined): boolean {
   const ended = useSyncExternalStore(pageSessions.endedHere.subscribe, pageSessions.endedHere.getSnapshot);
@@ -45,6 +50,17 @@ export function useEndedHere(deviceId: string | undefined): boolean {
 /** The devices whose stream ended and is not started again yet, with the reasons. */
 export function useEndedStreams(): ReadonlyMap<string, string> {
   return useSyncExternalStore(pageSessions.endedStreams.subscribe, pageSessions.endedStreams.getSnapshot);
+}
+
+/** Devices with an active in-flight takeover request. */
+export function useTakingOverDevices(): ReadonlySet<string> {
+  return useSyncExternalStore(pageSessions.takingOver.subscribe, pageSessions.takingOver.getSnapshot);
+}
+
+/** Whether a takeover request is currently in flight for `deviceId`. */
+export function useTakingOver(deviceId: string | undefined): boolean {
+  const takingOver = useTakingOverDevices();
+  return deviceId !== undefined && takingOver.has(deviceId);
 }
 
 /** The time now, redrawn every 15 seconds while a session waits, so minutes left stay true. */
@@ -66,6 +82,8 @@ export function useSessionClock(snapshot: SessionsSnapshot): number {
  */
 export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'name'> | null; onEnd: () => void }) {
   const snapshot = useSessions();
+  const takingOver = useTakingOver(device?.id);
+  const ending = useEnding(device?.id);
   const session = device ? snapshot.byDevice.get(device.id) : undefined;
   const bar = device && session ? sessionBar(device.name, session) : null;
   return (
@@ -80,16 +98,19 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
           <span className="min-w-0 flex-1">{bar.text}</span>
           {bar.action && (
             <button
+              key={bar.action.kind}
               type="button"
               className="push-button"
+              disabled={takingOver || ending}
               onClick={() => {
+                if (takingOver || ending) return;
                 if (bar.action?.kind === 'end') {
                   onEnd();
                   void pageSessions.endSession(device.id);
                 } else pageSessions.askTakeOver(device, session);
               }}
             >
-              {bar.action.label}
+              {takingOver && bar.action.kind === 'takeControl' ? 'Taking Control…' : bar.action.label}
             </button>
           )}
         </>
@@ -99,7 +120,7 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
 }
 
 /** The question before a takeover, and the notices of sessions that ended while away. */
-export function SessionLayer() {
+export function SessionLayer({ onTakeControl }: { onTakeControl: (deviceId: string) => void }) {
   const question = useSyncExternalStore(pageSessions.question.subscribe, pageSessions.question.getSnapshot);
   const notices = useSyncExternalStore(pageSessions.notices.subscribe, pageSessions.notices.getSnapshot);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -127,7 +148,7 @@ export function SessionLayer() {
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (question) void pageSessions.takeOver(question);
+    if (question) void pageSessions.takeOver(question, onTakeControl);
   }
 
   return (
@@ -139,6 +160,9 @@ export function SessionLayer() {
         aria-labelledby="take-over-title"
         aria-describedby="take-over-message"
         onCancel={() => pageSessions.question.set(null)}
+        onClose={() => {
+          if (pageSessions.question.getSnapshot() === question) pageSessions.question.set(null);
+        }}
       >
         <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
           <div className="min-w-0">

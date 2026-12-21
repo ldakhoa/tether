@@ -680,6 +680,9 @@ pub struct ParsedCall {
     pub tool: Tool,
     pub call: ToolCall,
     pub observation: Option<Box<ActionObservation>>,
+    /// Keep an explicit JSON request even when the call asks for no screen. The holder can
+    /// withhold a result before the tool has had a chance to render it.
+    pub requested_json: bool,
     /// The `device` argument; `None` means "the only booted device".
     pub device: Option<String>,
 }
@@ -782,6 +785,10 @@ impl ParsedCall {
             tool,
             call,
             observation,
+            requested_json: args
+                .value("format")
+                .and_then(Value::as_str)
+                .is_some_and(|format| format.eq_ignore_ascii_case("json")),
             device,
         })
     }

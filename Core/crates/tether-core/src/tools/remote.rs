@@ -1011,6 +1011,14 @@ impl RemoteTools {
             .collect()
     }
 
+    /// A session for a browser's call. What it reads (`describe_ui` with refs keeps it as refs)
+    /// is its person's: none of it reaches an agent as a ref, a tap hint or a diff's baseline.
+    fn persons_session(&self, client: AgentClient) -> ToolSession {
+        let mut session = ToolSession::new(Arc::clone(&self.host), client);
+        session.reads_for_person();
+        session
+    }
+
     /// Runs one call for `client`. It is cancelled, and fails, when `cancel` fires or after
     /// `timeout`.
     pub async fn call(
@@ -1053,7 +1061,7 @@ impl RemoteTools {
         } else {
             None
         };
-        let mut session = ToolSession::new(Arc::clone(&self.host), client);
+        let mut session = self.persons_session(client);
         // Use the descriptor the session actually resolves. Checking a name here and
         // resolving it again later could select a different device after a rename.
         if matches!(
@@ -1208,7 +1216,7 @@ impl RemoteTools {
         timeout: Duration,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolFailure> {
-        let session = ToolSession::new(Arc::clone(&self.host), client);
+        let session = self.persons_session(client);
         Self::install_staged(session, device_id, staged_path, timeout, cancel).await
     }
 

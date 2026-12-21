@@ -4,10 +4,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FirstShapes, addRefusal, arrange, bodyPoints, initialMembers, keepListed, memberBox, placeNew, readCanvasActive,
+  FirstShapes, addRefusal, arrange, bodyPoints, canvasSeedPlan, canvasWaitingForSessions, keepListed, memberBox, placeNew, readCanvasActive,
   readCanvasState, removeMember, replaceMember, saveCanvasActive, saveCanvasState,
 } from '../lib/canvas.ts';
-import type { Body, CanvasMember, CanvasState, DeviceShapeHint } from '../lib/canvas.ts';
+import type { Body, CanvasMember, CanvasSeedContext, CanvasState, DeviceShapeHint } from '../lib/canvas.ts';
 import type { Device, Point } from '../types.ts';
 
 const storage = (): Storage | null => {
@@ -27,8 +27,14 @@ const EMPTY: CanvasState = { members: [], seeded: false };
  * includes the Mac's folder on the hub.
  */
 export function useCanvasModel(
-  hostId: string | null, devices: Device[], devicesReady: boolean, showsFrame: boolean, openSingle: boolean,
+  hostId: string | null,
+  devices: Device[],
+  devicesReady: boolean,
+  showsFrame: boolean,
+  openSingle: boolean,
+  seedContext: CanvasSeedContext,
 ) {
+  const { sessions, keepsSessions, fleetHub, protocolVersion } = seedContext;
   const [state, setState] = useState<CanvasState>(() => (hostId ? readCanvasState(storage(), hostId) : EMPTY));
   const [loadedFor, setLoadedFor] = useState(hostId);
   if (loadedFor !== hostId) {
@@ -66,16 +72,23 @@ export function useCanvasModel(
     });
   }, [devices, ready]);
 
-  // Shown for the first time with nothing on it, it takes the running devices.
+  const waitingForSessions = canvasWaitingForSessions(seedContext);
+
+  // First use only. Once the person chooses a layout, changes of holder never rearrange it.
   useEffect(() => {
     if (!active || !ready || state.seeded) return;
-    const ids = state.members.length ? [] : initialMembers(devices);
+    const seedPlan = canvasSeedPlan({ devices, sessions, keepsSessions, fleetHub, protocolVersion });
+    const ids = state.members.length ? [] : seedPlan.status === 'ready' ? seedPlan.ids : null;
+    if (ids === null) return;
     if (ids.length) firstShapes.current.arranged(ids.filter((id) => !shapes.current.has(id)));
-    setState((prev) => ({
-      seeded: true,
-      members: prev.members.length ? prev.members : arrange(ids.map((id) => ({ id, body: body(id) }))),
-    }));
-  }, [active, ready, state.seeded, state.members.length, devices, body]);
+    setState((prev) => {
+      if (prev.seeded) return prev;
+      return {
+        seeded: true,
+        members: prev.members.length ? prev.members : arrange(ids.map((id) => ({ id, body: body(id) }))),
+      };
+    });
+  }, [active, ready, state.seeded, state.members.length, devices, sessions, keepsSessions, fleetHub, protocolVersion, body]);
 
   /** Puts a device on the canvas, at `at` when it was dropped there; the reason it cannot be when it is full. */
   const membersRef = useRef(state.members);
@@ -126,6 +139,7 @@ export function useCanvasModel(
   return useMemo(() => ({
     active,
     setActive,
+    waitingForSessions,
     members: state.members,
     isMember,
     add,
@@ -135,7 +149,7 @@ export function useCanvasModel(
     body,
     shapeOf,
     noteShape,
-  }), [active, setActive, state.members, isMember, add, remove, update, tidy, body, shapeOf, noteShape]);
+  }), [active, setActive, waitingForSessions, state.members, isMember, add, remove, update, tidy, body, shapeOf, noteShape]);
 }
 
 export type CanvasModel = ReturnType<typeof useCanvasModel>;

@@ -49,8 +49,11 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   is known by their membership, and a pairing made at the Mac itself is a person of its own. Every
   local agent on the Mac, through its MCP server or the `tether` command, shares one holder, "an
   agent". Each remote fleet agent has its own hold. Nobody is told an agent's name.
-- **A session starts** when a holder opens a free device: a person by showing it (its picture, or
-  one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
+- **A session starts** when a person opens a free device or sends it a command, or when an agent
+  calls a tool on it. The browser canvas and Grid preview only devices you hold or can watch.
+  A saved layout cannot take a free device on reconnect. Choose **Open** on a canvas tile,
+  **Add to Canvas** or **Focus** in the Grid to open one. Automatic previews need protocol 15
+  on both ends. With an older Mac, choose devices individually.
 - **Hub confirmation.** On a shared Mac with a current hub, opening a device reserves it locally
   while the hub confirms the member, device and session on the Mac's control connection. The
   Mac waits for that confirmation before sending the holder a picture or accepting input.
@@ -71,11 +74,84 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   says who has it and since when. A device that waits for its person can be taken over after
   confirming, and the person who lost it is told who took it and when as soon as they come back.
   A person who is still connected cannot lose their device. A device an agent drives can be
-  watched by anyone paired, without sending input, and taken over with Take Control; the agents'
-  calls on it are then refused until that person's session ends.
+  watched by anyone paired, without sending input. When you confirm Take Control, the browser
+  opens a fresh stream for your session. The Settings tab waits for control before reading the
+  device. The Mac refuses agent calls until your session ends. Nothing read from the device
+  after the take goes back to the agents:
+  - A run of the agents' still going on it (`run_steps`, `batch` or `run_goal`) stops before its
+    next command or step, or as a step that read the device ends. It says what that step did, but
+    not how its wait ended, and returns no screen and no reason about the screen. This includes
+    the final read of a goal, even when the model gave no command. If the person takes control
+    while the model starts, the goal reports `taken` without sending the opening screen. A model
+    error after takeover also leaves the screen out.
+  - A call that was waiting for the device's turn or for a person's approval is refused, and
+    `build_and_run` skips installation if control changes during the build. Compiler errors
+    before installation still reach the caller. A launch that already happened stays in
+    the result, including in a batch. The same applies to a keyboard
+    action or app installation. If control changes while a repeated step waits, the result
+    can show the last input sent. It leaves out the condition, count and final screen.
+    A tap, double tap or long press with `settle` still defaults to JSON with
+    `screen_withheld`, even without `return_ui`. A call that reads the screen to decide
+    what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
+    again between that read and its first input. The same check follows measuring the display,
+    reading the orientation or hinge position, and waiting for the last touch before closing
+    an app. It also precedes a second slider drag, each picker tap and each later angle in
+    `fold_timeline`. Tether checks again after reading a setting, language or preference
+    it is about to change, and after preparing a file replacement or a device deletion.
+    A batch checks again after the initial read for `repeat_until`. A declined approval
+    still reports the refusal.
+  - Any single call that ran for a second or more since the holder last let it through is asked
+    about again when it ends, whether it succeeded or failed. If the device was taken, it fails
+    with what it sent and that the device is no longer the agents' (in JSON, under
+    `screen_withheld` or `outcome_withheld`): no screen, no diff, nothing else it read and not
+    how its wait ended (whether an element appeared, whether the screen settled, how long it
+    waited, whether a launched app drew or a scroll found its target). That covers failures that
+    describe the screen (the elements a target matched, a target that never appeared, what a
+    field holds after typing) as well as audits, alerts, web pages, logs and network traffic. A
+    withheld screenshot or new agent review is never saved. A `settle` did nothing but wait, so
+    it returns only that sentence. An edit cut short says how far it got (`Sent input to field 1
+    of 2.`), never what the screen showed. A receipt for a picker tap, alert answer, slider
+    drag, container scroll or rotation confirms only that the request reached the device.
+    A scroll search confirms the first drag without revealing how many it needed or what
+    it found. A hinge sequence reports how many angles it sent. A setting, boot, shutdown, restart
+    or erase request keeps its receipt without reporting the resulting device state.
+    A file write or snapshot request can report the name of the tool without exposing a
+    path or contents. An interrupted key sequence reports how many keys it sent. An alert
+    tap counts even if the alert stayed open. A refusal before input has no receipt.
+  - With `largest_text`, an `accessibility_audit` checks control after reading the screen and
+    before changing the text size. If refused there, it leaves the size alone and returns no
+    audit. If control changes during the check at the largest size, it restores the size and
+    returns only the audit from before the switch. When the size was already at its largest
+    or cannot change, a withheld result contains no audit.
+  - When the holder refuses a call or withholds its result, the caller loses its refs and
+    diff baseline for that device. A call already in progress cannot put them back. Old refs
+    fail with `stale_ref`. Until a fresh snapshot, the next diff lists the whole screen as
+    added. If no call is refused or withheld, refs from before the takeover can still work.
+  - Local agents share one set of refs. Each fleet agent keeps its own. A refusal affects only
+    the caller's set. A person's browser reads, flow replays and review drafts stay separate.
+    When the person submits a review with elements from the Mac or a browser, the local agents
+    get refs for its latest screen, which becomes their next diff baseline. Discarding a draft
+    or saving without elements leaves their baseline alone.
+
+  - For gestures lasting a second or more, Tether checks control every quarter second.
+    If control changes, Tether lifts any fingers it moves touch by touch and reports that
+    the gesture stopped partway. This covers a swipe along a path, a drag (including the
+    hold), a pinch and the scripted touches in `gesture`. A straight swipe or long press
+    sent to the Mac as one request can finish, up to 60 seconds. Once the holder refuses
+    the gesture, Tether skips any requested screen or wait.
+
+  A call that ends within about a second of the take can still return a screen
+  read in that second. A button hold, a typed string or a key sequence can finish too.
+  A scroll search or a fill checks before the first input and can still send later drags
+  or fields. Check what
+  reached the device before continuing. Never repeat input already sent.
+
   Taking control through Web Remote needs protocol 14 on both ends. Each
   confirmation applies to one agent session or one period of absence. It
-  cannot claim a free device or displace a replacement. Older Macs and pages
+  cannot claim a free device or displace a replacement. While the Mac changes holders,
+  the page disables the confirmation and keeps Settings closed. Canceling the prompt sends
+  nothing. A late confirmation cannot reopen a picture from a different session.
+  Older Macs and pages
   that both predate this check can still accept device-only confirmations.
   Upgrade the Mac and reload the page.
 - **At the end of a session**, a simulator or emulator the session started is shut down; one that

@@ -1,15 +1,16 @@
 //! Scripted touches in upright display points. Each frame updates both fingers together.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
+use super::ToolFailure;
 use super::args::Args;
 use super::exec::screen_size;
 use super::session::unless_cancelled;
 use super::timeline::{self, Frame, MAX_MS};
-use super::{ToolFailure, ToolOutput};
 use crate::device::{DeviceSession, MOVE_INTERVAL, pause_until};
 use crate::model::{Capabilities, DeviceResult, Point, Rect, Size, TouchPhase, TouchPoint};
 use crate::ui::format;
@@ -214,7 +215,10 @@ impl Gesture {
         }
     }
 
-    pub(super) async fn run(&self, session: &dyn DeviceSession) -> Result<ToolOutput, ToolFailure> {
+    pub(super) async fn prepare(
+        &self,
+        session: &dyn DeviceSession,
+    ) -> Result<Cow<'_, [Sample]>, ToolFailure> {
         let caps = session.capabilities();
         let single = matches!(&self.0, Input::Path(samples) if samples[0].value.len() == 1);
         if !caps.contains(Capabilities::TOUCH) {
@@ -228,16 +232,12 @@ impl Gesture {
             ));
         }
         let size = unless_cancelled(screen_size(session)).await??;
-        let generated;
-        let samples = match &self.0 {
-            Input::Path(samples) => samples,
-            Input::Generated(t) => {
-                generated = t.samples(size);
-                &generated
-            }
+        let samples: Cow<'_, [Sample]> = match &self.0 {
+            Input::Path(samples) => Cow::Borrowed(samples),
+            Input::Generated(t) => Cow::Owned(t.samples(size)),
         };
         let screen = Rect::new(0.0, 0.0, size.width, size.height);
-        for sample in samples {
+        for sample in samples.iter() {
             for point in &sample.value {
                 if !screen.contains(*point) {
                     return Err(ToolFailure::Invalid(format!(
@@ -252,12 +252,7 @@ impl Gesture {
                 return Err(ToolFailure::Invalid("gesture: the two fingers need distinct positions. Check the centre and radius.".into()));
             }
         }
-        play(session, samples).await?;
-        Ok(ToolOutput::text(format!(
-            "{} completed ({} ms).",
-            self.summary(),
-            samples.last().unwrap().at.as_millis()
-        )))
+        Ok(samples)
     }
 }
 
@@ -322,7 +317,10 @@ async fn send(
     session.send_touches(&touches).await
 }
 
-async fn play(session: &dyn DeviceSession, samples: &[Sample]) -> Result<(), ToolFailure> {
+pub(super) async fn play(
+    session: &dyn DeviceSession,
+    samples: &[Sample],
+) -> Result<(), ToolFailure> {
     let mut current = &samples[0].value;
     let end = samples.last().expect("validated samples").at;
     let start = Instant::now();
@@ -397,7 +395,7 @@ mod tests {
             frames: Mutex::default(),
         };
         assert!(
-            call.run(&session)
+            call.prepare(&session)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -407,7 +405,9 @@ mod tests {
 
         session.caps = Capabilities::TOUCH | Capabilities::MULTI_TOUCH;
         assert_eq!(
-            call.run(&session).await.unwrap_err(),
+            play(&session, &call.prepare(&session).await.unwrap())
+                .await
+                .unwrap_err(),
             ToolFailure::Failed("Failed move.".into())
         );
         let frames = session.frames.lock().unwrap();

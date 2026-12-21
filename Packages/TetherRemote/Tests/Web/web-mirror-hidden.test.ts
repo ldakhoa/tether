@@ -21,7 +21,7 @@ function withGlobals(overrides: Record<string, unknown>, run: () => Promise<void
   });
 }
 
-test('Mirror gives its stream back while the page stays hidden and starts it again when shown', async (t) => {
+for (const version of [5, 14, 15]) test(`Mirror gives its stream back and restores it when visible on protocol ${version}`, async (t) => {
   const sent: Array<Record<string, unknown>> = [];
   const events: Array<Record<string, unknown>> = [];
   let opened!: (socket: Socket) => void;
@@ -52,7 +52,7 @@ test('Mirror gives its stream back while the page stays hidden and starts it aga
   }, async () => {
     t.mock.method(globalThis, 'fetch', async () => ({
       ok: true,
-      json: async () => ({ hostId: 'test-host', versions: { min: 1, max: 5 } }),
+      json: async () => ({ hostId: 'test-host', versions: { min: 1, max: version } }),
     }) as unknown as Response);
     const client = {
       send: (message: Record<string, unknown>) => sent.push(message),
@@ -64,7 +64,7 @@ test('Mirror gives its stream back while the page stays hidden and starts it aga
     };
     const protocol = {
       Client: { connect: () => client },
-      protocolVersion: () => 5,
+      protocolVersion: () => version,
       quarterTurns: () => 0,
     };
     const connection = new Connection(protocol as never, {
@@ -77,15 +77,18 @@ test('Mirror gives its stream back while the page stays hidden and starts it aga
       events.push(...batch);
       socket.onmessage?.({ data: new ArrayBuffer(0) });
     };
-    deliver({ type: 'established', version: 5 });
+    deliver({ type: 'established', version });
 
     const canvas = { getContext: () => null, style: {}, hidden: true, width: 0, height: 0 };
+    let openedHere = true;
     const mirror = new Mirror({
       connection,
       protocol: protocol as never,
       canvas: canvas as never,
       stage: { dataset: {}, clientWidth: 300, clientHeight: 400 } as never,
       codecPreference: 'auto',
+      keepsEnded: () => version >= 14,
+      canRestartLegacy: id => id === 'DEV-1' && openedHere,
       onChange() {},
     });
     const startStream = async (streamId: number) => {
@@ -112,6 +115,7 @@ test('Mirror gives its stream back while the page stays hidden and starts it aga
       await startStream(10);
       await shown;
       assert.equal(starts(), 1);
+      assert.equal(sent.find(m => m.type === 'startStream')?.previewOnly, undefined);
 
       // A short look away keeps the stream and asks for a keyframe on the way back.
       setVisibility('hidden');
@@ -131,9 +135,28 @@ test('Mirror gives its stream back while the page stays hidden and starts it aga
       t.mock.timers.tick(HIDDEN_RELEASE_MS * 3);
       assert.equal(starts(), 1, 'a hidden page asks for no stream');
 
+      // The old wire can only send an ordinary open. Once the watched
+      // hold disappears it must wait for the person to choose it again.
+      if (version === 14) {
+        openedHere = false;
+        setVisibility('visible');
+        mirror.setCodecPreference('mjpeg');
+        assert.equal(starts(), 1, 'restoring a hidden preview must not open a released device');
+        assert.equal(mirror.status, 'idle');
+        openedHere = true;
+        const again = mirror.show('DEV-1');
+        await startStream(11);
+        await again;
+        openedHere = false;
+        mirror.setCodecPreference('auto');
+        assert.equal(starts(), 2, 'a codec change cannot open a released device');
+        return;
+      }
+
       // Showing the page starts a new stream for the same device.
       setVisibility('visible');
       assert.equal(starts(), 2);
+      assert.equal(sent.filter(m => m.type === 'startStream').at(-1)?.previewOnly, version === 15 ? true : undefined);
       await startStream(11);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(mirror.deviceId, 'DEV-1');
@@ -146,6 +169,20 @@ test('Mirror gives its stream back while the page stays hidden and starts it aga
       setVisibility('visible');
       assert.equal(starts(), 2);
       assert.equal(mirror.status, 'idle');
+      if (version === 15) {
+        const reopened = mirror.show('DEV-1');
+        await startStream(12);
+        await reopened;
+        mirror.setCodecPreference('mjpeg');
+        assert.equal(starts(), 4);
+        assert.equal(sent.filter(m => m.type === 'startStream').at(-1)?.previewOnly, true);
+        await startStream(13);
+        await new Promise((resolve) => setImmediate(resolve));
+        deliver({ type: 'streamEnded', streamId: 13, reason: 'Session ended' });
+        mirror.setCodecPreference('auto');
+        assert.equal(mirror.status, 'ended');
+        assert.equal(starts(), 4, 'changing codec cannot reopen an ended picture');
+      }
     } finally {
       t.mock.timers.reset();
       mirror.destroy();

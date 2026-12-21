@@ -17,6 +17,14 @@
 //!
 //! A command that fails stops the run with its error, and nothing is sent again.
 //!
+//! On a Mac that keeps one person per device, the device's holder is asked again before every
+//! command, as the call itself asked before the run began: a person may take the device from the
+//! agents with Take Control while a run goes on. It is also asked before the run reads the screen
+//! of its own accord (to start, or after a failed command), and once more after the last read, so
+//! the screen goes back only when it was read while the device was still the agents'. Once the
+//! holder refuses, the run stops there with the holder's sentence, nothing more is sent, and the
+//! screen is not read for the agents again.
+//!
 //! A run that a `wait`, a `launch` or a `back` carries across pages may come to a page and leave
 //! it again. Its caller never saw that page, so the result tells what it showed when the run left
 //! it, before the screen the run ends on. The page the run starts on is the one its commands
@@ -29,7 +37,10 @@ use serde_json::{Map, Value, json};
 use super::super::call::ParsedCall;
 use super::super::step_text::{AlertAnswer, Command, Line, Target};
 use super::super::{Content, Tool, ToolFailure, ToolOutput, look, navigation, steps};
-use super::{ToolSession, locked};
+use super::{
+    NO_LONGER_HELD, SCREEN_NOT_SHOWN, ToolSession, locked, no_longer_held, no_longer_held_alone,
+    without_receipt,
+};
 use crate::activity::ActivityRecorder;
 use crate::ax_refs::{self, Page, SnapshotFilter, page_change};
 use crate::model::{DeviceDescriptor, UiElement};
@@ -90,6 +101,8 @@ pub(crate) struct StepRun<'a> {
     stop: Option<Stop>,
     /// Set when the person declined a command's approval.
     declined: bool,
+    /// The sentence the device's holder refused the run with: a person took the device.
+    refused: Option<String>,
     /// The commands that ran, as another run can be given them: a ref, which names an element
     /// of one snapshot only, is written as that element's identifier or label. `None` once a
     /// command named an element by a ref that nothing else can stand for.
@@ -98,6 +111,11 @@ pub(crate) struct StepRun<'a> {
     /// opened that the page before did not have, when one can be named: what a `wait` before
     /// the next command would name.
     left_page: Option<Option<Target>>,
+    /// The report line of the last command that ran, as it reads without anything the command
+    /// read, and where it is in `report`: kept until the device's holder next lets the run go
+    /// on. If the holder refuses instead, a person may have had the device while the command
+    /// waited or read, and the line is put in its place (see [`StepRun::stop_refused`]).
+    unread: Option<(usize, String)>,
     /// Whether the run has left the page it started on.
     arrived: bool,
     /// The pages the run came to and left: the line that left each, and what it showed then.
@@ -113,6 +131,9 @@ pub(crate) struct Finished {
     pub failed: bool,
     /// The person declined a command's approval.
     pub declined: bool,
+    /// The sentence the device's holder refused the run with: the device is no longer the
+    /// agents', and [`Finished::screen`] is `None`.
+    pub refused: Option<String>,
     /// A line per command that ran.
     pub report: Vec<String>,
     /// Why the run stopped, when it did.
@@ -176,6 +197,12 @@ impl<'a> StepRun<'a> {
             })
         });
         let screen = if groups.len() > 1 || waits_for_a_ref {
+            // The device's turn may have been long in coming: ask its holder before reading.
+            if let Err(sentence) = tools.ask_holder_again(device).await? {
+                let mut run = Self::from_screen(tools, device, None);
+                run.stop_refused(groups.first().and_then(|group| group.first()), sentence);
+                return Ok(run);
+            }
             let session = steps::live_session(&tools.host, device).await?;
             Some(steps::read(session.as_ref()).await?)
         } else {
@@ -203,29 +230,58 @@ impl<'a> StepRun<'a> {
             report: Vec::new(),
             stop: None,
             declined: false,
+            refused: None,
             replay: Some(Vec::new()),
             left_page: None,
+            unread: None,
             arrived: false,
             passed: Vec::new(),
         }
     }
 
+    /// Asks the device's holder again (see [`ToolSession::ask_holder_again`]). An answer that
+    /// lets the run go on shows that the last command's outcome was read while the device was
+    /// the agents'.
+    async fn ask(&mut self) -> Result<Result<(), String>, ToolFailure> {
+        let answer = self.tools.ask_holder_again(self.device).await?;
+        if answer.is_ok() {
+            self.unread = None;
+        }
+        Ok(answer)
+    }
+
     /// Reads the screen at rest now, for a run that starts on what the device shows.
     pub(crate) async fn look(&mut self) -> Result<(), ToolFailure> {
-        let (tree, text) = self.read_screen(true).await?;
-        self.screen = Some(tree);
-        self.screen_text = Some(text);
+        if let Err(sentence) = self.ask().await? {
+            self.stop_refused(None, sentence);
+            return Ok(());
+        }
+        if let Some((tree, text)) = self.read_screen(true).await? {
+            self.screen = Some(tree);
+            self.screen_text = Some(text);
+        }
         Ok(())
     }
 
     /// Runs one group from [`groups`], unless the run has stopped or the group no longer fits
     /// the screen.
-    pub(crate) async fn run(&mut self, group: &[Line]) -> Result<Flow, ToolFailure> {
+    /// When the script is already known, name the next unsent line even if the read
+    /// at the end of this group is the first place a change of holder is reported.
+    pub(crate) async fn run(
+        &mut self,
+        group: &[Line],
+        next: Option<&Line>,
+    ) -> Result<Flow, ToolFailure> {
         let Some(first) = group.first() else {
             return Ok(Flow::Continue);
         };
         if self.stop.is_some() {
             return Ok(Flow::Stopped);
+        }
+        // Asked before the checks below, which judge the screen the last command left: once a
+        // person has the device, what is on it is not the agents' to be told.
+        if let Err(sentence) = self.ask().await? {
+            return Ok(self.stop_refused(Some(first), sentence));
         }
         if let Some((after, why)) = self.moved.take()
             && !names_the_next_page(&first.command)
@@ -261,7 +317,11 @@ impl<'a> StepRun<'a> {
             Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
             // Arguments the tool refuses, or a ref `wait` cannot name: a failure of this command,
             // reported with the ones that ran before it.
-            Err(failure) => return self.fail(&numbers, &written, failure.to_string()).await,
+            Err(failure) => {
+                return self
+                    .fail(&numbers, &written, failure.to_string(), None)
+                    .await;
+            }
         };
         let mut recorder = ActivityRecorder::new(
             self.tools.host.observer.clone(),
@@ -269,15 +329,45 @@ impl<'a> StepRun<'a> {
             parsed.tool.name(),
         );
         recorder.begin(parsed.call.summary(), Some(self.device.id.clone()));
+        let began = tokio::time::Instant::now();
+        let report = super::exec::CallReport::default();
         let result = {
             let recorder = Mutex::new(&mut recorder);
             let progress = |line: String| locked(&recorder).progress(line);
             let note = |line: String| locked(&recorder).note(line);
             self.tools
-                .run_one(&parsed, Some(self.device), true, &progress, &note)
+                .run_unless_taken(&parsed, Some(self.device), true, &progress, &note, &report)
                 .await
         };
+        // What the command said is kept back if the holder refuses next, as a batch step's is:
+        // when it waited or read the screen after its action, and when it took long enough for
+        // a person to have taken the device meanwhile (see `exec::ASK_BEFORE_A_LATE_SCREEN`).
+        let waits = matches!(first.command, Command::Wait { .. });
+        let late = began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN;
+        let result = match result {
+            Ok(Err(sentence)) => {
+                // Refused after approval or targeting, before any input.
+                self.lines_run -= group.len();
+                recorder.finish(
+                    crate::host::ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                    None,
+                );
+                return Ok(self.stop_refused(Some(first), sentence));
+            }
+            Ok(Ok(output)) => Ok(output),
+            Err(failure) => Err(failure),
+        };
         self.ran += 1;
+        let action = report.action();
+        let action = action.as_deref().map(without_receipt);
+        if let Some(sentence) = report.withheld.get() {
+            recorder.finish(
+                crate::host::ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                None,
+            );
+            self.report.push(unread_line(&numbers, &written, action));
+            return Ok(self.stop_refused(next, sentence.clone()));
+        }
         let output = match result {
             Ok(output) => output,
             Err(ToolFailure::Cancelled) => {
@@ -286,16 +376,25 @@ impl<'a> StepRun<'a> {
             }
             Err(failure) => {
                 let message = failure.to_string();
-                self.declined |= matches!(failure, ToolFailure::Denied(_));
+                let declined = matches!(failure, ToolFailure::Denied(_));
+                self.declined |= declined;
                 ToolSession::finish_failure(
                     &mut recorder,
                     failure,
                     parsed.call.carries_typed_text(),
                 );
-                return self.fail(&numbers, &written, message).await;
+                // A declined command never reached the device, and one its holder refused
+                // partway read nothing after. Any other may have read it, if it waited, failed
+                // in the read after its action, or took long enough.
+                let read = waits || action.is_some() || late;
+                let unread = (read && !declined && !report.refused())
+                    .then(|| unread_line(&numbers, &written, action));
+                return self.fail(&numbers, &written, message, unread).await;
             }
         };
         let said = what_it_said(&output);
+        let read = waits || parsed.observation.is_some() || late;
+        let unread = read.then(|| unread_line(&numbers, &written, action));
         if output.is_error {
             recorder.finish(
                 crate::host::ActivityOutcome::Failed(
@@ -303,21 +402,25 @@ impl<'a> StepRun<'a> {
                 ),
                 output.summary.clone(),
             );
-            return self.fail(&numbers, &written, said).await;
+            return self.fail(&numbers, &written, said, unread).await;
         }
         recorder.finish(
             crate::host::ActivityOutcome::Succeeded,
             output.summary.clone(),
         );
         self.report.push(format!("{numbers}. {written}: {said}"));
+        self.unread = unread.map(|unread| (self.report.len() - 1, unread));
         // The action's own read of the screen, when it returned one; a read here otherwise.
-        let published = ax_refs::lock(&self.tools.host.ax_refs)
+        let published = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner())
             .get(&self.device.id)
             .and_then(|state| state.latest_screen().map(|(t, s)| (t.clone(), s)));
         let fresh = parsed.observation.is_some() || matches!(first.command, Command::Wait { .. });
         let (tree, text) = match published {
             Some(screen) if fresh => screen,
-            _ => self.read_screen(true).await?,
+            _ => match self.read_screen(true).await? {
+                Some(screen) => screen,
+                None => return Ok(Flow::Stopped),
+            },
         };
         let last = group.last().expect("a group has a line").number;
         let change = self.screen.as_ref().and_then(|before| {
@@ -362,7 +465,9 @@ impl<'a> StepRun<'a> {
     /// Stops the run before `line` for a reason of the caller's: nothing after it runs, and the
     /// result says why.
     pub(crate) fn hold(&mut self, line: &Line, why: String) {
-        self.stop_before(line, why);
+        if self.refused.is_none() {
+            self.stop_before(line, why);
+        }
     }
 
     /// How many of the lines handed over ran, the failed one included; they come first.
@@ -384,6 +489,20 @@ impl<'a> StepRun<'a> {
 
     /// The run's result in parts: see [`StepRun::finish`].
     pub(crate) async fn conclude(mut self, not_run: &[Line]) -> Result<Finished, ToolFailure> {
+        // A reply with no command may need one final read. Check before starting it, then
+        // again before publishing it, while a refusal can still change the run's status.
+        if self.refused.is_none()
+            && let Err(sentence) = self.ask().await?
+        {
+            self.stop_refused(None, sentence);
+        }
+        if self.refused.is_none()
+            && self.screen_text.is_none()
+            && let Some((tree, text)) = self.read_screen(false).await?
+        {
+            self.screen = Some(tree);
+            self.screen_text = Some(text);
+        }
         let mut text = self.report.join("\n");
         let mut stop_line = None;
         let (summary, is_error) = match &self.stop {
@@ -411,13 +530,11 @@ impl<'a> StepRun<'a> {
                 (format!("Ran {count} {noun}"), false)
             }
         };
-        let screen_text = match self.screen_text.take() {
-            Some(screen) => screen,
-            None => {
-                let (tree, text) = self.read_screen(false).await?;
-                self.screen = Some(tree);
-                text
-            }
+        let screen_text = if self.refused.is_some() {
+            self.screen = None;
+            SCREEN_NOT_SHOWN.to_owned()
+        } else {
+            self.screen_text.expect("the final screen was read")
         };
         text.push_str("\n\n");
         text.push_str(&screen_text);
@@ -426,6 +543,7 @@ impl<'a> StepRun<'a> {
             summary,
             failed: is_error,
             declined: self.declined,
+            refused: self.refused,
             report: self.report,
             stop: stop_line,
             screen: self.screen,
@@ -448,24 +566,73 @@ impl<'a> StepRun<'a> {
         Flow::Stopped
     }
 
-    /// Records a failed command and reads the screen it left.
+    /// Stops the run because the device's holder refused it with `sentence`: before `line`, or,
+    /// without one, after the last command. A stop already made keeps its line, since it came
+    /// first, with the refusal after it, and the run now ends in an error. The last command's
+    /// line loses what the command read (see `unread`), and nothing is said of the page it left.
+    fn stop_refused(&mut self, line: Option<&Line>, sentence: String) -> Flow {
+        if let Some((index, unread)) = self.unread.take() {
+            self.report[index] = unread;
+            self.left_page = None;
+        }
+        if let Some(stop) = &mut self.stop {
+            stop.line = format!("{} {}", stop.line, no_longer_held_alone(&sentence));
+            stop.summary = format!("{}; {NO_LONGER_HELD}", stop.summary);
+            stop.failed = true;
+        } else {
+            let (at, summary) = match line {
+                Some(line) => (
+                    format!("Stopped before line {} ({})", line.number, line.command),
+                    format!("Stopped before line {}: {NO_LONGER_HELD}", line.number),
+                ),
+                None => ("Stopped".to_owned(), format!("Stopped: {NO_LONGER_HELD}")),
+            };
+            self.stop = Some(Stop {
+                line: format!("{at}: {}", no_longer_held(&sentence)),
+                summary,
+                failed: true,
+            });
+        }
+        self.refused = Some(sentence);
+        Flow::Stopped
+    }
+
+    /// Records a failed command and reads the screen it left. `unread` is the command's line
+    /// without what it read, for a command that reached the device (see `StepRun::unread`).
     async fn fail(
         &mut self,
         numbers: &str,
         written: &str,
         message: String,
+        unread: Option<String>,
     ) -> Result<Flow, ToolFailure> {
         let message = message.trim().replace('\n', " ");
         self.report
             .push(format!("{numbers}. {written}: failed. {message}"));
         let line = numbers.split('–').next().unwrap_or(numbers);
-        self.stop = Some(Stop {
+        let failed = Stop {
             line: format!("Stopped at line {line}: it failed, and nothing was sent again."),
             summary: format!("Failed at line {line}"),
             failed: true,
-        });
+        };
+        // That it failed is how it ended: said only once the holder lets the run go on, when
+        // the failure may come from a read.
+        let mut failed = Some(failed);
+        match unread {
+            Some(unread) => self.unread = Some((self.report.len() - 1, unread)),
+            None => self.stop = failed.take(),
+        }
+        // The command may have failed because a person took the device (its holder refused it
+        // after an approval, say): ask before reading the screen for the agents.
+        if let Err(sentence) = self.ask().await? {
+            return Ok(self.stop_refused(None, sentence));
+        }
+        if failed.is_some() {
+            self.stop = failed;
+        }
         match self.read_screen(true).await {
-            Ok((tree, text)) => {
+            Ok(None) => {}
+            Ok(Some((tree, text))) => {
                 self.screen = Some(tree);
                 self.screen_text = Some(text);
             }
@@ -476,17 +643,36 @@ impl<'a> StepRun<'a> {
     }
 
     /// Reads the screen and gives it fresh refs, once it is at rest when `rest` is set.
-    async fn read_screen(&self, rest: bool) -> Result<(UiElement, String), ToolFailure> {
-        let session = steps::live_session(&self.tools.host, self.device).await?;
-        let mut tree = steps::read(session.as_ref()).await?;
-        if rest {
-            tree = look::at_rest(session.as_ref(), tree).await?;
+    /// A refusal ends the run before the tree enters its owner's diff baseline.
+    async fn read_screen(
+        &mut self,
+        rest: bool,
+    ) -> Result<Option<(UiElement, String)>, ToolFailure> {
+        let began = tokio::time::Instant::now();
+        let read = async {
+            let session = steps::live_session(&self.tools.host, self.device).await?;
+            let tree = steps::read(session.as_ref()).await?;
+            if rest {
+                look::at_rest(session.as_ref(), tree).await
+            } else {
+                Ok(tree)
+            }
         }
-        let snapshot = ax_refs::lock(&self.tools.host.ax_refs)
-            .entry(self.device.id.clone())
-            .or_default()
-            .snapshot(tree.clone(), SnapshotFilter::default());
-        Ok((tree, snapshot.text()))
+        .await;
+        if !matches!(read, Err(ToolFailure::Cancelled))
+            && (!rest || began.elapsed() >= super::exec::ASK_BEFORE_A_LATE_SCREEN)
+            && let Err(sentence) = self.ask().await?
+        {
+            self.stop_refused(None, sentence);
+            return Ok(None);
+        }
+        let tree = read?;
+        let snapshot = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner()).snapshot(
+            &self.device.id,
+            tree.clone(),
+            SnapshotFilter::default(),
+        );
+        Ok(Some((tree, snapshot.text())))
     }
 
     /// Whether `target` is on the current screen and enabled. Before any screen is known there
@@ -497,7 +683,7 @@ impl<'a> StepRun<'a> {
         };
         let found: Vec<&UiElement> = match target {
             Target::Ref(reference) => {
-                let refs = ax_refs::lock(&self.tools.host.ax_refs);
+                let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
                 refs.get(&self.device.id)
                     .and_then(|state| state.locate(state.check(reference).ok()?, screen))
                     .into_iter()
@@ -648,7 +834,7 @@ impl<'a> StepRun<'a> {
 
     fn ref_as_target(&self, reference: &str) -> Option<Target> {
         let screen = self.screen.as_ref()?;
-        let refs = ax_refs::lock(&self.tools.host.ax_refs);
+        let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
         let state = refs.get(&self.device.id)?;
         let element = state.locate(state.check(reference).ok()?, screen)?;
         name_alone(element, screen)
@@ -657,7 +843,7 @@ impl<'a> StepRun<'a> {
     /// `wait_for` takes no ref: the identifier, or failing that the label, of the element the
     /// ref names on the current screen.
     fn ref_as_query(&self, reference: &str) -> Result<(&'static str, String), ToolFailure> {
-        let refs = ax_refs::lock(&self.tools.host.ax_refs);
+        let mut refs = ax_refs::lock(&self.tools.host.ax_refs, self.tools.ref_owner());
         let element = refs.get(&self.device.id).and_then(|state| {
             let id = state.check(reference).ok()?;
             state.locate(id, self.screen.as_ref()?)
@@ -794,12 +980,16 @@ fn what_it_said(output: &ToolOutput) -> String {
     without_receipt(&text).replace('\n', " ")
 }
 
-/// A touch's text without the first line a verified touch puts there for programs to read
-/// (where it landed): the sentence after it says the same.
-fn without_receipt(text: &str) -> &str {
-    match text.split_once('\n') {
-        Some((first, rest)) if super::super::reach::receipt(first).is_some() => rest,
-        _ => text,
+/// A command's line in the report once the device's holder refused the run before what the
+/// command read could go back: the action it sent, when it says one, and nothing of how it
+/// ended. The same for a command that failed as for one that did not.
+fn unread_line(numbers: &str, written: &str, action: Option<&str>) -> String {
+    match action {
+        Some(action) => format!(
+            "{numbers}. {written}: {} How it ended is not shown.",
+            action.trim().replace('\n', " ")
+        ),
+        None => format!("{numbers}. {written}: how it ended is not shown."),
     }
 }
 

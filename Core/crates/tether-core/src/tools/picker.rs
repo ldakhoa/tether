@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use super::call::TapTarget;
+use super::call::{ParsedCall, TapTarget};
 use super::exec::Executor;
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolOutput, targeting};
@@ -72,12 +72,14 @@ impl Executor<'_> {
     pub(super) async fn set_picker_value(
         &self,
         session: &dyn DeviceSession,
-        device: &str,
+        parsed: &ParsedCall,
         target: &TapTarget,
         wanted: &str,
         next: Option<bool>,
         max_steps: u8,
-    ) -> Result<(ToolOutput, UiElement), ToolFailure> {
+    ) -> Result<(ToolOutput, Option<UiElement>), ToolFailure> {
+        let descriptor = session.device();
+        let device = &descriptor.id;
         let tree = unless_cancelled(session.ui_tree()).await??;
         let wheel = self.element(device, &tree, target)?;
         let frame = wheel.frame;
@@ -113,7 +115,17 @@ impl Executor<'_> {
             if sample(session, wheel, at).await? != value {
                 return Err(changed());
             }
+            if seen.len() == 1 {
+                self.before_input(device).await?;
+            } else if let Some(output) = self.before_more_input(device, parsed).await? {
+                return Ok((output, None));
+            }
             session.tap(at).await?;
+            self.report.sent_so_far(if seen.len() == 1 {
+                "Tapped the picker wheel.".into()
+            } else {
+                format!("Tapped the picker wheel {} times.", seen.len())
+            });
             let deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
             let mut previous = None;
             loop {
@@ -156,7 +168,7 @@ impl Executor<'_> {
                 target.describe(),
                 seen.len()
             )),
-            fresh,
+            Some(fresh),
         ))
     }
 }

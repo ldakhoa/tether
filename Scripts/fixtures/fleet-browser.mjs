@@ -151,7 +151,15 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         const path = qa.evaluate('location.pathname + location.search')
         assert.equal(new URL(path, origin).origin, origin)
         admin.run(['open', origin + path])
-        await until('unpaired browser prompt', () => admin.evaluate('document.body.innerText.includes("Pair This Browser")'))
+        // A Fleet member opens the Mac from Devices. Only a standalone Mac asks for a code.
+        await until('unavailable Fleet link', () => admin.evaluate(`
+            document.querySelector('#stage-title')?.innerText === 'No Longer Available'
+            && document.querySelector('#stage-link[href="/#macs"]')?.innerText === 'Back to Devices'
+        `))
+        assert.equal(admin.evaluate('document.body.innerText.includes("Pair This Browser")'), false)
+        assert.equal(admin.evaluate('!!document.querySelector("#screen")?.offsetWidth'), false)
+        assert.ok(picture())
+        assert.equal(await busy(), true)
         admin.run(['open', origin])
         admin.run(['find', 'role', 'button', 'click', '--name', 'Open Mac'])
         await until('paired admin Mac', () => admin.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes("Fake iPhone")'))
@@ -218,8 +226,24 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         await claim()
         qa.run(['open', origin])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
-        const spectating = () => qa.evaluate('document.body.innerText.includes("An agent is driving Fake iPhone")')
+        const spectating = () => qa.evaluate(`
+            document.querySelector('#session-bar')?.innerText.includes('An agent is driving Fake iPhone') === true
+        `)
+        const settingsReady = () => qa.evaluate(`
+            !!document.querySelector('#panel-settings [aria-label="Refresh Settings"]:enabled')
+            && !!document.querySelector('#panel-settings [aria-label="Display and Accessibility"]')
+            && !document.querySelector('#panel-settings [role="alert"]')
+            && !document.querySelector('#panel-settings').innerText.includes('An agent is driving')
+        `)
+        const checkSpectatorSettings = async () => {
+            qa.run(['click', '#tab-settings'])
+            await until('settings wait for control', () => qa.evaluate(`
+                document.querySelector('#panel-settings [role="status"]')?.innerText.includes('An agent is driving Fake iPhone') === true
+                && !document.querySelector('#panel-settings [aria-label="Refresh Settings"]')
+            `))
+        }
         await until('agent spectator', spectating)
+        await checkSpectatorSettings()
         qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control…', '--exact'])
         const confirming = () => qa.evaluate('document.querySelector("#take-over-dialog")?.open === true')
         assert.ok(confirming())
@@ -231,6 +255,7 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         await query()
         qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control', '--exact'])
         await until('QA control after takeover', picture)
+        await until('settings for the new holder after agent takeover', settingsReady)
         const takeover = qa.evaluate('new URL(location.href).searchParams.get("session")')
         assert.ok(takeover && takeover !== session)
         await query(true)
@@ -246,10 +271,12 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         await until('queued CI gains control', ci.driving)
         qa.run(['open', origin])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
-        await until('spectating CI', () => qa.evaluate('document.body.innerText.includes("An agent is driving Fake iPhone")'))
+        await until('spectating CI', spectating)
+        await checkSpectatorSettings()
         qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control…', '--exact'])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control', '--exact'])
         await until('QA takes over CI', picture)
+        await until('settings for the new holder after CI takeover', settingsReady)
         const fromCI = qa.evaluate('new URL(location.href).searchParams.get("session")')
         assert.ok(fromCI && fromCI !== takeover && fromCI !== session)
         await ci.confirmExit()

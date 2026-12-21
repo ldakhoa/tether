@@ -15,8 +15,10 @@
 // sound catches up instead of drifting behind the picture; when nothing is left to play, the next
 // packet starts the buffer again.
 
+import type { Connection } from './connection.ts';
+import { LiveStore } from './liveStore.ts';
 import type { Device } from '../types.ts';
-import type { SessionsSnapshot } from './sessions.ts';
+import type { SessionEndedMessage, SessionsSnapshot } from './sessions.ts';
 
 export const SOUND_PROTOCOL_VERSION = 11;
 export const SOUND_STORAGE_KEY = 'tether.sound';
@@ -71,12 +73,12 @@ export function soundReport(message: DeviceSoundMessage): SoundReport {
 }
 
 /** Something like `localStorage`; reading or writing it may throw. */
-interface Storage {
+export interface SoundStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }
 
-function storage(): Storage | null {
+function storage(): SoundStorage | null {
   try {
     return globalThis.localStorage ?? null;
   } catch {
@@ -85,7 +87,7 @@ function storage(): Storage | null {
 }
 
 /** Whether the person turned the sound on in this browser; off until they do. */
-export function readSoundPreference(store: Storage | null = storage()): boolean {
+export function readSoundPreference(store: SoundStorage | null = storage()): boolean {
   try {
     return store?.getItem(SOUND_STORAGE_KEY) === 'on';
   } catch {
@@ -93,7 +95,7 @@ export function readSoundPreference(store: Storage | null = storage()): boolean 
   }
 }
 
-export function writeSoundPreference(on: boolean, store: Storage | null = storage()): void {
+export function writeSoundPreference(on: boolean, store: SoundStorage | null = storage()): void {
   try {
     store?.setItem(SOUND_STORAGE_KEY, on ? 'on' : 'off');
   } catch {
@@ -145,6 +147,8 @@ export interface SpeakerInput {
   decoder: boolean;
   /** The page shows more than one device, of which only the selected one plays. */
   several: boolean;
+  /** Synchronous control/listening eligibility for the device; true when omitted. */
+  eligible?: boolean;
 }
 
 export const SPEAKER_WORDS = {
@@ -167,7 +171,7 @@ function unavailable(state: SpeakerState, reason: string): SpeakerControl {
 
 /** The speaker button for the selected device, or null when there is no device to hear. */
 export function speakerControl(input: SpeakerInput): SpeakerControl | null {
-  const { device, version, report, wanted, unlocked, decoder, several } = input;
+  const { device, version, report, wanted, unlocked, decoder, several, eligible = true } = input;
   if (!device || device.state !== 'booted' || version === 0) return null;
   if (version < SOUND_PROTOCOL_VERSION) return unavailable('oldHost', SPEAKER_WORDS.oldHost);
   if (report && !report.enabled) return unavailable('hostOff', SPEAKER_WORDS.hostOff);
@@ -192,7 +196,7 @@ export function speakerControl(input: SpeakerInput): SpeakerControl | null {
   if (!unlocked) {
     return { state: 'needsClick', label: 'Start Sound', description: SPEAKER_WORDS.needsClick, icon: 'speaker-waiting', pressed: true, unavailable: null };
   }
-  const playing = status?.kind === 'playing';
+  const playing = eligible && status?.kind === 'playing';
   const sentence = playing ? SPEAKER_WORDS.on(device.name) : SPEAKER_WORDS.starting(device.name);
   return {
     state: playing ? 'on' : 'starting',
@@ -227,6 +231,8 @@ export interface ListenInput {
   retryPermission?: boolean;
   wanted: boolean;
   unlocked: boolean;
+  /** Synchronous session eligibility for `device` (not ending, ended, waiting, or taking over). */
+  eligible?: boolean;
 }
 
 /**
@@ -234,15 +240,16 @@ export interface ListenInput {
  * hidden and plays nothing then: were it to stop, a simulator would start playing on the host's
  * speakers each time the person switched tabs.
  */
-export function listenTarget({ device, report, sessions, retryPermission, wanted, unlocked }: ListenInput): string | null {
-  if (!wanted || !unlocked || !device || device.state !== 'booted' || !report?.enabled) return null;
-  if (sessions?.kept && sessions.byDevice.get(device.id)?.holder.kind !== 'you') return null;
+export function listenTarget({ device, report, sessions, retryPermission, wanted, unlocked, eligible = true }: ListenInput): string | null {
+  if (!wanted || !unlocked || !eligible || !device || device.state !== 'booted' || !report?.enabled) return null;
+  const session = sessions?.byDevice.get(device.id);
+  if (sessions?.kept && (session?.holder.kind !== 'you' || session.waitingUntilMs !== undefined)) return null;
   const status = report.byDevice.get(device.id);
   if (retryPermission && status?.kind === 'permissionMissing') return device.id;
   return status?.kind === 'available' || status?.kind === 'playing' ? device.id : null;
 }
 
-type ListenMessage = { type: 'listen'; deviceId?: string };
+export type ListenMessage = { type: 'listen'; deviceId?: string };
 
 /**
  * Sends `listen` when what the page asks to hear changes, and once after each connection so the
@@ -290,6 +297,224 @@ export class ListenSender {
     if (this.#sent === deviceId) return;
     const message: ListenMessage = deviceId ? { type: 'listen', deviceId } : { type: 'listen' };
     if (this.#send(message)) this.#sent = deviceId;
+  }
+}
+
+export type SoundLink = Pick<Connection, 'on' | 'send' | 'protocolVersion' | 'hostTimeToPageMs'>;
+
+/** Session state checked synchronously before passive or unlocked sound requests. */
+export interface SoundSessions {
+  readonly book: Pick<LiveStore<SessionsSnapshot>, 'subscribe' | 'getSnapshot'>;
+  readonly ending: Pick<LiveStore<ReadonlySet<string>>, 'subscribe' | 'getSnapshot'>;
+  readonly endedHere: Pick<LiveStore<ReadonlySet<string>>, 'subscribe' | 'getSnapshot'>;
+  readonly endedStreams: Pick<LiveStore<ReadonlyMap<string, string>>, 'subscribe' | 'getSnapshot'>;
+  readonly takingOver: Pick<LiveStore<ReadonlySet<string>>, 'subscribe' | 'getSnapshot'>;
+  controlKey(deviceId: string): string | null;
+}
+
+export interface SoundPlayback {
+  readonly unlocked: boolean;
+  unlock(): void;
+  setHidden(hidden: boolean): void;
+  play(packet: SoundPacketMessage, ageMs: number | undefined): void;
+  stop(): void;
+  close(): void;
+}
+
+export interface PageSoundOptions {
+  sessions: SoundSessions;
+  createPlayer: (onUnlocked: () => void) => SoundPlayback;
+  storage?: SoundStorage | null;
+  document?: Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'> | null;
+  window?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
+}
+
+/**
+ * The page's one sound coordinator: tracks host sound status, browser preference and unlock state,
+ * and checks synchronous session control eligibility on every retarget, unlock and packet so sound
+ * never passively acquires a device while ending or after losing control.
+ */
+export class PageSound {
+  readonly report = new LiveStore<SoundReport | null>(null);
+  readonly wanted: LiveStore<boolean>;
+  readonly unlocked = new LiveStore<boolean>(false);
+  readonly version = new LiveStore<number>(0);
+  readonly target = new LiveStore<string | null>(null);
+  readonly eligible = new LiveStore<boolean>(false);
+  readonly player: SoundPlayback;
+  #sessions: SoundSessions;
+  #storage: SoundStorage | null | undefined;
+  #document: Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'> | null | undefined;
+  #window: Pick<Window, 'addEventListener' | 'removeEventListener'> | null | undefined;
+  #sender: ListenSender | null = null;
+  #device: Pick<Device, 'id' | 'state'> | null = null;
+  #retryDevice: string | null = null;
+  // Blocks passive re-listening if `sessionEnded` arrives before `deviceSessions` clears the old hold.
+  #endedControlKey = new Map<string, string>();
+
+  constructor(options: PageSoundOptions) {
+    this.#sessions = options.sessions;
+    this.#storage = options.storage;
+    this.#document = options.document;
+    this.#window = options.window;
+    this.wanted = new LiveStore<boolean>(readSoundPreference(options.storage));
+    this.player = options.createPlayer(() => {
+      this.unlocked.set(this.player.unlocked);
+      this.#retarget();
+    });
+  }
+
+  /** Whether this page synchronously holds active listening eligibility for `deviceId`. */
+  isEligible(deviceId: string): boolean {
+    if (!this.#sender) return false;
+    const key = this.#sessions.controlKey(deviceId);
+    return key !== null && key !== this.#endedControlKey.get(deviceId);
+  }
+
+  /** Follows the connection's sound messages; returns what stops following them. */
+  attach(connection: SoundLink): () => void {
+    const sender = new ListenSender((message) => connection.send(message), () => connection.protocolVersion);
+    this.#sender = sender;
+    const forget = () => {
+      this.#retryDevice = null;
+      this.#endedControlKey.clear();
+      this.report.set(null);
+      this.player.stop();
+    };
+    const retarget = () => this.#retarget();
+    const offs = [
+      this.#sessions.book.subscribe(retarget),
+      this.#sessions.ending.subscribe(retarget),
+      this.#sessions.endedHere.subscribe(retarget),
+      this.#sessions.endedStreams.subscribe(retarget),
+      this.#sessions.takingOver.subscribe(retarget),
+      connection.on('established', () => {
+        forget();
+        this.version.set(connection.protocolVersion);
+        sender.established();
+        this.#retarget();
+      }),
+      connection.on('devices', retarget),
+      connection.on('deviceSound', (message: DeviceSoundMessage) => {
+        this.#retryDevice = null;
+        const report = soundReport(message);
+        sender.reported(this.report.getSnapshot(), report);
+        this.report.set(report);
+        this.#retarget();
+      }),
+      connection.on('soundPacket', (packet: SoundPacketMessage) => {
+        const report = this.report.getSnapshot();
+        if (!this.isEligible(packet.deviceId)) {
+          if (sender.target === packet.deviceId) this.#retarget();
+          return;
+        }
+        if (packet.deviceId !== sender.target || !report?.enabled || report.byDevice.get(packet.deviceId)?.kind !== 'playing') return;
+        const capturedAt = connection.hostTimeToPageMs(packet.captureTimeUs);
+        this.player.play(packet, capturedAt === undefined ? undefined : performance.now() - capturedAt);
+      }),
+      connection.on('sessionEnded', (ended: SessionEndedMessage) => {
+        const key = this.#sessions.controlKey(ended.deviceId);
+        if (key !== null) this.#endedControlKey.set(ended.deviceId, key);
+        if (this.#retryDevice === ended.deviceId) this.#retryDevice = null;
+        this.#retarget();
+      }),
+      connection.on('disconnected', () => {
+        forget();
+        this.version.set(0);
+        sender.set(null);
+        this.target.set(null);
+        this.eligible.set(false);
+      }),
+    ];
+    const doc = this.#document === undefined ? (typeof document === 'undefined' ? null : document) : this.#document;
+    const win = this.#window === undefined ? (typeof window === 'undefined' ? null : window) : this.#window;
+    const visibility = () => this.player.setHidden(Boolean(doc?.hidden));
+    // Browsers start no sound before a click: the first click or key press anywhere on the page
+    // starts sound that was left on. Eligibility is rechecked synchronously when unlock fires.
+    const gesture = () => {
+      if (this.report.getSnapshot()?.enabled && this.wanted.getSnapshot() && !this.player.unlocked) this.player.unlock();
+    };
+    doc?.addEventListener('visibilitychange', visibility);
+    win?.addEventListener('pointerdown', gesture, true);
+    win?.addEventListener('keydown', gesture, true);
+    visibility();
+    return () => {
+      for (const off of offs) off();
+      doc?.removeEventListener('visibilitychange', visibility);
+      win?.removeEventListener('pointerdown', gesture, true);
+      win?.removeEventListener('keydown', gesture, true);
+      sender.set(null);
+      if (this.#sender === sender) {
+        this.#sender = null;
+        this.#retryDevice = null;
+        this.#endedControlKey.clear();
+        this.report.set(null);
+        this.version.set(0);
+        this.target.set(null);
+        this.eligible.set(false);
+        this.player.close();
+        this.unlocked.set(false);
+      }
+    };
+  }
+
+  /** The device the page would play: the selected one. */
+  setDevice(device: Pick<Device, 'id' | 'state'> | null): void {
+    if (device?.id !== this.#device?.id || device?.state !== 'booted') this.#retryDevice = null;
+    this.#device = device;
+    this.#retarget();
+  }
+
+  /** A click on the speaker; `say` tells the person why nothing changed. */
+  click(control: SpeakerControl, say: (message: string) => void): void {
+    switch (speakerAction(control)) {
+      case 'turnOn':
+      case 'start':
+        this.#setWanted(true);
+        this.player.unlock();
+        break;
+      case 'turnOff':
+        this.#setWanted(false);
+        break;
+      case 'retry':
+        this.#retryDevice = this.#device && this.isEligible(this.#device.id) ? this.#device.id : null;
+        this.#setWanted(true);
+        this.player.unlock();
+        break;
+      case 'explain':
+        say(control.description);
+        break;
+    }
+  }
+
+  #setWanted(on: boolean): void {
+    writeSoundPreference(on, this.#storage);
+    this.wanted.set(on);
+    this.#retarget();
+  }
+
+  #retarget(): void {
+    const sender = this.#sender;
+    const device = this.#device;
+    const eligible = sender !== null && device !== null && device.state === 'booted' && this.isEligible(device.id);
+    this.eligible.set(eligible);
+    if (!sender) {
+      this.target.set(null);
+      return;
+    }
+    if (this.#retryDevice && !this.isEligible(this.#retryDevice)) this.#retryDevice = null;
+    const target = listenTarget({
+      device,
+      report: this.report.getSnapshot(),
+      sessions: this.#sessions.book.getSnapshot(),
+      retryPermission: this.#retryDevice === device?.id,
+      wanted: this.wanted.getSnapshot(),
+      unlocked: this.unlocked.getSnapshot(),
+      eligible,
+    });
+    if (target !== sender.target) this.player.stop();
+    sender.set(target);
+    this.target.set(target);
   }
 }
 

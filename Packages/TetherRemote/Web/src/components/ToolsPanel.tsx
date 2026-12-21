@@ -183,6 +183,10 @@ interface ToolsPanelProps {
   offeredTools: RemoteTool[];
   open: boolean;
   reviewBuildId: number | null;
+  /** Automatic reads can acquire a free device. Only target a device we control. */
+  canReadInfo: boolean;
+  settingsUnavailable: string | null;
+  settingsKey?: string | null;
   logHold: number | 'direct' | null;
   reviewProcess: string | null;
   reviewBundleID: string | null;
@@ -223,6 +227,9 @@ export function ToolsPanel({
   offeredTools,
   open,
   reviewBuildId,
+  canReadInfo,
+  settingsUnavailable,
+  settingsKey = null,
   logHold,
   reviewProcess,
   reviewBundleID,
@@ -267,7 +274,7 @@ export function ToolsPanel({
       const title = id === 'logs' && !hasReports ? 'Logs' : spec.title;
       list.push({ id: spec.id, title, icon: spec.icon });
     };
-    if (reviewBuildId !== null) list.push({ id: 'review', title: 'Build Review', icon: 'review' });
+    if (reviewBuildId !== null) list.push({ id: 'build-review', title: 'Build Review', icon: 'review' });
     pushTool('settings');
     if (hasSelection) {
       list.push({ id: 'info', title: 'Info', icon: 'info' });
@@ -292,7 +299,7 @@ export function ToolsPanel({
     setHandledRequest(tabRequest);
     if (tabRequest) showTab(tabRequest.id);
   }
-  const activeTab = reviewBuildId !== null && reviewSelected ? 'review'
+  const activeTab = reviewBuildId !== null && reviewSelected ? 'build-review'
     : tabIds.includes(preferredTab) ? preferredTab : tabIds[0] ?? 'info';
   const shown = visibleTabs.length > 0 && open;
   const [reportsSection, setReportsSection] = useState<'logs' | 'diagnostics'>('logs');
@@ -325,31 +332,32 @@ export function ToolsPanel({
   const generationRef = useRef(0);
   const logsListRef = useRef<HTMLOListElement>(null);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const deviceIdRef = useRef<string | null>(null);
+  const scopeRef = useRef<string | null>(null);
 
   const deviceId = device?.id;
-  // Advance generation synchronously during render before any keyed child's mount `useEffect`
-  // calls `callTool`; incrementing inside `useEffect` runs AFTER child effects and causes the
-  // child's initial request to throw `StaleReply`.
-  if (deviceIdRef.current !== (deviceId ?? null)) {
-    deviceIdRef.current = deviceId ?? null;
+  // A child may make its first call before parent effects run. Change the
+  // generation during render and reject late calls as well as late replies.
+  const scope = deviceId ? JSON.stringify([deviceId, settingsKey]) : null;
+  if (scopeRef.current !== scope) {
+    scopeRef.current = scope;
     generationRef.current += 1;
   }
-
+  const generation = generationRef.current;
   const callTool = useCallback<CallTool>(async (tool, args) => {
     if (!deviceId || !connection) throw new Error('No device is shown.');
-    const generation = generationRef.current;
+    if (generation !== generationRef.current) throw new StaleReply();
     const result = await connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
     if (generation !== generationRef.current) throw new StaleReply();
     return result;
-  }, [connection, deviceId]);
+  }, [connection, deviceId, generation]);
 
   const readScreenshot = useCallback(async (id: string) => {
-    if (!connection) throw new Error('No device is shown.');
+    if (!connection || id !== deviceId || generation !== generationRef.current) throw new StaleReply();
     const result = await connection.request((requestId) => ({ type: 'screenshot', requestId, deviceId: id }));
+    if (generation !== generationRef.current) throw new StaleReply();
     if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
     return result.png;
-  }, [connection]);
+  }, [connection, deviceId, generation]);
 
   const refreshApps = useCallback(async (success = '') => {
     if (!device) return;
@@ -384,16 +392,15 @@ export function ToolsPanel({
   }, [canReadLogs, reader, logsFollow]);
 
   // Reset per-device panel state whenever the selected booted device changes.
-  const prevResetDeviceIdRef = useRef<string | null>(deviceId ?? null);
+  const prevScope = useRef(scope);
   useEffect(() => {
-    const nextId = deviceId ?? null;
-    if (nextId === prevResetDeviceIdRef.current) return;
-    prevResetDeviceIdRef.current = nextId;
+    if (scope === prevScope.current) return;
+    prevScope.current = scope;
     setApps((prev) => (prev.length ? [] : prev));
     setAppData(null);
     setClearAsked(null);
     setAppsStatus('');
-  }, [deviceId]);
+  }, [scope]);
 
   // An install changes the apps: read them again when they are next shown.
   useEffect(() => {
@@ -471,8 +478,8 @@ export function ToolsPanel({
   }
 
   function showTab(id: string) {
-    if (reviewBuildId !== null) setReviewSelected(id === 'review');
-    if (id === 'review') return;
+    if (reviewBuildId !== null) setReviewSelected(id === 'build-review');
+    if (id === 'build-review') return;
     setPreferredTab(id);
     writeStorage(TAB_KEY, id);
   }
@@ -529,8 +536,9 @@ export function ToolsPanel({
     }
   }
 
-  const noRunningDevice = !device;
-  const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent' && activeTab !== 'review';
+  const showSettingsReason = activeTab === 'settings' && selectedDevice?.state === 'booted' && Boolean(settingsUnavailable);
+  const noRunningDevice = !device && !showSettingsReason;
+  const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent' && activeTab !== 'build-review';
   const selectedIndex = visibleTabs.findIndex((tab) => tab.id === activeTab);
 
   return (
@@ -579,9 +587,9 @@ export function ToolsPanel({
         </div>
       </header>
 
-      {reviewBuildId !== null && <section id="panel-review" role="tabpanel" aria-labelledby="tab-review"
-        hidden={activeTab !== 'review'} className="inspector-panel flex min-h-0 flex-1 flex-col px-2">
-        <FleetReview key={reviewBuildId} buildId={reviewBuildId} active={shown && activeTab === 'review'} uploadRevision={uploadRevision} />
+      {reviewBuildId !== null && <section id="panel-build-review" role="tabpanel" aria-labelledby="tab-build-review"
+        hidden={activeTab !== 'build-review'} className="inspector-panel flex min-h-0 flex-1 flex-col px-2">
+        <FleetReview key={reviewBuildId} buildId={reviewBuildId} active={shown && activeTab === 'build-review'} uploadRevision={uploadRevision} />
       </section>}
 
       {/* Info tab works for any selected device (booted, shut down or unavailable). */}
@@ -603,7 +611,7 @@ export function ToolsPanel({
             onReconnect={onReconnect}
             onBoot={onBoot}
             onShutdown={onShutdown}
-            connection={connection}
+            connection={canReadInfo ? connection : null}
             toolNames={toolNames}
           />
         </section>
@@ -627,7 +635,7 @@ export function ToolsPanel({
         className="px-4 py-3 text-[12px] text-secondary"
         hidden={!needsRunningDevice || !noRunningDevice}
       >
-        Choose a running device to inspect it.
+        {selectedDevice?.state === 'booted' && settingsUnavailable ? settingsUnavailable : 'Choose a running device to inspect it.'}
       </p>
 
       <div
@@ -949,14 +957,24 @@ export function ToolsPanel({
         </section>
 
         {/* Device Settings tab */}
-        {shown && activeTab === 'settings' && device && deviceId && (
+        {shown && activeTab === 'settings' && (device || showSettingsReason) && (
           <section
             id="panel-settings"
             className="inspector-panel flex flex-1 flex-col gap-2 min-h-0 px-3"
             role="tabpanel"
             aria-labelledby="tab-settings"
           >
-            <DeviceSettings key={deviceId} device={device} mirror={mirrorView} callTool={callTool} toolNames={toolNames} />
+            {!device || !deviceId || settingsUnavailable ? (
+              <p className="px-1 py-3 text-[12px] text-secondary" role="status">{settingsUnavailable}</p>
+            ) : (
+              <DeviceSettings
+                key={settingsKey ? `${deviceId}:${settingsKey}` : deviceId}
+                device={device}
+                mirror={mirrorView}
+                callTool={callTool}
+                toolNames={toolNames}
+              />
+            )}
           </section>
         )}
 

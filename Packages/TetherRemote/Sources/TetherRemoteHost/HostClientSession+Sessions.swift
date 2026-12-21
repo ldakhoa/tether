@@ -82,8 +82,48 @@ extension HostClientSession {
             }
             return .allowed(nil)
         }
-        let decision = await sessions.admit(id, target.deviceID, for: target.access)
-        guard let refusal = decision.refusal else { return .allowed(decision.grant) }
+        // A page can discover the end of a stream while it still has a
+        // finger down. Its cancellation must never open the device again,
+        // even if the same person already has another session.
+        let beginning: [RemoteTouch]
+        switch message {
+        case .touches(_, let touches), .foldableTouches(_, _, let touches):
+            guard !touches.isEmpty else { return .denied }
+            if touches.contains(where: { $0.phase != .began }) {
+                guard let original = touchAccess[target.deviceID], original.grant.isValid,
+                      touches.allSatisfy({ $0.phase == .began || original.fingers.contains($0.finger) }),
+                      await sessions.currentAccess(id, target.deviceID) === original.grant else { return .denied }
+                for touch in touches {
+                    switch touch.phase {
+                    case .began: touchAccess[target.deviceID]?.fingers.insert(touch.finger)
+                    case .ended, .cancelled: touchAccess[target.deviceID]?.fingers.remove(touch.finger)
+                    case .moved: break
+                    }
+                }
+                if touchAccess[target.deviceID]?.fingers.isEmpty == true { touchAccess[target.deviceID] = nil }
+                return .allowed(original.grant)
+            }
+            beginning = touches
+        default:
+            beginning = []
+        }
+        let preview: Bool
+        if case .previewStream = message { preview = true } else { preview = false }
+        // Input has no request ID. It may arrive after the agent released
+        // a watched device and must never be the operation that opens it.
+        let decision = await sessions.admit(
+            id, target.deviceID, for: target.access, previewOnly: preview, input: target.requestID == nil
+        )
+        guard let refusal = decision.refusal else {
+            if !beginning.isEmpty, let grant = decision.grant {
+                if touchAccess[target.deviceID]?.grant !== grant {
+                    touchAccess = touchAccess.filter { $0.value.grant.isValid }
+                    touchAccess[target.deviceID] = (grant, [])
+                }
+                for touch in beginning { touchAccess[target.deviceID]?.fingers.insert(touch.finger) }
+            }
+            return .allowed(decision.grant)
+        }
         let sentence = SessionWording.refusal(
             refusal, deviceName: await sessions.deviceName(target.deviceID), canTakeOver: version >= 14, now: sessions.clock.now
         )
@@ -113,6 +153,8 @@ extension HostClientSession {
         switch message {
         case .showDevices(let deviceIDs):
             await sessions.show(id, devices: Set(deviceIDs))
+        case .showDeviceViews(let deviceIDs, let previews):
+            await sessions.show(id, devices: Set(deviceIDs), previewing: Set(previews))
         case .resumeSession(let requestID, let deviceID, let sessionID):
             await reply(requestID, deviceID, await sessions.resume(id, deviceID, sessionID: sessionID), sessions)
         case .endSession(let requestID, let deviceID):
@@ -175,7 +217,8 @@ extension HostClientSession {
     /// The device a message acts on, what it asks of it, and the request to answer if refused.
     private func sessionTarget(of message: ClientMessage) -> (deviceID: String, access: SessionAccess, requestID: UInt32?)? {
         switch message {
-        case .startStream(let requestID, let request): (request.deviceId, .view, requestID)
+        case .startStream(let requestID, let request), .previewStream(let requestID, let request):
+            (request.deviceId, .view, requestID)
         case .screenshot(let requestID, let deviceID): (deviceID, .view, requestID)
         case .boot(let requestID, let deviceID), .shutdown(let requestID, let deviceID),
              .setOrientation(let requestID, let deviceID, _), .setPosture(let requestID, let deviceID, _):

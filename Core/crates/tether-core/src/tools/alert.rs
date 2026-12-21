@@ -357,10 +357,15 @@ async fn guarded<T>(
     result.map_err(|error| failure(error, device))
 }
 
+/// Reads the prompt on the device's screen, and for `handle_alert` answers it. `before_answer`
+/// asks the device's holder again between the read and the answer, which is input to the device
+/// (see `Executor::before_input`): a person may have taken the device during the read.
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &AlertCall,
+    before_answer: impl AsyncFnOnce() -> Result<(), ToolFailure>,
+    tapped: impl FnOnce(),
 ) -> Result<ToolOutput, ToolFailure> {
     let Some(prompts) = host.prompts.as_deref() else {
         return Err(ToolFailure::Failed(
@@ -393,7 +398,19 @@ pub async fn run(
             if prompt.needs_person {
                 return Err(refusal(&prompt, shown));
             }
-            let answer = guarded(prompts.answer(&device.id, action), shown).await?;
+            before_answer().await?;
+            let answer = guarded(
+                async {
+                    let result = prompts.answer(&device.id, action).await;
+                    // StillShowing is a failed confirmation after a delivered tap.
+                    if matches!(result, Ok(_) | Err(PromptError::StillShowing(_))) {
+                        tapped();
+                    }
+                    result
+                },
+                shown,
+            )
+            .await?;
             Ok(answered(&answer, shown))
         }
     }

@@ -808,13 +808,13 @@ fn configuration_text(configuration: &EmulatorConfiguration) -> String {
 /// What the result of `create_simulator` says of a temporary simulator.
 pub const TEMPORARY_NOTE: &str = "It is temporary: Tether deletes it, without asking, when this connection closes or Tether quits.";
 
-/// `owner` is the connection making the call, who owns a simulator made as temporary.
 pub async fn run(
-    host: &ToolHost,
-    owner: crate::temporary::Owner,
+    executor: &super::exec::Executor<'_>,
     device: Option<&DeviceDescriptor>,
     call: &SimulatorsCall,
+    parsed: &super::call::ParsedCall,
 ) -> Result<ToolOutput, ToolFailure> {
+    let host = executor.host;
     match call {
         SimulatorsCall::Create {
             name,
@@ -833,7 +833,7 @@ pub async fn run(
                     other => ToolFailure::from(other),
                 })?;
             let temporary_note = if *temporary {
-                host.temporary.track(owner, &created.id);
+                host.temporary.track(executor.owner, &created.id);
                 format!(" {TEMPORARY_NOTE}")
             } else {
                 String::new()
@@ -885,6 +885,7 @@ pub async fn run(
                 .with_summary(format!("Rename {what} {}", device.name)));
             }
             host.registry.rename_device(&device.id, name).await?;
+            executor.report.sent_once("Sent the rename request.".into());
             Ok(ToolOutput::text(format!(
                 "Renamed the {what} \"{}\" ({}) to \"{name}\". Its id stays the same.",
                 device.name, device.id
@@ -924,9 +925,18 @@ pub async fn run(
             let mut shut_down = false;
             if is_running(device) {
                 host.registry.shutdown(&device.id).await?;
+                executor
+                    .report
+                    .sent_once("Sent the shutdown request.".into());
+                if let Some(output) = executor.before_more_input(&device.id, parsed).await? {
+                    return Ok(output);
+                }
                 shut_down = true;
             }
             host.registry.delete_device(&device.id).await?;
+            executor
+                .report
+                .sent_so_far("Sent the delete_simulator request.".into());
             host.temporary.forget(&device.id);
             let note = if shut_down {
                 " It was running, so it was shut down first."
@@ -960,9 +970,13 @@ pub async fn run(
             let wanted = changes.applied_to(&current);
             let changed = wanted != current;
             if changed {
+                executor.before_input(&device.id).await?;
                 host.registry
                     .configure_emulator(&device.id, &wanted)
                     .await?;
+                executor
+                    .report
+                    .sent_once("Sent the emulator settings.".into());
             }
             let text = if *json {
                 configuration_json(&wanted).to_string()

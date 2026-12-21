@@ -148,6 +148,8 @@ public actor DeviceSessions {
         let listener: SessionListener
         /// The devices the client says it shows (protocol version 10).
         var shown: Set<String> = []
+        /// Shown automatically. Only a later explicit open can take one when it is free.
+        var previews: Set<String> = []
         /// The devices the client opened by a stream or a message, until it shows another set or
         /// stops the stream. All an older client has.
         var touched: Set<String> = []
@@ -298,8 +300,22 @@ public actor DeviceSessions {
     }
 
     /// Capture the exact hold in the same actor turn as admission, including agent spectators.
-    func admit(_ connection: UUID, _ deviceID: String, for access: SessionAccess) async -> (refusal: SessionRefusal?, grant: SessionAccessGrant?) {
+    func admit(
+        _ connection: UUID, _ deviceID: String, for access: SessionAccess, previewOnly: Bool = false, input: Bool = false
+    ) async -> (refusal: SessionRefusal?, grant: SessionAccessGrant?) {
         guard connections[connection] != nil else { return (.notHeld, nil) }
+        // The host can have released a device since the page saw the session report.
+        // Check and open in one actor turn, including for replacement streams.
+        if previewOnly, access != .view || holds[deviceID] == nil { return (.notHeld, nil) }
+        if input {
+            guard let hold = holds[deviceID], let entry = activeConnection(connection) else { return (.notHeld, nil) }
+            // Preserve the ordinary refusal for another holder. Input
+            // cannot resume a waiting hold or keep a hidden device open.
+            if hold.holder.key == entry.person.key {
+                guard let grant = await accessToShownDevice(connection, deviceID, hold: hold) else { return (.notHeld, nil) }
+                return (nil, grant)
+            }
+        }
         if let refusal = open(connection, deviceID, for: access) { return (refusal, nil) }
         guard let hold = holds[deviceID] else { return (.notHeld, nil) }
         if hold.holder.isAgent {
@@ -313,8 +329,16 @@ public actor DeviceSessions {
     }
 
     func openSound(_ connection: UUID, _ deviceID: String) async -> SessionAccessGrant? {
-        guard deviceScope(deviceID) == .full, connections[connection] != nil,
-              open(connection, deviceID, for: .view) == nil, let hold = holds[deviceID], !hold.holder.isAgent else { return nil }
+        // Listen follows an already open device. An automatic retarget
+        // after End must not open the device or resume a waiting hold.
+        guard deviceScope(deviceID) == .full, let hold = holds[deviceID] else { return nil }
+        return await accessToShownDevice(connection, deviceID, hold: hold)
+    }
+
+    private func accessToShownDevice(_ connection: UUID, _ deviceID: String, hold: Hold) async -> SessionAccessGrant? {
+        guard !fleetAgentsOnly, acceptsDevice(deviceID), hold.waitingUntil == nil,
+              let entry = activeConnection(connection), entry.shows(deviceID), hold.holder.key == entry.person.key,
+              entry.accepts(deviceID, hold: hold, now: clock.now) else { return nil }
         return await confirmedAccess(connection, deviceID, hold: hold)
     }
 
@@ -431,6 +455,7 @@ public actor DeviceSessions {
         let showing = connections.values.filter { $0.shows(deviceID) }
         for id in connections.keys {
             connections[id]?.shown.remove(deviceID)
+            connections[id]?.previews.remove(deviceID)
             connections[id]?.touched.remove(deviceID)
         }
         devices[deviceID] = nil
@@ -511,11 +536,13 @@ public actor DeviceSessions {
     /// The devices a client shows now, replacing what it said before (protocol version 10). A
     /// free device it newly shows becomes the person's; one they hold that no connection of
     /// theirs shows any more starts to wait.
-    public func show(_ connection: UUID, devices shown: Set<String>) {
+    public func show(_ connection: UUID, devices shown: Set<String>, previewing: Set<String> = []) {
         guard var entry = activeConnection(connection) else { return }
         guard !fleetAgentsOnly else { return }
         let shown = shown.filter { acceptsDevice($0) && entry.accepts($0, hold: holds[$0], now: clock.now) }
-        let added = shown.subtracting(entry.shown)
+        let previews = shown.intersection(previewing)
+        let added = shown.subtracting(previews).subtracting(entry.shown.subtracting(entry.previews))
+        entry.previews = previews
         entry.shown = shown
         entry.touched = []
         connections[connection] = entry
@@ -669,6 +696,7 @@ public actor DeviceSessions {
         let showing = connections.values.filter { $0.person.key == previous.key && $0.shows(deviceID) }
         for id in connections.keys {
             connections[id]?.shown.remove(deviceID)
+            connections[id]?.previews.remove(deviceID)
             connections[id]?.touched.remove(deviceID)
         }
         let sentence = tookControl(administrator, of: deviceID)
@@ -806,6 +834,7 @@ public actor DeviceSessions {
         for (id, var other) in connections where other.person.key == person.key {
             other.touched.remove(deviceID)
             other.shown.remove(deviceID)
+            other.previews.remove(deviceID)
             connections[id] = other
         }
         let reason = owner == memberID

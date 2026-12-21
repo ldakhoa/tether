@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
 use super::catalog::Asking;
-use super::exec::Executor;
+use super::exec::{self, Executor};
 use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
@@ -20,6 +20,7 @@ use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, steps};
 mod goal_runner;
 mod step_runner;
 use crate::activity::ActivityRecorder;
+use crate::ax_refs::RefOwner;
 use crate::device::current_cancellation;
 use crate::device_holds::{DeviceHolds, StartTurn};
 use crate::host::{
@@ -60,6 +61,9 @@ pub struct ToolSession {
     confirmed: Mutex<HashSet<Tool>>,
     /// This connection, as the owner of the temporary simulators it makes.
     owner: crate::temporary::Owner,
+    /// Whose refs, diff baseline and tap hints this session's calls read and use: the local
+    /// agents, a pinned session's lease or a person.
+    refs: RefOwner,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
     /// Set by [`ToolSession::show_network_since`].
@@ -146,6 +150,37 @@ fn failure_without_folder(failure: ToolFailure, path: &str) -> ToolFailure {
 /// What the activity list says of a failed call whose failure text could repeat typed text.
 const HIDDEN_FAILURE: &str = "Failed. The details are hidden because they could repeat typed text.";
 
+/// Why a run stopped when the device's holder refused it partway (see
+/// [`ToolSession::ask_holder_again`]), followed by the holder's own sentence ("Test iPhone is in
+/// use by Ana."). Starts in lower case, to follow a colon.
+pub(super) fn no_longer_held(sentence: &str) -> String {
+    let sentence = sentence.trim();
+    let mut why = "the device is no longer the agents' to use.".to_owned();
+    if !sentence.is_empty() {
+        why.push(' ');
+        why.push_str(sentence);
+        if !sentence.ends_with(['.', '!', '?']) {
+            why.push('.');
+        }
+    }
+    why
+}
+
+/// [`no_longer_held`] as a sentence of its own.
+pub(super) fn no_longer_held_alone(sentence: &str) -> String {
+    let mut why = no_longer_held(sentence);
+    why[..1].make_ascii_uppercase();
+    why
+}
+
+/// The activity list's words for a run its device's holder stopped.
+pub(super) const NO_LONGER_HELD: &str = "the device is no longer the agents'";
+
+/// What a run returns in place of the screen once the device's holder refused it: nothing of the
+/// device is read for the agents after that.
+pub(super) const SCREEN_NOT_SHOWN: &str =
+    "The screen is not shown: the device is no longer the agents'.";
+
 /// A question to put to the user before a call runs.
 struct Approval {
     title: String,
@@ -185,6 +220,7 @@ impl ToolSession {
             approved: Mutex::new(HashSet::new()),
             confirmed: Mutex::new(HashSet::new()),
             owner,
+            refs: RefOwner::Agents,
             returns_app_files: AtomicBool::new(false),
             network_since: OnceLock::new(),
             virtual_only: false,
@@ -209,9 +245,38 @@ impl ToolSession {
         self.keeps_holds.store(true, Ordering::Relaxed);
     }
 
+    /// Pins the session to the virtual device `id`, which an agent leases with `lease` (a fleet
+    /// hub's agent, say): every call asks the lease first. What the session reads from the device
+    /// is the lease's own, under its client's id, until the lease refuses it or the session
+    /// closes.
     pub fn pin_virtual_device(mut self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+        self.refs = RefOwner::Lease(locked(&self.client).id.clone());
+        let lease = Arc::new(ForgetsOnRefusal {
+            host: self.host.clone(),
+            lease,
+            owner: self.refs.clone(),
+        });
         self.virtual_device = Some((id, lease));
         self
+    }
+
+    /// [`ToolSession::pin_virtual_device`] for a person's own calls (a browser's flow replay):
+    /// what they read is the person's, never an agent's.
+    pub(crate) fn pin_device_for_person(mut self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+        self.reads_for_person();
+        self.virtual_device = Some((id, lease));
+        self
+    }
+
+    /// A paired browser's reads belong to the person. Saving a review with elements
+    /// takes a separate snapshot for the agents.
+    pub(crate) fn reads_for_person(&mut self) {
+        self.refs = RefOwner::Person;
+    }
+
+    /// Whose refs this session's calls read and use (see [`RefOwner`]).
+    pub(crate) fn ref_owner(&self) -> &RefOwner {
+        &self.refs
     }
 
     pub async fn prepare_flow_network(&self) -> Result<(), ToolFailure> {
@@ -308,8 +373,9 @@ impl ToolSession {
                 "A fleet device hold is required.".into(),
             ));
         };
-        let mut session = Self::new(self.host.clone(), self.client())
-            .pin_virtual_device(id.clone(), lease.clone());
+        // The lease is already the one that forgets on a refusal.
+        let mut session = Self::new(self.host.clone(), self.client());
+        session.virtual_device = Some((id.clone(), lease.clone()));
         session.service_start = Some((profile, restart));
         let tool = if restart {
             Tool::RestartDevice
@@ -328,6 +394,10 @@ impl ToolSession {
         self.release_on_close.store(true, Ordering::Relaxed);
     }
 
+    /// Asks the device's holder whether the agents may use the device now. Every ask of a call
+    /// on the Mac's device sessions comes here, early or late; a pinned session's lease answers
+    /// through [`ForgetsOnRefusal`]. A refusal drops what the agents read from the device, and
+    /// only that: another holder's refs are its own.
     async fn claim(
         &self,
         device: &str,
@@ -338,12 +408,35 @@ impl ToolSession {
         }
         let owners = &self.host.agent_owners;
         let _turn = owners.locks.lock(device).await;
-        holds.agent_call(device).await?;
+        let answer = holds.agent_call(device).await;
+        if answer.is_err() {
+            self.host.ax_refs.forget(device, &self.refs);
+        }
+        answer?;
         locked(&owners.devices)
             .entry(device.to_owned())
             .or_default()
             .insert(self.owner);
         Ok(())
+    }
+
+    /// Asks the device's holder again partway through a run that holds the device's turn
+    /// (`run_steps`, `batch`, `run_goal`), as [`ToolSession::call`] asked when the run began: a
+    /// person may have taken the device from the agents since, with Take Control. The inner
+    /// `Err` is the holder's sentence; nothing more of the run may reach the device then. Always
+    /// allowed for a session that does not keep to device holds. A single call with a long phase
+    /// asks the same way through [`exec::HolderCheck`].
+    ///
+    /// The run holds `host.locks` for the device and [`ToolSession::claim`] takes
+    /// `host.agent_owners.locks` inside it. Nothing takes them the other way round: under
+    /// `agent_owners.locks` only the holder itself is called (`agent_call`, `release`), which
+    /// never comes back to the tools. Claiming again only renews the agents' hold and this
+    /// connection's place among its owners.
+    pub(super) async fn ask_holder_again(
+        &self,
+        device: &DeviceDescriptor,
+    ) -> Result<Result<(), String>, ToolFailure> {
+        exec::HolderCheck::ask_again(self, &device.id).await
     }
 
     async fn leave_devices(&self) {
@@ -480,6 +573,10 @@ impl ToolSession {
     pub async fn close(&self) -> Vec<String> {
         self.watching.end_all();
         self.leave_devices().await;
+        // A lease's refs end with its session; the agents' outlive any one connection.
+        if matches!(self.refs, RefOwner::Lease(_)) {
+            self.host.ax_refs.forget_everywhere(&self.refs);
+        }
         self.host
             .temporary
             .delete_owned_by(&self.host.registry, self.owner)
@@ -624,9 +721,30 @@ impl ToolSession {
                 "Start the device before clearing app data.".into(),
             ));
         }
+        // A Fleet call nests the whole tool pipeline under the ref, cancellation,
+        // gesture and start scopes. Keep its large future off the worker stack.
+        let call = Box::pin(self.call_on(&parsed, device.as_ref(), recorder));
+        let Some(device) = &device else {
+            return call.await;
+        };
+        let owner = if tool == Tool::SaveReview {
+            super::review::recipient(&self.refs)
+        } else {
+            &self.refs
+        };
+        self.host.ax_refs.during_call(&device.id, owner, call).await
+    }
+
+    async fn call_on(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        mut recorder: ActivityRecorder,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let tool = parsed.tool;
         // One person per device: a person's device is not the agents' to read or drive. Releasing
         // asks nothing, since it only gives the device back.
-        if let (Some(device), Some(holds)) = (&device, self.device_holds())
+        if let (Some(device), Some(holds)) = (device, self.device_holds())
             && tool != Tool::ReleaseDevice
             && let Err(sentence) = unless_cancelled(self.claim(&device.id, holds.as_ref())).await?
         {
@@ -637,48 +755,39 @@ impl ToolSession {
                 false,
             ));
         }
-        if let (ToolCall::WatchFrame(_), Some(device)) = (&parsed.call, &device) {
+        if let (ToolCall::WatchFrame(_), Some(device)) = (&parsed.call, device) {
             // Never begun, so dropping it publishes nothing: the frame is part of a run.
             drop(recorder);
-            return self.watch_frame(&parsed, device).await;
+            return self.watch_frame(parsed, device).await;
         }
-        recorder.begin(parsed.call.summary(), device.as_ref().map(|d| d.id.clone()));
+        recorder.begin(parsed.call.summary(), device.map(|d| d.id.clone()));
 
         let result = match &parsed.call {
             ToolCall::RequestUser { message, reason } => {
-                self.request_user(message, *reason, device.as_ref()).await
+                self.request_user(message, *reason, device).await
             }
             ToolCall::Review(ReviewCall::Request { message, json }) => {
-                self.request_review(message, *json, device.as_ref()).await
+                self.request_review(message, *json, device).await
             }
             ToolCall::Review(call) => {
-                super::review::run(&self.host, &self.client(), device.as_ref(), call).await
+                super::review::run(&self.host, &self.client(), &self.refs, device, call, self).await
             }
-            ToolCall::Batch { steps, return_ui } => {
-                self.batch(steps, device.as_ref(), *return_ui).await
-            }
-            ToolCall::RunSteps { lines } => self.run_steps(lines, device.as_ref()).await,
+            ToolCall::Batch { steps, return_ui } => self.batch(steps, device, *return_ui).await,
+            ToolCall::RunSteps { lines } => self.run_steps(lines, device).await,
             ToolCall::RunGoal {
                 goal,
                 app,
                 max_steps,
                 save,
             } => {
-                self.run_goal(
-                    goal,
-                    app.as_deref(),
-                    *max_steps,
-                    save.as_deref(),
-                    device.as_ref(),
-                )
-                .await
+                self.run_goal(goal, app.as_deref(), *max_steps, save.as_deref(), device)
+                    .await
             }
             _ => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.run_one(&parsed, device.as_ref(), false, &progress, &note)
-                    .await
+                self.run_one(parsed, device, false, &progress, &note).await
             }
         };
         match result {
@@ -776,7 +885,10 @@ impl ToolSession {
         Ok(matches)
     }
 
-    /// Approval, the device's turn when the tool needs it, then the tool.
+    /// Approval, the device's turn when the tool needs it, then the tool. A call the device's
+    /// holder refuses after its approval fails with the holder's sentence, as [`ToolSession::call`]
+    /// does when it asks first. A call that took a while is withheld when the holder refuses it
+    /// at the end (see [`ToolSession::unless_read_late`]).
     async fn run_one(
         &self,
         parsed: &ParsedCall,
@@ -785,6 +897,69 @@ impl ToolSession {
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
+        let report = exec::CallReport::default();
+        let result = match self
+            .run_unless_taken(parsed, device, holds_turn, progress, note, &report)
+            .await
+        {
+            Ok(Err(sentence)) => return Err(ToolFailure::Failed(sentence)),
+            Ok(Ok(output)) => Ok(output),
+            Err(failure) => Err(failure),
+        };
+        self.unless_read_late(parsed, device, &report, result).await
+    }
+
+    /// A single call's result, unless the device's holder refuses the agents once the call is
+    /// over and it ran for [`exec::ASK_BEFORE_A_LATE_SCREEN`] or longer since the holder last
+    /// said yes: a person may have taken the device meanwhile, and whatever the call read since,
+    /// in a result or in a failure (the elements a target matched, how a wait ended, what a field
+    /// holds after typing, an audit, an alert, a web page), is not the agents' to see. In its
+    /// place goes what the call sent, if anything, and why nothing more follows, as a run's step
+    /// gets (see `ToolSession::batch`). The tools that read the screen ask for themselves as well
+    /// ([`exec::Executor`]'s `may_show_screen`); a call they withheld, one the holder refused
+    /// partway, and one that was cancelled or declined go back as they are.
+    async fn unless_read_late(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        report: &exec::CallReport,
+        result: Result<ToolOutput, ToolFailure>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let (Some(device), Some(dispatched)) = (device, report.dispatched.get()) else {
+            return result;
+        };
+        if parsed.tool == Tool::ReleaseDevice
+            || dispatched.elapsed() < exec::ASK_BEFORE_A_LATE_SCREEN
+            || matches!(result, Err(ToolFailure::Cancelled | ToolFailure::Denied(_)))
+            || report.withheld.get().is_some()
+            || report.refused()
+        {
+            return result;
+        }
+        if let Err(sentence) = self.ask_holder_again(device).await? {
+            let (kind, json) = withholds_call(parsed);
+            return Ok(exec::withheld(
+                json,
+                report.action().as_deref(),
+                kind,
+                &sentence,
+            ));
+        }
+        result
+    }
+
+    /// [`ToolSession::run_one`] for a run of commands, which tells a call the device's holder
+    /// refused before its first input from one that failed: the inner `Err` is the holder's sentence,
+    /// and nothing of the call reached the device.
+    async fn run_unless_taken(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: &(dyn Fn(String) + Send + Sync),
+        note: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
+    ) -> Result<Result<ToolOutput, String>, ToolFailure> {
         let tool = parsed.tool;
         let call = &parsed.call;
         if let Some((profile, restart)) = &self.service_start {
@@ -802,9 +977,9 @@ impl ToolSession {
             if *restart {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
                 if self.service_profile_matches(device, profile, true).await? {
-                    return Ok(ToolOutput::text(
+                    return Ok(Ok(ToolOutput::text(
                         "The simulator already uses these services.",
-                    ));
+                    )));
                 }
             }
         }
@@ -818,6 +993,44 @@ impl ToolSession {
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
+        // The person may take a while to answer, and someone may take the device meanwhile: ask
+        // its holder again before the call reaches it. Many of these tools never wait for the
+        // device's turn, where `execute_on` asks again; a pinned session asks its lease there.
+        if tool.needs_approval()
+            && self.virtual_device.is_none()
+            && let Some(device) = device
+            && let Err(sentence) = self.ask_holder_again(device).await?
+        {
+            return Ok(Err(sentence));
+        }
+        // A compiler failure has no device result to withhold. A successful build
+        // marks its first contact with the device at installation.
+        if tool != Tool::BuildAndRun {
+            let _ = report.dispatched.set(tokio::time::Instant::now());
+        }
+        let result = self
+            .dispatch(parsed, device, holds_turn, progress, report)
+            .await;
+        if self.service_start.is_none() && matches!(&result, Ok(output) if !output.is_error) {
+            report.sent_on_success(tool);
+        }
+        if let Some(sentence) = report.before_input.get() {
+            return Ok(Err(sentence.clone()));
+        }
+        result.map(Ok)
+    }
+
+    /// The device's start turn when the call starts the device, then the tool: what
+    /// [`ToolSession::run_one`] does once the call is approved.
+    async fn dispatch(
+        &self,
+        parsed: &ParsedCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let call = &parsed.call;
         // An agent's start of a device waits for the Mac's turn (one device starts at a time),
         // and the Mac may refuse it (the agents keep too many devices started). Taken before the
         // device's own turn, so that waiting never holds up the device's other calls.
@@ -845,7 +1058,7 @@ impl ToolSession {
                     "The simulator already uses these services.",
                 ));
             }
-            return super::lifecycle::start_with_services(
+            let result = super::lifecycle::start_with_services(
                 self.host.clone(),
                 device.id.clone(),
                 profile.clone(),
@@ -854,6 +1067,10 @@ impl ToolSession {
                 start,
             )
             .await;
+            if matches!(&result, Ok(output) if !output.is_error) {
+                report.sent_on_success(parsed.tool);
+            }
+            return result;
         }
         // A restart and an erase keep the turn in a task of their own, which finishes what it
         // started even when this call is cancelled.
@@ -863,7 +1080,14 @@ impl ToolSession {
             let turn = if holds_turn {
                 None
             } else {
-                Some(unless_cancelled(self.host.locks.lock(&device.id)).await?)
+                let turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                // As in `execute_on`: the device may have been taken while the call waited.
+                if self.virtual_device.is_none()
+                    && let Err(sentence) = self.ask_holder_again(device).await?
+                {
+                    return Err(ToolFailure::Failed(report.refuse(sentence)));
+                }
+                Some(turn)
             };
             let (host, id) = (self.host.clone(), device.id.clone());
             return if let ToolCall::RestartDevice { slim } = call {
@@ -875,7 +1099,7 @@ impl ToolSession {
         }
         let waited = start.as_ref().and_then(|start| start.note.clone());
         let output = self
-            .execute_on(start, parsed, device, holds_turn, progress)
+            .execute_on(start, parsed, device, holds_turn, progress, report)
             .await;
         match (output, waited) {
             (Ok(mut output), Some(waited)) => {
@@ -896,18 +1120,23 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
     ) -> Result<ToolOutput, ToolFailure> {
         let tool = parsed.tool;
         let call = &parsed.call;
-        let executor = Executor {
+        let executor = || Executor {
+            began: tokio::time::Instant::now(),
             host: &self.host,
             virtual_lease: self
                 .virtual_device
                 .as_ref()
                 .map(|(_, lease)| lease.as_ref()),
             owner: self.owner,
+            refs: &self.refs,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             network_since: self.network_since.get().copied(),
+            holder: self,
+            report,
         };
         match device {
             Some(device)
@@ -918,9 +1147,19 @@ impl ToolSession {
                             call,
                             ToolCall::DescribeUi { refs: true, .. }
                                 | ToolCall::DescribeUi { reach: Some(_), .. }
-                        )) =>
+                        )
+                        // Changing the text size is input to the device; reading is not.
+                        || matches!(call, ToolCall::Accessibility(audit) if audit.options.largest_text)) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                // A person may have taken the device while this call waited for its turn (behind
+                // another connection's run, say): ask its holder again, under the turn, before
+                // the call reaches it. A pinned session asks its lease below.
+                if self.virtual_device.is_none()
+                    && let Err(sentence) = self.ask_holder_again(device).await?
+                {
+                    return Err(ToolFailure::Failed(report.refuse(sentence)));
+                }
                 if self.virtual_device.is_some() || tool == Tool::ClearAppData {
                     if self
                         .host
@@ -935,7 +1174,9 @@ impl ToolSession {
                     {
                         return Err(ToolFailure::Denied("The virtual device changed.".into()));
                     }
-                    if let Some(lease) = self.device_holds() {
+                    if self.virtual_device.is_some()
+                        && let Some(lease) = self.device_holds()
+                    {
                         unless_cancelled(lease.agent_call(&device.id))
                             .await?
                             .map_err(ToolFailure::Denied)?;
@@ -954,9 +1195,15 @@ impl ToolSession {
                     })
                     .await;
                 }
-                executor.execute(parsed, Some(device), true, progress).await
+                executor()
+                    .execute(parsed, Some(device), true, progress)
+                    .await
             }
-            _ => executor.execute(parsed, device, holds_turn, progress).await,
+            _ => {
+                executor()
+                    .execute(parsed, device, holds_turn, progress)
+                    .await
+            }
         }
     }
 
@@ -1568,7 +1815,8 @@ impl ToolSession {
         let groups = step_runner::groups(lines);
         let mut run = step_runner::StepRun::begin(self, device, &groups).await?;
         for group in groups {
-            if run.run(group).await? == step_runner::Flow::Stopped {
+            let next = lines.get(run.lines_run() + group.len());
+            if run.run(group, next).await? == step_runner::Flow::Stopped {
                 break;
             }
         }
@@ -1597,15 +1845,63 @@ impl ToolSession {
             let number = index + 1;
             let last = number == total;
             let name = step.parsed.tool.name();
+            // A person may have taken the device since the batch began, or since the last step:
+            // its holder is asked again before each step. Giving the device back asks nothing,
+            // as in `call`.
+            if let Some(device) = device
+                && step.parsed.tool != Tool::ReleaseDevice
+                && let Err(sentence) = self.ask_holder_again(device).await?
+            {
+                return Ok(Self::no_longer_held_at(
+                    content,
+                    (number, total, name),
+                    0,
+                    &sentence,
+                ));
+            }
+            let began = tokio::time::Instant::now();
             let mut recorder =
                 ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
             recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
+            let mut report = exec::CallReport::default();
             let result = {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.batch_step(step, device, &progress, &note).await
+                self.batch_step(step, device, &progress, &note, &mut report)
+                    .await
             };
+            // A step that took a while may have read the screen after a person took the device:
+            // the holder is asked again before what it said goes into the result, as a call
+            // made on its own asks (`exec::Executor::may_show_screen`). Giving the device back
+            // asks nothing.
+            // Conditions can read before dispatch. Plain steps start at device contact,
+            // after approval and compilation, just like calls made on their own.
+            let first_read = if step.when.is_some() || step.repeat_until.is_some() {
+                Some(&began)
+            } else {
+                report.dispatched.get()
+            };
+            let late = step.parsed.tool != Tool::ReleaseDevice
+                && first_read
+                    .is_some_and(|start| start.elapsed() >= exec::ASK_BEFORE_A_LATE_SCREEN);
+            // A repetition's report belongs to the last attempt. Its receipt says what
+            // was sent without revealing the count, the match or the reason the loop ended.
+            let action = report.action();
+            let action = action.as_deref().map(without_receipt);
+            if let Some(sentence) = report.withheld.get() {
+                recorder.finish(
+                    ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                    None,
+                );
+                return Ok(Self::withheld(
+                    content,
+                    (number, total, name),
+                    action,
+                    withholds(step, return_ui, last),
+                    sentence,
+                ));
+            }
             let outcome = match result {
                 Ok(outcome) => outcome,
                 Err(ToolFailure::Cancelled) => {
@@ -1613,12 +1909,28 @@ impl ToolSession {
                     return Err(ToolFailure::Cancelled);
                 }
                 Err(failure) => {
+                    let declined = matches!(failure, ToolFailure::Denied(_));
                     let message = failure.to_string();
                     Self::finish_failure(
                         &mut recorder,
                         failure,
                         step.parsed.call.carries_typed_text(),
                     );
+                    // A failure can repeat what the step read, as a wait that ran out does. One
+                    // that is the holder's own refusal read nothing after it.
+                    if late
+                        && !declined
+                        && !report.refused()
+                        && let Err(sentence) = self.may_show_screen(device).await?
+                    {
+                        return Ok(Self::withheld(
+                            content,
+                            (number, total, name),
+                            action,
+                            withholds(step, return_ui, last),
+                            &sentence,
+                        ));
+                    }
                     content.push(Content::Text(format!(
                         "Stopped at step {number} of {total} ({name}): {message}"
                     )));
@@ -1639,6 +1951,18 @@ impl ToolSession {
                         ),
                         output.summary.clone(),
                     );
+                    // With `return_ui`, a wait that ran out carries the screen it was left at.
+                    if (return_ui || late)
+                        && let Err(sentence) = self.may_show_screen(device).await?
+                    {
+                        return Ok(Self::withheld(
+                            content,
+                            (number, total, name),
+                            action,
+                            withholds(step, return_ui, last),
+                            &sentence,
+                        ));
+                    }
                     return Ok(Self::stopped_at(
                         content,
                         (number, total, name),
@@ -1648,9 +1972,22 @@ impl ToolSession {
                 }
                 StepOutcome::Stopped { message, tree } => {
                     recorder.finish(ActivityOutcome::Failed(message.clone()), None);
+                    // How the repetition or the `when` wait ended is a read of the device too.
+                    if (return_ui || late)
+                        && let Err(sentence) = self.may_show_screen(device).await?
+                    {
+                        return Ok(Self::withheld(
+                            content,
+                            (number, total, name),
+                            action,
+                            withholds(step, return_ui, last),
+                            &sentence,
+                        ));
+                    }
                     let screen = match device {
                         Some(device) if return_ui => Some(steps::final_screen(
                             &self.host,
+                            &self.refs,
                             &device.id,
                             tree,
                             steps.iter().last().is_some_and(|s| s.ui_interactive_only),
@@ -1666,15 +2003,38 @@ impl ToolSession {
                         None => Self::stopped_at(content, (number, total, name), message, false),
                     });
                 }
+                StepOutcome::NoLongerHeld { sentence, runs } => {
+                    recorder.finish(
+                        ActivityOutcome::Failed(format!("Stopped: {NO_LONGER_HELD}")),
+                        None,
+                    );
+                    return Ok(Self::no_longer_held_at(
+                        content,
+                        (number, total, name),
+                        runs,
+                        &sentence,
+                    ));
+                }
                 other => other,
             };
             let output = match outcome {
-                StepOutcome::Stopped { .. } => unreachable!("handled above"),
+                StepOutcome::Stopped { .. } | StepOutcome::NoLongerHeld { .. } => {
+                    unreachable!("handled above")
+                }
                 StepOutcome::Ran(output) => {
                     recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
                     // The last action already acquired the matching tree under the
                     // device lock. Forward its JSON unchanged, without a second read.
                     if return_ui && last {
+                        if let Err(sentence) = self.may_show_screen(device).await? {
+                            return Ok(Self::withheld(
+                                content,
+                                (number, total, name),
+                                action,
+                                withholds(step, return_ui, last),
+                                &sentence,
+                            ));
+                        }
                         let mut result = output;
                         result.content.extend(content);
                         return Ok(result);
@@ -1687,11 +2047,12 @@ impl ToolSession {
                     skipped.push(number);
                     if return_ui && last {
                         // Nothing was sent after the read that decided the skip, so that read
-                        // is the screen as it is now.
+                        // is the screen as it is now; the holder was asked after it.
                         let device = device.expect("a step with when has a device");
                         let action = format!("Step {number} ({name}) skipped: {reason}.");
                         let mut screen = vec![Content::Text(steps::final_screen(
                             &self.host,
+                            &self.refs,
                             &device.id,
                             tree,
                             step.ui_interactive_only,
@@ -1712,9 +2073,20 @@ impl ToolSession {
                     let text = output.joined_text();
                     recorder.finish(ActivityOutcome::Succeeded, Some(text.clone()));
                     if return_ui && last {
+                        // How many runs it took is how the repetition ended.
+                        if let Err(sentence) = self.may_show_screen(device).await? {
+                            return Ok(Self::withheld(
+                                content,
+                                (number, total, name),
+                                action,
+                                withholds(step, return_ui, last),
+                                &sentence,
+                            ));
+                        }
                         let device = device.expect("a repeated step has a device");
                         let mut screen = vec![Content::Text(steps::final_screen(
                             &self.host,
+                            &self.refs,
                             &device.id,
                             tree,
                             step.ui_interactive_only,
@@ -1731,6 +2103,15 @@ impl ToolSession {
                     output
                 }
             };
+            if late && let Err(sentence) = self.may_show_screen(device).await? {
+                return Ok(Self::withheld(
+                    content,
+                    (number, total, name),
+                    action,
+                    withholds(step, return_ui, last),
+                    &sentence,
+                ));
+            }
             let text = output.joined_text();
             content.push(Content::Text(format!("Step {number} ({name}): {text}")));
             if step.include_image {
@@ -1803,6 +2184,124 @@ impl ToolSession {
         }
     }
 
+    /// The result of a batch whose device's holder refused it at step `number` of `total`: before
+    /// the step when `runs` is 0, or after that many runs of a step under `repeat_until`. Nothing
+    /// more reached the device, and no screen is returned.
+    fn no_longer_held_at(
+        mut content: Vec<Content>,
+        (number, total, name): (usize, usize, &str),
+        runs: usize,
+        sentence: &str,
+    ) -> ToolOutput {
+        let first_not_run = if runs == 0 { number } else { number + 1 };
+        let not_run = match total + 1 - first_not_run {
+            0 => String::new(),
+            1 => format!(" Step {total} did not run."),
+            _ => format!(" Steps {first_not_run}–{total} did not run."),
+        };
+        let at = match runs {
+            0 => format!("Stopped before step {number} of {total} ({name})"),
+            1 => format!("Stopped at step {number} of {total} ({name}) after its first run"),
+            runs => format!("Stopped at step {number} of {total} ({name}) after {runs} runs"),
+        };
+        content.push(Content::Text(format!(
+            "{at}: {}{not_run}",
+            no_longer_held(sentence)
+        )));
+        let at = if runs == 0 { "before" } else { "at" };
+        ToolOutput {
+            content,
+            summary: Some(format!(
+                "Batch stopped {at} step {number} of {total}: {NO_LONGER_HELD}"
+            )),
+            is_error: true,
+        }
+    }
+
+    /// Asks the device's holder once more before a batch hands back a screen it read (the last
+    /// step's with `return_ui`, or the one a step was left at): a screen read once a person had
+    /// taken the device is not the agents' to see. The inner `Err` is the holder's sentence.
+    async fn may_show_screen(
+        &self,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<Result<(), String>, ToolFailure> {
+        match device {
+            Some(device) => self.ask_holder_again(device).await,
+            None => Ok(Ok(())),
+        }
+    }
+
+    /// The result of a batch whose device's holder refused it once step `number` of `total` had
+    /// run, before anything it read was handed back: the step's action when it has one (what it
+    /// sent, without what it read after), and why nothing more of it follows. A step that ran
+    /// out of time reads the same as one that did not, so how its wait ended stays unsaid. JSON,
+    /// first, when the step's result would have been JSON.
+    fn withheld(
+        mut content: Vec<Content>,
+        (number, total, name): (usize, usize, &str),
+        action: Option<&str>,
+        (kind, json): (exec::Withheld, bool),
+        sentence: &str,
+    ) -> ToolOutput {
+        let not_run = match total - number {
+            0 => String::new(),
+            1 => format!(" Step {total} did not run."),
+            _ => format!(" Steps {}–{total} did not run.", number + 1),
+        };
+        let why = kind.sentence(sentence);
+        if json {
+            let mut result = serde_json::Map::new();
+            if let Some(action) = action {
+                result.insert("action".into(), Value::String(action.to_owned()));
+            }
+            result.insert(
+                "stopped".into(),
+                Value::String(format!(
+                    "Stopped at step {number} of {total} ({name}).{not_run}"
+                )),
+            );
+            result.insert(kind.key().into(), Value::String(why));
+            content.insert(0, Content::Text(Value::Object(result).to_string()));
+        } else {
+            content.push(Content::Text(match action {
+                Some(action) => {
+                    format!("Stopped at step {number} of {total} ({name}): {action}{not_run}")
+                }
+                None => format!("Stopped at step {number} of {total} ({name}).{not_run}"),
+            }));
+            content.push(Content::Text(why));
+        }
+        ToolOutput {
+            content,
+            summary: Some(format!(
+                "Batch stopped at step {number} of {total}: {NO_LONGER_HELD}"
+            )),
+            is_error: true,
+        }
+    }
+
+    /// One run of a batch step's tool, after `runs` earlier runs of it under `repeat_until`. A
+    /// call the device's holder refused after its approval did not run: it stops the batch.
+    async fn run_step_once(
+        &self,
+        step: &BatchStep,
+        device: Option<&DeviceDescriptor>,
+        runs: usize,
+        progress: &(dyn Fn(String) + Send + Sync),
+        note: &(dyn Fn(String) + Send + Sync),
+        report: &exec::CallReport,
+    ) -> Result<StepOutcome, ToolFailure> {
+        Ok(
+            match self
+                .run_unless_taken(&step.parsed, device, true, progress, note, report)
+                .await?
+            {
+                Ok(output) => StepOutcome::Ran(output),
+                Err(sentence) => StepOutcome::NoLongerHeld { sentence, runs },
+            },
+        )
+    }
+
     /// One step of a batch: its `when` judged on a live read, then the step itself, once or
     /// under `repeat_until`.
     async fn batch_step(
@@ -1811,12 +2310,12 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
+        report: &mut exec::CallReport,
     ) -> Result<StepOutcome, ToolFailure> {
         if step.when.is_none() && step.repeat_until.is_none() {
             return self
-                .run_one(&step.parsed, device, true, progress, note)
-                .await
-                .map(StepOutcome::Ran);
+                .run_step_once(step, device, 0, progress, note, report)
+                .await;
         }
         let device = device.ok_or_else(|| {
             ToolFailure::Invalid("when and repeat_until need a device to read.".into())
@@ -1826,6 +2325,11 @@ impl ToolSession {
         let mut judged = None;
         if let Some(condition) = &step.when {
             let (held, tree) = steps::judge(session, condition).await?;
+            // The wait may have lasted minutes, and a person may have taken the device meanwhile:
+            // ask its holder again before the step runs, or the screen it read is handed back.
+            if let Err(sentence) = self.ask_holder_again(device).await? {
+                return Ok(StepOutcome::NoLongerHeld { sentence, runs: 0 });
+            }
             if !held {
                 let waited = if condition.timeout_ms > 0 {
                     format!(" within {} ms", condition.timeout_ms)
@@ -1839,15 +2343,20 @@ impl ToolSession {
         }
         let Some(repeat) = &step.repeat_until else {
             return self
-                .run_one(&step.parsed, Some(device), true, progress, note)
-                .await
-                .map(StepOutcome::Ran);
+                .run_step_once(step, Some(device), 0, progress, note, report)
+                .await;
         };
         let condition = &repeat.condition;
         let wanted = steps::describe(condition);
         let mut before = match judged {
             Some(tree) => tree,
-            None => steps::read(session).await?,
+            None => {
+                let tree = steps::read(session).await?;
+                if let Err(sentence) = self.ask_holder_again(device).await? {
+                    return Ok(StepOutcome::NoLongerHeld { sentence, runs: 0 });
+                }
+                tree
+            }
         };
         if steps::holds(condition, &before) {
             return Ok(StepOutcome::Repeated {
@@ -1858,19 +2367,35 @@ impl ToolSession {
         let max = usize::from(repeat.max_times);
         let mut last = String::new();
         for run in 1..=max {
+            // The initial read above was checked. Check again between successive runs.
+            if run > 1
+                && let Err(sentence) = self.ask_holder_again(device).await?
+            {
+                return Ok(StepOutcome::NoLongerHeld {
+                    sentence,
+                    runs: run - 1,
+                });
+            }
+            // Each repetition can send a different action, including a different launch PID.
+            // Only the current attempt can describe the result we are about to withhold.
+            if run > 1 {
+                *report = exec::CallReport::default();
+            }
             progress(format!(
                 "{} (run {run} of at most {max})",
                 step.parsed.call.summary()
             ));
-            let output = self
-                .run_one(&step.parsed, Some(device), true, progress, note)
+            let output = match self
+                .run_step_once(step, Some(device), run - 1, progress, note, report)
                 .await
-                .map_err(|failure| match failure {
-                    ToolFailure::Failed(message) => {
-                        ToolFailure::Failed(format!("Run {run}: {message}"))
-                    }
-                    other => other,
-                })?;
+            {
+                Ok(StepOutcome::Ran(output)) => output,
+                Ok(other) => return Ok(other),
+                Err(ToolFailure::Failed(message)) => {
+                    return Err(ToolFailure::Failed(format!("Run {run}: {message}")));
+                }
+                Err(other) => return Err(other),
+            };
             last = output.joined_text();
             if output.is_error {
                 return Err(ToolFailure::Failed(format!("Run {run}: {last}")));
@@ -1921,6 +2446,111 @@ impl ToolSession {
     }
 }
 
+/// An agent's lease on a pinned device, which answers as [`ToolSession::claim`] does for the
+/// Mac's device sessions: a refusal drops what the lease's session read from the device, and
+/// only that. Every ask of the session, early, late or just before a touch, goes through it.
+struct ForgetsOnRefusal {
+    host: Arc<ToolHost>,
+    lease: Arc<dyn DeviceHolds>,
+    owner: RefOwner,
+}
+
+#[async_trait::async_trait]
+impl DeviceHolds for ForgetsOnRefusal {
+    async fn agent_call(&self, device_id: &str) -> Result<(), String> {
+        let answer = self.lease.agent_call(device_id).await;
+        if answer.is_err() {
+            self.host.ax_refs.forget(device_id, &self.owner);
+        }
+        answer
+    }
+
+    async fn release(&self, device_id: &str) -> bool {
+        self.lease.release(device_id).await
+    }
+
+    async fn begin_start(&self, device_id: &str) -> Result<Option<String>, String> {
+        self.lease.begin_start(device_id).await
+    }
+
+    async fn end_start(&self, device_id: &str) {
+        self.lease.end_start(device_id).await
+    }
+}
+
+/// A call's long phase (a build, a wait before a screen read) asks the holder as a run does
+/// between its commands: see [`ToolSession::ask_holder_again`].
+#[async_trait::async_trait]
+impl exec::HolderCheck for ToolSession {
+    async fn ask_again(&self, device_id: &str) -> Result<Result<(), String>, ToolFailure> {
+        match self.device_holds() {
+            Some(holds) => unless_cancelled(self.claim(device_id, holds.as_ref())).await,
+            None => Ok(Ok(())),
+        }
+    }
+}
+
+/// A touch's text without the first line a verified touch puts there for programs to read
+/// (where it landed): the sentence after it says the same.
+fn without_receipt(text: &str) -> &str {
+    match text.split_once('\n') {
+        Some((first, rest)) if super::reach::receipt(first).is_some() => rest,
+        _ => text,
+    }
+}
+
+/// What a batch step withholds once the device's holder refused it (see
+/// [`ToolSession::withheld`]), and whether its result would have been JSON. Both follow from
+/// what the step asked for, never from how it ended.
+fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, bool) {
+    // With `return_ui`, the batch hands back the screen its last step left, as JSON.
+    if return_ui && last {
+        return (exec::Withheld::Screen, true);
+    }
+    withholds_call(&step.parsed)
+}
+
+/// What a call withholds once the device's holder refused it after it read the device, and
+/// whether its result would have been JSON, from what it asked for (see [`withholds`]).
+pub(super) fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
+    let observation = parsed.observation.as_deref();
+    let (screen, json) = match &parsed.call {
+        ToolCall::Settle(options)
+        | ToolCall::Tap {
+            settle: Some(options),
+            ..
+        }
+        | ToolCall::DoubleTap {
+            settle: Some(options),
+            ..
+        }
+        | ToolCall::LongPress {
+            settle: Some(options),
+            ..
+        } => (true, options.json),
+        ToolCall::WaitFor {
+            screen: Some(screen),
+            ..
+        } => (true, screen.json),
+        ToolCall::Navigation(super::navigation::NavigationCall::Rotate(_, Some(_))) => {
+            (false, true)
+        }
+        ToolCall::DescribeUi { json, .. } => (true, *json),
+        ToolCall::Screenshot { .. } => (true, false),
+        ToolCall::Accessibility(audit) => (true, audit.json),
+        _ => (
+            observation.is_some_and(|o| o.snapshot || o.diff || o.settle),
+            observation.map_or(parsed.requested_json, |o| o.json),
+        ),
+    };
+    let kind = if screen {
+        exec::Withheld::Screen
+    } else {
+        exec::Withheld::Outcome
+    };
+    (kind, json)
+}
+
 /// What one batch step did.
 enum StepOutcome {
     Ran(ToolOutput),
@@ -1939,6 +2569,13 @@ enum StepOutcome {
     Stopped {
         message: String,
         tree: UiElement,
+    },
+    /// The device's holder refused the step with `sentence` (a person took the device) after
+    /// `runs` runs of it under `repeat_until`; with 0, before it reached the device, after its
+    /// `when` wait or its approval.
+    NoLongerHeld {
+        sentence: String,
+        runs: usize,
     },
 }
 
@@ -2032,5 +2669,83 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
             device.state == DeviceState::Booted
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ax_refs::{self, SnapshotFilter};
+    use crate::device::DeviceRegistry;
+    use crate::host::{FixedApprovals, NoObserver};
+    use crate::model::Rect;
+    use crate::testing::FakeBackend;
+    use serde_json::json;
+
+    /// Exercise the internal readers without widening the tools offered on pinned connections.
+    #[tokio::test(start_paused = true)]
+    async fn run_and_review_screens_belong_to_their_reader() {
+        let backend = Arc::new(FakeBackend::new());
+        let id = "FAKE-IPHONE";
+        let phone = backend.fake_session(id).unwrap();
+        let tree = UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![
+            UiElement::new("Button", Rect::new(20., 200., 120., 40.)).label("Private"),
+        ]);
+        phone.set_ui_tree(tree);
+        let mut host = ToolHost::new(
+            DeviceRegistry::new(vec![backend]),
+            Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+            Arc::new(NoObserver),
+        );
+        let folder = std::env::temp_dir().join(format!("reviews-{}", uuid::Uuid::new_v4()));
+        host.reviews = Arc::new(crate::review::ReviewStore::new(folder.clone()));
+        let host = Arc::new(host);
+        let mut session = ToolSession::new(host.clone(), AgentClient::new("Test Agent"));
+        session.refs = RefOwner::Lease("lease".into());
+        for (tool, args) in [
+            ("wait_for", json!({"label":"Private","return_ui":true})),
+            (
+                "batch",
+                json!({"return_ui":true,"steps":[
+                    {"tool":"tap","arguments":{"label":"Absent"},"when":{"label":"Absent"}}
+                ]}),
+            ),
+            ("run_steps", json!({"commands":"tap \"Absent\""})),
+            (
+                "save_review",
+                json!({"format":"json", "notes":[{"text":"Change the button"}]}),
+            ),
+        ] {
+            let mut args = args;
+            args["device"] = json!(id);
+            let local =
+                UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![
+                    UiElement::new("Button", Rect::new(20., 200., 120., 40.)).label("Local"),
+                ]);
+            ax_refs::lock(&host.ax_refs, &RefOwner::Agents).snapshot(
+                id,
+                local,
+                SnapshotFilter::default(),
+            );
+            host.ax_refs.forget(id, &session.refs);
+            let output = session.call(tool, args.as_object().unwrap()).await.unwrap();
+            assert_eq!(
+                output.is_error,
+                tool == "run_steps",
+                "{}",
+                output.joined_text()
+            );
+            assert!(
+                output.joined_text().contains("Private"),
+                "{tool}: {}",
+                output.joined_text()
+            );
+            for (owner, label) in [(&session.refs, "Private"), (&RefOwner::Agents, "Local")] {
+                let mut refs = ax_refs::lock(&host.ax_refs, owner);
+                let (_, screen) = refs.get(id).unwrap().latest_screen().unwrap();
+                assert!(screen.contains(label), "{tool}: {screen}");
+            }
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

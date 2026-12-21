@@ -282,11 +282,20 @@ tether goal "Sign in as someone@example.com with password example-password, open
   --app com.example.app
 ```
 
-The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined` or
-`model_error`), then the answer, every command that ran by reply, and the screen with refs.
+The result starts with a status (`done`, `handoff`, `step_limit`, `failed`, `declined`, `taken`
+or `model_error`), then the answer, every command that ran by reply, and the screen with refs.
 `--max-steps` caps the replies (15 by default, 40 at most); raise `--timeout` for a goal that may
 take more than five minutes. The model's `wait` commands run only for something the goal names or
 a screen has shown it, so name in the goal what a slow step ends on ("until Paid shows").
+
+A goal has ten minutes from the moment it takes its turn on the device,
+including model startup, approvals and every reply. A longer client
+`--timeout` cannot extend that limit. When time runs out, Tether stops
+requesting commands and cancels the current one. An action already sent
+can finish. Tether keeps the turn until that action settles, so the error
+can arrive later. A timeout returns `Status: timeout` without a screen or
+replay script. Inspect the device before continuing. Never repeat an action
+whose outcome is uncertain.
 
 A goal that ends `done` also returns the commands that reached it as one text for `tether steps`,
 and `--save <file>` writes that text to a file, so the same steps can be done again without a
@@ -816,6 +825,10 @@ tether review resolve r1 1 "Moved price onto the Reserve button"
 tether review resolve r1 2 "Sign in with Face ID to verify checkout" --needs-user
 ```
 
+When the person submits a review with elements, use the refs on the saved notes. The latest
+screen they shared becomes the local agents' next diff baseline. A discarded draft or a review
+saved without elements leaves it alone.
+
 ## Approvals in a terminal
 
 Without the app, a `tether` command typed in a terminal asks its approvals there when nobody
@@ -831,8 +844,42 @@ A Mac joined to a fleet hub, or one started with `tether serve --device-sessions
 device for one holder at a time. Every agent and every `tether` command on the Mac counts as one
 holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
-device. `tether release <device>` gives a device back at once; one the agents leave alone for the
-grace period is released by itself. Such a Mac also refuses a free device while it is too busy,
+device.
+
+If someone takes control during `tether steps`, `tether batch` or `tether goal`, the run stops
+before the next command or when the current step finishes reading the device. A goal reports
+status `taken`. The result says what ran and what was skipped. If control changes while
+the model starts, it never gets the opening screen. If a model request fails after takeover,
+the reply still leaves out the screen.
+
+A command waiting for a turn or approval sends no input. A command that reads the screen to
+choose a target checks again before its first touch. The same check follows reading the
+orientation, hinge position or display size, and waiting for the last touch before closing
+an app. Tether also checks after reading a preference, language or setting to change and
+after preparing a file replacement. A declined approval still reports the refusal.
+If control changes during a build, `tether build-run` skips the install. If the app
+has already launched, the result says so. During a gesture lasting a second or more,
+Tether checks control every quarter second. A path swipe, drag, pinch or scripted gesture
+can stop partway. A straight swipe or long press sent as one request can run to its end,
+up to 60 seconds. A button hold, typed string or key sequence can finish too. Do not
+repeat input already sent.
+
+After takeover, a command that ran for a second or more since the last check fails and
+reports what it sent. The Mac withholds the screen, its changes and the outcome of any wait.
+This applies to `tether wait-for`, `tether settle`, actions with `--settle`, `--return-ui` or a
+wait, launches, scroll searches and accessibility checks at the largest text size. A
+receipt can confirm a picker tap, slider drag, alert answer, scroll or rotation request
+without saying what appeared afterwards. An alert tap counts even if the alert stayed
+open. An interrupted key sequence reports how many keys it sent. A file write can name
+the tool without returning a path or contents. Tether checks control before correcting
+a slider, tapping the next picker row or setting the next hinge angle. Reading elements
+and capturing a screenshot count toward that time. A withheld screenshot or new review
+is never saved. When the holder refuses a command or withholds its result, the agents
+lose their refs for that device. Run `tether elements --refs` again once you have it back.
+If no call was refused or withheld, earlier refs can still work.
+
+`tether release <device>` gives a device back at once; one the agents leave alone for the grace
+period is released by itself. Such a Mac also refuses a free device while it is too busy,
 starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
 long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
 <percent|off>` and `--agent-devices <count|auto>` set both

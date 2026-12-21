@@ -292,7 +292,9 @@ tooltip and to screen readers: off, on, waiting for a click, that the device has
 that the host sends none, that only the person using the device hears it, and that the Mac lacks
 the permission below. One device plays at a time, the selected one, also when the page shows
 several. In a hidden tab the page plays nothing, but keeps listening, so the Mac stays silent while
-you look at another tab.
+you look at another tab. On a host that keeps sessions, listening follows a device you already
+hold. Your sound preference stays on when a session ends. Changing layouts or unlocking audio
+cannot reopen the device.
 
 | Device | Sound in the page |
 | --- | --- |
@@ -366,17 +368,24 @@ context menu chooses between the canvas, which is what the button shows until yo
 Grid of equal tiles, and the browser remembers the choice. The browser also remembers whether the
 canvas shows, which devices are on it and where, separately for each Mac it pairs with.
 
-- The first time it shows, the canvas takes the running devices. The + button beside the toolbar
-  adds a running device, or starts a stopped simulator or emulator and adds it; a device's context
-  menu, in the sidebar or on its name, has Add to Canvas and Remove from Canvas, and the context
-  menu of the empty space adds a device, arranges the devices and zooms to fit. A sidebar row
-  dragged onto the canvas is added where it is dropped. Delete removes the selected device, unless
+- The first time you open the canvas, it shows up to four running devices. On a Mac that keeps
+  [one person per device](#one-person-per-device), the canvas and Grid wait for the session list
+  and preview only your devices and those an agent drives. If all are free, the canvas starts
+  empty. Restoring a saved layout, switching views or reconnecting leaves free devices free.
+  Choose **Open** on an existing tile, **Add to Canvas** or **Focus** in the Grid to open one.
+  Automatic previews on a Mac that keeps sessions need protocol 15 on both ends. With an older
+  Mac, choose devices individually or update the Mac and reload Web Remote.
+- The + button beside the toolbar adds a running device or starts a stopped simulator or emulator
+  and adds it. Open the context menu on a device's name or sidebar row to add it to the canvas
+  or remove it. Use the context menu on the empty space to add a device, arrange the devices
+  or zoom to fit. Drag a sidebar row onto the canvas to place the device where you drop it.
+  Delete removes the selected device, unless
   the device has the keyboard (after a click on the device itself, or with Capture Keyboard on); a
   click on its name or on the empty space takes the keyboard back. A device on the canvas that is
   not running shows a Start button in its place.
-- The canvas holds nine devices, and takes up to four by itself the first time. Neither the Mac
-  app nor `tether serve` limits the streams one browser runs; each device on the canvas costs the
-  Mac a capture and an encoder and the browser a decoder, so the page stops there.
+- The canvas holds nine devices. Each stream needs a capture and an encoder on the Mac and a
+  decoder in the browser. The page sets this limit. Neither the Mac app nor `tether serve`
+  limits the number of streams one browser runs.
 - Arrange lines the devices up in one row at their real proportions. Drag a device's name to move
   it; the handle at the selected device's corner resizes it. A device that turns or folds keeps its
   place and size.
@@ -402,14 +411,17 @@ person at a time. Without either, nothing here shows and every browser can use e
 
 - **Each device says who has it**, in words, under its name in the sidebar: Free, Yours, In use by
   a named person, An agent is driving it, or Waiting for a named person with the minutes left.
-  Opening a free device, running or not, makes it yours.
+  Opening a free device, running or not, makes it yours. The browser remembers the selected
+  row when you reload. If that device is free, choose **Open** to start a session. If the
+  device disappears, the page waits for your choice instead of opening a different one.
 - **Someone else's device** shows who has it and since when instead of its picture. While it
   waits for its person, Take Over… asks first and then gives it to you; its person is told who
   took it and when as soon as they come back. A person who is still connected keeps their
   device.
 - **A device an agent drives** shows its live picture with a line above it saying so; it takes no
   input from the page until you choose Take Control… and confirm, after which the agents' calls
-  on it are refused until your session ends.
+  on it are refused until your session ends. The browser discards keys, taps and scrolls made
+  while watching. After confirmation, repeat only the input you still intend to send.
 - **When a session ends**, however it ends (you end it, someone takes the device over, its time
   runs out or your access is removed), what it started on the device ends with it before anyone
   else gets the device. Its live pictures stop. Calls, flow steps, app installs and media imports
@@ -439,16 +451,19 @@ person at a time. Without either, nothing here shows and every browser can use e
   take control. The separate administrator transfer in Fleet uses session IDs.
 - **On a device someone else has**, an agent or a person, what acts on it is switched off with
   the reason at the top of the menu: in More Actions, in its row's context menu, and the keyboard
-  shortcuts that act (Home, rotating, Open URL, the software keyboard). What only looks, such as
-  Copy Screen, a screenshot or Reconnect, stays.
+  shortcuts that act (Home, rotating, Open URL, the software keyboard). Inspector tools that
+  query the device wait until you have control. You can still watch an agent's picture.
 - **Your own device** has a line above it with End Session, which frees it at once; a simulator or
   emulator your session started is then shut down, and one that was already running keeps
   running. The page then says the session ended and offers Use Again; it does not take the
   device again by itself, not even after someone else has used it and freed it. The same holds
   for a session the Mac or the hub ended while you were connected (the page says why and offers
   Try Again), and when the network drops and comes back, or the hub restarts, in between: the
-  tab says what it said before. A picture that was running when the connection dropped starts
-  again by itself when it is back.
+  tab says what it said before. Switching layouts or changing the video codec also leaves that
+  picture stopped. When a connection returns, the canvas and Grid check the current sessions
+  before resuming a preview. A frozen review belongs to the session where you started it.
+  Save notes before ending the session. If it ends in another tab, start a new review on the
+  current screen.
 - **Leaving** keeps the device for you for the grace period: closing the tab, reloading, a minute
   of sleep or a dropped network, and on the canvas each of its devices you leave alone, all only
   start the wait. Coming back within it, from any browser you joined with or from the device's
