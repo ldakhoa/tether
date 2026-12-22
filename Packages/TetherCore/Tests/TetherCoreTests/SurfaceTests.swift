@@ -89,4 +89,22 @@ struct SurfaceTests {
         for (index, surface) in used.enumerated() where index != 5 { surface.decrementUseCount() }
         #expect(!used.contains { $0 === next(width: 32) })
     }
+
+    @Test("Surfaces that were needed for a moment are kept for a while, but not for good")
+    func ringShrinks() throws {
+        var ring = SurfaceRing()
+        func next() -> IOSurface? { ring.next(width: 16, height: 16) }
+        /// How many different ones the next pictures are drawn into.
+        func drawnInto(_ pictures: Int) throws -> Int {
+            Set(try (0..<pictures).map { _ in try #require(next()) }.map(ObjectIdentifier.init)).count
+        }
+        var holds = try (0..<7).map { _ in SurfaceHold(try #require(next())) }
+        #expect(Set(holds.map { ObjectIdentifier($0.surface) }).count == 7)
+        // One stays on screen. The other six are there for the next burst, until three have been enough
+        // for a few seconds.
+        holds.removeLast(6)
+        #expect(try drawnInto(50) == 6)
+        _ = try drawnInto(200)
+        #expect(try drawnInto(50) == 3)
+    }
 }

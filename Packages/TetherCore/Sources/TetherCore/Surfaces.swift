@@ -68,13 +68,17 @@ public final class SurfaceHold: @unchecked Sendable {
 /// The surfaces a source draws its pictures into, one after the other.
 ///
 /// A picture may be on screen, wait for its time or be in an encoder when the next one comes. Then its
-/// surface is in use, and the ring passes over it: a picture never changes while someone shows it.
+/// surface is in use, and the ring passes over it: a picture never changes while someone shows it. The
+/// ring grows while every surface is in use, and shrinks once it has been larger than needed for a while:
+/// the screen of a large device takes 18 MB, but a new surface takes four times as long to fill.
 public struct SurfaceRing {
     /// So many are used in turn even when they are free: someone may be reading the newest picture for
     /// a moment without saying so.
     private static let fewest = 3
     /// More pictures than are in use at once. When they all are, someone has stopped letting go of them.
     private static let most = 8
+    /// After so many pictures in a row that did not need it, a surface goes.
+    private static let patience = 60
 
     private struct Format: Equatable {
         var width: Int
@@ -86,6 +90,8 @@ public struct SurfaceRing {
     private var format: Format?
     /// The one drawn into last is at the end.
     private var surfaces: [IOSurface] = []
+    /// How many pictures in a row have found more free ones than needed.
+    private var ample = 0
 
     public init() {}
 
@@ -99,9 +105,16 @@ public struct SurfaceRing {
             self.format = format
             surfaces.removeAll()
         }
-        if surfaces.count >= Self.fewest, let index = surfaces.firstIndex(where: { !$0.isInUse }) {
-            surfaces.append(surfaces.remove(at: index))
-            return surfaces.last
+        let free = surfaces.indices.filter { !surfaces[$0].isInUse }
+        ample = free.count > Self.fewest ? ample + 1 : 0
+        if surfaces.count >= Self.fewest, let index = free.first {
+            let surface = surfaces.remove(at: index)
+            if ample == Self.patience {
+                surfaces.remove(at: free[1] - 1)
+                ample = 0
+            }
+            surfaces.append(surface)
+            return surface
         }
         guard surfaces.count < Self.most,
               let surface = IOSurface.picture(width: width, height: height, pixelFormat: pixelFormat, colorSpaceName: colorSpaceName)
