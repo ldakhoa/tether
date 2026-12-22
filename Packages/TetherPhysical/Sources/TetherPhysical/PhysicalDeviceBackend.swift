@@ -186,6 +186,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         /// How long a session left on screenshots over USB waits before a listing makes it try
         /// the live stream again.
         var captureRetry: Duration = .seconds(20)
+        /// How long macOS's screen capture may take to show its first picture, while the device's
+        /// screen is on and unlocked, before the mirror returns to the display stream.
+        var captureFirstPicture: Duration = .seconds(8)
         /// How long a display stream that failed for the first time waits before it is tried again.
         var streamRetry: Duration = .seconds(15)
         /// How long a start waits before it is repeated when the device's stream server is busy.

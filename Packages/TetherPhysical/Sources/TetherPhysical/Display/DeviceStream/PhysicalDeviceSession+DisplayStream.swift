@@ -44,7 +44,7 @@ extension PhysicalDeviceSession {
 
     /// Whether the mirror belongs on macOS's screen capture while the device is on USB.
     func wantsCapture(_ mirror: Mirror) -> Bool {
-        mirror.prefersSound || !usesDisplayStream(mirror)
+        !mirror.captureIsSilent && (mirror.prefersSound || !usesDisplayStream(mirror))
     }
 
     /// Streams the display into `display` (a screenshot display, which shows screenshots whenever
@@ -162,13 +162,14 @@ extension PhysicalDeviceSession {
     /// Over USB, when both profiles are waiting out failures, macOS's screen capture is the better
     /// fallback than screenshots: hand the mirror to it until the connection changes. Without camera
     /// access it cannot be opened; it is then left alone for `captureRetry`, and the stream is tried
-    /// again when its pause is over.
+    /// again when its pause is over. One that was opened and sent no picture is not tried again.
     private func giveUpOnUSB(decodes444: Bool, at time: Double) {
         mirror.withLock { mirror in
             let policy = mirror.displayStream.policy
             let streams: [MirrorSourceKind] = decodes444 ? [.remoteDesktop, .standard] : [.standard]
             let waiting = streams.allSatisfy { (policy.failures[MirrorCandidate(.usb, $0)]?.retryAt ?? -.infinity) > time }
-            guard waiting, mirror.displayStream.running == nil, !mirror.invalidated, mirror.following == nil else { return }
+            guard waiting, mirror.displayStream.running == nil, !mirror.captureIsSilent, !mirror.invalidated,
+                  mirror.following == nil else { return }
             if let missed = mirror.captureMissedAt, ContinuousClock.now - missed < captureRetry { return }
             mirror.displayStream.capturesInstead = true
             mirror.wanted = .usb

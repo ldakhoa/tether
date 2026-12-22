@@ -47,6 +47,7 @@ struct ConnectionSwitchTests {
 
         var listCount: Int { listings.withLock { $0 } }
         func setTransport(_ value: String) { transport.withLock { $0 = value } }
+        func setLocked(_ locked: Bool) { passcodeRequired.withLock { $0 = locked } }
 
         var runner: DeviceCtl.Runner {
             { [self] _, arguments, _, _ in
@@ -147,10 +148,12 @@ struct ConnectionSwitchTests {
     }
 
     /// Stands in for the USB screen-capture stream.
-    final class FakeCapture: DeviceDisplay, DeviceAudioPreview {
+    final class FakeCapture: OnDemandDisplay, DeviceAudioPreview {
         let info = DisplayInfo(pixelSize: CGSize(width: 1320, height: 2868), scale: 3)
         let video = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
         var latestFrame: DisplayFrame? { video.latest }
+        private let viewers = Mutex(0)
+        var isRunning: Bool { viewers.withLock { $0 > 0 } }
         private let audio = Mutex(false)
         var previewsAudio: Bool { audio.withLock { $0 } }
 
@@ -162,7 +165,10 @@ struct ConnectionSwitchTests {
             if let frame { video.send(frame) }
         }
 
-        func frames() -> AsyncStream<DisplayFrame> { video.stream() }
+        func frames() -> AsyncStream<DisplayFrame> {
+            viewers.withLock { $0 += 1 }
+            return video.stream { [weak self] in self?.viewers.withLock { $0 -= 1 } }
+        }
     }
 
     /// Opens a `FakeCapture` while the test allows it, and counts the attempts.
@@ -170,12 +176,12 @@ struct ConnectionSwitchTests {
         private let available: Mutex<Bool>
         private let attempts = Mutex(0)
         /// What each capture shows from the start.
-        private let frame: DisplayFrame?
+        private let frame: Mutex<DisplayFrame?>
         private let latest = Mutex<FakeCapture?>(nil)
 
         init(available: Bool = true, frame: DisplayFrame? = nil) {
             self.available = Mutex(available)
-            self.frame = frame
+            self.frame = Mutex(frame)
         }
 
         var openCount: Int { attempts.withLock { $0 } }
@@ -183,12 +189,14 @@ struct ConnectionSwitchTests {
         var last: FakeCapture? { latest.withLock { $0 } }
 
         func setAvailable(_ value: Bool) { available.withLock { $0 = value } }
+        /// What the captures opened from now on show.
+        func setFrame(_ value: DisplayFrame?) { frame.withLock { $0 = value } }
 
         var opener: PhysicalDeviceSession.CaptureOpener {
             { [self] record, _ in
                 attempts.withLock { $0 += 1 }
                 guard record.descriptor.connection == .usb, available.withLock({ $0 }) else { return nil }
-                let capture = FakeCapture(frame: frame)
+                let capture = FakeCapture(frame: frame.withLock { $0 })
                 latest.withLock { $0 = capture }
                 return capture
             }
@@ -934,6 +942,173 @@ struct ConnectionSwitchTests {
         #expect(phone.session.display === display)
         #expect(phone.streams)
         #expect(stream.startCount == 1)
+        await phone.close()
+    }
+
+    /// The screen capture opens but never has a picture.
+    @Test func preferredSoundReturnsFromACaptureThatShowsNothing() async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await StreamingPhone(capture: captures) {
+            $0.captureFirstPicture = .milliseconds(300)
+            $0.captureRetry = .zero
+        }
+        #expect(try await phone.reaches { phone.streams })
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let silent = try #require(captures.last)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(!silent.previewsAudio)
+        // Later listings do not take it up again.
+        try await phone.move(to: "wired")
+        #expect(phone.streams)
+        #expect(captures.openCount == 1)
+
+        // The cable does, and this time it shows something.
+        try await phone.move(to: "localNetwork")
+        captures.setFrame(DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 1))
+        try await phone.move(to: "wired")
+        let second = try #require(phone.capture)
+        #expect(second.previewsAudio)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(phone.capture === second)
+        #expect(captures.openCount == 2)
+
+        // So does a new choice.
+        captures.setFrame(nil)
+        phone.session.setAudioPreviewEnabled(true, preferred: false)
+        await phone.session.followingFinished()
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        #expect(captures.openCount == 3)
+        #expect(try await phone.reaches { phone.streams })
+        await phone.close()
+    }
+
+    /// Nothing comes from a locked device, whichever source is asked.
+    @Test func aLockedDeviceKeepsTheScreenCaptureItWasGiven() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), locked: true) {
+            $0.captureFirstPicture = .milliseconds(100)
+        }
+        let queries = phone.deviceCtl.lockQueries.withLock { $0 }
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let capture = try #require(phone.capture)
+        #expect(try await phone.reaches { phone.deviceCtl.lockQueries.withLock { $0 } > queries + 3 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(phone.capture === capture)
+
+        // The capture still shows nothing once the device is unlocked.
+        phone.deviceCtl.setLocked(false)
+        #expect(try await phone.reaches { phone.streams })
+        await phone.close()
+    }
+
+    /// Only the time with the screen on and unlocked counts for the capture's first picture.
+    @Test func aDeviceUnlockedLateHasTheWholeTimeForItsFirstPicture() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), locked: true) {
+            $0.captureFirstPicture = .seconds(2)
+        }
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let capture = try #require(phone.capture)
+        try await Task.sleep(for: .milliseconds(1700))
+        phone.deviceCtl.setLocked(false)
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(phone.capture === capture)
+        capture.video.send(DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 1))
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(phone.capture === capture)
+        #expect(capture.previewsAudio)
+        await phone.close()
+    }
+
+    /// A device that does not say whether it is locked may be.
+    @Test func aCaptureIsKeptWhileTheDeviceDoesNotSayWhetherItIsLocked() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource()) {
+            $0.captureFirstPicture = .milliseconds(200)
+        }
+        phone.deviceCtl.lockUnavailable.withLock { $0 = true }
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let capture = try #require(phone.capture)
+        try await Task.sleep(for: .seconds(1))
+        #expect(phone.capture === capture)
+
+        phone.deviceCtl.lockUnavailable.withLock { $0 = false }
+        #expect(try await phone.reaches { phone.streams })
+        await phone.close()
+    }
+
+    /// The capture runs only while someone has its frames.
+    @Test func aCaptureNobodyWatchesIsNeitherStartedNorGivenUp() async throws {
+        let phone = try await StreamingPhone(capture: FakeCaptureSource()) {
+            $0.captureFirstPicture = .milliseconds(200)
+        }
+        await phone.leave()
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        await phone.session.followingFinished()
+        let capture = try #require(phone.capture)
+        #expect(!capture.isRunning)
+        try await Task.sleep(for: .seconds(1))
+        #expect(!capture.isRunning)
+        #expect(phone.capture === capture)
+
+        phone.watch()
+        #expect(try await phone.reaches { phone.streams })
+        #expect(try await phone.reaches { !capture.isRunning })
+        await phone.close()
+    }
+
+    /// Both profiles are refused, and the screen capture that stands in for them shows nothing.
+    @Test func aCaptureThatShowsNothingIsNotTakenUpAgainForARefusedStream() async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource([.refuses, .refuses, .refuses, .refuses])
+        let phone = try await StreamingPhone(capture: captures, stream: stream) {
+            $0.captureFirstPicture = .milliseconds(200)
+            $0.captureRetry = .zero
+            $0.streamRetry = .milliseconds(500)
+        }
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.startCount == 5)
+        #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    @Test func aFoldableReturnsFromACaptureThatShowsNothing() async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource(size: (704, 1000))
+        let phone = try await StreamingPhone(capture: captures, stream: stream, panel: "inner") {
+            $0.captureFirstPicture = .milliseconds(300)
+        }
+        #expect(try await phone.reaches { phone.streams })
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        #expect(try await phone.reaches { captures.openCount == 1 })
+        #expect(try await phone.reaches { phone.session.mirrorDescription == "HEVC · USB" })
+        #expect(captures.last?.previewsAudio == false)
+        #expect(stream.startCount == 2)
+        try await Task.sleep(for: .seconds(1))
+        #expect(captures.openCount == 1)
+        await phone.close()
+    }
+
+    @Test func aLockedFoldableKeepsTheCaptureThatHasItsSound() async throws {
+        let captures = FakeCaptureSource()
+        let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: (704, 1000)), locked: true, panel: "inner") {
+            $0.captureFirstPicture = .milliseconds(300)
+        }
+        phone.session.setAudioPreviewEnabled(true, preferred: true)
+        #expect(try await phone.reaches { captures.last?.previewsAudio == true })
+        let capture = try #require(captures.last)
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(captures.openCount == 1)
+        #expect(capture.previewsAudio)
+
+        phone.deviceCtl.setLocked(false)
+        capture.video.send(DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1))
+        #expect(try await phone.reaches { phone.session.mirrorDescription == "Screen capture · USB" })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(captures.openCount == 1)
+        #expect(capture.previewsAudio)
         await phone.close()
     }
 

@@ -80,6 +80,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         var lastLift: ContinuousClock.Instant?
         var displaySubscribers = 0
         var screenStateSubscribers = 0
+        /// When the device last said whether its screen is on and unlocked.
+        var screenStateRead: ContinuousClock.Instant?
         var displayPoll: Task<Void, Never>?
         var simulatedLocation: GeoLocation?
         /// Keys that went down over HID and are not up yet, so each goes up the same way.
@@ -107,12 +109,17 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         /// The live USB stream, when open.
         var capture: (any DeviceDisplay)? {
             didSet {
-                guard previewsAudio, oldValue !== capture else { return }
+                guard oldValue !== capture else { return }
+                captureWatch?.cancel()
+                captureWatch = nil
+                guard previewsAudio else { return }
                 (oldValue as? any DeviceAudioPreview)?.setAudioPreviewEnabled(false)
                 (capture as? any DeviceAudioPreview)?.setAudioPreviewEnabled(true)
             }
         }
         var directCapture: (any DeviceDisplay)? { panel == nil ? capture : nil }
+        /// Waits for the first picture of `capture` when the device also offers its display stream.
+        var captureWatch: Task<Void, Never>?
         var previewsAudio = false {
             didSet {
                 guard previewsAudio != oldValue else { return }
@@ -123,9 +130,12 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         /// capture, which carries sound, even where the device offers the display stream.
         var prefersSound = false
         /// Whether a foldable's panels are to come from that capture instead of their display
-        /// stream. When it could not be opened (no camera access), the stream goes on until the
-        /// cable or the preference changes.
+        /// stream. When it could not be opened (no camera access) or showed nothing, the stream
+        /// goes on until the cable or the preference changes.
         var prefersPanelCapture: Bool { prefersSound && captureMissedAt == nil }
+        /// That capture was opened but sent no picture: the mirror stays on the display stream until
+        /// the cable or the preference changes.
+        var captureIsSilent = false
         /// Screenshots, when there is no live stream and the device has a display.
         var polling: PollingDisplay?
         /// Counts display switches, so each one is announced as a new `ActiveDisplay`.
@@ -450,21 +460,28 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             }
             guard !Task.isCancelled else { return }
             if let capture = await openCapture(listed, displayInfo) {
+                // The display stream was only left for the sound.
+                let isForSound = offersPanelStream && prefersCapture
+                let shown = Atomic(false)
                 let attached = mirror.withLock { mirror in
                     guard !Task.isCancelled, !mirror.invalidated, mirror.device.connection == .usb else { return false }
                     // It was opened for a sound that is not preferred any more.
-                    if offersPanelStream, prefersCapture, !mirror.prefersSound { return false }
+                    if isForSound, !mirror.prefersSound { return false }
                     mirror.capture = capture
                     mirror.captureMissedAt = nil
+                    if isForSound { mirror.captureWatch = watchForFirstPicture(of: capture) { shown.load(ordering: .relaxed) } }
                     return true
                 }
                 guard attached else { continue }
                 await PanelVideo.forward(capture, attached: {
                     self.mirror.withLock { $0.capture === capture && !$0.invalidated }
                 }, waitingForPicture: {
-                    self.isScreenAvailable &&
-                        self.mirror.withLock { $0.polling?.receivingVideo == false }
-                }, receive: { self.routePanelFrame($0) })
+                    // Until the first one, `captureWatch` decides about a capture opened for the sound.
+                    if isForSound, !shown.load(ordering: .relaxed) { return false }
+                    return self.isScreenAvailable && self.mirror.withLock { $0.polling?.receivingVideo == false }
+                }, receive: {
+                    if self.routePanelFrame($0) { shown.store(true, ordering: .relaxed) }
+                })
                 mirror.withLock { mirror in
                     if mirror.capture === capture { mirror.capture = nil }
                 }
@@ -489,15 +506,16 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     }
 
     /// With `preferred`, a mirror over USB moves to macOS's screen capture, and back to the display
-    /// stream once the sound is no longer preferred. The picture there now stays until the next
-    /// source has one, or for good when the screen capture cannot be opened. Over Wi-Fi no source
-    /// carries sound, so nothing moves.
+    /// stream once the sound is no longer preferred. It also stays on the display stream when the
+    /// screen capture cannot be opened, and returns to it when the capture sends no picture, until the
+    /// cable or the preference changes. Over Wi-Fi no source carries sound, so nothing moves.
     public func setAudioPreviewEnabled(_ enabled: Bool, preferred: Bool) {
         mirror.withLock { mirror in
             let enabled = enabled && !mirror.invalidated
             mirror.previewsAudio = enabled
             guard mirror.prefersSound != (enabled && preferred) else { return }
             mirror.prefersSound = enabled && preferred
+            mirror.captureIsSilent = false
             guard !mirror.invalidated else { return }
             if mirror.panel != nil {
                 // `streamPanels` moves on by itself once the source it runs is not wanted any more.
@@ -563,7 +581,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 }
                 return
             }
-            if mirror.device.connection != connection { mirror.displayStream.capturesInstead = false }
+            if mirror.device.connection != connection {
+                mirror.displayStream.capturesInstead = false
+                mirror.captureIsSilent = false
+            }
             if mirror.wanted == connection {
                 // Still on USB with screenshots: camera access may have been granted since, or
                 // macOS may list the device's screen now.
@@ -592,6 +613,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                     let swapped = mirror.withLock { mirror -> Bool in
                         guard mirror.wanted == .usb, wantsCapture(mirror), !mirror.invalidated else { return false }
                         mirror.capture = opened
+                        if offersDisplayStream { mirror.captureWatch = watchForFirstPicture(of: opened) { opened.latestFrame != nil } }
                         mirror.polling = nil
                         mirror.revision += 1
                         return true
@@ -620,6 +642,66 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             if settled { return }
         }
         mirror.withLock { $0.following = nil }
+    }
+
+    /// Has the mirror go back to the display stream when macOS's screen capture was opened but shows no
+    /// picture. Only the time counts in which someone waits for one and the device is known to have its
+    /// screen on and unlocked: a locked or dark device shows nothing on any source.
+    private func watchForFirstPicture(of capture: any DeviceDisplay, hasShown: @escaping @Sendable () -> Bool) -> Task<Void, Never> {
+        let limit = timing.captureFirstPicture
+        return Task { [weak self] in
+            var waitingSince: ContinuousClock.Instant?
+            while !Task.isCancelled, !hasShown() {
+                let now = ContinuousClock.now
+                guard let isWaiting = await self?.isWaitingForPicture(of: capture) else { return }
+                if !isWaiting {
+                    waitingSince = nil
+                } else if let waitingSince, now - waitingSince >= limit {
+                    self?.leaveSilentCapture(capture, hasShown: hasShown)
+                    return
+                } else if waitingSince == nil {
+                    waitingSince = .now
+                }
+                do { try await Task.sleep(for: limit / 4) } catch { return }
+            }
+        }
+    }
+
+    private func isWaitingForPicture(of capture: any DeviceDisplay) async -> Bool {
+        if (capture as? any OnDemandDisplay)?.isRunning == false { return false }
+        guard tellsScreenState else { return true }
+        // Someone who watches the state of the screen has it read all the time.
+        if let read = state.withLock({ $0.screenStateRead }), ContinuousClock.now - read < timing.captureFirstPicture / 4 {
+            return isScreenAvailable
+        }
+        return await readScreenState() == .available
+    }
+
+    private func leaveSilentCapture(_ capture: any DeviceDisplay, hasShown: () -> Bool) {
+        let switched = mirror.withLock { mirror in
+            guard !mirror.invalidated, mirror.capture === capture, !hasShown() else { return false }
+            if mirror.panel != nil {
+                // `streamPanels` takes up the display stream again by itself.
+                mirror.capture = nil
+                mirror.captureMissedAt = .now
+                return false
+            }
+            guard mirror.wanted == .usb else { return false }
+            mirror.captureIsSilent = true
+            leaveCapture(&mirror)
+            return true
+        }
+        if switched { announceDisplay() }
+    }
+
+    /// Goes back to screenshots, or to the display stream where the device offers it, from a screen
+    /// capture that shows nothing any more.
+    private func leaveCapture(_ mirror: inout Mirror) {
+        mirror.capture = nil
+        mirror.captureMissedAt = .now
+        mirror.displayStream.capturesInstead = false
+        mirror.polling = makePollingDisplay()
+        mirror.revision += 1
     }
 
     /// Returns once the mirror has finished following the connection (for tests).
@@ -843,14 +925,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         let switched = mirror.withLock { mirror in
             guard !mirror.invalidated, mirror.wanted == .usb, mirror.capture === capture,
                   capture.latestFrame?.sequence == sequence else { return false }
-            mirror.capture = nil
-            mirror.captureMissedAt = .now
-            // The screen capture that stood in for the display stream has stopped, and what stopped
-            // the stream before the device was unlocked is over.
-            mirror.displayStream.capturesInstead = false
+            leaveCapture(&mirror)
+            // What stopped the display stream before the device was unlocked is over.
             mirror.displayStream.policy.forgetFailures()
-            mirror.polling = makePollingDisplay()
-            mirror.revision += 1
             return true
         }
         if switched { announceDisplay() }
@@ -879,6 +956,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
         guard let value = PhysicalMapping.screenState(displays: displays, lock: await lock), !Task.isCancelled else { return nil }
         if value != screenStates.latest { screenStates.send(value) }
+        state.withLock { $0.screenStateRead = .now }
         return value
     }
 
@@ -1770,6 +1848,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             mirror.previewsAudio = false
             mirror.prefersSound = false
             mirror.panelVideo?.cancel()
+            mirror.captureWatch?.cancel()
+            mirror.captureWatch = nil
             mirror.panelRelease?.cancel()
             mirror.panelRelease = nil
             defer { mirror.following = nil; mirror.panelVideo = nil }

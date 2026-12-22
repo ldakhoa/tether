@@ -110,9 +110,15 @@ public enum ScreenCaptureSources {
     }
 }
 
+/// A display that works only while someone has its frames.
+protocol OnDemandDisplay: DeviceDisplay {
+    /// Whether someone has them now.
+    var isRunning: Bool { get }
+}
+
 /// Live frames from a device's screen over USB through AVFoundation. Every frame is a
 /// `CVPixelBuffer` backed by an IOSurface, handed on without copying.
-public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPreview, @unchecked Sendable {
+public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioPreview, @unchecked Sendable {
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
     private var audioPreview: AVCaptureAudioPreviewOutput?
@@ -339,6 +345,8 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPre
             sessionQueue.async { session.startRunning() }
         }
     }
+
+    var isRunning: Bool { state.withLock { $0.running } }
 
     private func release() {
         let stop = state.withLock { state -> Bool in
