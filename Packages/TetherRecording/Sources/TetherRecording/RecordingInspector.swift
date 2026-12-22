@@ -186,8 +186,13 @@ public enum RecordingInspector {
                 let index = try readIndex(videoURL: asset.url, indexURL: indexURL)
                 if index.footer?.truncated == false, !index.frames.isEmpty {
                     let timescale = try await track.load(.naturalTimeScale)
-                    return index.frames.map {
-                        Sample(i: $0.i, time: CMTime(seconds: $0.pts, preferredTimescale: timescale), index: $0)
+                    return try index.frames.map { frame in
+                        // The index stores seconds as a Double. Recover the original track tick
+                        // before seeking, since 0.251341 * 1_000_000 falls just below 251341.
+                        guard let tick = CMTimeValue(exactly: (frame.pts * Double(timescale)).rounded()) else {
+                            throw RecordingInspectionError.readingSamples
+                        }
+                        return Sample(i: frame.i, time: CMTime(value: tick, timescale: timescale), index: frame)
                     }
                 }
             } catch RecordingIndexError.missing {

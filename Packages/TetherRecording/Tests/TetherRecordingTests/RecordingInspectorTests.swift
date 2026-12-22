@@ -49,6 +49,29 @@ struct RecordingInspectorTests {
         }
     }
 
+    @Test("a microsecond timestamp in the index seeks to the exact movie sample")
+    func indexedMicroseconds() async throws {
+        try await withTemporaryDirectory { folder in
+            let movie = try await makeInspectionMovie(in: folder, ticks: [0, 100_000, 251_341], timescale: 1_000_000)
+            let times = try await inspectMovie(at: movie).presentationTimes
+            try #require(times == [0, 0.1, 0.251341])
+            try writeInspectionIndex(for: movie, times: times)
+
+            let frame = try await RecordingInspector.extractFrame(videoURL: movie, at: times[2])
+            #expect(frame.i == 2 && frame.changed == true)
+            #expect(frame.pts == times[2] && frame.decodedPts == times[2])
+            let diff = try await RecordingInspector.diffFrames(videoURL: movie, from: times[1], to: times[2])
+            #expect(diff.changedPixels == 256)
+
+            // A timestamp between ticks must still fail exact-frame verification.
+            try FileManager.default.removeItem(at: RecordingIndex.sidecarURL(for: movie))
+            try writeInspectionIndex(for: movie, times: [0, 0.1, 0.2513414])
+            await #expect(throws: RecordingInspectionError.self) {
+                try await RecordingInspector.extractFrame(videoURL: movie, at: 0.2513414)
+            }
+        }
+    }
+
     @Test("diff computes RGB changes and a tight top-left bounding box, and paints the PNG")
     func diffFrames() async throws {
         try await withTemporaryDirectory { folder in
@@ -109,10 +132,12 @@ func decodeTestImage(_ data: Data) throws -> UprightImage {
     return try UprightImage(image)
 }
 
-func writeInspectionIndex(for movie: URL, frameLimit: Int = RecordingIndexWriter.frameLimit) throws {
+func writeInspectionIndex(
+    for movie: URL, frameLimit: Int = RecordingIndexWriter.frameLimit, times: [Double] = [0, 0.25, 0.75, 7.0 / 6]
+) throws {
     let writer = try RecordingIndexWriter(videoURL: movie, frameLimit: frameLimit)
     try writer.begin(indexHeader(for: movie, height: 48))
-    for (i, time) in [0.0, 0.25, 0.75, 7.0 / 6].enumerated() {
+    for (i, time) in times.enumerated() {
         try writer.appendFrame(pts: time, uptime: 100 + time, changed: i.isMultiple(of: 2))
     }
     try writer.recordEvent(.init(timestamp: Date(timeIntervalSince1970: 1100.5), kind: .tap, action: "tap", summary: "Tap"))
@@ -124,24 +149,30 @@ func writeInspectionIndex(for movie: URL, frameLimit: Int = RecordingIndexWriter
     try writer.finish(durationSec: 1.25)
 }
 
-func makeInspectionMovie(in folder: URL) async throws -> URL {
+func makeInspectionMovie(
+    in folder: URL, ticks: [Int64] = [0, 3, 9, 14], timescale: CMTimeScale? = nil
+) async throws -> URL {
     let url = folder.appending(path: "Movie.mp4")
     let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 48,
         AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false, AVVideoAverageBitRateKey: 1_000_000],
     ])
+    if let timescale {
+        input.mediaTimeScale = timescale
+        writer.movieTimeScale = timescale
+    }
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
     writer.add(input)
     try #require(writer.startWriting())
     writer.startSession(atSourceTime: .zero)
-    for (i, tick) in [0, 3, 9, 14].enumerated() {
+    for (i, tick) in ticks.enumerated() {
         let buffer = try inspectionPixels(square: i >= 2)
         for _ in 0..<100 {
             if input.isReadyForMoreMediaData { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(tick), timescale: 12)))
+        try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: tick, timescale: timescale ?? 12)))
     }
     input.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: 5, timescale: 4))
