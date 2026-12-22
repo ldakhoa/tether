@@ -420,6 +420,26 @@ works, Auto switches to MJPEG. MJPEG requires protocol version 5. Both codecs ca
 over the encrypted session. The page saves the choice locally, and `?codec=auto`, `?codec=h264`
 or `?codec=mjpeg` overrides the saved choice when opening the page.
 
+### Colour
+
+The host does not convert colours: it says in each H.264 stream's SPS (its VUI) what the
+pictures are. A display that is Display P3, as an iPhone or iPad on USB is, is sent with Display
+P3 primaries; every other display (simulators, Android emulators, the demo devices) with BT.709
+primaries, which are sRGB's. Both use the BT.709 transfer function and Y'CbCr matrix, and
+browsers draw that transfer function as sRGB's. The page draws sRGB pictures on the page's own
+canvas, an sRGB one. Pictures in Display P3 go to a Display P3 canvas beside it, made when the
+first one arrives and the screen shows more than sRGB (`(color-gamut: p3)`); on an sRGB screen,
+or in a browser without Display P3 canvases, the browser maps them to sRGB on the page's canvas.
+The page's canvas never becomes Display P3, because such a canvas changes some sRGB colours on
+the way back out by a few levels, which would change screenshots and the Magnifier's hex code.
+
+WebCodecs reads the colour from the stream. The page's WebAssembly decoder turns Y'CbCr into
+R'G'B' and leaves the primaries as they are; the page reads them from the SPS
+(`decoderConfig(...).colorSpace`) and labels the decoder's pictures with them. MJPEG pictures
+are converted to sRGB on the host. The Magnifier reads its pixel in sRGB, whichever canvas
+shows the picture. The demo host's `--colour-patches srgb|p3` shows patches of known colours on
+the fake iPhone, for checking all of this.
+
 ## Android Fold
 
 With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The

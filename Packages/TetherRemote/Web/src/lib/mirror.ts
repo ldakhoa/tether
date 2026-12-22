@@ -36,13 +36,14 @@ import { bench, measureSharpness } from './bench.ts';
 import type { CaptureScreen } from './flowCapture.ts';
 import { Presenter } from './presenter.ts';
 import type { QueuedFrame } from './presenter.ts';
-import { decodeJpeg, forceSoftware, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import { decodeJpeg, forceSoftware, pictureColorSpace, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
 import { streamLatency } from './streamLatency.ts';
 import { SoftwareVideoDecoder } from './softwareVideo.ts';
 import { placeSideButtons, sideButtons } from './frameButtons.ts';
 import type { PlacedButton } from './frameButtons.ts';
 import type { LiveStore } from './liveStore.ts';
 import type { DecodedPicture, StreamCodecPreference } from './streamCodec.ts';
+import { ScreenCanvases } from './screenCanvases.ts';
 import type { Connection, VideoFrameMessage } from './connection.ts';
 import { streamLongSide } from './transport.ts';
 import { FleetQuality } from './fleetQuality.ts';
@@ -67,6 +68,8 @@ import { errorMessage } from '../types.ts';
 
 const MAX_DECODE_QUEUE = 2;
 const MAX_DECODER_FAILURES = 3;
+
+export { screenCanvas } from './screenCanvases.ts';
 
 export const MAX_LONG_SIDE = 2560;
 export const MIN_LONG_SIDE = 320;
@@ -207,6 +210,8 @@ interface PendingPicture {
 interface DecoderConfig {
   codec: string;
   description: Uint8Array<ArrayBuffer>;
+  /** The colour description in the SPS, when it has one. */
+  colorSpace?: VideoColorSpaceInit;
 }
 
 interface MirrorCounters {
@@ -229,8 +234,10 @@ export class Mirror {
   #connection: Connection;
   #preview: MirrorOptions['preview'];
   #stage: HTMLDivElement;
+  /** The canvas the picture is drawn on: the one the page gave, or the Display P3 one. */
   #canvas: HTMLCanvasElement;
   #context: CanvasRenderingContext2D | null;
+  #screens: ScreenCanvases;
   #onChange: () => void;
   #parts: MirrorFrameParts;
   #device: Device | null = null;
@@ -349,8 +356,9 @@ export class Mirror {
     this.#preview = preview;
     this.#codecPreference = codecPreference;
     this.#stage = stage;
+    this.#screens = new ScreenCanvases(canvas);
     this.#canvas = canvas;
-    this.#context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.#context = this.#screens.base.context;
     this.#modelCanvas = modelCanvas;
     this.#modelOverlay = modelOverlay;
     this.#model3dSupported = Boolean(modelCanvas) && Foldable3DCanvas.isSupported();
@@ -434,6 +442,9 @@ export class Mirror {
     this.#foldable3D = null;
     for (const cleanup of this.#cleanups) cleanup();
     this.#cleanups = [];
+    this.#screens.remove();
+    this.#canvas = this.#screens.base.canvas;
+    this.#context = this.#screens.base.context;
     this.#foldPanels?.replaceChildren();
     this.#foldTiles = [];
   }
@@ -1293,7 +1304,11 @@ export class Mirror {
       if (frame.keyframe && frame.parameterSets.length > 0) {
         const cfg = this.#protocol.decoderConfig(frame.parameterSets);
         if (!cfg) throw new Error('Tether sent an invalid H.264 configuration.');
-        this.#configure({ codec: cfg.codec, description: cfg.description as Uint8Array<ArrayBuffer> });
+        this.#configure({
+          codec: cfg.codec,
+          description: cfg.description as Uint8Array<ArrayBuffer>,
+          colorSpace: cfg.colorSpace,
+        });
       }
       const decoder = this.#decoder;
       if (!decoder || decoder.state !== 'configured' || (this.#awaitingKeyframe && !frame.keyframe)) {
@@ -1393,6 +1408,7 @@ export class Mirror {
       codec: config.codec,
       description: config.description,
       optimizeForLatency: true,
+      ...(config.colorSpace ? { colorSpace: config.colorSpace } : {}),
     };
   }
 
@@ -1424,6 +1440,8 @@ export class Mirror {
               source: picture,
               width: picture.displayWidth,
               height: picture.displayHeight,
+              // Not every browser describes a decoded frame's colour: sRGB then.
+              colorSpace: pictureColorSpace(picture.colorSpace?.primaries),
               close: () => picture.close(),
             });
           } else {
@@ -1647,6 +1665,7 @@ export class Mirror {
       if (this.#foldable3D && !this.#model3dUnavailable && (using3D || this.#lastModelConfig !== null)) {
         this.#foldable3D.presentVideo(source, timestamp);
       }
+      if (!using3D) ({ canvas: this.#canvas, context: this.#context } = this.#screens.show(picture.colorSpace === 'display-p3'));
       const canvas = this.#canvas;
       if (!using3D && this.#context) {
         const uprightWidth = turns % 2 ? height : width;
@@ -1715,7 +1734,8 @@ export class Mirror {
     const copy = document.createElement('canvas');
     copy.width = canvas.width;
     copy.height = canvas.height;
-    copy.getContext('2d')?.drawImage(canvas, 0, 0);
+    copy.getContext('2d', { colorSpace: this.#screens.isWide ? 'display-p3' : 'srgb' })
+      ?.drawImage(canvas, 0, 0);
     canvas.width = delta % 2 ? copy.height : copy.width;
     canvas.height = delta % 2 ? copy.width : copy.height;
     const context = this.#context;

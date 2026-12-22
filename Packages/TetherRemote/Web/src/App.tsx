@@ -27,7 +27,7 @@ import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
 import { normalizeText, sendTypedText, typingRefusal } from './lib/typing.ts';
 import { DeviceCopier, PASTE_TOO_LARGE, pasteTooLarge, type CopyAnswer } from './lib/clipboard.ts';
-import { Mirror } from './lib/mirror.ts';
+import { Mirror, screenCanvas } from './lib/mirror.ts';
 import { bench } from './lib/bench.ts';
 import { loadProtocol } from './lib/protocol.ts';
 import { hasWebCodecs, readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
@@ -2267,8 +2267,8 @@ function RemoteApp() {
     };
     reviewDraftSessionRef.current = session;
     const frozen = captureReviewCanvas(canvasActiveRef.current
-      ? activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null
-      : canvasRef.current);
+      ? screenCanvas(activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null)
+      : screenCanvas(canvasRef.current));
     // ReviewOverlay mounts inside the single-device <Stage>, so leave Grid or multi-device Canvas
     // mode into focus view for this device before freezing the annotation surface.
     if (gridActiveRef.current) {

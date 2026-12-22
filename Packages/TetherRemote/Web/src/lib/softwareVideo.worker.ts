@@ -8,13 +8,15 @@ const scope = globalThis as unknown as {
 };
 
 let decoder: SoftwareDecoder | undefined;
-scope.onmessage = async ({ data: { description, data } }) => {
+let colorSpace: PredefinedColorSpace = 'srgb';
+scope.onmessage = async ({ data: { description, data, colorSpace: space } }) => {
   let unsupported = true;
   try {
     if (description) {
       await init({ module_or_path: wasmUrl });
       decoder?.free();
       decoder = new SoftwareDecoder(description);
+      colorSpace = space ?? 'srgb';
     }
     if (!decoder) throw new Error('Missing video configuration.');
     unsupported = false;
@@ -22,9 +24,9 @@ scope.onmessage = async ({ data: { description, data } }) => {
     unsupported = true;
     if (!(rgba.buffer instanceof ArrayBuffer)) throw new Error('Invalid picture buffer.');
     const pixels = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
-    const image = new ImageData(pixels, decoder.width, decoder.height);
+    const image = new ImageData(pixels, decoder.width, decoder.height, { colorSpace });
     const bitmap = await createImageBitmap(image);
-    scope.postMessage({ bitmap }, [bitmap]);
+    scope.postMessage({ bitmap, colorSpace }, [bitmap]);
   } catch {
     scope.postMessage({ error: 'Software H.264 decoding failed.', unsupported });
   }

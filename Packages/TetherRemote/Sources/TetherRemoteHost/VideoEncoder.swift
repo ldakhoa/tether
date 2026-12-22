@@ -1,4 +1,5 @@
 #if os(macOS)
+import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -57,6 +58,8 @@ final class VideoEncoder: @unchecked Sendable {
     let height: Int32
     /// Whether the encoder uses low-latency rate control.
     let lowLatency: Bool
+    /// Whether the pictures are Display P3, and the stream says so; otherwise they are sRGB.
+    let wideGamut: Bool
     /// Whether each picture is completed as it is given: an encoder without low-latency rate
     /// control that runs in software keeps pictures to look ahead. A hardware one gives each
     /// frame as soon without being asked, and asking makes `encode` wait for it.
@@ -87,7 +90,7 @@ final class VideoEncoder: @unchecked Sendable {
     }
 
     init(
-        width: Int32, height: Int32, fps: Int, bitrate: Int, lowLatency: Bool = true,
+        width: Int32, height: Int32, fps: Int, bitrate: Int, lowLatency: Bool = true, wideGamut: Bool = false,
         liveCounts: HostLiveCounts = .unowned,
         lost: (@Sendable (EncoderLoss) -> Void)? = nil,
         output: @escaping @Sendable (EncodedFrame) -> Void
@@ -99,6 +102,7 @@ final class VideoEncoder: @unchecked Sendable {
         self.width = width
         self.height = height
         self.lowLatency = lowLatency
+        self.wideGamut = wideGamut
         self.output = output
         self.lost = lost
 
@@ -135,10 +139,7 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_AverageBitRate: bitrate,
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 10,
             kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: true,
-            kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
-            kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
-            kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-        ]
+        ].merging(Self.colourProperties(wideGamut: wideGamut)) { _, colour in colour }
         for (key, value) in properties {
             // Some keys are not supported by every encoder; the defaults are fine then.
             _ = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
@@ -170,6 +171,26 @@ final class VideoEncoder: @unchecked Sendable {
 
     deinit {
         invalidate()
+    }
+
+    /// What the stream says its pictures are, in the SPS's VUI: the display's primaries, and the
+    /// BT.709 transfer function and Y'CbCr matrix. The pictures are not converted: a Display P3
+    /// display's are sent as Display P3, which a viewer shows as such (or maps to sRGB), where
+    /// BT.709 primaries would make it show them less saturated than they are. Browsers draw
+    /// the BT.709 transfer function as sRGB's, which both kinds of display use.
+    static func colourProperties(wideGamut: Bool) -> [CFString: Any] {
+        [
+            kVTCompressionPropertyKey_ColorPrimaries: wideGamut
+                ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        ]
+    }
+
+    /// Whether a display's pictures are Display P3, from what the display says of them; a
+    /// display that says nothing is sRGB.
+    static func isWideGamut(_ info: DisplayInfo) -> Bool {
+        info.colorSpaceName == CGColorSpace.displayP3 as String
     }
 
     func invalidate() {

@@ -96,7 +96,11 @@ export interface Protocol {
     orientation: Orientation,
     clamped: boolean,
   ) => Point | undefined;
-  decoderConfig: (parameterSets: Uint8Array[]) => { codec: string; description: Uint8Array } | undefined;
+  decoderConfig: (parameterSets: Uint8Array[]) => {
+    codec: string;
+    description: Uint8Array;
+    colorSpace?: VideoColorSpaceInit;
+  } | undefined;
 }
 
 export interface Point {

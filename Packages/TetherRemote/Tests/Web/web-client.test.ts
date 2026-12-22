@@ -244,6 +244,47 @@ check('configures the video decoder from the parameter sets', () => {
   const prefixed = new Uint8Array([0, 0, 0, 1, ...sps]);
   assert.equal(protocol.decoderConfig([prefixed, pps]).codec, 'avc1.640C1F');
   assert.equal(protocol.decoderConfig([pps]), undefined);
+  // This SPS has no VUI, so no colour description.
+  assert.equal(config.colorSpace, undefined);
+});
+
+check('the decoder configuration carries the colour description in the SPS', () => {
+  // Writes an SPS's bits, with emulation-prevention bytes, after its four header bytes.
+  const sps = (header: number[], write: (bits: number[], ue: (value: number) => void) => void) => {
+    const bits: number[] = [];
+    const put = (value: number, count: number) => { for (let i = count - 1; i >= 0; i--) bits.push((value >> i) & 1); };
+    const ue = (value: number) => { const code = value + 1; const length = code.toString(2).length; put(0, length - 1); put(code, length); };
+    write(bits, ue);
+    bits.push(1);
+    while (bits.length % 8) bits.push(0);
+    const out = [...header];
+    let zeros = 0;
+    for (let i = 0; i < bits.length; i += 8) {
+      const byte = bits.slice(i, i + 8).reduce((value, bit) => (value << 1) | bit, 0);
+      if (zeros >= 2 && byte <= 3) { out.push(3); zeros = 0; }
+      zeros = byte === 0 ? zeros + 1 : 0;
+      out.push(byte);
+    }
+    return new Uint8Array(out);
+  };
+  // A Constrained High 1280x720 SPS with a VUI whose colour description is `primaries`, with
+  // the BT.709 transfer function and matrix, as the host's encoder writes them.
+  const high = (primaries: number) => sps([0x67, 0x64, 0x0C, 0x1F], (bits, ue) => {
+    const put = (value: number, count: number) => { for (let i = count - 1; i >= 0; i--) bits.push((value >> i) & 1); };
+    ue(0); ue(1); ue(0); ue(0); put(0, 2); ue(0); ue(2); ue(1); put(0, 1); ue(79); ue(44); put(1, 1); put(1, 1); put(0, 1);
+    put(1, 1); put(0, 2); put(1, 1); put(5, 3); put(0, 1); put(1, 1); put(primaries, 8); put(1, 8); put(1, 8); put(0, 1);
+  });
+  const pps = new Uint8Array([0x68, 0xEE, 0x3C, 0xB0]);
+  assert.deepEqual(protocol.decoderConfig([high(12), pps]).colorSpace, {
+    primaries: 'smpte432', transfer: 'bt709', matrix: 'bt709', fullRange: false,
+  });
+  assert.deepEqual(protocol.decoderConfig([high(1), pps]).colorSpace, {
+    primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false,
+  });
+  // Primaries WebCodecs has no name for are left to the browser.
+  assert.deepEqual(protocol.decoderConfig([high(22), pps]).colorSpace, {
+    transfer: 'bt709', matrix: 'bt709', fullRange: false,
+  });
 });
 
 check('maps physical keys to HID usages', () => {

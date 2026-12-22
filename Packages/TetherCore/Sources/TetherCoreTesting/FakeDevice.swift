@@ -695,10 +695,13 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
         } ?? fakeDisplay
     }
 
-    public init(device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3) {
+    public init(
+        device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3,
+        picture: FakeDisplay.Picture = .standard, colorSpaceName: String? = nil
+    ) {
         self.device = device
         self.sound = FakeSoundCapture(mutesTheMac: device.kind == .simulator)
-        self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
+        self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale, picture: picture, colorSpaceName: colorSpaceName)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
         var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
         // An emulator has a battery, a network link and a cellular radio, and takes calls and
@@ -1444,7 +1447,21 @@ public final class FakeDisplay: DeviceDisplay {
         /// panel, so it is upright after a quarter turn clockwise, with the panes either side of
         /// the turned picture's middle: an iPhone Duo's inner screen draws its picture this way.
         case twoPanesSideways
+        /// `colourPatches` in a grid of two columns and four rows, upright, each patch's bytes
+        /// written as they are: what a viewer shows is what the display's colour space makes of
+        /// them.
+        case colourPatches
     }
+
+    /// The colours `Picture.colourPatches` shows, as red, green and blue bytes, left to right
+    /// and then top to bottom: the primaries, colours inside sRGB (a skin tone, the system
+    /// blue, mid grey, a dark violet) and yellow.
+    public static let colourPatches: [(red: UInt8, green: UInt8, blue: UInt8)] = [
+        (255, 0, 0), (0, 255, 0),
+        (0, 0, 255), (204, 102, 76),
+        (0, 136, 255), (128, 128, 128),
+        (40, 20, 60), (255, 204, 0),
+    ]
 
     public let info: DisplayInfo
     public let picture: Picture
@@ -1460,10 +1477,13 @@ public final class FakeDisplay: DeviceDisplay {
 
     /// A display that `startsDark` has no picture until `render(touch:)` draws one, like a
     /// foldable's screen the guest has not drawn on since it turned on.
+    ///
+    /// `colorSpaceName` is what the display says its pictures are (nil: sRGB); the pictures'
+    /// bytes are the same either way.
     public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard, pictureOrientation: DeviceOrientation = .portrait,
-                startsDark: Bool = false) {
+                startsDark: Bool = false, colorSpaceName: String? = nil) {
         self.pictureOrientation = pictureOrientation
-        self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
+        self.info = DisplayInfo(pixelSize: pixelSize, scale: scale, colorSpaceName: colorSpaceName)
         self.picture = picture
         self.surface = Self.makeSurface(width: Int(pixelSize.width), height: Int(pixelSize.height))
         if !startsDark { render(touch: nil) }
@@ -1552,6 +1572,19 @@ public final class FakeDisplay: DeviceDisplay {
         switch picture {
         case .standard:
             Self.drawScreen(in: context, size: size)
+        case .colourPatches:
+            // The context is in the device's RGB space, so these bytes are written unconverted.
+            let patch = CGSize(width: size.width / 2, height: size.height / 4)
+            for (index, colour) in Self.colourPatches.enumerated() {
+                context.setFillColor(
+                    red: CGFloat(colour.red) / 255, green: CGFloat(colour.green) / 255, blue: CGFloat(colour.blue) / 255,
+                    alpha: 1
+                )
+                context.fill(CGRect(
+                    x: CGFloat(index % 2) * patch.width, y: CGFloat(index / 2) * patch.height,
+                    width: patch.width, height: patch.height
+                ))
+            }
         case .twoPanesSideways:
             // Upright point (u, v) lands at panel point (v, height - u).
             context.saveGState()

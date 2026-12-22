@@ -1779,11 +1779,30 @@ pub struct Rect {
 
 /// What a WebCodecs `VideoDecoder` is configured with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DecoderConfig {
     /// For example `"avc1.640020"`.
     pub codec: String,
     /// The `avcC` record (ISO/IEC 14496-15) built from the parameter sets.
     pub description: ByteBuf,
+    /// The colour description the SPS carries, as a `VideoColorSpaceInit`; absent when it has
+    /// none. A decoder reads the same from the stream; this is for a page that draws decoded
+    /// pixels itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<ColorSpace>,
+}
+
+/// A `VideoColorSpaceInit`: members WebCodecs has no name for are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorSpace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primaries: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<String>,
+    pub full_range: bool,
 }
 
 #[cfg(test)]

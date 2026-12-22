@@ -1,6 +1,7 @@
 // tether-remote-host: serves Tether's devices to the iOS app without the Mac app, for trying and
 // testing remote control.
 
+import CoreGraphics
 import Foundation
 import Network
 import TetherCore
@@ -30,6 +31,10 @@ let usage = """
       --stamp                with --animate, stamp each frame with the time it was drawn,
                              as a real device's video is; without it the host knows only
                              when a frame arrived, as with a simulator
+      --colour-patches <space>
+                             with --demo, show colour patches on the fake iPhone, whose
+                             display says its pictures are in this colour space: srgb or p3
+                             (Display P3), for checking that a viewer shows them as such
       --only <device>        serve only this simulator (UDID or name); repeatable
       --pair                 open pairing at once and print the code
       --code-file <path>     also write each pairing code to this file
@@ -67,6 +72,7 @@ struct Options {
     var jitterMilliseconds: Double = 0
     var burstFrames = 0
     var stampsFrames = false
+    var colourPatches: ColourPatches?
     var only: [String] = []
     var pair = false
     var codeFile: String?
@@ -127,6 +133,12 @@ func parse(_ arguments: [String]) -> Options {
             guard let frames = Int(value(argument)), (1...4).contains(frames) else { fail("--bursts takes 1 to 4 frames") }
             options.burstFrames = frames
         case "--stamp": options.stampsFrames = true
+        case "--colour-patches":
+            switch value(argument) {
+            case "srgb": options.colourPatches = .sRGB
+            case "p3": options.colourPatches = .displayP3
+            default: fail("--colour-patches takes srgb or p3")
+            }
         case "--only": options.only.append(value(argument))
         case "--pair": options.pair = true
         case "--code-file": options.codeFile = value(argument)
@@ -178,6 +190,7 @@ func parse(_ arguments: [String]) -> Options {
     if options.webRoot != nil, options.browserPort == nil { fail("--web-root needs --browser") }
     if options.burstFrames > 0, options.animateFPS == nil { fail("--bursts needs --animate") }
     if options.stampsFrames, options.animateFPS == nil { fail("--stamp needs --animate") }
+    if options.colourPatches != nil, !options.demo { fail("--colour-patches needs --demo") }
     return options
 }
 
@@ -297,7 +310,23 @@ func describe(_ status: BrowserNetworkStatus) -> String {
     }
 }
 
-func demoBackend(animateFPS: Double?, jitterMilliseconds: Double, stampsFrames: Bool = false, burstFrames: Int = 0) -> FakeBackend {
+/// The colour space the fake iPhone's display says its colour patches are in.
+enum ColourPatches {
+    case sRGB
+    case displayP3
+
+    var colorSpaceName: String? {
+        switch self {
+        case .sRGB: nil
+        case .displayP3: CGColorSpace.displayP3 as String
+        }
+    }
+}
+
+func demoBackend(
+    animateFPS: Double?, jitterMilliseconds: Double, stampsFrames: Bool = false, burstFrames: Int = 0,
+    colourPatches: ColourPatches? = nil
+) -> FakeBackend {
     let duo = DeviceDescriptor(
         id: "FAKE-DUO", name: "Demo iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
         modelName: "iPhone Duo", modelIdentifier: "iPhone19,4", state: .booted, backendID: "fake"
@@ -313,6 +342,9 @@ func demoBackend(animateFPS: Double?, jitterMilliseconds: Double, stampsFrames: 
         modelName: "Apple Watch Series 11 (46mm)", modelIdentifier: "Watch7,12", state: .booted, backendID: "fake"
     )
     let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [duo, watch, emulator], catalog: FakeBackend.sampleCatalogWithAndroid) { device in
+        if let colourPatches, device.id == "FAKE-IPHONE" {
+            return FakeSession(device: device, picture: .colourPatches, colorSpaceName: colourPatches.colorSpaceName)
+        }
         if device.id == watch.id {
             return FakeSession(device: device, pixelSize: CGSize(width: 416, height: 496), scale: 2)
         }
@@ -362,7 +394,7 @@ func run(_ options: Options) async {
 
     var backend: any DeviceBackend = options.demo ? demoBackend(
         animateFPS: options.animateFPS, jitterMilliseconds: options.jitterMilliseconds,
-        stampsFrames: options.stampsFrames, burstFrames: options.burstFrames
+        stampsFrames: options.stampsFrames, burstFrames: options.burstFrames, colourPatches: options.colourPatches
     ) : SimulatorBackend()
     if !options.only.isEmpty { backend = OnlyBackend(backend, allowed: options.only) }
     let registry = DeviceRegistry(backends: [backend])

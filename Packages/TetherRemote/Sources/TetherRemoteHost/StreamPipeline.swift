@@ -557,7 +557,7 @@ actor StreamPipeline {
         encoder = nil
         if codec == .h264 {
             do {
-                if let rested, rested.sourceSize == size,
+                if let rested, rested.sourceSize == size, rested.encoder.wideGamut == VideoEncoder.isWideGamut(display.info),
                    !rested.encoder.lowLatency || VideoEncoder.lowLatencyWorks(width: rested.encoder.width, height: rested.encoder.height) {
                     rested.encoder.setBitrate(Int(bitrate.bitrateBps()))
                     encoder = rested.encoder
@@ -590,6 +590,7 @@ actor StreamPipeline {
         return try VideoEncoder(
             width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
             lowLatency: lowLatency ?? VideoEncoder.lowLatencyWorks(width: encoded.width, height: encoded.height),
+            wideGamut: VideoEncoder.isWideGamut(display.info),
             liveCounts: liveCounts,
             lost: { [weak self] loss in
                 switch loss.kind {

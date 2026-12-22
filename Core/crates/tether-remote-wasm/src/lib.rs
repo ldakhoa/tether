@@ -379,8 +379,9 @@ pub fn rotated_right(orientation_name: &str) -> Result<String, JsError> {
 
 // MARK: - Video
 
-/// `{ codec, description }` for `VideoDecoder.configure` from a keyframe's `parameterSets`
-/// (an array of `Uint8Array`), or `undefined` when they hold no usable SPS and PPS.
+/// `{ codec, description, colorSpace? }` for `VideoDecoder.configure` from a keyframe's
+/// `parameterSets` (an array of `Uint8Array`), or `undefined` when they hold no usable SPS and
+/// PPS. `colorSpace` is the SPS's colour description, when it has one.
 #[wasm_bindgen(js_name = decoderConfig)]
 pub fn decoder_config(parameter_sets: JsValue) -> Result<JsValue, JsError> {
     let sets: Vec<ByteBuf> = serde_wasm_bindgen::from_value(parameter_sets)
@@ -390,6 +391,12 @@ pub fn decoder_config(parameter_sets: JsValue) -> Result<JsValue, JsError> {
         Some((codec, description)) => to_js(&js::DecoderConfig {
             codec,
             description: ByteBuf::from(description),
+            color_space: video::parameter_sets_colour(&sets).map(|colour| js::ColorSpace {
+                primaries: colour.primaries_name().map(str::to_owned),
+                transfer: colour.transfer_name().map(str::to_owned),
+                matrix: colour.matrix_name().map(str::to_owned),
+                full_range: colour.full_range,
+            }),
         }),
         None => Ok(JsValue::UNDEFINED),
     }
