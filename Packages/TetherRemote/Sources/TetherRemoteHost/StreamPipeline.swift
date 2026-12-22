@@ -88,6 +88,8 @@ actor StreamPipeline {
     /// When the picture on the screen is next encoded again, and how many times it still may be.
     private var sharpenAt = ContinuousClock.now
     private var sharpeningsLeft = 0
+    /// When to stop waiting for the encoder and the link to have room for it.
+    private var sharpenUntil = ContinuousClock.now
     /// The `pictureTag` of the last picture encoded only to sharpen it.
     private var sharpeningTag: UInt64?
     /// Numbers the pictures given to the encoder, so a loss can be matched to its picture.
@@ -660,6 +662,9 @@ actor StreamPipeline {
             failureStreak = 0
             silence = nil
         }
+        // The viewer already has this picture, less sharp: the loss costs that one try and says
+        // nothing about the next.
+        if loss.kind == .dropped, !loss.needsKeyframe, loss.tag == sharpeningTag { return }
         lossStreak += 1
         if loss.needsKeyframe { forceKeyframe = true }
         if case .failed(let status) = loss.kind {
@@ -682,8 +687,8 @@ actor StreamPipeline {
         } else if let encoder, !encoder.hasGivenFrame, encoderGivesNothing() {
             replaceSilentEncoder()
             return
-        } else if !loss.needsKeyframe, loss.tag != pictureTag || loss.tag == sharpeningTag {
-            // A newer picture follows, or the viewer already has this one, less sharp.
+        } else if !loss.needsKeyframe, loss.tag != pictureTag {
+            // A newer picture follows.
             return
         }
         guard pending == nil, resend == nil else { return }
@@ -803,6 +808,10 @@ actor StreamPipeline {
     static let sharpenEvery: Duration = .milliseconds(100)
     static let sharpenTimes = 8
 
+    /// How long the encoder and the link may take to have room for it. An encoder can drop every
+    /// picture for two seconds, and a slow link takes as long to send what waits.
+    static let sharpenWait: Duration = .seconds(5)
+
     /// For tests that count the pictures given to an encoder: false leaves still pictures as they are.
     static let sharpensStillPictures = Mutex(true)
 
@@ -814,6 +823,7 @@ actor StreamPipeline {
     private func sharpenWhenStill() {
         guard encoder != nil, sharpeningsLeft > 0 else { return }
         sharpenAt = .now + Self.sharpenAfter
+        sharpenUntil = .now + Self.sharpenWait
         guard sharpening == nil else { return }
         sharpening = Task { [weak self] in
             while let next = await self?.sharpenIfStill() {
@@ -827,20 +837,20 @@ actor StreamPipeline {
     private func sharpenIfStill() -> ContinuousClock.Instant? {
         // A task that was cancelled may have another in its place already.
         guard !Task.isCancelled else { return nil }
-        guard let encoder, !stopped, sharpeningsLeft > 0 else {
+        let now = ContinuousClock.now
+        guard let encoder, !stopped, sharpeningsLeft > 0, now < sharpenUntil else {
             sharpening = nil
             return nil
         }
-        let now = ContinuousClock.now
         guard now >= sharpenAt else { return sharpenAt }
-        sharpeningsLeft -= 1
         sharpenAt = now + Self.sharpenEvery
         // An encoder that is dropping pictures has no bits to spare, and `encoderLost` sees to the
-        // last picture; a link that is behind needs none added.
+        // last picture; a link that is behind needs none added. Waiting for either costs no try.
         let losing = lossStreak > 0 && framesOut.load(ordering: .relaxed) == framesOutAtLoss
         guard encoder.hasGivenFrame, !losing, pending == nil, resend == nil, link.channel.queuedBytes <= congestionLimit,
               !foldable || session.display === display,
               let latest = display.latestFrame, latest.pixelSize == sourceSize else { return sharpenAt }
+        sharpeningsLeft -= 1
         encode(latest, times: .now, heldSeed: nil, sharpening: true)
         return sharpenAt
     }
