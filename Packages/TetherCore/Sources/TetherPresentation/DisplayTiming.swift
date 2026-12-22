@@ -30,7 +30,7 @@ public struct DisplayTiming: Sendable, Equatable {
         var refreshesPerSecond: Int
     }
 
-    /// What one mirror learns about when the window server works, the others with the same mode use too.
+    /// What one mirror learns about when the window server starts, the others with the same mode use too.
     var mode: Mode { Mode(id: id, refreshesPerSecond: Int((1 / interval).rounded())) }
 
     /// How long after a refresh `time` is.

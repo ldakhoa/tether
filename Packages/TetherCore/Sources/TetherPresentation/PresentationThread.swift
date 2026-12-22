@@ -44,18 +44,18 @@ final class PresentationThread: Sendable {
 
     private func run() {
         Self.becomeRealTime()
-        /// What the frames have told about the window server's work for each display.
-        var zones: [DisplayTiming.Mode: CompositeZone] = [:]
-        while true { sleep(until: handOver(zones: &zones)) }
+        /// What the frames have told about the window server's start for each display.
+        var starts: [DisplayTiming.Mode: CompositeStart] = [:]
+        while true { sleep(until: handOver(starts: &starts)) }
     }
 
     /// Hands over every frame that is due, all in one commit, and returns when to look again.
-    private func handOver(zones: inout [DisplayTiming.Mode: CompositeZone]) -> TimeInterval {
+    private func handOver(starts: inout [DisplayTiming.Mode: CompositeStart]) -> TimeInterval {
         // Only for as long as this takes: a mirror may close while the thread sleeps.
         let presenters = self.presenters.withLock { $0.values.compactMap(\.presenter) }
         let start = HostClock.now
         let due = presenters.compactMap { presenter in
-            presenter.takeDueFrame(at: start, zones: &zones).map { (presenter, $0) }
+            presenter.takeDueFrame(at: start, starts: &starts).map { (presenter, $0) }
         }
         if !due.isEmpty {
             // The pool this thread would otherwise never drain.

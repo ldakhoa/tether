@@ -140,7 +140,7 @@ private final class PresenterPath: Path {
     private let feed: DisplayFeed?
 
     /// - Parameters:
-    ///   - screen: The one the window is on, for the presenter to keep clear of its composite.
+    ///   - screen: The one the window is on, for the presenter to be in time for its refreshes.
     ///   - usesStream: Whether the frames go through a `DisplayFeed`.
     init(host: CALayer, pacing: FramePresenter.Pacing, screen: NSScreen?, handOvers: HandOvers, usesStream: Bool = false) {
         let presenter = FramePresenter(pacing: pacing)
@@ -160,7 +160,7 @@ private final class PresenterPath: Path {
     }
 
     var note: String? {
-        presenter.composite.map { String(format: "clear of %.2f to %.2f ms after a refresh", $0.lowerBound * 1000, $0.upperBound * 1000) }
+        presenter.compositeStart.map { String(format: "window server starts %.2f ms after a refresh", $0 * 1000) }
     }
 
     func touched() { presenter.inputOccurred() }

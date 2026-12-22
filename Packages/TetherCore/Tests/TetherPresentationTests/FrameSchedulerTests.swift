@@ -164,11 +164,16 @@ struct FrameSchedulerTests {
         #expect(abs(scheduler.hold - scheduler.tuning.longestHoldDuringInput) < 0.000_5)
     }
 
-    @Test("When frames are held for less all at once, as with a touch, none of them meets the window server")
-    func shorterHoldKeepsClear() {
+    @Test("Every frame is handed over just before the window server starts, also when all are held for less at once, as with a touch")
+    func beforeComposite() {
         let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
-        var composite = CompositeZone()
-        for _ in 0..<3 { composite.learn(from: 0.004, metServer: true, interval: display.interval) }
+        // It starts 4 ms after each refresh, and has just been met there.
+        var composite = CompositeStart()
+        for number in 0..<400 {
+            let phase = (composite.time - composite.lead).wrapped(to: display.interval)
+            composite.learn(from: 100 + Double(number) / 60 + phase, metServer: (0.004..<0.008).contains(phase), on: display)
+        }
+        #expect(abs(composite.time - 0.004) < 0.000_5)
         for step in 0..<64 {
             var scheduler = FrameScheduler()
             scheduler.display = display
@@ -180,8 +185,8 @@ struct FrameSchedulerTests {
                 if number == 600 { scheduler.isInputActive = true }
                 let time = scheduler.time(sourceTime: drawn, arrival: 100 + Double(step) / 64 / 60 + drawn + (isLate ? 0.012 : 0))
                 guard number > 300, !isLate else { continue }
-                let intoWork = (display.phase(of: time) - composite.start).wrapped(to: display.interval)
-                #expect(intoWork > composite.length - 0.000_001)
+                let before = (composite.time - display.phase(of: time) + 0.000_001).wrapped(to: display.interval)
+                #expect(before < composite.lead + 0.000_002)
             }
         }
     }

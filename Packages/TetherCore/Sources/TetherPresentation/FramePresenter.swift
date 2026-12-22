@@ -183,13 +183,10 @@ public final class FramePresenter: Sendable {
         state.withLock { $0.scheduler.display = timing }
     }
 
-    /// When in each refresh frames keep clear of the window server, in seconds after the refresh; nil
-    /// while nothing is known about that. For measuring.
-    public var composite: Range<TimeInterval>? {
-        state.withLock { state in
-            let zone = state.scheduler.composite
-            return state.scheduler.display != nil && zone.length > 0 ? zone.start..<zone.start + zone.length : nil
-        }
+    /// How long after each refresh the window server starts on the next picture, as far as is known, in
+    /// seconds; nil for a display without a steady rate. For measuring.
+    public var compositeStart: TimeInterval? {
+        state.withLock { $0.scheduler.display == nil ? nil : $0.scheduler.composite.time }
     }
 
     /// The picture that is showing.
@@ -231,18 +228,18 @@ public final class FramePresenter: Sendable {
 
     /// The frame to show now, if one is due.
     ///
-    /// - Parameter zones: What is known about the window server's work for each display. What the frames
+    /// - Parameter starts: What is known about the window server's start for each display. What the frames
     ///   before this one turn out to say about it is added.
-    func takeDueFrame(at now: TimeInterval, zones: inout [DisplayTiming.Mode: CompositeZone]) -> Picture? {
+    func takeDueFrame(at now: TimeInterval, starts: inout [DisplayTiming.Mode: CompositeStart]) -> Picture? {
         let step = state.withLock { state -> FrameQueue<Picture>.Step in
             if let display = state.scheduler.display {
                 if let next = state.nextTime, next <= now {
                     for finding in state.server.findings(at: now, interval: display.interval) {
-                        zones[display.mode, default: CompositeZone()]
-                            .learn(from: display.phase(of: finding.time), metServer: finding.metServer, interval: display.interval)
+                        starts[display.mode, default: CompositeStart()]
+                            .learn(from: finding.time, metServer: finding.metServer, on: display)
                     }
                 }
-                state.scheduler.composite = zones[display.mode] ?? CompositeZone()
+                state.scheduler.composite = starts[display.mode] ?? CompositeStart()
             }
             return state.queue.next(at: now)
         }

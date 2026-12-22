@@ -1,7 +1,7 @@
 import Foundation
 import IOSurface
 
-/// Finds out which frames met the window server at work (see `CompositeZone`).
+/// Finds out which frames met the window server at work (see `CompositeStart`).
 ///
 /// The window server lets go of a surface at the end of the first update that began after the surface
 /// was replaced. So when the surface a frame replaced is still in use one refresh later, that frame was
