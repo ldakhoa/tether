@@ -422,6 +422,7 @@ export function heldCover(
 /** The line above a device this person may see that has a session: theirs, or an agent's. */
 export interface SessionBar {
   text: string;
+  detail?: string;
   action: { kind: 'end'; label: string } | { kind: 'takeControl'; label: string } | null;
 }
 
@@ -434,7 +435,8 @@ export function sessionBar(
   switch (session.holder.kind) {
     case 'you':
       return {
-        text: `${deviceName} is yours since ${time(session.sinceMs)}. Nobody else can use it until you end your session.`,
+        text: `${deviceName} is yours since ${time(session.sinceMs)}.`,
+        detail: 'Nobody else can use it until you end your session.',
         action: { kind: 'end', label: 'End Session' },
       };
     case 'agent':

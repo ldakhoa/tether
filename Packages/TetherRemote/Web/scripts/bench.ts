@@ -1488,12 +1488,12 @@ export interface HiddenRecord {
   host: Record<string, number>;
   /** Streams that printed statistics in the last 1.5 s of the hold: those still encoding. */
   hostStreams: number;
-  /** The second page's status pill at the end of the hold. */
+  /** The second page's stream status at the end of the hold. */
   pill: string;
-  /** The first page's status pill 1.5 s after it is in front again, and 3 s after that. */
+  /** The first page's stream status 1.5 s after it is in front again, and 3 s after that. */
   pillBack: string;
   pillLater: string;
-  /** The pill every half second for six seconds after the page is in front again. */
+  /** The stream status every half second for six seconds after the page is in front again. */
   recovery: string[];
   /** The host's target bitrates, a second apart, in those six seconds (every stream). */
   targetMbpsAfter: number[];
@@ -1534,7 +1534,7 @@ async function hideBehindSecondPage(context: Context, deviceId: string, model3D:
     await chrome.cdp.send('Target.activateTarget', { targetId: page.targetId });
     await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   }
-  // The pill each half second for six seconds: how long the page takes to catch up.
+  // The stream status each half second for six seconds: how long the page takes to catch up.
   const back = Date.now();
   for (let i = 0; i < 12; i += 1) {
     await sleep(back + (i + 1) * 500 - Date.now());
@@ -1637,7 +1637,7 @@ export function describeSwitching(samples: SwitchingSample[]): string[] {
       + `streams encoding ${first.hostStreams.length} → ${last.hostStreams.length} (${first.hostSizes.join(', ')} → ${last.hostSizes.join(', ')}); `
       + `CPU at rest ${first.hostCpuPercent?.toFixed(0) ?? '–'} → ${last.hostCpuPercent?.toFixed(0) ?? '–'} %; `
       + `memory ${first.hostMemoryMB.toFixed(0)} → ${last.hostMemoryMB.toFixed(0)} MB`,
-    `status pill: ${String(first.page?.pill ?? '')} → ${String(last.page?.pill ?? '')}`,
+    `stream status: ${String(first.page?.pill ?? '')} → ${String(last.page?.pill ?? '')}`,
   ];
 }
 

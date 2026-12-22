@@ -55,6 +55,7 @@ import type {
 } from '../lib/review.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
+import { MacSwitch } from '../ui/MacSwitch.tsx';
 
 export interface ReviewTabProps {
   device: Device;
@@ -580,30 +581,32 @@ export function ReviewTab({
           )}
         </div>
 
-        <div className="pt-2 pb-2.5 border-t border-separator space-y-2">
+        <div className="max-h-[70%] overflow-y-auto pt-2 pb-2.5 border-t border-separator space-y-2">
           {selectedNoteId && (
             <div className="text-[10.5px] text-secondary">⌫ Delete · ⏎ Edit · V/R/A/D/T Tools</div>
           )}
-          <div className="text-[10.5px] font-semibold text-secondary">Send with each note</div>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-secondary">
-            {([
-              ['includeScreenshot', 'Screenshot'],
-              ['includeCrops', 'Crops'],
-              ['includeElements', 'Elements'],
-              ['includeNetwork', 'Network 10 s'],
-              ['includeLogs', 'Logs'],
-            ] as const).map(([key, label]) => (
-              <label key={key} className="inline-flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  disabled={submitting || contextLimits?.[key] === false}
-                  checked={context[key]}
-                  onChange={(e) => onContextChange({ ...context, [key]: e.target.checked })}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
+          <fieldset className="min-w-0">
+            <legend className="mb-1.5 text-[11px] font-medium text-secondary">Send with each note</legend>
+            <div className="divide-y divide-separator rounded-xl border border-card-border bg-card px-2.5">
+              {([
+                ['includeScreenshot', 'Screenshot'],
+                ['includeCrops', 'Crops'],
+                ['includeElements', 'Elements'],
+                ['includeNetwork', 'Network 10 s'],
+                ['includeLogs', 'Logs'],
+              ] as const).map(([key, label]) => (
+                <label key={key} className="flex min-h-7 items-center justify-between gap-2 text-[12px] text-primary has-disabled:text-secondary">
+                  {label}
+                  <MacSwitch
+                    ariaLabel={label}
+                    disabled={submitting || contextLimits?.[key] === false}
+                    checked={context[key]}
+                    onCheckedChange={next => onContextChange({ ...context, [key]: next })}
+                  />
+                </label>
+              ))}
+            </div>
+          </fieldset>
 
           {submitError && (
             <div className="space-y-1.5">

@@ -423,9 +423,12 @@ export const BARE_SHAPE: FrameShape = {
 /** Space around the screen alone, with Show Device Frame off, in CSS pixels. */
 export const BARE_MARGIN = 12;
 
-export function frameMargin(device: DeviceHint | null, showsFrame: boolean, standalone: boolean): number {
+export function frameMargin(device: DeviceHint | null, showsFrame: boolean, standalone: boolean, viewHeight = Infinity): number {
   if (standalone && device?.platform === 'android') return 0;
-  return showsFrame ? VIEW_MARGIN : BARE_MARGIN;
+  const margin = showsFrame ? VIEW_MARGIN : BARE_MARGIN;
+  // When the inspector leaves very little height, keep most of it for the
+  // picture. The canvas lays out its own tiles using the original margins.
+  return standalone ? Math.min(margin, viewHeight / 12) : margin;
 }
 
 /**
@@ -442,7 +445,7 @@ export function placeholderLayout(
   const screen = placeholderScreenSize(device);
   const shape = showsFrame ? shapeForDevice(device, screen.width, screen.height) : BARE_SHAPE;
   return frameLayout(shape, screen.width, screen.height, 0, viewWidth, viewHeight,
-    frameMargin(device, showsFrame, standalone));
+    frameMargin(device, showsFrame, standalone, viewHeight));
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createSoftwareVideoWorker } from './protocol.ts';
 import type { DecodedPicture } from './streamCodec.ts';
 
 export interface SoftwareSample {
@@ -29,7 +30,7 @@ export class SoftwareVideoDecoder {
 
   constructor(callbacks: Callbacks) {
     this.#callbacks = callbacks;
-    this.#worker = new Worker(new URL('./softwareVideo.worker.ts', import.meta.url), { type: 'module' });
+    this.#worker = createSoftwareVideoWorker();
     this.#worker.onmessage = ({ data }: MessageEvent<SoftwareReply>) => this.#receive(data);
     this.#worker.onerror = this.#worker.onmessageerror = () => this.#fail('Could not start the software decoder.', true);
   }

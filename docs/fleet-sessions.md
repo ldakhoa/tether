@@ -371,9 +371,10 @@ setting and never changes it.
 
 ### Live picture quality
 
-Beside the frame rate, **Smooth** means the browser decodes H.264 through WebCodecs. **Standard**
-uses Tether's software H.264 decoder on the viewing computer. Click **Standard** or **JPEG** to
-see why the browser switched and how to [change the codec](remote.md#browsers-and-the-stream).
+In the inspector, open **Info ▸ Session** to check the frame rate, latency and decoder.
+**Smooth** means the browser decodes H.264 through WebCodecs. **Standard** uses Tether's
+software H.264 decoder on the viewing computer. Click the info button beside **Standard** or
+**JPEG** to see why the browser switched and how to [change the codec](remote.md#browsers-and-the-stream).
 
 The browser requests a picture sized to its window, zoom and display density. The hub also
 suggests a limit on the longer side of the picture, based on the browser's connection:

@@ -44,6 +44,10 @@ export function loadProtocol(): Promise<Protocol> {
   return loaded;
 }
 
+export function createSoftwareVideoWorker(): Worker {
+  throw new Error('The demo sends JPEG pictures only.');
+}
+
 /**
  * The page's clock in microseconds, for pings and latency. Only differences matter: the host's
  * clock is related to it by the pings.

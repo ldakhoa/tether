@@ -2,7 +2,6 @@
 // (referenced via <use href> for device/foldable glyphs so CSP & bundled SVG checks hold).
 
 import {
-  Accessibility,
   BatteryMedium,
   ChevronLeft,
   Circle,
@@ -83,7 +82,6 @@ const LUCIDE_MAP: Record<string, ComponentType<LucideProps>> = {
   sparkle: Sparkle,
   borders: SquareDashed,
   transparency: Layers,
-  accessibility: Accessibility,
   'slow-anim': Gauge,
   location: Navigation,
   speaker: Volume2,

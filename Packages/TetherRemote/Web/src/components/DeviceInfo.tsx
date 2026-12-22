@@ -9,6 +9,7 @@ import { describeState } from '../lib/devices.ts';
 import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
 import { postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
+import { keyboardSummary, sessionLatency, streamStatus, type SessionStatus } from '../lib/sessionStatus.ts';
 import { displayPixels, formatScreen, pngSize } from '../lib/screenInfo.ts';
 import {
   BUILD_SHARED_CACHE,
@@ -47,6 +48,8 @@ interface DeviceInfoProps {
   device: Device | null;
   mirrorView: MirrorView;
   statistics: StatisticsStore;
+  session: SessionStatus | null;
+  hasStream: boolean;
   /** A PNG of the device's screen, for its size in pixels. */
   readScreenshot: (deviceId: string) => Promise<Uint8Array>;
   booting: boolean;
@@ -358,25 +361,50 @@ function SimulatorRows({ device, details, connection, toolNames, onChange }: {
   );
 }
 
-/** The live stream's numbers. They change every second, so only these rows render when they do. */
-function StreamRows({ statistics }: { statistics: StatisticsStore }) {
+/** Only the Session rows need to update with each sample. */
+function StreamRows({ statistics, session, mirrorView, input }: {
+  statistics: StatisticsStore;
+  session: SessionStatus | null;
+  mirrorView: MirrorView;
+  input: string;
+}) {
   const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
-  if (!stats) return null;
+  const { activity, note } = streamStatus(stats);
+  const decoder = session?.decoding;
+  const codec = mirrorView.info?.codec;
+  const source = decoder?.label ?? (codec === 'mjpeg' ? 'JPEG' : codec === 'hevc' ? 'HEVC'
+    : codec === 'h264' ? mirrorView.softwareDecoding ? 'H.264 (software)' : 'H.264 (WebCodecs)' : '–');
   return (
     <>
-      <InfoRow label="Frame rate" value={`${Math.round(stats.fps)} fps`} />
-      {stats.latencyMedianMs !== undefined && (
-        <InfoRow
-          label="Latency"
-          value={stats.latencyP95Ms !== undefined
-            ? `${Math.round(stats.latencyMedianMs)} ms (p95 ${Math.round(stats.latencyP95Ms)} ms)`
-            : `${Math.round(stats.latencyMedianMs)} ms`}
-        />
-      )}
-      <InfoRow label="Bitrate" value={`${stats.bitrateMbps.toFixed(1)} Mb/s`} />
-      {stats.roundTripMs !== undefined && (
+      {mirrorView.isModel3D && <InfoRow label="Mirror" value="3D Foldable (WebGL2)" />}
+      <InfoRow label={mirrorView.isModel3D ? 'Decoder' : 'Mirror'} value={source}
+        action={decoder && (
+          <InfoPopover label="About video decoding" title={source === 'JPEG' ? 'JPEG fallback' : source}>
+            <p>{decoder.summary}</p>
+            {decoder.advice && <p>{decoder.advice}</p>}
+          </InfoPopover>
+        )}
+      />
+      <InfoRow label="Frame rate" value={stats ? `${Math.round(stats.fps)} fps` : '–'} />
+      <InfoRow label="Latency" value={sessionLatency(stats?.latencyMedianMs, stats?.latencyP95Ms)} />
+      <InfoRow label="Bitrate" value={stats ? `${stats.bitrateMbps.toFixed(1)} Mb/s` : '–'} />
+      {stats?.roundTripMs !== undefined && (
         <InfoRow label="Round trip" value={`${stats.roundTripMs.toFixed(1)} ms`} />
       )}
+      {input && <InfoRow label="Input" value={input} />}
+      {session && mirrorView.capabilities?.keyboard && (
+        <InfoRow label="Keyboard" value={session.keys ? 'Device' : 'Page'} action={
+          <InfoPopover label="About keyboard input" title="Keyboard">
+            <p>{keyboardSummary(session.keys, session.deviceName)}</p>
+          </InfoPopover>
+        } />
+      )}
+      <InfoRow label="Status" value={activity} action={stats && (
+        <InfoPopover label="About stream status" title={activity}>
+          {note && <p>{note}</p>}
+          <p>{stats.details}</p>
+        </InfoPopover>
+      )} />
     </>
   );
 }
@@ -385,6 +413,8 @@ export function DeviceInfo({
   device,
   mirrorView,
   statistics,
+  session,
+  hasStream,
   readScreenshot,
   booting,
   canShutdown,
@@ -488,29 +518,17 @@ export function DeviceInfo({
         </MacSection>
       )}
 
-      <MacSection title="Session">
+      <MacSection title="Session" titleId="session-info-title">
         <div className="divide-y divide-separator">
-          <InfoRow
-            label="Status"
-            value={device.state === 'booted' && isSelectedMirror
-              ? mirrorView.status === 'ended' && endedHere ? SESSION_ENDED_LABEL : MIRROR_STATUS_LABELS[mirrorView.status]
-              : describeState(device)}
-          />
-          {device.state === 'booted' && isSelectedMirror && (
-            <>
-              {mirrorView.info && (
-                <InfoRow
-                  label="Mirror"
-                  value={mirrorView.isModel3D ? '3D Foldable (WebGL2)'
-                    : mirrorView.info.codec === 'mjpeg' ? 'MJPEG'
-                      : mirrorView.softwareDecoding ? 'H.264 (software)' : 'H.264 (WebCodecs)'}
-                />
-              )}
-              <StreamRows statistics={statistics} />
-              {inputLabels.length > 0 && (
-                <InfoRow label="Input" value={inputLabels.join(', ')} />
-              )}
-            </>
+          {device.state === 'booted' && isSelectedMirror && hasStream ? (
+            <StreamRows statistics={statistics} session={session} mirrorView={mirrorView} input={inputLabels.join(', ')} />
+          ) : (
+            <InfoRow
+              label="Status"
+              value={device.state === 'booted' && isSelectedMirror
+                ? mirrorView.status === 'ended' && endedHere ? SESSION_ENDED_LABEL : MIRROR_STATUS_LABELS[mirrorView.status]
+                : describeState(device)}
+            />
           )}
         </div>
       </MacSection>

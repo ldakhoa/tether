@@ -1,6 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-  <!-- Custom Tether-specific device and foldable glyphs (24×24 optical grid, round strokes).
+  <!-- Custom Tether-specific glyphs (24×24 optical grid, round strokes).
        Referenced via <use href="icons.svg#name"> to satisfy Tether's strict CSP and bundled SVG check. -->
+  <symbol id="accessibility" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10"/>
+    <circle cx="12" cy="6.8" r="1.45" fill="currentColor" stroke="none"/>
+    <path d="M6.5 9.5Q12 11 17.5 9.5M12 10.25V14M9 18.5l3-4.5 3 4.5"/>
+  </symbol>
   <symbol id="fold-closed" viewBox="0 0 24 24">
     <rect x="7" y="3.25" width="10" height="17.5" rx="2.25"/>
     <path d="M10.5 6h3"/>

@@ -1,5 +1,5 @@
-// What the page says about the session beside the mirror: whether keys reach the device, whether
-// the picture is moving, and how it is decoded.
+// The Session section reports keyboard routing, stream activity and decoding.
+// The device view also shows warnings when the inspector is closed.
 
 import { forceSoftware, type StreamCodecPreference } from './streamCodec.ts';
 
@@ -45,7 +45,7 @@ export interface KeyboardState {
   screenFocused: boolean;
   /** The toolbar's Capture Keyboard is on. */
   captures: boolean;
-  /** A text field, or anything in an open dialog, has the focus. */
+  /** A text field has focus or a dialog is open. */
   typingElsewhere: boolean;
   /** The browser window has the focus. */
   windowFocused: boolean;
@@ -122,5 +122,29 @@ export function decoding({ codec, preference, secure, webCodecs, decoderFailed, 
     label: 'JPEG',
     summary: 'Each frame is a JPEG picture: the fallback, which uses more bandwidth than H.264.',
     advice,
+  };
+}
+
+/** Only a single, active mirror can receive the page's keyboard. */
+export interface SessionStatus {
+  keys: boolean;
+  deviceName: string;
+  decoding: Decoding;
+}
+
+/** An idle stream can have no samples in the current measurement window. */
+export function sessionLatency(medianMs?: number, p95Ms?: number): string {
+  if (medianMs === undefined) return '–';
+  const median = `${Math.round(medianMs)} ms`;
+  return p95Ms === undefined ? median : `${median} (p95 ${Math.round(p95Ms)} ms)`;
+}
+
+/** A still screen is healthy. Only a detected stall needs to interrupt the picture. */
+export function streamStatus(stats: { fps: number; stall?: Stall | null } | null) {
+  const activity = stats ? pictureActivity(stats.fps, stats.stall) : 'Live';
+  return {
+    activity,
+    note: stats?.stall ? STALL_NOTES[stats.stall] : activity === 'Idle' ? IDLE_NOTE : null,
+    warning: stats?.stall ? STALL_NOTES[stats.stall] : null,
   };
 }

@@ -1,6 +1,7 @@
 // Design Tools popover matching Tether Mac's DesignToolsPanel: Grid overlay, Rulers & Measure
 // tool, and Compare with Design image overlay, built on Base UI Popover.
 
+import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Popover } from '@base-ui/react/popover';
 import { ImagePlus, Trash2 } from 'lucide-react';
 import type { DesignBlendMode, DesignToolsState } from '../types.ts';
@@ -60,17 +61,18 @@ export function DesignToolsPopover({
 
   return (
     <Popover.Root modal={false}>
-      <Popover.Trigger
-        id="button-design-tools"
-        type="button"
-        disabled={disabled}
-        aria-label="Design Tools"
-        aria-pressed={isActive}
-        title={help}
-        className={`capsule-button ${isActive ? 'bg-accent text-on-accent hover:bg-accent-hover' : ''}`}
-      >
-        <Icon name="ruler" className="icon w-4 h-4" />
-      </Popover.Trigger>
+      <MacTooltip label={help ?? 'Design Tools'}>
+        <Popover.Trigger
+          id="button-design-tools"
+          type="button"
+          disabled={disabled}
+          aria-label="Design Tools"
+          aria-pressed={isActive}
+          className={`capsule-button ${isActive ? 'bg-accent text-on-accent hover:bg-accent-hover' : ''}`}
+        >
+          <Icon name="ruler" className="icon w-4 h-4" />
+        </Popover.Trigger>
+      </MacTooltip>
 
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={8} className="z-50 outline-none">

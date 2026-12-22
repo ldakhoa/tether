@@ -1,18 +1,11 @@
-// Glass capsules of device controls below the mirror, matching the Mac app's MirrorBottomBar:
-// [Home | Screenshot | Record], [Rotate (+ foldable posture & hinge angle)], and a compact
-// live/reconnect status pill, which also says whether keys reach the device and how the picture is
-// decoded. The rotate button's context menu turns either way or picks an orientation, as the Mac's
-// does.
+// Keep the Mac's navigation, capture and rotation controls below the mirror.
+// Link, audio and review share a capsule beside the device when there is room.
 
 import { Mic, MicOff, Trash2 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
-import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { pageMicrophone } from '../lib/microphone.ts';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
-import type { StatisticsStore } from '../lib/liveStore.ts';
-import { IDLE_NOTE, STALL_NOTES, pictureActivity } from '../lib/sessionStatus.ts';
-import type { Decoding } from '../lib/sessionStatus.ts';
 import { SESSION_RECORD, SHORTCUTS } from '../lib/shortcuts.ts';
 import { formatDuration } from '../lib/tools.ts';
 import type {
@@ -20,23 +13,20 @@ import type {
 } from '../types.ts';
 import { MacContextMenu, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
-import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import type { AgentStore } from '../lib/agents.ts';
 import { Icon } from './Icon.tsx';
-import { useEndedHere } from './Sessions.tsx';
 import type { SpeakerControl } from '../lib/sound.ts';
 import { SpeakerButton } from './Speaker.tsx';
 import { McpPill } from './McpPill.tsx';
-import { DecodingIndicator, KeyboardIndicator } from './SessionIndicators.tsx';
 
-function MicrophoneButton({ streamId, session }: { streamId?: number; session?: string | null }) {
+function MicrophoneButton({ streamId, side }: { streamId?: number; side: 'top' | 'left' }) {
   const streams = useSyncExternalStore(pageMicrophone.available.subscribe, pageMicrophone.available.getSnapshot);
   const status = useSyncExternalStore(pageMicrophone.status.subscribe, pageMicrophone.status.getSnapshot);
-  useLayoutEffect(() => () => pageMicrophone.stop(), [streamId, session]);
-  if (!streamId || !session || !streams.has(streamId)) return null;
+  if (!streamId || !streams.has(streamId)) return null;
   const label = status === 'live' ? 'Stop Sharing Microphone' : status === 'waiting' ? 'Cancel Microphone Sharing' : 'Share Microphone with Device';
   const Glyph = status === 'off' ? MicOff : Mic;
-  return <MacTooltip label={label} side="top">
+  return <MacTooltip label={label} side={side}>
     <button type="button" id="button-microphone" className="capsule-button" aria-label={label}
       aria-pressed={status === 'live'} data-microphone={status} onClick={() => void pageMicrophone.toggle(streamId)}>
       <Glyph className="icon w-4 h-4" aria-hidden />
@@ -45,14 +35,10 @@ function MicrophoneButton({ streamId, session }: { streamId?: number; session?: 
 }
 
 interface ToolbarProps {
-  microphoneStream?: number;
-  microphoneSession?: string | null;
+  utilities?: React.ReactNode;
   device: Device | null;
   connected: boolean;
-  mirrorStatus: MirrorStatus;
-  mirrorDeviceId: string | null;
   capabilities: DeviceCapabilities | undefined;
-  statistics: StatisticsStore;
   posture: FoldableState | null;
   pendingAngle: number | null;
   /** The posture asked for while the hinge moves there: pressed in place of the one it passes. */
@@ -64,14 +50,9 @@ interface ToolbarProps {
   recordingBusy: boolean;
   /** When the recording under way began, in `Date.now()` time. */
   recordingStartedAt: number | null;
-  onRetryMirror: (id: string) => void;
   onPressButton: (button: HardwareButton) => void;
-  /** Null where no one screen takes the keys, as in the grid. */
-  session?: SessionStatus | null;
   onGoBack: () => void;
   onScreenshot: () => void;
-  /** Opens the Open URL box; absent when the host cannot open links. */
-  onOpenURL?: () => void;
   onToggleRecording: () => void;
   onDiscardRecording?: () => void;
   onRotateLeft: () => void;
@@ -85,6 +66,15 @@ interface ToolbarProps {
   agents?: AgentStore | null;
   /** Opens the inspector's Agent tab. */
   onShowAgentActivity?: () => void;
+}
+
+interface DeviceUtilitiesProps {
+  mirrorStatus: MirrorStatus;
+  connected: boolean;
+  position: { bottom: string; left: string } | null;
+  microphoneStream?: number;
+  /** Opens the Open URL box; absent when the host cannot open links. */
+  onOpenURL?: () => void;
   /** The speaker for the selected device's sound; absent when there is nothing to hear. */
   speaker?: { control: SpeakerControl | null; onClick: () => void } | null;
   /** Visual review button (shown when the host offers `save_review`). */
@@ -93,92 +83,63 @@ interface ToolbarProps {
   onToggleReview?: () => void;
 }
 
-const MIRROR_STATES = {
-  live: 'Live',
-  starting: 'Connecting',
-  ended: 'Can’t Connect',
-  idle: 'Stopped',
-};
+export function DeviceUtilities({
+  position,
+  connected,
+  mirrorStatus,
+  onOpenURL,
+  speaker = null,
+  microphoneStream,
+  canReview = false,
+  reviewing = false,
+  onToggleReview,
+}: DeviceUtilitiesProps) {
+  const side = position ? 'left' : 'top';
+  return (
+    <div className="capsule device-utilities" role="group" aria-label="Device tools"
+      data-docked={position ? 'true' : undefined} style={position ?? undefined}>
+      {onOpenURL && (
+        <MacTooltip label="Open URL…" shortcut={SHORTCUTS.openURL.symbols} side={side}>
+          <button
+            id="button-open-url"
+            type="button"
+            className="capsule-button"
+            aria-label="Open URL"
+            aria-keyshortcuts="Meta+Control+U"
+            disabled={!connected}
+            onClick={onOpenURL}
+          >
+            <Icon name="link" className="icon w-4 h-4" />
+          </button>
+        </MacTooltip>
+      )}
+
+      {speaker?.control && <SpeakerButton side={side} control={speaker.control} onClick={speaker.onClick} />}
+      <MicrophoneButton streamId={microphoneStream} side={side} />
+      {canReview && onToggleReview && (
+        <MacTooltip label={reviewing ? 'Exit Review' : 'Review Screen'} side={side}>
+          <button
+            id="button-review"
+            type="button"
+            className={`capsule-button ${reviewing ? 'bg-accent text-white' : ''}`}
+            aria-label={reviewing ? 'Exit Review' : 'Review Screen'}
+            aria-pressed={reviewing}
+            disabled={!reviewing && !(connected && mirrorStatus === 'live')}
+            onClick={onToggleReview}
+          >
+            <Icon name="review" className="icon w-4 h-4" />
+          </button>
+        </MacTooltip>
+      )}
+    </div>
+  );
+}
 
 const POSTURE_BUTTONS: { preset: Posture; label: string; bookIcon: string; flipIcon: string }[] = [
   { preset: 'closed', label: 'Closed', bookIcon: 'fold-closed', flipIcon: 'flip-closed' },
   { preset: 'halfOpen', label: 'Partially Open', bookIcon: 'fold-half-open', flipIcon: 'flip-half-open' },
   { preset: 'open', label: 'Open', bookIcon: 'fold-open', flipIcon: 'flip-open' },
 ];
-
-/**
- * The statistics with each number in a box wide enough for its usual digits (two for the frame
- * rate, three for the latency or the dash that stands for an unknown one), so the centred toolbar
- * stays where it is as the numbers change.
- */
-function StatisticsText({ text }: { text: string }) {
-  let numbers = 0;
-  return text.split(/(\d+|–)/).map((part, index) => {
-    if (!/^(\d+|–)$/.test(part)) return part;
-    numbers += 1;
-    return (
-      <span key={index} className={`inline-block text-right ${numbers === 1 ? 'min-w-[2ch]' : 'min-w-[3ch]'}`}>
-        {part}
-      </span>
-    );
-  });
-}
-
-/** What the bar says about the session beside the frame rate. */
-export interface SessionStatus {
-  /** Keys pressed now go to the device. */
-  keys: boolean;
-  deviceName: string;
-  decoding: Decoding;
-}
-
-/** The statistics change every second, so only this renders when they do. */
-function StatusPill({ statistics, state, label, session, onClick }: {
-  statistics: StatisticsStore;
-  state: MirrorStatus;
-  label: string;
-  session: SessionStatus | null;
-  onClick: () => void;
-}) {
-  const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
-  const activity = state === 'live' && stats ? pictureActivity(stats.fps, stats.stall) : null;
-  const note = stats?.stall ? STALL_NOTES[stats.stall] : activity === 'Idle' ? IDLE_NOTE : null;
-  const details = note ? `${note} ${stats?.details}` : stats?.details;
-  return (
-    <div id="mirror-pill" className="capsule status-pill" data-state={state} data-activity={activity?.toLowerCase()}>
-      <MacTooltip
-        label={state === 'ended' ? 'Try Again' : (details ?? label)}
-        side="top"
-        wrap={note !== null}
-      >
-        <button
-          id="mirror-state"
-          type="button"
-          className="flex items-center gap-1.5 h-[30px] px-2.5 @max-[408px]/device-bar:px-1 rounded-full border-0 bg-transparent text-[12px] font-medium text-primary whitespace-nowrap tabular-nums hover:bg-hover disabled:hover:bg-transparent transition-colors"
-          disabled={state !== 'ended'}
-          onClick={onClick}
-        >
-          <span className="status-pill-dot" aria-hidden="true" />
-          <span id="mirror-state-text">
-            {activity && stats ? (
-              <>
-                <span className="session-activity">{activity}</span>
-                <span className="session-gap">{' · '}</span>
-                <StatisticsText text={stats.text} />
-              </>
-            ) : label}
-          </span>
-        </button>
-      </MacTooltip>
-      {session && (
-        <>
-          <KeyboardIndicator keys={session.keys} device={session.deviceName} />
-          <DecodingIndicator decoding={session.decoding} />
-        </>
-      )}
-    </div>
-  );
-}
 
 /** How long the recording has run. It ticks here, so the rest of the page does not render with it. */
 function RecordingTime({ startedAt }: { startedAt: number }) {
@@ -200,10 +161,7 @@ function RecordingTime({ startedAt }: { startedAt: number }) {
 export function Toolbar({
   device,
   connected,
-  mirrorStatus,
-  mirrorDeviceId,
   capabilities,
-  statistics,
   posture,
   pendingAngle,
   pendingPosture = null,
@@ -213,12 +171,10 @@ export function Toolbar({
   recording,
   recordingBusy,
   recordingStartedAt,
-  onRetryMirror,
   onPressButton,
-  session = null,
   onGoBack,
   onScreenshot,
-  onOpenURL,
+  utilities,
   onToggleRecording,
   onDiscardRecording,
   onRotateLeft,
@@ -229,21 +185,9 @@ export function Toolbar({
   onFoldAngle,
   agents = null,
   onShowAgentActivity = () => {},
-  speaker = null,
-  microphoneStream,
-  microphoneSession,
-  canReview = false,
-  reviewing = false,
-  onToggleReview,
 }: ToolbarProps) {
   const isAndroid = device?.platform === 'android';
   const flipFoldable = isAndroidFlip(device);
-  const shown = mirrorDeviceId === device?.id ? mirrorStatus : 'idle';
-  // A session the person ended themselves is not a failure: no red dot, and nothing to retry here.
-  const endedHere = useEndedHere(device?.id) && shown === 'ended';
-  const pillState = endedHere ? 'idle'
-    : shown === 'idle' && device?.state === 'booted' && connected ? 'starting' : shown;
-  const pillLabel = endedHere ? SESSION_ENDED_LABEL : MIRROR_STATES[pillState];
   const preparingRecording = recording && recordingStartedAt === null && onDiscardRecording !== undefined;
   const recordLabel = preparingRecording ? 'Cancel Recording' : recording ? 'Stop Recording'
     : onDiscardRecording ? 'Start Recording' : 'Record Screen';
@@ -255,6 +199,7 @@ export function Toolbar({
   const angleLabel = displayedAngle !== undefined ? `${Math.round(displayedAngle)}°` : '–';
 
   return (
+    <MacTooltipGroup disabled={!device}>
     <div
       id="toolbar"
       // What does not fit in one row, such as Android's buttons on a phone, goes to a second.
@@ -340,22 +285,6 @@ export function Toolbar({
           </button>
         </MacTooltip>
 
-        {onOpenURL && (
-          <MacTooltip label="Open URL…" shortcut={SHORTCUTS.openURL.symbols} side="top">
-            <button
-              id="button-open-url"
-              type="button"
-              className="capsule-button"
-              aria-label="Open URL"
-              aria-keyshortcuts="Meta+Control+U"
-              disabled={!connected}
-              onClick={onOpenURL}
-            >
-              <Icon name="link" className="icon w-4 h-4" />
-            </button>
-          </MacTooltip>
-        )}
-
         {canRecord && (
           <MacTooltip
             label={recordLabel}
@@ -386,90 +315,65 @@ export function Toolbar({
             </button>
           </MacTooltip>
         )}
-
-        {speaker?.control && <SpeakerButton control={speaker.control} onClick={speaker.onClick} />}
-        <MicrophoneButton streamId={microphoneStream} session={microphoneSession} />
-        {canReview && onToggleReview && (
-          <MacTooltip label={reviewing ? 'Exit Review' : 'Review Screen'} side="top">
-            <button
-              id="button-review"
-              type="button"
-              className={`capsule-button ${reviewing ? 'bg-accent text-white' : ''}`}
-              aria-label={reviewing ? 'Exit Review' : 'Review Screen'}
-              aria-pressed={reviewing}
-              disabled={!reviewing && !(connected && device?.state === 'booted' && mirrorStatus === 'live')}
-              onClick={onToggleReview}
-            >
-              <Icon name="review" className="icon w-4 h-4" />
-            </button>
-          </MacTooltip>
-        )}
       </div>
 
-      {/* Capsule 2: Rotate (click = left, Option-click = right, a context menu for either and an
-          orientation) + foldable posture controls. */}
-      <div className="capsule">
-        {(() => {
-          const rotateButton = (
-            <MacTooltip label="Rotate Left (⌥-click Right)" shortcut={SHORTCUTS.rotateLeft.symbols} side="top">
-              <button
-                id="button-rotate"
-                type="button"
-                className="capsule-button"
-                aria-label="Rotate Left"
-                disabled={!capabilities?.rotation}
-                onClick={(event) => {
-                  if (event.altKey) onRotateRight();
-                  else onRotateLeft();
-                }}
-              >
-                <Icon name="rotate" className="icon w-4 h-4" />
-              </button>
-            </MacTooltip>
-          );
-          if (!capabilities?.rotation) return rotateButton;
-          return (
-            <MacContextMenu trigger={<span id="rotate-menu-trigger" className="contents">{rotateButton}</span>}>
-              <MacMenuItem label="Rotate Left" shortcut={SHORTCUTS.rotateLeft.symbols} onClick={onRotateLeft} />
-              <MacMenuItem label="Rotate Right" shortcut={SHORTCUTS.rotateRight.symbols} onClick={onRotateRight} />
-              <MacMenuSeparator />
-              <MacMenuRadioGroup
-                label="Orientation"
-                value={orientation}
-                options={ORIENTATIONS}
-                onValueChange={onSetOrientation}
-              />
-            </MacContextMenu>
-          );
-        })()}
+      {utilities}
 
-        {posture && (
-          <PostureControls
-            posture={posture}
-            pendingPosture={pendingPosture}
-            displayedAngle={displayedAngle}
-            angleLabel={angleLabel}
-            reason={reason}
-            flipFoldable={flipFoldable}
-            onFoldPosture={onFoldPosture}
-            onFoldAngle={onFoldAngle}
-          />
-        )}
+      {/* Wrap the view controls and MCP together so the agent button never sits on its own. */}
+      <div className="device-view-controls">
+        {/* Capsule 2: Rotate (click = left, Option-click = right, a context menu for either and an
+            orientation) + foldable posture controls. */}
+        <div className="capsule">
+          {(() => {
+            const rotateButton = (
+              <MacTooltip label="Rotate Left (⌥-click Right)" shortcut={SHORTCUTS.rotateLeft.symbols} side="top">
+                <button
+                  id="button-rotate"
+                  type="button"
+                  className="capsule-button"
+                  aria-label="Rotate Left"
+                  disabled={!capabilities?.rotation}
+                  onClick={(event) => {
+                    if (event.altKey) onRotateRight();
+                    else onRotateLeft();
+                  }}
+                >
+                  <Icon name="rotate" className="icon w-4 h-4" />
+                </button>
+              </MacTooltip>
+            );
+            if (!capabilities?.rotation) return rotateButton;
+            return (
+              <MacContextMenu trigger={<span id="rotate-menu-trigger" className="contents">{rotateButton}</span>}>
+                <MacMenuItem label="Rotate Left" shortcut={SHORTCUTS.rotateLeft.symbols} onClick={onRotateLeft} />
+                <MacMenuItem label="Rotate Right" shortcut={SHORTCUTS.rotateRight.symbols} onClick={onRotateRight} />
+                <MacMenuSeparator />
+                <MacMenuRadioGroup
+                  label="Orientation"
+                  value={orientation}
+                  options={ORIENTATIONS}
+                  onValueChange={onSetOrientation}
+                />
+              </MacContextMenu>
+            );
+          })()}
+
+          {posture && (
+            <PostureControls
+              posture={posture}
+              pendingPosture={pendingPosture}
+              displayedAngle={displayedAngle}
+              angleLabel={angleLabel}
+              reason={reason}
+              flipFoldable={flipFoldable}
+              onFoldPosture={onFoldPosture}
+              onFoldAngle={onFoldAngle}
+            />
+          )}
+        </div>
+
+        {device && <McpPill store={agents} deviceId={device.id} onShowAllActivity={onShowAgentActivity} />}
       </div>
-
-      {/* Capsule 3: Compact live stats / reconnect status pill. */}
-      <StatusPill
-        statistics={statistics}
-        state={pillState}
-        label={pillLabel}
-        session={session}
-        onClick={() => {
-          if (device && mirrorStatus === 'ended') onRetryMirror(device.id);
-        }}
-      />
-
-      {/* Capsule 4: the MCP pill, while the host's MCP server is on. */}
-      {device && <McpPill store={agents} deviceId={device.id} onShowAllActivity={onShowAgentActivity} />}
 
       <p
         id="posture-reason"
@@ -480,6 +384,7 @@ export function Toolbar({
         {reason}
       </p>
     </div>
+    </MacTooltipGroup>
   );
 }
 

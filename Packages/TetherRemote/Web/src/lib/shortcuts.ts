@@ -57,7 +57,9 @@ const TEXT_FIELDS = 'textarea, select, [contenteditable]:not([contenteditable="f
   + 'input[type="number"], input[type="password"], input[type="email"]';
 
 /** A dialog over the page, which the keys belong to while it is there. */
-const DIALOGS = 'dialog[open], [aria-modal="true"]';
+export function hasOpenDialog(page: Pick<Document, 'querySelector'>): boolean {
+  return page.querySelector('dialog[open], [aria-modal="true"]') !== null;
+}
 
 export function shortcutFor(
   event: Pick<KeyboardEvent, 'code' | 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
@@ -88,7 +90,7 @@ export function keyboardPlace(target: EventTarget | null, page: Pick<Document, '
   const element = target as Partial<Element> | null;
   return {
     typing: Boolean(element?.closest?.(TEXT_FIELDS)),
-    dialog: page.querySelector(DIALOGS) !== null,
+    dialog: hasOpenDialog(page),
   };
 }
 

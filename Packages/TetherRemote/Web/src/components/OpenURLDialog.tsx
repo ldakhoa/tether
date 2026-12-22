@@ -42,6 +42,13 @@ export function OpenURLDialog({ device, onClose, onOpen, onOpened, onLateFailure
     }
   }, [open]);
 
+  useEffect(() => {
+    if (failure && dialogRef.current?.open &&
+        (document.activeElement === document.body || document.activeElement === dialogRef.current)) {
+      inputRef.current?.focus();
+    }
+  }, [failure]);
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!device || opening || !url.trim()) return;

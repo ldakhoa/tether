@@ -47,7 +47,7 @@ import { supportsButton } from '../lib/frameButtons.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import type { OfflineControl } from '../lib/offline.ts';
 import { describeSystem } from '../lib/devices.ts';
-import { titleBarIsCompact } from '../lib/titleBar.ts';
+import { titleBarLayout } from '../lib/titleBar.ts';
 import type {
   DesignToolsState,
   Device,
@@ -63,24 +63,24 @@ import {
   MacMenuNote,
   MacMenuSeparator,
 } from '../ui/MacMenu.tsx';
-import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import { DesignToolsPopover } from './DesignToolsPopover.tsx';
 import { OfflineButton } from './OfflineToggle.tsx';
 import { Icon } from './Icon.tsx';
 
-/** Whether the bar is too narrow for all of its controls, as its own width changes. */
-function useCompactBar(bar: RefObject<HTMLElement | null>): boolean {
-  const [compact, setCompact] = useState(false);
+/** Update only when controls need to move, including during a sidebar drag. */
+function useBarLayout(bar: RefObject<HTMLElement | null>) {
+  const [layout, setLayout] = useState<ReturnType<typeof titleBarLayout>>('full');
   useLayoutEffect(() => {
     const element = bar.current;
     if (!element) return undefined;
-    const measure = () => setCompact(titleBarIsCompact(element.getBoundingClientRect().width));
+    const measure = () => setLayout(titleBarLayout(element.getBoundingClientRect().width));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, [bar]);
-  return compact;
+  return layout;
 }
 
 const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
@@ -198,6 +198,7 @@ interface TitlebarProps {
   onShowSidebar: () => void;
   showSidebarButtonRef: Ref<HTMLButtonElement>;
   capturesKeyboard: boolean;
+  keyboardDestination: string | null;
   onToggleCaptureKeyboard: () => void;
   zoom: ZoomControlsState;
   onZoomOut: () => void;
@@ -280,6 +281,7 @@ export function Titlebar({
   onShowSidebar,
   showSidebarButtonRef,
   capturesKeyboard,
+  keyboardDestination,
   onToggleCaptureKeyboard,
   zoom,
   onZoomOut,
@@ -357,7 +359,9 @@ export function Titlebar({
     ? [describeSystem(device), activeDisplayLabel].filter(Boolean).join(' · ')
     : '';
   const headerRef = useRef<HTMLElement>(null);
-  const narrow = useCompactBar(headerRef);
+  const layout = useBarLayout(headerRef);
+  const narrow = layout !== 'full';
+  const frameInMenu = layout === 'minimal' && !gridActive;
   const titleRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLDivElement>(null);
@@ -367,7 +371,8 @@ export function Titlebar({
   const viewsInMenu = overflow >= 2;
 
   return (
-    <header ref={headerRef} className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
+    <MacTooltipGroup>
+    <header ref={headerRef} className="device-titlebar relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
       {fleetHome && (
         <MacTooltip label={fleetHome.label}>
           <a id="fleet-home" className="glass-button -ml-1" href={fleetHome.href} aria-label={fleetHome.label}>
@@ -394,6 +399,7 @@ export function Titlebar({
       <div ref={titleRef} className="min-w-0 flex flex-col justify-center">
         <h2
           id="device-title"
+          tabIndex={-1}
           className="text-[13px] font-semibold leading-tight text-primary truncate"
         >
           {gridActive ? 'Devices' : canvasActive ? 'Canvas' : device?.name ?? 'Tether'}
@@ -432,13 +438,15 @@ export function Titlebar({
         </MacContextMenu>
         {!viewsInMenu && (
           <div ref={viewsRef} className="flex flex-none items-center gap-2">
-            <MacTooltip label={keyboardLabel}>
+            <MacTooltip label={keyboardDestination ? `${keyboardLabel} · Typing on ${keyboardDestination}` : keyboardLabel}>
               <button
                 id="button-capture-keyboard"
                 type="button"
                 className={`glass-button ${capturesKeyboard ? 'bg-accent! text-on-accent! border-accent!' : ''}`}
                 aria-label={keyboardLabel}
                 aria-pressed={capturesKeyboard}
+                aria-description={keyboardDestination ? `Keys go to ${keyboardDestination}.` : undefined}
+                data-routing={keyboardDestination ? 'true' : undefined}
                 hidden={gridActive}
                 disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
                 onClick={onToggleCaptureKeyboard}
@@ -525,7 +533,7 @@ export function Titlebar({
               className="capsule-button"
               aria-label={frameLabel}
               aria-pressed={showsFrame}
-              hidden={gridActive}
+              hidden={gridActive || frameInMenu}
               disabled={!device}
               onClick={onToggleFrame}
             >
@@ -534,19 +542,21 @@ export function Titlebar({
           </MacTooltip>
 
           <MacMenu
+            tooltip="More Actions"
             trigger={(
               <button
                 id="button-more-actions"
                 type="button"
                 className="capsule-button"
                 aria-label="More Actions"
-                title="More Actions"
               >
                 <Icon name="ellipsis" className="icon w-4 h-4" />
               </button>
             )}
           >
             {held && device && <MacMenuNote>{held}</MacMenuNote>}
+            {frameInMenu && <MacMenuCheckboxItem label="Show Device Frame" checked={showsFrame}
+              disabled={!device} onCheckedChange={onToggleFrame} />}
             {zoomInMenu && (
               <>
                 <MacMenuItem
@@ -565,12 +575,16 @@ export function Titlebar({
                 />
                 <MacMenuCheckboxItem
                   label="Zoom to Fit"
+                  shortcut="⌘0"
+                  closeOnClick
                   checked={zoom.mode === 'fit'}
                   disabled={!canZoom}
                   onCheckedChange={onZoomFit}
                 />
                 <MacMenuCheckboxItem
                   label="Actual Size"
+                  shortcut="⌘1"
+                  closeOnClick
                   checked={zoom.mode === 1}
                   disabled={!canZoom}
                   onCheckedChange={onZoomActual}
@@ -859,5 +873,6 @@ export function Titlebar({
         </MacTooltip>
       </div>
     </header>
+    </MacTooltipGroup>
   );
 }

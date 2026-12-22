@@ -295,6 +295,7 @@ export class Mirror {
   #sizedForBothScreens = false;
   /** A picture of the screen the stream now shows has been drawn (false right after a fold). */
   #displayDrawn = false;
+  #sharingMicrophone = false;
   #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   /** The first frame of a stream that has arrived since one was last drawn. */
   #undrawn: { streamId: number; sinceMs: number } | null = null;
@@ -441,6 +442,11 @@ export class Mirror {
     return this.#streamId;
   }
 
+  /** Width of the flat frame, including the bezel, in stage CSS pixels. */
+  get bodyWidth(): number | undefined {
+    return this.#bodyRect?.width;
+  }
+
   get frame(): Rect | null {
     return this.#screenRect;
   }
@@ -575,6 +581,8 @@ export class Mirror {
   setShowsFrame(shows: boolean): void {
     const next = Boolean(shows);
     if (next === this.#showsFrame) return;
+    const streamId = this.#streamId;
+    const hadHostModel = this.#lastModelConfig !== null;
     this.#showsFrame = next;
     this.#animateZoomTransition();
     if (!next && this.#streamId !== null && (this.#lastModelConfig !== null || this.#foldable3D?.hasFrame)) {
@@ -595,10 +603,15 @@ export class Mirror {
       });
       if (this.status === 'live') this.#canvas.hidden = false;
     }
-    if (!next && this.#device?.platform === 'android' && this.posture && this.#streamId !== null) {
-      this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
-    }
     this.#changed();
+    // The flat canvas and the foldable model have separate pictures. After
+    // switching renderers a still display may send no new frame until input.
+    // Android already asks for one when setting up its 3D pose.
+    const switchedModel = hadHostModel !== (this.#lastModelConfig !== null);
+    if (streamId !== null && streamId === this.#streamId
+      && (switchedModel || (!next && this.#device?.platform === 'android' && this.posture))) {
+      this.#connection.send({ type: 'requestKeyframe', streamId });
+    }
   }
 
   /**
@@ -972,6 +985,15 @@ export class Mirror {
     return true;
   }
 
+  // The host ties microphone permission to the current stream. A layout
+  // change can wait until sharing ends, unlike a disconnect or device change.
+  setSharingMicrophone(active: boolean): void {
+    if (this.#sharingMicrophone === active) return;
+    this.#sharingMicrophone = active;
+    if (active && !this.#recording && !this.#switchingToMjpeg) this.#cancelResize();
+    if (!active) this.#scheduleResize();
+  }
+
   #scheduleResize(): void {
     if (this.#preview) return;
     clearTimeout(this.#resizeTimer);
@@ -983,7 +1005,7 @@ export class Mirror {
 
   #checkSize(restore = false, previousQuality?: number): void {
     const screen = this.#screenRect;
-    if (this.#recording || this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
+    if (this.#sharingMicrophone || this.#recording || this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
     let wanted = wantedLongSide(Math.max(screen.width, screen.height) * this.#displayScale, globalThis.devicePixelRatio);
     let bothScreens = false;
     if (this.posture) {
@@ -1529,7 +1551,7 @@ export class Mirror {
     this.#skip(pushedOut);
     if (!hidden) this.#paintEarly(now);
     this.#schedulePresent();
-    if (entry && this.#quality && !hidden && !this.#recording && !this.#pendingResize && !this.#switchingToMjpeg
+    if (entry && this.#quality && !hidden && !this.#sharingMicrophone && !this.#recording && !this.#pendingResize && !this.#switchingToMjpeg
       && this.status === 'live' && this.#drawnStreamId === streamId && this.#screenRect && !this.posture && !this.isModel3D) {
       const received = entry.receivedUs / 1000;
       const captured = this.#connection.hostTimeToPageMs(captureUs);
@@ -1731,7 +1753,7 @@ export class Mirror {
       : BARE_SHAPE;
     const zoomScale = this.#zoomMode === 'fit' ? null : this.#zoomMode;
     const standalone = !this.#preview && !this.#stage.classList?.contains('canvas-stage');
-    const margin = frameMargin(this.#device, drawsBody, standalone);
+    const margin = frameMargin(this.#device, drawsBody, standalone, this.#stage.clientHeight);
     const layout = frameLayout(shape, info.pointWidth, info.pointHeight, turns,
       this.#stage.clientWidth, this.#stage.clientHeight, margin, zoomScale);
     if (!layout) {
@@ -1882,8 +1904,7 @@ export class Mirror {
     const roundTrip = this.#connection.roundTripMs();
     const bitrateMbps = stats.bitrateBps / 1e6;
     return {
-      // The latency keeps its place when no frame was shown this second, as on a still screen,
-      // so the pill keeps its width and the toolbar centred on it does not shift.
+      // Keep a missing latency distinct from zero in the screen description.
       text: `${Math.round(stats.fps)} fps · ${stats.latencyMedianMs === undefined ? '– ms' : latency}`,
       details: `${Math.round(stats.fps)} frames a second; capture to screen ${latency} `
         + `(95th percentile ${p95}); ${bitrateMbps.toFixed(1)} Mb/s; round trip `

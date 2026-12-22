@@ -14,6 +14,11 @@ export function loadProtocol(): Promise<Protocol> {
   return loaded;
 }
 
+/** Keep the optional H.264 module on the host side of the demo build boundary. */
+export function createSoftwareVideoWorker(): Worker {
+  return new Worker(new URL('./softwareVideo.worker.ts', import.meta.url), { type: 'module' });
+}
+
 /**
  * The page's clock in microseconds, for pings and latency. Only differences matter: the host's
  * clock is related to it by the pings.

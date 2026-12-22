@@ -38,9 +38,10 @@ import {
 import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
-import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import { AccessibilityTab } from './AccessibilityTab.tsx';
 import { AppActions } from './AppActions.tsx';
+import type { SessionStatus } from '../lib/sessionStatus.ts';
 import { DeviceInfo } from './DeviceInfo.tsx';
 import { DeviceSettings } from './DeviceSettings.tsx';
 import { DiagnosticReports } from './DiagnosticReports.tsx';
@@ -174,6 +175,7 @@ interface ToolsPanelProps {
   appInstall: AppInstall;
   mirrorView: MirrorView;
   statistics: StatisticsStore;
+  session: SessionStatus | null;
   booting: boolean;
   shuttingDown: boolean;
   onReconnect: () => void;
@@ -219,6 +221,7 @@ export function ToolsPanel({
   appInstall,
   mirrorView,
   statistics,
+  session,
   booting,
   shuttingDown,
   onReconnect,
@@ -532,7 +535,6 @@ export function ToolsPanel({
   const showSettingsReason = activeTab === 'settings' && selectedDevice?.state === 'booted' && Boolean(settingsUnavailable);
   const noRunningDevice = !device && !showSettingsReason;
   const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent' && activeTab !== 'build-review';
-  const selectedIndex = visibleTabs.findIndex((tab) => tab.id === activeTab);
 
   return (
     <Inspector fleet={logHold !== 'direct'} shown={shown} label={reviewBuildId === null ? 'Debugging tools' : 'Build review and debugging tools'}>
@@ -546,25 +548,24 @@ export function ToolsPanel({
         />
       )}
 
-      <header className="flex flex-none items-center justify-center h-[52px] px-3">
+      <MacTooltipGroup disabled={!shown}>
+      <header className="flex flex-none items-center justify-center h-[52px] px-2">
         <div
-          className="capsule w-full max-w-full min-w-0 gap-0 p-[3px] overflow-x-auto no-scrollbar"
+          className="capsule w-full max-w-[366px] min-w-0 gap-0 overflow-x-auto no-scrollbar"
           role="tablist"
           aria-label="Inspector"
         >
-          {visibleTabs.map((tab, index) => {
+          {visibleTabs.map((tab) => {
             const selected = tab.id === activeTab;
-            const showDivider = index > 0 && !selected && index - 1 !== selectedIndex;
             return (
               <MacTooltip key={tab.id} label={tab.title}>
                 <button
                   ref={(el) => { tabButtonRefs.current[tab.id] = el; }}
                   id={`tab-${tab.id}`}
                   type="button"
-                  className="inspector-icon-tab relative grid flex-1 place-items-center min-w-[28px] h-[28px] p-0 border-0 rounded-full bg-transparent text-secondary hover:text-primary aria-selected:bg-pressed aria-selected:text-primary transition-colors"
+                  className="grid flex-1 place-items-center min-w-6 h-7 p-0 border-0 rounded-full bg-transparent text-secondary hover:bg-hover hover:text-primary aria-selected:bg-pressed aria-selected:text-primary transition-colors"
                   role="tab"
                   data-tab={tab.id}
-                  data-divider={showDivider ? 'true' : undefined}
                   aria-controls={`panel-${tab.id}`}
                   aria-selected={selected}
                   aria-label={tab.title}
@@ -572,13 +573,14 @@ export function ToolsPanel({
                   onClick={() => showTab(tab.id)}
                   onKeyDown={handleTabKeyDown}
                 >
-                  <Icon name={tab.icon} className="icon w-[15px] h-[15px]" />
+                  <Icon name={tab.icon} className="icon size-4" />
                 </button>
               </MacTooltip>
             );
           })}
         </div>
       </header>
+      </MacTooltipGroup>
 
       {reviewBuildId !== null && <section id="panel-build-review" role="tabpanel" aria-labelledby="tab-build-review"
         hidden={activeTab !== 'build-review'} className="inspector-panel flex min-h-0 flex-1 flex-col px-2">
@@ -597,6 +599,8 @@ export function ToolsPanel({
             device={selectedDevice}
             mirrorView={mirrorView}
             statistics={statistics}
+            session={session}
+            hasStream={Boolean(canReadInfo && device && device.id === selectedDevice?.id && mirrorView.status === 'live')}
             readScreenshot={readScreenshot}
             booting={booting}
             canShutdown={toolNames.has('shutdown_device')}

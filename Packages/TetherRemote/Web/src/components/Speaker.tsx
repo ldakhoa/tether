@@ -1,4 +1,4 @@
-// The speaker button under the device, and the page's one copy of its sound: what the host says can
+// The speaker button, and the page's one copy of its sound: what the host says can
 // be heard, whether the person turned the sound on (remembered by this browser), and the player.
 // `lib/sound.ts` has the rules, the coordinator, and the words.
 
@@ -49,11 +49,15 @@ function useAnnouncement(control: SpeakerControl): string {
   return said;
 }
 
-export function SpeakerButton({ control, onClick }: { control: SpeakerControl; onClick: () => void }) {
+export function SpeakerButton({ control, onClick, side }: {
+  control: SpeakerControl;
+  onClick: () => void;
+  side: 'top' | 'left';
+}) {
   const announcement = useAnnouncement(control);
   return (
     <>
-      <MacTooltip label={control.description} side="top" wrap>
+      <MacTooltip label={control.description} side={side} wrap>
         <button
           id="button-sound"
           type="button"
