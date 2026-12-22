@@ -22,6 +22,7 @@ struct FrameQueue<Frame> {
     var isEmpty: Bool { waiting.isEmpty }
     var frames: some Sequence<Frame> { waiting.lazy.map(\.frame) }
     var count: Int { waiting.count }
+    var next: (frame: Frame, time: TimeInterval)? { waiting.first }
     var nextTime: TimeInterval? { waiting.first?.time }
 
     /// Adds a frame to show at `time`. It is newer than the ones here, so those that would come after it

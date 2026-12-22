@@ -164,31 +164,65 @@ struct FrameSchedulerTests {
         #expect(abs(scheduler.hold - scheduler.tuning.longestHoldDuringInput) < 0.000_5)
     }
 
-    @Test("Every frame is handed over just before the window server starts, also when all are held for less at once, as with a touch")
-    func beforeComposite() {
+    @Test("Frames due while the window server starts wait until that is over, and no others, also when all are held for less at once, as with a touch")
+    func clearOfStart() {
         let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
-        // It starts 4 ms after each refresh, and has just been met there.
-        var composite = CompositeStart()
-        for number in 0..<400 {
-            let phase = (composite.time - composite.lead).wrapped(to: display.interval)
-            composite.learn(from: 100 + Double(number) / 60 + phase, metServer: (0.004..<0.008).contains(phase), on: display)
-        }
-        #expect(abs(composite.time - 0.004) < 0.000_5)
+        let zone = CompositeStart.Zone(start: 0.003, length: 0.001)
+        var waited = 0
         for step in 0..<64 {
             var scheduler = FrameScheduler()
             scheduler.display = display
-            scheduler.composite = composite
+            scheduler.zone = zone
+            var free = FrameScheduler()
             for number in 0..<700 {
                 // Every tenth frame takes 12 ms longer than the others, which wait for it at first.
                 let isLate = number.isMultiple(of: 10)
                 let drawn = Double(number) / 60
-                if number == 600 { scheduler.isInputActive = true }
-                let time = scheduler.time(sourceTime: drawn, arrival: 100 + Double(step) / 64 / 60 + drawn + (isLate ? 0.012 : 0))
+                if number == 600 {
+                    scheduler.isInputActive = true
+                    free.isInputActive = true
+                }
+                let arrival = 100 + Double(step) / 64 / 60 + drawn + (isLate ? 0.012 : 0)
+                let time = scheduler.time(sourceTime: drawn, arrival: arrival)
+                let due = free.time(sourceTime: drawn, arrival: arrival)
                 guard number > 300, !isLate else { continue }
-                let before = (composite.time - display.phase(of: time) + 0.000_001).wrapped(to: display.interval)
-                #expect(before < composite.lead + 0.000_002)
+                let place = (display.phase(of: time) - zone.start + 0.000_001).wrapped(to: display.interval)
+                #expect(place > zone.length)
+                if time > due + 0.000_001 {
+                    waited += 1
+                    #expect(place < zone.length + 0.000_002)
+                    #expect(time - due < 1.5 * zone.length + 0.000_1)
+                }
+                // It may wait for the frame before it until the next start.
+                guard number % 10 > 1 else { continue }
+                #expect(scheduler.latest > time && scheduler.latest <= time - place + 0.000_002 + display.interval)
             }
         }
+        #expect(waited > 64 * 390 / 20)
+    }
+
+    @Test("A frame may wait for the one before it only when the window server might still take that")
+    func latest() {
+        let display = DisplayTiming(id: 1, refresh: 100, interval: 1.0 / 60)
+        var scheduler = FrameScheduler()
+        #expect(scheduler.time(sourceTime: nil, arrival: 100) == 100)
+        #expect(scheduler.latest == 100)
+        // The next one, on a display that says nothing about its refreshes.
+        #expect(scheduler.time(sourceTime: nil, arrival: 100.1) == 100.1)
+        #expect(scheduler.latest == 100.1)
+        // On one whose window server starts at an unknown time.
+        scheduler.display = display
+        #expect(scheduler.time(sourceTime: nil, arrival: 100.2) == 100.2)
+        #expect(abs(scheduler.latest - 100.2 - 0.5 / 60) < 0.000_001)
+        // Two frames after the same start, 4 ms after the refresh.
+        scheduler.zone = CompositeStart.Zone(start: 0.003, length: 0.001)
+        #expect(scheduler.time(sourceTime: nil, arrival: 100.306) == 100.306)
+        #expect(abs(scheduler.latest - 100.303 - 1.0 / 60) < 0.001)
+        #expect(scheduler.time(sourceTime: nil, arrival: 100.312) == 100.312)
+        #expect(scheduler.latest == 100.312)
+        // The first one after a pause.
+        #expect(scheduler.time(sourceTime: nil, arrival: 101) == 101)
+        #expect(scheduler.latest == 101)
     }
 
     @Test("A source whose clock starts again, or runs backwards, is a new one")

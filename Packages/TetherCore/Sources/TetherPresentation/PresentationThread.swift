@@ -62,7 +62,7 @@ final class PresentationThread: Sendable {
             autoreleasepool {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                for (presenter, picture) in due { presenter.show(picture, at: start) }
+                for (presenter, picture) in due { presenter.show(picture, at: start, starts: &starts) }
                 CATransaction.commit()
                 CATransaction.flush()
             }

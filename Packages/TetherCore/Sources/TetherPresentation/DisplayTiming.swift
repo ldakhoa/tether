@@ -1,12 +1,13 @@
 import AppKit
 
-/// When a display that refreshes at a steady rate refreshes.
+/// When a display refreshes.
 public struct DisplayTiming: Sendable, Equatable {
     /// Which display it is.
     public var id: CGDirectDisplayID
     /// The time of any refresh, on `HostClock`.
     public var refresh: TimeInterval
-    /// Seconds from one refresh to the next.
+    /// Seconds from one refresh to the next. A display that refreshes when there is something new to show,
+    /// as ProMotion does, does so a whole number of its shortest intervals after the last time.
     public var interval: TimeInterval
 
     public init(id: CGDirectDisplayID, refresh: TimeInterval, interval: TimeInterval) {
@@ -15,10 +16,10 @@ public struct DisplayTiming: Sendable, Equatable {
         self.interval = interval
     }
 
-    /// Nil for a display that refreshes when there is something new to show, as ProMotion does.
+    /// Nil for a display that does not say.
     @MainActor
     public init?(_ screen: NSScreen) {
-        guard screen.minimumRefreshInterval == screen.maximumRefreshInterval, screen.minimumRefreshInterval > 0,
+        guard screen.minimumRefreshInterval > 0,
               let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         else { return nil }
         self.init(id: id, refresh: screen.lastDisplayUpdateTimestamp, interval: screen.minimumRefreshInterval)

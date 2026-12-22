@@ -1,36 +1,42 @@
 import Foundation
 import IOSurface
 
-/// Finds out which frames met the window server at work (see `CompositeStart`).
+/// Sees which frames the window server has taken, and now and then when it starts on the next picture
+/// (see `CompositeStart`).
 ///
-/// The window server lets go of a surface at the end of the first update that began after the surface
-/// was replaced. So when the surface a frame replaced is still in use one refresh later, that frame was
-/// handed over during an update. The pictures themselves cannot tell: decoders, recorders and encoders
-/// use them too. So every hand-over also swaps a tiny surface under the picture, a marker, which
-/// nothing else uses.
+/// When a surface on a layer is replaced, the window server lets go of it once it starts on a picture
+/// without it. It holds the mirror's own pictures longer, until it is done, and decoders, recorders and
+/// encoders use those too. So every hand-over also swaps a tiny surface on a layer that is transparent, a
+/// marker, which is never drawn and which nothing else uses.
 struct ServerWatch {
-    /// What was found out about one frame.
-    struct Finding: Equatable {
-        /// When it was handed over.
-        var time: TimeInterval
-        var metServer: Bool
+    enum Finding: Equatable {
+        /// The window server started at this time.
+        case start(TimeInterval)
+        /// It did not start while it was watched.
+        case missed
     }
 
-    /// One is shown, one was just replaced, one may be suspected, and the window server may keep one
-    /// longer.
+    /// One is shown and one was just replaced. A window server that has fallen behind holds more.
     private static let markerCount = 5
-
-    /// How far from one refresh after a hand-over is close enough to look, in refreshes. Much later
-    /// every marker is free, and much earlier none is.
-    private static let tolerance = 0.1
+    /// How often to look, in seconds, while it is watched.
+    private static let step = 0.000_1
+    /// Until this long after a hand-over all markers but the newest may come free because the window
+    /// server does not draw the window at all.
+    private static let settling = 0.000_3
 
     private let markers: [IOSurface]
     private var current: IOSurface?
-    /// The marker the last frame replaced, and when, until it has been looked at.
-    private var replaced: (marker: IOSurface, time: TimeInterval)?
-    /// One that was still in use when it was looked at. Only a window server that lets go of it after
-    /// all was at work: one that does not is not showing the window at all.
-    private var suspect: (marker: IOSurface, time: TimeInterval)?
+    /// Those that were replaced and that the window server may still hold. One that it never took is free
+    /// at once, so for as long as there is one it has not taken the newest.
+    private var replaced: [IOSurface] = []
+    /// From when on a marker that comes free tells of a start.
+    private var settled = -TimeInterval.infinity
+    /// When the window server was last seen to hold one.
+    private var held = -TimeInterval.infinity
+    /// Between which times to watch for the start.
+    private var watched: ClosedRange<TimeInterval>?
+    /// When to call `look` next, if nothing else happens before. Nil when there is nothing to find out.
+    private(set) var nextLook: TimeInterval?
 
     init() {
         markers = (0..<Self.markerCount).compactMap { _ in
@@ -38,49 +44,62 @@ struct ServerWatch {
         }
     }
 
-    /// When to ask for `findings`, if no frame comes first: before each hand-over they are to be asked
-    /// for in any case. Nil when there is nothing to find out.
-    ///
-    /// - Parameter interval: The display's refresh interval.
-    func nextLook(interval: TimeInterval) -> TimeInterval? {
-        replaced.map { $0.time + interval }
-    }
+    /// The marker showing now, for a layer made just now.
+    var marker: IOSurface? { current }
 
-    /// Whether a frame handed over at `time` saves looking when `nextLook` says: it comes at about that
-    /// time, or earlier, and then there is no telling any more.
-    func isSpared(byFrameAt time: TimeInterval, interval: TimeInterval) -> Bool {
-        replaced.map { time < $0.time + interval * (1 + Self.tolerance) } ?? true
-    }
+    /// Whether the window server has started on a picture since the last hand-over, and so has taken that
+    /// frame, as of the last `look`. Also when it does not draw the window at all.
+    var hasTakenLast: Bool { replaced.isEmpty }
 
-    /// What can be told at `time` about the frames before.
-    mutating func findings(at time: TimeInterval, interval: TimeInterval) -> [Finding] {
-        var findings: [Finding] = []
-        // The update after the one it met is done by then.
-        if let suspect, time - suspect.time > interval * 2 * (1 - Self.tolerance) {
-            if !suspect.marker.isInUse { findings.append(Finding(time: suspect.time, metServer: true)) }
-            self.suspect = nil
-        }
-        if let replaced, time - replaced.time >= interval * (1 - Self.tolerance) {
-            if time - replaced.time <= interval * (1 + Self.tolerance) {
-                if replaced.marker.isInUse { suspect = replaced } else { findings.append(Finding(time: replaced.time, metServer: false)) }
-            }
-            self.replaced = nil
-        }
-        return findings
-    }
-
-    /// The marker to put under the frame handed over at `time`, or nil to leave the one there is:
-    /// the window server has let go of none.
-    mutating func nextMarker(at time: TimeInterval) -> IOSurface? {
-        replaced = current.map { ($0, time) }
-        guard let next = markers.first(where: { $0 !== current && !$0.isInUse }) else {
-            replaced = nil
+    /// Finds out what the window server did until `time`.
+    mutating func look(at time: TimeInterval) -> Finding? {
+        guard !replaced.isEmpty else {
+            stopWatching()
             return nil
         }
+        replaced.removeAll { !$0.isInUse }
+        guard replaced.isEmpty else {
+            held = time
+            nextLook = watched.map { max(time + Self.step, $0.lowerBound) }
+            guard let watched, time >= watched.upperBound else { return nil }
+            stopWatching()
+            return .missed
+        }
+        defer { stopWatching() }
+        guard let watched, held >= settled else { return nil }
+        // It started between two looks: before it was watched, or at a time that is known when they were
+        // close to each other.
+        if held < watched.lowerBound, time > held + 2 * Self.step { return .missed }
+        return time - held < 2 * Self.step ? .start((held + time) / 2) : nil
+    }
+
+    /// Looks again a moment after `time`, as a frame waits for the one before it to be taken. The longer it
+    /// has waited, since `start`, the less a moment more matters.
+    mutating func lookAgain(after time: TimeInterval, waitingSince start: TimeInterval) {
+        nextLook = min(nextLook ?? .infinity, time + max(Self.step, (time - start) / 4))
+    }
+
+    /// The marker to swap in with a frame handed over at `time`, or nil to leave the one there is: the
+    /// window server holds on to all of them.
+    ///
+    /// - Parameter watched: When the window server might start on the picture with this frame, to see it at
+    ///   that. Nil when that does not have to be known.
+    mutating func nextMarker(at time: TimeInterval, watching watched: ClosedRange<TimeInterval>?) -> IOSurface? {
+        stopWatching()
+        guard let next = markers.first(where: { marker in marker !== current && !replaced.contains { $0 === marker } && !marker.isInUse }) else {
+            replaced.removeAll()
+            return nil
+        }
+        if let current { replaced.append(current) }
         current = next
+        settled = time + Self.settling
+        self.watched = watched
+        nextLook = watched == nil ? nil : settled
         return next
     }
 
-    /// The marker showing now, for a layer made just now.
-    var marker: IOSurface? { current }
+    private mutating func stopWatching() {
+        watched = nil
+        nextLook = nil
+    }
 }

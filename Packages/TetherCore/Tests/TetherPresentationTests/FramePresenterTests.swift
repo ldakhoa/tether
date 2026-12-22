@@ -7,38 +7,42 @@ import TetherCore
 
 @testable import TetherPresentation
 
-/// A window server that, some time after each refresh, works on what the next one shows. It takes the
-/// newest picture a moment after it starts, and when it is done it lets go of the surfaces that were
-/// replaced before it started.
+/// A window server that, some time after each refresh, starts on what the next one shows: the newest
+/// picture handed over until a moment before. It lets go of a surface that was replaced when it starts on
+/// a picture without it, and of one it has never started on as soon as it learns of it.
 final class WindowServer {
-    /// Seconds after a refresh at which it starts, takes the picture and is done.
     struct Work {
+        /// Seconds after a refresh at which it starts, and how much that differs from one to the next.
         var start: TimeInterval
-        var latch: TimeInterval
-        var end: TimeInterval
-        /// How much each of them differs from one refresh to the next.
         var spread: TimeInterval
+        /// It makes a picture for one in so many refreshes.
+        var refreshes = 1
 
-        static let light = Work(start: 0.001_9, latch: 0.002_8, end: 0.004_2, spread: 0.000_3)
-        /// As with a large display that is being recorded.
-        static let heavy = Work(start: 0.003_9, latch: 0.008_3, end: 0.010_0, spread: 0.000_5)
+        static let light = Work(start: 0.000_8, spread: 0.000_1)
+        /// As on a Mac that is busy.
+        static let heavy = Work(start: 0.003_9, spread: 0.000_4)
         /// More than it can do in a refresh.
-        static let tooMuch = Work(start: 0.001_9, latch: 0.022, end: 0.024, spread: 0.002)
+        static let tooMuch = Work(start: 0.001_9, spread: 0.000_3, refreshes: 2)
+    }
+
+    private struct Update {
+        /// Nil when it makes no picture for this refresh.
+        var start: TimeInterval?
+        /// Until when it takes what is handed over.
+        var latch: TimeInterval
     }
 
     let display: DisplayTiming
     var work: Work
-    /// The share of refreshes for which it is several milliseconds late.
-    var hiccups = 0.0
-    /// The share of refreshes from which on it takes several milliseconds longer for a few pictures in a
-    /// row, as it does on a Mac that is busy.
-    var slowSpells = 0.0
+    /// The share of refreshes for which it is a few milliseconds late, and for which it makes no picture.
+    var late = 0.0
+    var skipped = 0.0
     /// Whether it draws the window at all: it does not when other windows cover it.
     var drawsWindow = true
 
     private var random: Random
-    private var updates: [Work] = []
-    private var slowFor = 0
+    private var releases = Random(seed: 1)
+    private var updates: [Update] = []
     private let first: Double
     private var held: [(surface: IOSurface, until: TimeInterval)] = []
 
@@ -53,30 +57,29 @@ final class WindowServer {
         display.refresh + (first + Double(number)) * display.interval
     }
 
-    /// When it does its work after a refresh, given as times.
-    func update(_ number: Int) -> Work {
+    private func update(_ number: Int) -> Update {
         while updates.count <= number {
-            let late = random.unit() < hiccups ? 0.004 + 0.02 * random.unit() : 0
-            let start = refresh(updates.count) + work.start + work.spread * random.normal() + late
-            if slowSpells > 0, slowFor == 0, random.unit() < slowSpells { slowFor = 3 + Int(4 * random.unit()) }
-            let slow = slowFor > 0 ? 0.003 + 0.003 * random.unit() : 0
-            slowFor = max(0, slowFor - 1)
-            let latch = start + max(0.000_3, work.latch - work.start + work.spread * random.normal()) + slow
-            let end = latch + max(0.000_3, work.end - work.latch + work.spread * random.normal())
-            updates.append(Work(start: start, latch: latch, end: end, spread: 0))
+            let delay = random.unit() < late ? 0.002 + 0.005 * random.unit() : 0
+            let start = refresh(updates.count) + work.start + work.spread * random.normal() + delay
+            let latch = start - max(0, 0.000_3 + 0.000_1 * random.normal())
+            let isSkipped = random.unit() < skipped || !updates.count.isMultiple(of: work.refreshes)
+            updates.append(Update(start: isSkipped ? nil : start, latch: isSkipped ? -.infinity : latch))
         }
         return updates[number]
     }
 
-    /// A surface came on a layer.
-    func take(_ surface: IOSurface) { surface.incrementUseCount() }
-
-    /// Another surface took its place at `time`.
-    func replace(_ surface: IOSurface, at time: TimeInterval) {
-        guard drawsWindow else { return held.append((surface, .infinity)) }
+    /// The number of the refresh after which it starts on a picture with what is handed over at `time`.
+    func takes(at time: TimeInterval) -> Int {
         var number = max(0, Int((time - refresh(0)) / display.interval) - 1)
-        while update(number).start < time { number += 1 }
-        held.append((surface, update(number).end))
+        while update(number).latch < time { number += 1 }
+        return number
+    }
+
+    /// Another surface took the place of one that had been on a layer since `start`.
+    func replace(_ surface: IOSurface, since start: TimeInterval, at time: TimeInterval) {
+        let number = takes(at: time)
+        let isTaken = drawsWindow && takes(at: start) < number
+        held.append((surface, isTaken ? update(number).start ?? time : time + 0.000_15 * releases.unit()))
     }
 
     /// Lets time pass.
@@ -90,15 +93,17 @@ final class WindowServer {
 final class Mirror {
     let presenter = FramePresenter(pacing: .source, thread: nil)
     let server: WindowServer
-    /// What is known about the window server's start, and what about its start for this display.
+    /// What is known about the window server's start for each display, and when it lies on this one.
     var starts: [DisplayTiming.Mode: CompositeStart] = [:]
-    var start: CompositeStart? { starts[server.display.mode] }
+    var start: ClosedRange<TimeInterval>? { starts[server.display.mode]?.expected }
     private(set) var arrivals: [TimeInterval] = []
+    /// How often the thread came to see whether a frame could be handed over, or what the window server did.
+    private(set) var looks = 0
     /// The number of each frame handed over, and when.
     private(set) var handedOver: [(frame: Int, time: TimeInterval)] = []
 
     private let layer: PictureLayer
-    private var marker: IOSurface?
+    private var marker: (surface: IOSurface, since: TimeInterval)?
     private let surfaces = (0..<16).map { _ in
         IOSurface(properties: [.width: 16, .height: 16, .bytesPerElement: 4, .bytesPerRow: 64, .pixelFormat: 0x4247_5241 as UInt32])!
     }
@@ -129,15 +134,21 @@ final class Mirror {
         while let due = presenter.nextTime { handOver(at: due) }
     }
 
-    private func handOver(at time: TimeInterval) {
+    private var now = 0.0
+
+    private func handOver(at due: TimeInterval) {
+        // Like the thread, which does not come twice at the same time.
+        let time = max(due, now + 0.000_001)
+        now = time
+        looks += 1
         server.advance(to: time)
         guard let picture = presenter.takeDueFrame(at: time, starts: &starts) else { return }
-        presenter.show(picture, at: time)
+        presenter.show(picture, at: time, starts: &starts)
         #expect(layer.picture.contents as? IOSurface === picture.hold.surface)
-        if let new = layer.marker.contents as? IOSurface, new !== marker {
-            server.take(new)
-            if let marker { server.replace(marker, at: time) }
-            marker = new
+        if let new = layer.marker.contents as? IOSurface, new !== marker?.surface {
+            new.incrementUseCount()
+            if let marker { server.replace(marker.surface, since: marker.since, at: time) }
+            marker = (new, time)
         }
         handedOver.append((Int(picture.sequence), time))
     }
@@ -156,25 +167,24 @@ final class Mirror {
     /// What the display showed of the frames from `first` on.
     func shown(from first: Int = 0, to last: Int = .max) -> Shown {
         var result = Shown()
-        var next = 0
         var newest = -1
         var refresh = 0
-        while next < handedOver.count {
-            let latch = server.update(refresh).latch
-            let before = newest
-            while next < handedOver.count, handedOver[next].time <= latch { newest = handedOver[next].frame; next += 1 }
-            refresh += 1
-            guard newest >= first, newest <= last else { continue }
-            if newest == before {
-                result.repeated += 1
-                result.refreshes[result.refreshes.count - 1] += 1
-            } else {
-                result.dropped += newest - max(before, first - 1) - 1
-                result.refreshes.append(1)
-                result.delay += server.refresh(refresh) - arrivals[newest]
-            }
+        /// Until this refresh the display goes on showing the newest frame.
+        func show(until end: Int) {
+            defer { refresh = end }
+            guard newest >= first, newest <= last, end > refresh else { return }
+            result.refreshes.append(end - refresh)
+            result.repeated += end - refresh - 1
+            result.delay += server.refresh(refresh + 1) - arrivals[newest]
         }
-        result.refreshes = result.refreshes.dropLast()
+        for (number, handOver) in handedOver.enumerated() {
+            let taken = server.takes(at: handOver.time)
+            // One handed over later may still take its place.
+            guard number + 1 == handedOver.count || server.takes(at: handedOver[number + 1].time) > taken else { continue }
+            show(until: taken)
+            if handOver.frame >= first, handOver.frame <= last { result.dropped += handOver.frame - max(newest, first - 1) - 1 }
+            newest = handOver.frame
+        }
         result.delay /= Double(max(result.refreshes.count, 1))
         return result
     }
@@ -219,7 +229,7 @@ struct FramePresenterTests {
             with += missed / Double(phases)
             #expect(missed <= 2)
         }
-        #expect(without > 10)
+        #expect(without > 5)
         #expect(with < 0.5)
     }
 
@@ -227,7 +237,7 @@ struct FramePresenterTests {
           arguments: [0.000_1, 0.000_6], [WindowServer.Work.light, .heavy])
     func keepsClearWithoutSourceTimes(_ unevenness: Double, _ work: WindowServer.Work) {
         let (without, with) = Self.missedOnArrival(unevenness: unevenness, work: work)
-        #expect(Self.mean(without) > 10)
+        #expect(Self.mean(without) > 5)
         #expect(Self.mean(with) < 0.5)
         #expect(with.allSatisfy { $0 <= 3 })
     }
@@ -235,14 +245,7 @@ struct FramePresenterTests {
     @Test("Frames that come very unevenly keep clear of the window server once its time is known",
           arguments: [WindowServer.Work.light, .heavy])
     func keepsVeryUnevenFramesClear(_ work: WindowServer.Work) {
-        var starts: [DisplayTiming.Mode: CompositeStart] = [:]
-        for phase in 0..<8 {
-            let mirror = Self.mirror(phase: Double(phase) / 8, work: work)
-            mirror.starts = starts
-            mirror.play(.uneven(seconds: 10, seed: UInt64(phase + 1)))
-            starts = mirror.starts
-        }
-        let (without, with) = Self.missedOnArrival(unevenness: 0.001, work: work, starts: starts)
+        let (without, with) = Self.missedOnArrival(unevenness: 0.001, work: work)
         #expect(Self.mean(without) > 40)
         #expect(Self.mean(with) < 1)
         #expect(with.allSatisfy { $0 <= 6 })
@@ -250,16 +253,13 @@ struct FramePresenterTests {
 
     /// How many of 1,200 frames that say nothing about when they were drawn were lost, or were shown
     /// twice, for different times of the refresh: without and with a display to keep clear of.
-    private static func missedOnArrival(
-        unevenness: Double, work: WindowServer.Work, starts: [DisplayTiming.Mode: CompositeStart] = [:]
-    ) -> (without: [Double], with: [Double]) {
+    private static func missedOnArrival(unevenness: Double, work: WindowServer.Work) -> (without: [Double], with: [Double]) {
         var result: (without: [Double], with: [Double]) = ([], [])
         for phase in 0..<32 {
             let stream = Stream(seconds: 23, seed: UInt64(phase + 1)) { max(-0.004, unevenness * $0.normal()) }
             func missed(knowsDisplay: Bool) -> Double {
                 let mirror = mirror(phase: Double(phase) / 32, rate: phase.isMultiple(of: 2) ? 59.992 : 60.008, work: work,
                                     seed: UInt64(phase), knowsDisplay: knowsDisplay)
-                mirror.starts = starts
                 mirror.play(stream, saysWhenDrawn: false)
                 let shown = mirror.shown(from: settled)
                 return Double(max(shown.dropped, shown.repeated)) * 1_200 / Double(stream.frames.count - settled)
@@ -291,7 +291,7 @@ struct FramePresenterTests {
         }
         // The two rates are not quite multiples of each other, and one refresh has to go now and then.
         let slips = abs(rate - framesPerSecond * Double(usual)) / framesPerSecond * 1_200
-        #expect(without > 20)
+        #expect(without > 10)
         #expect(with < slips + 1.5)
     }
 
@@ -309,7 +309,7 @@ struct FramePresenterTests {
     }
 
     @Test("A source with another rhythm than the display loses only the frames there is no refresh for",
-          arguments: [24.0, 48, 50, 55, 58, 62, 72, 90], [true, false])
+          arguments: [24.0, 48, 50, 55, 58, 62, 72, 90, 120], [true, false])
     func anotherRhythm(_ framesPerSecond: Double, _ saysWhenDrawn: Bool) {
         for phase in 0..<8 {
             let mirror = Self.mirror(phase: Double(phase) / 8, seed: UInt64(phase))
@@ -319,120 +319,163 @@ struct FramePresenterTests {
             let tooMany = (framesPerSecond - 59.992) * Double(stream.frames.count - Self.settled) / framesPerSecond
             #expect(abs(Double(shown.dropped) - max(0, tooMany)) <= 2)
             #expect(abs(Double(shown.repeated) - max(0, -tooMany)) <= 3)
-            // A refresh and what the frames come unevenly by. Some wait longer until their rhythm is known.
-            #expect(mirror.handedOver.allSatisfy {
-                $0.time - mirror.arrivals[$0.frame] < ($0.frame < Self.settled ? 0.030 : 0.026)
-            })
         }
     }
 
-    @Test("Waiting for the window server costs only the frames that would have come while it was at work a refresh",
+    @Test("Frames are handed over when they are due, but for those due while the window server starts",
           arguments: [WindowServer.Work.light, .heavy])
     func waits(_ work: WindowServer.Work) {
         var added = 0.0
         for phase in 0..<20 {
-            func onScreen(knowsDisplay: Bool) -> Double {
+            let stream = Stream(seconds: 23, seed: UInt64(phase)) { _ in 0 }
+            func delays(knowsDisplay: Bool) -> (onScreen: Double, handOver: [Double]) {
                 let mirror = Self.mirror(phase: Double(phase) / 20, work: work, seed: UInt64(phase), knowsDisplay: knowsDisplay)
-                mirror.play(Stream(seconds: 23, seed: UInt64(phase)) { _ in 0 })
-                for (frame, time) in mirror.handedOver { #expect(time - mirror.arrivals[frame] < 0.018) }
-                return mirror.shown(from: Self.settled).delay
+                mirror.play(stream)
+                let handOver = mirror.handedOver.filter { $0.frame >= Self.settled }.map { $0.time - mirror.arrivals[$0.frame] }
+                return (mirror.shown(from: Self.settled).delay, handOver)
             }
-            added += (onScreen(knowsDisplay: true) - onScreen(knowsDisplay: false)) / 20
+            let free = delays(knowsDisplay: false)
+            let clear = delays(knowsDisplay: true)
+            added += (clear.onScreen - free.onScreen) / 20
+            // Until all of the starts are over from half a millisecond before the first, and half as long
+            // again for frames that have waited before.
+            let longest = 1.5 * (0.000_5 + 7 * work.spread)
+            #expect(zip(clear.handOver, free.handOver).allSatisfy { $0 - $1 < longest })
+            #expect(clear.handOver.count { $0 > 0.000_3 } < clear.handOver.count / 4 || Self.isClose(phase: Double(phase) / 20, to: work))
         }
-        // It takes a picture this long after its start, and frames are there up to 2 ms before that.
-        #expect(added < work.latch - work.start + 0.002)
+        // A frame that waits is on the screen a refresh later than one that is just in time.
+        #expect(added < 0.000_6 + 6 * work.spread)
     }
 
-    @Test("A window server that is slow for a few pictures in a row loses none of them",
-          arguments: [WindowServer.Work.light, .heavy], [true, false])
-    func slowSpells(_ work: WindowServer.Work, _ saysWhenDrawn: Bool) {
-        var dropped = 0
-        var repeated = 0
+    /// Whether frames that arrive 10 ms after a refresh of 100 s come close to the window server's start.
+    private static func isClose(phase: Double, to work: WindowServer.Work) -> Bool {
+        let interval = 1 / 59.992
+        let after = (0.010 - phase * interval - work.start + interval / 2).wrapped(to: interval) - interval / 2
+        return abs(after) < 0.001_5 + 6 * work.spread
+    }
+
+    @Test("A window server that is a few milliseconds late now and then loses no frame", arguments: [true, false])
+    func late(_ saysWhenDrawn: Bool) {
+        var without = 0
+        var with = 0
+        var delay = 0.0
         for phase in 0..<16 {
-            let mirror = Self.mirror(phase: Double(phase) / 16, work: work, seed: UInt64(phase))
-            mirror.server.slowSpells = 0.005
-            mirror.play(.uneven(seconds: 63, seed: UInt64(phase + 1)), saysWhenDrawn: saysWhenDrawn)
+            func lost(knowsDisplay: Bool) -> Mirror.Shown {
+                let mirror = Self.mirror(phase: Double(phase) / 16, seed: UInt64(phase), knowsDisplay: knowsDisplay)
+                mirror.server.late = 0.02
+                mirror.play(.uneven(seconds: 63, seed: UInt64(phase + 1)), saysWhenDrawn: saysWhenDrawn)
+                return mirror.shown(from: Self.settled)
+            }
+            let free = lost(knowsDisplay: false)
+            let clear = lost(knowsDisplay: true)
+            without += free.dropped
+            with += clear.dropped
+            delay += (clear.delay - free.delay) / 16
+        }
+        // In 57,600 frames, of which 1,150 came for a refresh the window server was late for.
+        #expect(without > 400)
+        #expect(with < 20)
+        // What it costs to keep clear of the start: how early a frame has to be there, more so when it is
+        // left to guess in which rhythm they come.
+        #expect(delay < (saysWhenDrawn ? 0.001_5 : 0.002_5))
+    }
+
+    @Test("A window server that leaves out a refresh costs one frame each time, and carries nothing away",
+          arguments: [true, false])
+    func skipped(_ saysWhenDrawn: Bool) throws {
+        for phase in 0..<8 {
+            let mirror = Self.mirror(phase: Double(phase) / 8, seed: UInt64(phase))
+            mirror.server.skipped = 0.01
+            let stream = Stream.uneven(seconds: 200, seed: UInt64(phase + 1))
+            mirror.play(stream, saysWhenDrawn: saysWhenDrawn)
             let shown = mirror.shown(from: Self.settled)
-            #expect(shown.dropped <= 4)
-            dropped += shown.dropped
-            repeated += shown.repeated
+            #expect((90...160).contains(shown.dropped))
+            let start = try #require(mirror.start)
+            #expect(start.lowerBound > 0.000_4 && start.upperBound < 0.001_2)
         }
-        // In 48,000 frames.
-        #expect(max(dropped, repeated) < 20)
     }
 
-    @Test("A window server that is late now and then does not carry the start away")
-    func hiccups() throws {
-        let mirror = Self.mirror(phase: 0.2)
-        mirror.server.hiccups = 0.002
-        mirror.play(.uneven(seconds: 1_200, seed: 5))
-        let shown = mirror.shown(from: Self.settled)
-        // One refresh in 500 is late, which no schedule can help.
-        #expect(Double(shown.dropped) * 1_200 / 72_000 < 4)
-        #expect(abs(try #require(mirror.start).time - WindowServer.Work.light.start) < 0.001)
-    }
-
-    @Test("When the window server gets more to do, frames keep clear of that too after a moment")
-    func moreWork() {
+    @Test("When the window server gets more to do, or less, frames keep clear of that too after a moment",
+          arguments: [(WindowServer.Work.light, WindowServer.Work.heavy), (.heavy, .light)])
+    func moreWork(_ before: WindowServer.Work, _ after: WindowServer.Work) throws {
         for phase in 0..<16 {
-            let mirror = Self.mirror(phase: Double(phase) / 16, seed: UInt64(phase))
-            mirror.workFrom[1_200] = .heavy
+            let mirror = Self.mirror(phase: Double(phase) / 16, work: before, seed: UInt64(phase))
+            mirror.workFrom[1_200] = after
             mirror.play(.uneven(seconds: 60, seed: UInt64(phase + 1)))
-            #expect(mirror.shown(from: 1_200).dropped <= 6)
+            #expect(mirror.shown(from: 1_200).dropped <= 4)
             #expect(mirror.shown(from: 1_200 + Self.settled, to: 2_400 + Self.settled).dropped <= 2)
+            let start = try #require(mirror.start)
+            #expect(start.contains(after.start) && start.upperBound - start.lowerBound < 10 * after.spread)
+        }
+    }
+
+    @Test("It takes few looks at the window server to know what it does, also when it cannot keep up",
+          arguments: [(WindowServer.Work.light, 5), (.heavy, 5), (.tooMuch, 20)], [59.992, 119.98])
+    func looks(_ work: (server: WindowServer.Work, atMost: Int), _ rate: Double) {
+        for phase in 0..<8 {
+            let mirror = Self.mirror(phase: Double(phase) / 8, rate: rate, work: work.server, seed: UInt64(phase))
+            mirror.play(.uneven(seconds: 60, seed: UInt64(phase + 1)))
+            #expect(mirror.looks < work.atMost * mirror.arrivals.count)
         }
     }
 
     @Test("A second in which the window server has too much to do is over for the frames soon after")
     func tooMuchWork() {
+        var added = 0.0
         for phase in 0..<16 {
             func shown(isTooMuch: Bool) -> (during: Mirror.Shown, after: Mirror.Shown) {
                 let mirror = Self.mirror(phase: Double(phase) / 16, seed: UInt64(phase))
                 if isTooMuch { mirror.workFrom = [1_200: .tooMuch, 1_260: .light] }
                 mirror.play(.uneven(seconds: 60, seed: UInt64(phase + 1)))
-                return (mirror.shown(from: 1_190, to: 1_270), mirror.shown(from: 1_860))
+                return (mirror.shown(from: 1_190, to: 1_270), mirror.shown(from: 1_290))
             }
             let usual = shown(isTooMuch: false)
             let busy = shown(isTooMuch: true)
-            #expect(busy.during.dropped <= 6)
+            // Half of the pictures of that second.
+            #expect((28...33).contains(busy.during.dropped))
             #expect(busy.after.dropped <= 2)
-            // Until the start is found again, frames may take a refresh longer than they have to.
-            #expect(busy.after.delay < usual.after.delay + 0.001)
+            added += (busy.after.delay - usual.after.delay) / 16
         }
+        #expect(added < 0.000_5)
     }
 
-    @Test("Nothing is learned from a window that is not drawn because others cover it")
+    @Test("A window that is not drawn because others cover it gets its frames without a wait, and tells nothing")
     func covered() {
-        let mirror = Self.mirror(phase: 0.2)
-        mirror.server.drawsWindow = false
-        mirror.play(.uneven(seconds: 10, seed: 5))
-        #expect(mirror.start == nil)
-        #expect(mirror.handedOver.count > 590)
+        func handedOver(knowsDisplay: Bool) -> [TimeInterval] {
+            let mirror = Self.mirror(phase: 0.2, knowsDisplay: knowsDisplay)
+            mirror.server.drawsWindow = false
+            mirror.play(.uneven(seconds: 10, seed: 5))
+            #expect(mirror.start == nil)
+            #expect(mirror.handedOver.count == mirror.arrivals.count)
+            return mirror.handedOver.map(\.time)
+        }
+        let (free, watched) = (handedOver(knowsDisplay: false), handedOver(knowsDisplay: true))
+        #expect(zip(free, watched).allSatisfy { abs($0 - $1) < 0.000_01 })
     }
 
     @Test("What one mirror learned about a display holds for the next one on it")
     func shared() {
         let first = Self.mirror(phase: 0.2)
-        first.play(.uneven(seconds: 23, seed: 5))
+        first.play(.uneven(seconds: 1, seed: 5))
         #expect(first.start != nil)
         let second = Self.mirror(phase: 0.2)
         second.starts = first.starts
-        second.play(.uneven(seconds: 23, seed: 5))
-        #expect(second.shown().dropped <= 2)
+        second.server.drawsWindow = false
+        second.play(.uneven(seconds: 1, seed: 5))
+        #expect(second.presenter.compositeStart == first.start)
     }
 
     @Test("It does not hold for the same display at another refresh rate")
     func anotherRate() {
         let first = Self.mirror(phase: 0.2, work: .heavy)
-        first.play(.uneven(seconds: 23, seed: 5))
+        first.play(.uneven(seconds: 1, seed: 5))
         #expect(first.start != nil)
-        // At this rate the window server would seem to be at work all the time.
         let second = Self.mirror(phase: 0.2, rate: 119.98)
         second.starts = first.starts
-        #expect(second.start == nil)
-        second.play(Stream(seconds: 23, seed: 5) { _ in 0 })
-        #expect(second.handedOver.count == second.arrivals.count)
-        #expect(second.handedOver.allSatisfy { $0.time - second.arrivals[$0.frame] < 0.006 })
+        second.play(.uneven(seconds: 0.03, seed: 5))
+        #expect(second.presenter.compositeStart == nil)
+        second.play(.uneven(seconds: 1, seed: 5))
+        #expect(second.start.map { $0.upperBound < 0.001_2 } == true)
     }
 
     @Test("The display is asked when it refreshes at once, and again after a while if frames come")
@@ -489,7 +532,7 @@ struct FramePresenterTests {
     private static func show(_ presenter: FramePresenter) {
         var starts: [DisplayTiming.Mode: CompositeStart] = [:]
         guard let picture = presenter.takeDueFrame(at: .infinity, starts: &starts) else { return }
-        presenter.show(picture, at: HostClock.now)
+        presenter.show(picture, at: HostClock.now, starts: &starts)
     }
 
     @Test("Every layer shows the picture, also one made later")

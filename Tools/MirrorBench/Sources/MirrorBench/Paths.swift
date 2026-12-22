@@ -160,7 +160,9 @@ private final class PresenterPath: Path {
     }
 
     var note: String? {
-        presenter.compositeStart.map { String(format: "window server starts %.2f ms after a refresh", $0 * 1000) }
+        presenter.compositeStart.map {
+            String(format: "window server starts %.2f to %.2f ms after a refresh", $0.lowerBound * 1000, $0.upperBound * 1000)
+        }
     }
 
     func touched() { presenter.inputOccurred() }

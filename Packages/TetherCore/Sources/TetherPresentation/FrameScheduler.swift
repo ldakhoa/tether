@@ -38,19 +38,20 @@ public struct FrameScheduler: Sendable {
     /// and at least this much. More would be the unevenness this is here to remove.
     private static let approach = 0.1
     private static let smallestStep = 0.000_02
-    /// Once frames come too late for the window server's start they wait for the next one until they are
-    /// this clearly early enough again: that must not become the next place where chance decides.
-    private static let returnMargin = 0.000_5
 
     public var tuning: Tuning
     /// Whether someone is touching the device.
     public var isInputActive = false
-    /// The display the frames go to. Nil when its refreshes follow the frames, or are not known.
+    /// The display the frames go to. Nil when its refreshes are not known.
     public var display: DisplayTiming? {
         didSet { if display?.mode != oldValue?.mode { phases = RefreshPhases() } }
     }
-    /// When in each of its refreshes frames have to be there.
-    var composite = CompositeStart()
+    /// When in each of its refreshes the window server starts on the picture for the next one, as far as is
+    /// known.
+    var zone: CompositeStart.Zone?
+    /// Until when the frame that was last given a time may wait for the window server to take the one
+    /// before it. No longer than its time where that is of no use, or would cost it a refresh.
+    private(set) var latest = -TimeInterval.infinity
 
     /// What arrival and source time of recent frames differed by, oldest first.
     private var delays: [TimeInterval] = []
@@ -64,8 +65,8 @@ public struct FrameScheduler: Sendable {
     /// When in the display's refreshes the source drew recent frames. When they are shown is `offset`
     /// later, which may change at once: only the source's rhythm has to be found out.
     private var phases = RefreshPhases()
-    /// Whether the last frame came too late for the start after it was drawn, and waited for the next.
-    private var missedStart = false
+    /// Whether the last frame was due close to the window server's start and waited until that was over.
+    private var awaitedStart = false
 
     public init(tuning: Tuning = Tuning()) {
         self.tuning = tuning
@@ -84,6 +85,7 @@ public struct FrameScheduler: Sendable {
         let sourceTime = sourceTime.flatMap { $0.isFinite ? $0 : nil } ?? arrival
         let delay = arrival - sourceTime
         var isFirst = last == nil
+        latest = arrival
         if let last {
             if sourceTime == last.source { return max(arrival, last.time) }
             let gap = arrival - last.arrival
@@ -99,7 +101,7 @@ public struct FrameScheduler: Sendable {
         learn(delay)
 
         var time = arrival
-        if !isFirst { time = max(time, beforeComposite(sourceTime, plus: offset ?? delay)) }
+        if !isFirst { time = max(time, clearOfStart(sourceTime, plus: offset ?? delay)) }
         if let last { time = max(time, last.time) }
         last = (sourceTime, arrival, time)
         return time
@@ -119,7 +121,7 @@ public struct FrameScheduler: Sendable {
         rememberedSpread = 0
         last = nil
         phases = RefreshPhases()
-        missedStart = false
+        awaitedStart = false
     }
 
     private mutating func forgetDelay() {
@@ -166,27 +168,38 @@ public struct FrameScheduler: Sendable {
         return low
     }
 
-    /// When to hand over a frame that was drawn at `sourceTime` and is due `offset` later: shortly before
-    /// the window server's next start (see `CompositeStart`).
-    private mutating func beforeComposite(_ sourceTime: TimeInterval, plus offset: TimeInterval) -> TimeInterval {
+    /// When to hand over a frame that was drawn at `sourceTime` and is due `offset` later: then, or once the
+    /// window server has started if it would be left to chance on which side of the start that is (see
+    /// `CompositeStart`).
+    private mutating func clearOfStart(_ sourceTime: TimeInterval, plus offset: TimeInterval) -> TimeInterval {
         let time = sourceTime + offset
+        latest = time
         guard let display else { return time }
         var off = phases.add(display.phase(of: sourceTime), interval: display.interval)
-        var phase = phases.middle + offset
-        var margin = missedStart ? Self.returnMargin : 0
-        if phases.scatter < display.interval / 5 {
-            // The frames keep the display's rhythm, scattered around one time of the refresh: widely when
-            // the source does not say when it drew them. If each went by its own time, some would make
-            // this start and some the next. So all of them go by the middle one, and as soon as a few
-            // would be too late they all wait for the next start.
-            margin += 2 * phases.scatter
+        guard let zone else {
+            latest = time + display.interval / 2
+            return time
+        }
+        // The frames keep the display's rhythm, scattered around one time of the refresh: widely when the
+        // source does not say when it drew them. If each went by its own time, some would make this start
+        // and some the next. So all of them go by the middle one, and if a few of them would be too close
+        // to the start they all wait. They go on doing so until they are clearly too early for that, or
+        // the time from which on they wait would become the next place where chance decides.
+        let hasRhythm = phases.scatter < display.interval / 5
+        var early = 0.0
+        if hasRhythm {
+            early = 2 * phases.scatter + (awaitedStart ? zone.length / 2 : 0)
         } else {
             off = 0
-            phase = display.phase(of: time)
         }
-        let wait = composite.wait(at: phase, interval: display.interval, margin: margin)
-        missedStart = wait > display.interval / 2
-        return time + max(0, wait - off)
+        /// How long after the first time from which on frames have to wait the middle one is due.
+        let after = ((hasRhythm ? phases.middle + offset : display.phase(of: time)) - zone.start + early).wrapped(to: display.interval)
+        let wait = zone.length + early - after
+        awaitedStart = hasRhythm && wait > 0
+        let first = time - off - after
+        // The window server does not start between two frames that are due after the same start.
+        if let last, last.time < first { latest = first + display.interval }
+        return awaitedStart ? time + max(0, wait - off) : time
     }
 }
 
