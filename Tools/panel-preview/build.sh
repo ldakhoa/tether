@@ -11,4 +11,4 @@ done
 clients="$frameworks/CoreDevice.framework/Frameworks"
 xcrun swiftc -O -parse-as-library -I "$work" -F "$frameworks" -framework CoreDevice \
     -F "$clients" -framework CoreDeviceClientSupport -Xlinker -rpath -Xlinker "$clients" \
-    -framework CoreDeviceUtilities Preview.swift -o "$output"
+    -framework CoreDeviceUtilities Preview.swift StreamLedger.swift -o "$output"
