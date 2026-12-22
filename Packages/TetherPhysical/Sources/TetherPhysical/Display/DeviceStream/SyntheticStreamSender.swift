@@ -18,6 +18,8 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
     public var megabits: Double
     public var framesPerSecond = 60.0
     public var conditions = NetworkConditions()
+    /// Whether the screen is still now: then only the pictures the receiver asks for are sent.
+    var isStill: @Sendable () -> Bool = { false }
     public let report = SyntheticSenderReport()
 
     public init(profile: DeviceStreamProfile, width: Int, height: Int, megabits: Double) {
@@ -120,31 +122,34 @@ public struct SyntheticStreamStarter: DeviceStreamStarter {
                 }
                 // Behind by more than a few frames (the Mac stalled): skip ahead rather than burst.
                 next = max(next + interval, now - 3 * interval)
-                let key = wantKey
-                wantKey = false
-                let encodeStart = HostClock.now
-                guard let pictures = encoder.frame(index, key: key) else { break }
-                let encodeMilliseconds = (HostClock.now - encodeStart) * 1000
                 let timestamp = UInt32(truncatingIfNeeded: 90_000 + index * Int(24_000 / starter.framesPerSecond))
-                let datagrams = packetizer.packets(pictures, timestamp: timestamp)
+                if wantKey || !starter.isStill() {
+                    let key = wantKey
+                    wantKey = false
+                    let encodeStart = HostClock.now
+                    guard let pictures = encoder.frame(index, key: key) else { break }
+                    let encodeMilliseconds = (HostClock.now - encodeStart) * 1000
+                    let datagrams = packetizer.packets(pictures, timestamp: timestamp)
+                    let sent = HostClock.now
+                    var dropped = 0
+                    for datagram in datagrams {
+                        let deliveries = link.send(datagram, at: sent - start)
+                        if deliveries.isEmpty { dropped += 1 }
+                        for delivery in deliveries { socket.send(delivery.datagram) }
+                        packets &+= 1
+                        octets &+= UInt32(datagram.count - 12)
+                    }
+                    for delivery in link.flush() { socket.send(delivery.datagram) }
+                    report.update {
+                        $0.framesSent += 1
+                        if key { $0.keyFramesSent += 1 }
+                        $0.packetsSent += datagrams.count
+                        $0.packetsDropped += dropped
+                        $0.encodeMilliseconds.append(encodeMilliseconds)
+                        $0.sendTimes[index & 0xffff] = sent
+                    }
+                }
                 let sent = HostClock.now
-                var dropped = 0
-                for datagram in datagrams {
-                    let deliveries = link.send(datagram, at: sent - start)
-                    if deliveries.isEmpty { dropped += 1 }
-                    for delivery in deliveries { socket.send(delivery.datagram) }
-                    packets &+= 1
-                    octets &+= UInt32(datagram.count - 12)
-                }
-                for delivery in link.flush() { socket.send(delivery.datagram) }
-                report.update {
-                    $0.framesSent += 1
-                    if key { $0.keyFramesSent += 1 }
-                    $0.packetsSent += datagrams.count
-                    $0.packetsDropped += dropped
-                    $0.encodeMilliseconds.append(encodeMilliseconds)
-                    $0.sendTimes[index & 0xffff] = sent
-                }
                 if sent - lastReport >= 1 {
                     lastReport = sent
                     let ntp = UInt64((sent - start + 1) * 4_294_967_296)

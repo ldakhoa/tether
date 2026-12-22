@@ -174,28 +174,110 @@ struct ConnectionSwitchTests {
         }
     }
 
-    /// Starts a synthetic device's stream over the loopback interface, once it has refused the
-    /// given number of times, and keeps count.
+    /// Starts a synthetic device's stream over the loopback interface, unless the test has another
+    /// answer in store for a start, and keeps count.
     final class FakeStreamSource: Sendable {
-        private let refusals: Mutex<Int>
-        private let attempts = Mutex(0)
+        enum Answer: Sendable {
+            /// A stream that runs until it is stopped.
+            case streams
+            /// A stream that loses so many of its packets.
+            case loses(Double)
+            /// A stream that ends by itself once its first picture was decoded, and whose sender takes
+            /// until `stopsMayEnd` to stop.
+            case dies
+            /// Another viewer has the device's stream server.
+            case isBusy
+            case refuses
+            /// No answer for as long as the start is wanted.
+            case hangs
+        }
 
-        init(refusals: Int = 0) { self.refusals = Mutex(refusals) }
+        private struct State {
+            var answers: [Answer]
+            var usual: Answer
+            var profiles: [DeviceStreamProfile] = []
+            var isStill = false
+        }
 
-        var startCount: Int { attempts.withLock { $0 } }
+        private let state: Mutex<State>
+        /// Signalled by the test to let the sender of a stream that died finish stopping.
+        let stopsMayEnd = DispatchSemaphore(value: 0)
 
-        private struct Refusing: DeviceStreamStarter {
-            func start(host: String, port: UInt16, active: () -> Bool) -> (answer: DeviceStreamAnswer, sender: any DeviceStreamSender)? { nil }
+        /// - Parameters:
+        ///   - answers: To the first starts, in order.
+        ///   - usual: To every later one.
+        init(_ answers: [Answer] = [], then usual: Answer = .streams) {
+            state = Mutex(State(answers: answers, usual: usual))
+        }
+
+        /// The profile of each start so far.
+        var profiles: [DeviceStreamProfile] { state.withLock { $0.profiles } }
+        var startCount: Int { profiles.count }
+
+        func setUsual(_ answer: Answer) { state.withLock { $0.usual = answer } }
+        func setStill(_ still: Bool) { state.withLock { $0.isStill = still } }
+
+        private struct Starter: DeviceStreamStarter {
+            let answer: Answer
+            let synthetic: SyntheticStreamStarter
+            let stopsMayEnd: DispatchSemaphore
+
+            func start(host: String, port: UInt16, active: () -> Bool) -> (answer: DeviceStreamAnswer, sender: any DeviceStreamSender)? {
+                switch answer {
+                case .streams, .loses: return synthetic.start(host: host, port: port, active: active)
+                case .dies:
+                    guard let (answer, sender) = synthetic.start(host: host, port: port, active: active) else { return nil }
+                    return (answer, Dying(sender: sender, report: synthetic.report, stopsMayEnd: stopsMayEnd))
+                case .isBusy:
+                    var busy = DeviceStreamAnswer(port: 0, sender: 0, receiver: 0)
+                    busy.error = "The device is already streaming its screen to another viewer."
+                    busy.busy = true
+                    return (busy, Stopped())
+                case .refuses: return nil
+                case .hangs:
+                    while active() { usleep(5000) }
+                    return nil
+                }
+            }
+        }
+
+        private final class Stopped: DeviceStreamSender {
+            var isRunning: Bool { false }
+            func stop() {}
+        }
+
+        private final class Dying: DeviceStreamSender {
+            let sender: any DeviceStreamSender
+            let report: SyntheticSenderReport
+            let stopsMayEnd: DispatchSemaphore
+            private let stopped = Mutex(false)
+
+            init(sender: any DeviceStreamSender, report: SyntheticSenderReport, stopsMayEnd: DispatchSemaphore) {
+                self.sender = sender
+                self.report = report
+                self.stopsMayEnd = stopsMayEnd
+            }
+
+            var isRunning: Bool { sender.isRunning && report.values.acknowledgements == 0 }
+
+            func stop() {
+                guard !stopped.withLock({ old in defer { old = true }; return old }) else { return }
+                sender.stop()
+                _ = stopsMayEnd.wait(timeout: .now() + 30)
+                stopsMayEnd.signal()
+            }
         }
 
         var starter: PhysicalDeviceSession.StreamStarter {
             { [self] profile in
-                attempts.withLock { $0 += 1 }
-                let refuses = refusals.withLock { left in
-                    defer { left = max(0, left - 1) }
-                    return left > 0
+                let answer = state.withLock { state in
+                    state.profiles.append(profile)
+                    return state.answers.isEmpty ? state.usual : state.answers.removeFirst()
                 }
-                return refuses ? Refusing() : SyntheticStreamStarter(profile: profile, width: 752, height: 1334, megabits: 4)
+                var synthetic = SyntheticStreamStarter(profile: profile, width: 752, height: 1334, megabits: 4)
+                synthetic.isStill = { [self] in state.withLock { $0.isStill } }
+                if case .loses(let part) = answer { synthetic.conditions.loss = part }
+                return Starter(answer: answer, synthetic: synthetic, stopsMayEnd: stopsMayEnd)
             }
         }
     }
@@ -650,20 +732,25 @@ struct ConnectionSwitchTests {
     }
 
     /// A phone that offers the display stream, and a session on it that someone watches.
-    private struct StreamingPhone {
+    private final class StreamingPhone: Sendable {
         let deviceCtl: FakeDeviceCtl
         let backend: PhysicalDeviceBackend
         let session: PhysicalDeviceSession
-        private let viewer: Task<Void, Never>
+        private let viewer = Mutex<Task<Void, Never>?>(nil)
 
         init(transport: String = "wired", capture: FakeCaptureSource, stream: FakeStreamSource = FakeStreamSource(),
-             mirror: PhysicalBackendOptions.MirrorPolicy = .automatic) async throws {
+             mirror: PhysicalBackendOptions.MirrorPolicy = .automatic, locked: Bool = false,
+             timing change: (inout PhysicalDeviceBackend.WatchTiming) -> Void = { _ in }) async throws {
             let deviceCtl = FakeDeviceCtl(transport: transport, features: [
                 "com.apple.coredevice.feature.capturescreenshot", "com.apple.coredevice.feature.startmediastream"
             ], tunnelAddress: "::1")
+            deviceCtl.awake.withLock { $0 = true }
+            deviceCtl.passcodeRequired.withLock { $0 = locked }
             var timing = ConnectionSwitchTests.fastTiming
             timing.captureRetry = .seconds(3600)
             timing.streamRetry = .seconds(2)
+            timing.streamBusyRetry = .milliseconds(50)
+            change(&timing)
             backend = PhysicalDeviceBackend(
                 options: PhysicalBackendOptions(pollInterval: .seconds(3600), mirror: mirror),
                 deviceCtl: DeviceCtl(panelPreview: URL(fileURLWithPath: "/test/panel-preview"), runner: deviceCtl.runner),
@@ -672,8 +759,13 @@ struct ConnectionSwitchTests {
             _ = try await backend.devices()
             let session = try #require(try await backend.openSession(for: ConnectionSwitchTests.phone) as? PhysicalDeviceSession)
             self.session = session
-            // As the app does it: whoever shows the picture takes up each new display.
-            viewer = Task {
+            watch()
+        }
+
+        /// Someone shows the mirror. As the app does it, they take up each new display.
+        func watch() {
+            let session = session
+            let task = Task {
                 var frames: Task<Void, Never>?
                 for await _ in session.activeDisplayUpdates() {
                     frames?.cancel()
@@ -682,6 +774,14 @@ struct ConnectionSwitchTests {
                 }
                 frames?.cancel()
             }
+            viewer.withLock { $0 = task }
+        }
+
+        /// Nobody shows the mirror any more.
+        func leave() async {
+            let task = viewer.withLock { viewer in defer { viewer = nil }; return viewer }
+            task?.cancel()
+            await task?.value
         }
 
         func move(to transport: String) async throws {
@@ -693,10 +793,10 @@ struct ConnectionSwitchTests {
         var streams: Bool { (session.display as? PollingDisplay)?.receivingVideo == true }
         var capture: FakeCapture? { session.display as? FakeCapture }
 
-        /// Whether `condition` came true within ten seconds.
+        /// Whether `condition` came true; only one that never would takes the whole half minute.
         func reaches(_ condition: () -> Bool) async throws -> Bool {
             let start = ContinuousClock.now
-            while ContinuousClock.now - start < .seconds(10) {
+            while ContinuousClock.now - start < .seconds(30) {
                 if condition() { return true }
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -705,7 +805,7 @@ struct ConnectionSwitchTests {
 
         func close() async {
             await session.invalidate()
-            viewer.cancel()
+            await leave()
         }
     }
 
@@ -797,7 +897,7 @@ struct ConnectionSwitchTests {
     /// The device refuses the first two starts, and macOS's screen capture cannot be opened.
     @Test func aRefusedStreamIsTriedAgainWhenNothingElseCanBeOpened() async throws {
         let captures = FakeCaptureSource(available: false)
-        let stream = FakeStreamSource(refusals: 2)
+        let stream = FakeStreamSource([.refuses, .refuses])
         let phone = try await StreamingPhone(capture: captures, stream: stream)
         #expect(try await phone.reaches { phone.streams })
         #expect(stream.startCount == 3)
@@ -806,12 +906,121 @@ struct ConnectionSwitchTests {
     }
 
     @Test func aRefusedStreamGivesWayToTheScreenCapture() async throws {
-        let stream = FakeStreamSource(refusals: .max)
+        let stream = FakeStreamSource(then: .refuses)
         let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream)
         #expect(try await phone.reaches { phone.capture != nil })
         let starts = stream.startCount
         try await Task.sleep(for: .seconds(1))
         #expect(stream.startCount == starts)
+        await phone.close()
+    }
+
+    /// A link that loses packets costs the 4:4:4 profile; it comes back once its pause is over, the
+    /// standard stream has been good for a while and the screen stands still.
+    @Test func theSharperProfileComesBackAtAStillMoment() async throws {
+        let stream = FakeStreamSource([.loses(0.2)])
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) {
+            $0.streamRetry = .seconds(3)
+            $0.streamSteady = .seconds(1)
+        }
+        #expect(try await phone.reaches { phone.session.mirrorDescription.contains("of packets lost") && stream.startCount == 2 && phone.streams })
+        #expect(stream.profiles == [.remoteDesktop, .standard])
+        // After this the pause is over, and the picture still moves: changing over would be seen.
+        try await Task.sleep(for: .seconds(4))
+        #expect(stream.profiles == [.remoteDesktop, .standard])
+        #expect(phone.streams)
+
+        stream.setStill(true)
+        #expect(try await phone.reaches { stream.profiles.count == 3 && phone.streams })
+        #expect(stream.profiles.last == .remoteDesktop)
+        await phone.close()
+    }
+
+    @Test func aViewerWhoLeavesDuringTheStartCostsTheProfileNothing() async throws {
+        let stream = FakeStreamSource([.hangs])
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) { $0.streamRetry = .seconds(3600) }
+        #expect(try await phone.reaches { stream.startCount == 1 })
+        await phone.leave()
+        phone.watch()
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.profiles == [.remoteDesktop, .remoteDesktop])
+        await phone.close()
+    }
+
+    /// It would otherwise start over for ever, a second at a time.
+    @Test func aStreamThatDiesAfterItsFirstPictureLeadsToTheStandardProfile() async throws {
+        let stream = FakeStreamSource([.dies])
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) { $0.streamRetry = .seconds(3600) }
+        stream.stopsMayEnd.signal()
+        #expect(try await phone.reaches { phone.session.mirrorDescription.contains("4:4:4 off: The stream ended after") })
+        #expect(stream.profiles == [.remoteDesktop, .standard])
+        await phone.close()
+    }
+
+    @Test func screenshotsTakeOverWhileAStreamIsSlowToStop() async throws {
+        let stream = FakeStreamSource([.dies])
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream)
+        #expect(try await phone.reaches { phone.deviceCtl.captures.withLock { !$0.isEmpty } && stream.startCount == 1 })
+        #expect(try await phone.reaches { !phone.streams })
+        #expect(stream.startCount == 1)
+        stream.stopsMayEnd.signal()
+        #expect(try await phone.reaches { stream.startCount == 2 && phone.streams })
+        await phone.close()
+    }
+
+    @Test func aLockedDeviceCostsNothingAndStreamsAsSoonAsItIsUnlocked() async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource(then: .refuses)
+        let phone = try await StreamingPhone(capture: captures, stream: stream, locked: true) { $0.streamRetry = .seconds(3600) }
+        #expect(try await phone.reaches { phone.session.mirrorDescription.contains("the device is locked") })
+        #expect(stream.startCount == 1)
+        stream.setUsual(.streams)
+        phone.deviceCtl.passcodeRequired.withLock { $0 = false }
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.profiles == [.remoteDesktop, .remoteDesktop])
+        #expect(captures.openCount == 0)
+        await phone.close()
+    }
+
+    /// The device still stops our own last stream.
+    @Test func aBusyStreamServerIsAskedAgainSoon() async throws {
+        let captures = FakeCaptureSource()
+        let stream = FakeStreamSource([.isBusy, .isBusy])
+        let phone = try await StreamingPhone(capture: captures, stream: stream) { $0.streamRetry = .seconds(3600) }
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.profiles == [.remoteDesktop, .remoteDesktop, .remoteDesktop])
+        #expect(captures.openCount == 0)
+        await phone.close()
+    }
+
+    @Test func aStreamServerThatStaysBusyGivesWayToTheScreenCapture() async throws {
+        let stream = FakeStreamSource(then: .isBusy)
+        let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) { $0.streamRetry = .seconds(3600) }
+        #expect(try await phone.reaches { phone.capture != nil })
+        // The start and three more. The standard profile would meet the same viewer.
+        #expect(stream.profiles == Array(repeating: .remoteDesktop, count: 4))
+        await phone.close()
+    }
+
+    @Test func overWiFiABusyStreamServerIsAskedUntilItIsFree() async throws {
+        let stream = FakeStreamSource(then: .isBusy)
+        let phone = try await StreamingPhone(transport: "localNetwork", capture: FakeCaptureSource(), stream: stream) {
+            $0.streamRetry = .seconds(1)
+        }
+        #expect(try await phone.reaches { phone.session.mirrorDescription.contains("another viewer") })
+        #expect(try await phone.reaches { stream.startCount > 4 })
+        stream.setUsual(.streams)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.profiles.allSatisfy { $0 == .remoteDesktop })
+        await phone.close()
+    }
+
+    @Test func aDeviceOverAConnectionOfAnUnknownKindStreams() async throws {
+        let stream = FakeStreamSource()
+        let phone = try await StreamingPhone(transport: "somethingNew", capture: FakeCaptureSource(), stream: stream)
+        #expect(phone.session.device.connection == nil)
+        #expect(try await phone.reaches { phone.streams })
+        #expect(stream.profiles == [.remoteDesktop])
         await phone.close()
     }
 

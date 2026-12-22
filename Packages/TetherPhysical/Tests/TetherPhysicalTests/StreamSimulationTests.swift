@@ -338,11 +338,94 @@ struct MirrorSourcePolicyTests {
         let best = MirrorCandidate(.usb, .remoteDesktop)
         _ = policy.decide(Self.everything, at: 0)
         _ = policy.started(best, at: 0.2)
+        // Asked to stop, however soon.
         policy.ended(best)
         #expect(policy.current == nil)
         #expect(policy.failures.isEmpty)
         let again = policy.decide(Self.everything, at: 0.3)
         #expect(again == .start(best))
+        // It stopped by itself, after it had run for a while.
+        _ = policy.started(best, at: 0.5)
+        policy.stopped(best, reason: "The stream ended after 40 s", at: 40.5)
+        #expect(policy.failures.isEmpty)
+        let third = policy.decide(Self.everything, at: 40.6)
+        #expect(third == .start(best))
+    }
+
+    @Test
+    func aSourceThatDiesSoonAfterItsFirstPictureHasFailed() {
+        var policy = Policy()
+        let best = MirrorCandidate(.usb, .remoteDesktop)
+        _ = policy.decide(Self.everything, at: 0)
+        _ = policy.started(best, at: 1)
+        policy.stopped(best, reason: "The stream ended after 2 s", at: 3)
+        #expect(policy.failures[best] == .init(count: 1, retryAt: 18, reason: "The stream ended after 2 s"))
+        let next = policy.decide(Self.everything, at: 3)
+        #expect(next == .start(MirrorCandidate(.usb, .standard)))
+        // Without any picture it has failed as well, however long that took.
+        policy.stopped(MirrorCandidate(.usb, .standard), reason: "No picture", at: 90)
+        #expect(policy.failures[MirrorCandidate(.usb, .standard)]?.count == 1)
+    }
+
+    /// Another viewer's stream, as Xcode's Device Hub shows one, is the fault of neither profile.
+    @Test
+    func aBusyStreamServerHoldsBothProfilesBackForAMinuteAtMost() throws {
+        var policy = Policy()
+        let streams = [MirrorCandidate(.usb, .remoteDesktop), MirrorCandidate(.usb, .standard)]
+        var time = 0.0
+        var pauses: [Double] = []
+        for _ in 0..<5 {
+            let attempt = policy.decide(Self.everything, at: time)
+            #expect(attempt == .start(streams[0]))
+            policy.busy(on: .usb, reason: "Busy", at: time)
+            let failures = try streams.map { try #require(policy.failures[$0]) }
+            #expect(failures[0] == failures[1])
+            #expect(failures[0].count == 0)
+            pauses.append(failures[0].retryAt - time)
+            let fallback = policy.decide(Self.everything, at: time)
+            #expect(fallback == .start(MirrorCandidate(.usb, .capture)))
+            policy.ended(MirrorCandidate(.usb, .capture))
+            time = failures[0].retryAt
+        }
+        #expect(pauses == [15, 30, 60, 60, 60])
+        // The server is free again: nothing is held against either profile, and the pauses start over.
+        _ = policy.decide(Self.everything, at: time)
+        _ = policy.started(streams[0], at: time)
+        #expect(policy.failures.isEmpty)
+        policy.busy(on: .usb, reason: "Busy", at: time)
+        #expect(policy.failures[streams[1]]?.retryAt == time + 15)
+    }
+
+    @Test
+    func aBusyStreamServerShortensNoLongerPause() {
+        var policy = Policy()
+        let best = MirrorCandidate(.usb, .remoteDesktop)
+        for _ in 0..<3 { policy.failed(best, reason: "5 % of packets lost", at: 0) }
+        policy.busy(on: .usb, reason: "Busy", at: 0)
+        #expect(policy.failures[best] == .init(count: 3, retryAt: 60, reason: "5 % of packets lost"))
+        #expect(policy.failures[MirrorCandidate(.usb, .standard)] == .init(count: 0, retryAt: 15, reason: "Busy"))
+        // A stream that starts settles what was only waiting, and leaves the failure alone.
+        _ = policy.decide(Self.everything, at: 20)
+        _ = policy.started(MirrorCandidate(.usb, .standard), at: 20)
+        #expect(Array(policy.failures.keys) == [best])
+        policy.forgetFailures()
+        #expect(policy.failures.isEmpty)
+    }
+
+    @Test
+    func theSharperProfileIsOfferedOnceItsPauseIsOver() {
+        var policy = Policy()
+        let best = MirrorCandidate(.usb, .remoteDesktop)
+        let standard = MirrorCandidate(.usb, .standard)
+        policy.failed(best, reason: "5 % of packets lost", at: 0)
+        _ = policy.decide(Self.everything, at: 0)
+        _ = policy.started(standard, at: 1)
+        #expect(!policy.offersSharperStream(than: standard, Self.everything, at: 14))
+        #expect(policy.offersSharperStream(than: standard, Self.everything, at: 15))
+        #expect(!policy.offersSharperStream(than: best, Self.everything, at: 15))
+        var availability = Self.everything
+        availability.decodes444 = false
+        #expect(!policy.offersSharperStream(than: standard, availability, at: 15))
     }
 
     @Test
@@ -414,6 +497,28 @@ struct ProfileAdaptationTests {
         for second in 0...60 { verdicts.append(adaptation.second(Self.second(), at: Double(second))) }
         #expect(verdicts.last == .settled)
         #expect(verdicts.dropLast().allSatisfy { $0 == .keep })
+    }
+
+    @Test
+    func aBadSecondStartsTheGoodOnesOver() {
+        var adaptation = ProfileAdaptation()
+        #expect(!adaptation.isGood(for: 0, at: 0))
+        for second in 1...11 { _ = adaptation.second(Self.second(), at: Double(second)) }
+        #expect(adaptation.isGood(for: 10, at: 11))
+        #expect(!adaptation.isGood(for: 10.5, at: 11))
+        _ = adaptation.second(Self.second(loss: 0.1), at: 12)
+        #expect(!adaptation.isGood(for: 0, at: 12))
+        _ = adaptation.second(Self.second(), at: 13)
+        #expect(!adaptation.isGood(for: 10, at: 22))
+        #expect(adaptation.isGood(for: 10, at: 23))
+    }
+
+    /// Settling forgets old failures; it does not start the count of good seconds over.
+    @Test
+    func aStreamThatSettledIsStillGood() {
+        var adaptation = ProfileAdaptation()
+        for second in 0...60 { _ = adaptation.second(Self.second(), at: Double(second)) }
+        #expect(adaptation.isGood(for: 60, at: 60))
     }
 }
 

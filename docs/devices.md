@@ -158,11 +158,14 @@ standard 4:2:0 profile at up to 6 Mbit/s. It prefers USB, moves to Wi-Fi when th
 back when it returns, keeping the window, the selected device and control throughout; screenshots
 fill the moment between the two streams. A lost packet costs a short blemish: Tether asks the device
 for a fresh picture and never shows one built on a missing frame. When the 4:4:4 profile keeps
-losing packets or freezing, Tether drops to the standard profile and says why. The inspector shows
-what was negotiated and measured, for example "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB". The stream
-stops when Tether quits, even if it is killed. A device that refuses it while its camera or
-microphone is in use, or a stream that fails, is tried again after a pause that grows each time,
-and the mirror falls back meanwhile.
+losing packets or freezing, Tether drops to the standard profile and says why, and goes back to
+4:4:4 later, at a moment when the screen is still. The inspector shows what was negotiated and
+measured, for example "HEVC 4:4:4 · 60 fps · 28 Mbit/s · USB". The stream stops when Tether quits,
+even if it is killed. A device that refuses it while its camera or microphone is in use, or a stream
+that fails, is tried again after a pause that grows each time, and the mirror falls back meanwhile. A
+device streams its screen to one viewer at a time: while another one has it, such as Xcode's Device
+Hub, Tether falls back too and tries again at least once a minute. When a locked device sends no
+picture, the stream starts as soon as the device is unlocked.
 
 Without the display stream, over USB the mirror is the live screen stream macOS offers for
 connected iPhones and iPads, about 60 frames a second, which macOS puts behind camera access and

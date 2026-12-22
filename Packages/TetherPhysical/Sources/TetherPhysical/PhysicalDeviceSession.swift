@@ -44,7 +44,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// Opens the live USB stream, or returns nil when the mirror has to use screenshots.
     private let openCapture: CaptureOpener
     /// How long a mirror left on screenshots over USB waits before trying the live stream again.
-    let captureRetry: Duration
+    var captureRetry: Duration { timing.captureRetry }
+    let timing: PhysicalDeviceBackend.WatchTiming
     let mayCapture: Bool
     /// Whether the mirror may come from the device's display stream.
     let mayStream: Bool
@@ -182,7 +183,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         self.mayStream = mayStream
         self.streamStarter = streamStarter
         self.streamLedger = streamLedger
-        self.captureRetry = timing.captureRetry
+        self.timing = timing
         self.capabilities = capabilities
         let missed = panel == nil && captureDisplay == nil && record.descriptor.connection == .usb
             && !(mayStream && deviceCtl.panelPreview != nil && PhysicalMapping.offersDisplayStream(features: record.features))
@@ -190,7 +191,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             Mirror(
                 device: record.descriptor, panel: panel, capture: captureDisplay, wanted: record.descriptor.connection,
                 captureMissedAt: missed ? .now : nil,
-                displayStream: DisplayStreamState(firstRetry: timing.streamRetry)
+                displayStream: DisplayStreamState(timing: timing)
             )
         )
     }
@@ -447,7 +448,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 await PanelVideo.forward(capture, attached: {
                     self.mirror.withLock { $0.capture === capture && !$0.invalidated }
                 }, waitingForPicture: {
-                    (self.screenStates.latest ?? .available) == .available &&
+                    self.isScreenAvailable &&
                         self.mirror.withLock { $0.polling?.receivingVideo == false }
                 }, receive: { self.routePanelFrame($0) })
                 mirror.withLock { mirror in
@@ -747,10 +748,20 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         displayUpdates(orientations, watchesScreen: false)
     }
 
+    private var tellsScreenState: Bool {
+        !record.isSimulator && (device.platform == .iOS || device.platform == .iPadOS)
+    }
+
+    /// Whether the screen was on and unlocked when the device last said, or it has not said.
+    var isScreenAvailable: Bool { (screenStates.latest ?? .available) == .available }
+
+    /// Asks the device for the state of its screen now. Nil when it cannot say.
+    func readScreenState() async -> DeviceScreenState? {
+        tellsScreenState ? await refreshScreenState(timeout: .seconds(5)) : nil
+    }
+
     public func screenStateUpdates() -> AsyncStream<DeviceScreenState> {
-        guard !record.isSimulator, device.platform == .iOS || device.platform == .iPadOS else {
-            return AsyncStream { $0.finish() }
-        }
+        guard tellsScreenState else { return AsyncStream { $0.finish() } }
         return displayUpdates(screenStates, watchesScreen: true)
     }
 
@@ -810,6 +821,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                   capture.latestFrame?.sequence == sequence else { return false }
             mirror.capture = nil
             mirror.captureMissedAt = .now
+            // The screen capture that stood in for the display stream has stopped, and what stopped
+            // the stream before the device was unlocked is over.
+            mirror.displayStream.capturesInstead = false
+            mirror.displayStream.policy.forgetFailures()
             mirror.polling = makePollingDisplay()
             mirror.revision += 1
             return true
@@ -824,11 +839,12 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         )
     }
 
-    private func refreshScreenState() async {
+    @discardableResult
+    private func refreshScreenState(timeout: Duration = .seconds(15)) async -> DeviceScreenState? {
         async let lock = try? readLockState()
         let panel = mirror.withLock { $0.panel }
-        let displays = try? await readDisplays()
-        guard !Task.isCancelled else { return }
+        let displays = try? await readDisplays(timeout: timeout)
+        guard !Task.isCancelled else { return nil }
         if let panel, let displays, let current = try? panelInfo(in: displays) {
             if panel != current.panel {
                 switchPanel(from: panel, to: current.panel, display: makePollingDisplay(panel: current.panel))
@@ -837,10 +853,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             ?? PhysicalMapping.orientation(displays?.orientation?.currentDeviceOrientation), value != orientations.latest {
             orientations.send(value)
         }
-        if let value = PhysicalMapping.screenState(displays: displays, lock: await lock),
-            !Task.isCancelled, value != screenStates.latest {
-            screenStates.send(value)
-        }
+        guard let value = PhysicalMapping.screenState(displays: displays, lock: await lock), !Task.isCancelled else { return nil }
+        if value != screenStates.latest { screenStates.send(value) }
+        return value
     }
 
     func currentOrientation() async throws -> DeviceOrientation? {

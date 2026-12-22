@@ -188,6 +188,12 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var captureRetry: Duration = .seconds(20)
         /// How long a display stream that failed for the first time waits before it is tried again.
         var streamRetry: Duration = .seconds(15)
+        /// How long a start waits before it is repeated when the device's stream server is busy.
+        var streamBusyRetry: Duration = .seconds(2)
+        /// A display stream that ends by itself sooner than this after its first picture has failed.
+        var streamProbation: Duration = .seconds(30)
+        /// How long a standard stream has to be good before the sharper profile is tried again.
+        var streamSteady: Duration = .seconds(10)
     }
 
     let timing: WatchTiming
