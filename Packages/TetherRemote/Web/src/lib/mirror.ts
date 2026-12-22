@@ -71,7 +71,13 @@ const MAX_DECODER_FAILURES = 3;
 
 export { screenCanvas } from './screenCanvases.ts';
 
-export const MAX_LONG_SIDE = 2560;
+/**
+ * The most pixels the page asks for on a stream's longer side. Every current phone and tablet
+ * screen fits (the largest iPhone is 2,868 pixels long, the 13-inch iPad 2,752, foldables' inner
+ * screens under 3,000), so a screen shown at least that large arrives at its native size; the host
+ * never enlarges a smaller one. 3,200 by 2,000 at 60 fps stays inside H.264 level 5.2.
+ */
+export const MAX_LONG_SIDE = 3200;
 export const MIN_LONG_SIDE = 320;
 const RESIZE_DELAY_MS = 400;
 const ZOOM_ANIMATION_MS = 240;

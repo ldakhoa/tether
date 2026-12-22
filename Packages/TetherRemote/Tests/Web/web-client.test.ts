@@ -318,6 +318,10 @@ check('asks for the picture at the size it is shown, in device pixels', () => {
   assert.equal(wantedLongSide(760.2, 1), 761);
   assert.equal(wantedLongSide(760, 0), 760, 'an unknown pixel ratio counts as 1');
   assert.equal(wantedLongSide(2000, 2), MAX_LONG_SIDE);
+  // The largest iPhone (2868 pixels long) and the Duo's inner screen (2853) shown at full size on a
+  // Retina display get their native size, not a scaled-down one.
+  assert.equal(wantedLongSide(1434, 2), 2868);
+  assert.equal(wantedLongSide(1427, 2), 2854);
   assert.equal(wantedLongSide(40, 1), MIN_LONG_SIDE);
 });
 

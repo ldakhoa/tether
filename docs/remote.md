@@ -779,7 +779,7 @@ cannot encode H.264, Auto tries MJPEG, which typically uses more bandwidth. **H.
 either H.264 decoder but never switches to MJPEG. **MJPEG** skips both. The stream stays
 encrypted in all three modes.
 
-The mirror normally adapts to its displayed size, requesting no more than 2,560 pixels on the
+The mirror normally adapts to its displayed size, requesting no more than 3,200 pixels on the
 longer side (576 in the Grid). Fleet recordings can request more on iPhone, iPad and Android.
 The mirror resumes adapting to the window when you stop or cancel.
 The encoder never enlarges a smaller screen. A fleet hub can suggest a

@@ -440,6 +440,11 @@ are converted to sRGB on the host. The Magnifier reads its pixel in sRGB, whiche
 shows the picture. The demo host's `--colour-patches srgb|p3` shows patches of known colours on
 the fake iPhone, for checking all of this.
 
+### Sharpness
+
+The page asks for a picture as large as the device is drawn in device pixels, up to 3,200 on the
+longer side, which every current phone and tablet screen fits, and the host never enlarges one.
+
 ## Android Fold
 
 With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The
