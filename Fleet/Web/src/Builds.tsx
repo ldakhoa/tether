@@ -89,11 +89,12 @@ function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: Ab
     <Button variant="outline" size="sm" onClick={() => { setError(''); retry(value => value + 1); }}>Retry</Button>
   </div>;
   if (!review) return <p role="status" className="p-4 text-secondary">Loading review…</p>;
-  return <div className="wrap-anywhere px-1">
-    <div className="flex flex-wrap items-center gap-2">
-      <h3 className="flex-1 basis-44 text-sm font-semibold">{review.name} · {review.title}</h3>
+  return <div className="wrap-anywhere py-4">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <h3 className="text-lg font-semibold tracking-tight">{review.name}</h3>
       <Badge className="fleet-review-status" data-status={review.status}>{review.status}</Badge>
     </div>
+    <p className="mt-1 text-sm">{review.title}</p>
     <div className="mt-1 space-y-1 text-xs text-secondary">
       {review.bundle && <p className="font-mono">{review.bundle}</p>}
       <p>{review.detail}</p>
@@ -104,8 +105,8 @@ function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: Ab
       <span>{review.total} {review.total === 1 ? 'comment' : 'comments'} · {review.recordings} {review.recordings === 1 ? 'recording' : 'recordings'}</span>
       <a className="inline-flex items-center gap-1 text-accent-text hover:underline" href={`/?build=${id}#runs`}><ListChecks size={14} aria-hidden />Flow Runs</a>
     </div>
-    {review.comments.length > 0 && <ol className="mt-1 divide-y divide-separator">{review.comments.map(note => <li key={note.id}>
-      <a href={commentPath(id, note.id)} className="-mx-1 block rounded-md px-1 py-2 hover:bg-hover">
+    {review.comments.length > 0 && <ol className="build-preview-comments mt-2 divide-y divide-separator">{review.comments.map(note => <li key={note.id}>
+      <a href={commentPath(id, note.id)} className="-mx-2 block rounded-lg px-2 py-2 hover:bg-hover">
         <span className="flex flex-wrap items-center gap-x-2 text-xs"><strong className="font-medium">{note.author}</strong>
           <span className="text-secondary">{note.posted}</span>
           {note.image && <span className="inline-flex items-center gap-1 text-secondary"><Image size={12} aria-hidden />Image</span>}

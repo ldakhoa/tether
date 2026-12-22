@@ -35,7 +35,7 @@ export function FleetBuildBar({ id, details, refusal, device, showReview, busy, 
   const version = build && [build.version_name, build.build_number && `(${build.build_number})`, build.version_label].filter(Boolean).join(' ');
   const review = `/?build=${id}#builds`;
   return (
-    <div className="flex flex-none flex-wrap items-center gap-2 border-b border-separator bg-control px-4 py-1.5 text-[12px] text-secondary">
+    <div className="fleet-build-bar flex flex-none flex-wrap items-center gap-2 border-b border-separator bg-control px-4 py-1.5 text-[12px] text-secondary">
       <div className="min-w-0 flex-1 basis-48 wrap-anywhere">
         <nav aria-label="Build session" className="flex flex-wrap items-center gap-x-1.5 font-medium text-accent-text">
           {build && <><a className="hover:underline" href={build.app_id ? `/?app=${build.app_id}#builds` : '/#builds'}>{build.name}</a>

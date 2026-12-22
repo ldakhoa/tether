@@ -180,7 +180,7 @@ function returnPath() {
   return path.startsWith('//') ? FIRST_PAGE : path;
 }
 
-async function submit(control, action, fields, redirect = false) {
+async function submit(control, action, fields, redirect = false, onError = message => announce(message, true)) {
   if (busy) return false;
   busy = true;
   control.disabled = true;
@@ -212,11 +212,11 @@ async function submit(control, action, fields, redirect = false) {
     catch (error) {
       if (!memberChange && !result.delivery) throw error;
       const saved = accepted ? 'Mail server accepted the email.' : 'Saved.';
-      announce(`${saved} Reload the page to see the latest team.`, true);
+      onError(`${saved} Reload the page to see the latest team.`);
     }
     return true;
   } catch (error) {
-    announce(fields.email_link ? `${error.message} Check pending links before creating another link.` : error.message, true);
+    onError(fields.email_link ? `${error.message} Check pending links before creating another link.` : error.message);
     return false;
   } finally {
     busy = false;
@@ -382,9 +382,9 @@ function drawTeam(members) {
   teamMembers = members.map(member => ({
     id: member.id, name: member.name, email: member.email, role: member.role, joined: date(member.joined),
     emailDelivery,
-    change: member.id === profile.id ? null : (control, action, role, emailLink) =>
+    change: member.id === profile.id ? null : (control, action, role, emailLink, onError) =>
       submit(control, action, { id: member.id, ...(action === 'role' && { role }),
-        ...(action === 'reset' && emailChoice(emailLink)) }),
+        ...(action === 'reset' && emailChoice(emailLink)) }, false, onError),
   }));
   if (enhancedMembers) return;
   const list = byId('members');
@@ -659,8 +659,13 @@ async function load() {
   const toggle = byId('capture-toggle');
   byId('manual-capture').hidden = !data.member_id || typeof data.manual_capture !== 'boolean';
   toggle.setAttribute('aria-checked', String(data.manual_capture === true));
-  toggle.textContent = data.manual_capture ? 'Automatic capture · On' : 'Automatic capture · Off';
-  toggle.onclick = () => submit(toggle, 'manual_capture', { member: data.member_id, enabled: !data.manual_capture });
+  const feedback = byId('capture-feedback');
+  feedback.textContent = '';
+  toggle.onclick = () => {
+    feedback.textContent = '';
+    return submit(toggle, 'manual_capture', { member: data.member_id, enabled: !data.manual_capture }, false,
+      message => { feedback.textContent = message; });
+  };
   otherSessions = data.other_sessions ?? 0;
   if (!profile || linkAction) { entry(data); return; }
   byId('tabs').hidden = false;

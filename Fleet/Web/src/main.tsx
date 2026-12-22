@@ -16,7 +16,7 @@ import { LiveStore } from '../../../Packages/TetherWebShared/liveStore.ts';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
-import { TooltipProvider } from './components/ui/tooltip.tsx';
+import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { Choice, FilterShortcuts, FilterTabs, SearchField } from './Filters.tsx';
 import { recoverListFocus } from './listKeys.ts';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -66,10 +66,9 @@ function NavigationItem({ href, label, active, count, rail, enabled, compact, op
   const link = (
     <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} {...names}
       onClick={event => {
-        if (!openList || event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-        if (!openList(href)) return;
-        event.preventDefault();
-        window.scrollTo(0, 0);
+        if (event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (openList?.(href)) event.preventDefault();
+        if (href.includes('#')) window.scrollTo(0, 0);
       }}>
       <Symbol size={16} strokeWidth={1.85} aria-hidden /><span>{label}</span>
       {count !== undefined && <span className="ml-auto hidden text-xs tabular-nums opacity-70 md:block">{count}</span>}
@@ -170,9 +169,9 @@ function subscribeLayout(notify: () => void) {
 
 function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; enabled: boolean; toggle: (value: boolean) => void }) {
   const links = destinations(model);
-  const pages = links.filter(link => link.href !== '/account');
   const wide = useSyncExternalStore(subscribeLayout, () => wideLayout.matches);
-  const tabBar = !wide && model.view !== 'settings';
+  const tabBar = !wide;
+  const pages = links.filter(link => link.href !== '/account' && !(tabBar && link.href === '/'));
   const [searching, setSearching] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   function openSearch() {
@@ -274,7 +273,7 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
         aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}
         style={tabBar ? { '--tabs': pages.length, '--active-tab': pages.findIndex(page => page.active) } as CSSProperties : undefined}>
         {pages.map(link => <NavigationItem key={link.href} {...link} rail={handle} compact={compact} enabled={enabled}
-          openList={tabBar ? model.openList : undefined} />)}
+          openList={model.view === 'settings' ? undefined : model.openList} />)}
       </div>
       {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
       <SidebarResize compact={compact} preview={preview} commit={commit} />
@@ -335,7 +334,7 @@ function useFilter(field: string) {
 function Filter({ field, label, all }: { field: string; label: string; all?: string }) {
   const { control, value, update } = useFilter(field);
   if (control instanceof HTMLInputElement) {
-    return <SearchField className={field === 'run-context' ? 'basis-64 max-w-xs' : 'ml-auto'}
+    return <SearchField className={field === 'run-context' ? 'basis-64 md:max-w-xs' : 'ml-auto'}
       compact={field !== 'run-context'} shortcut={field !== 'run-context'}
       value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
   }
@@ -374,17 +373,15 @@ function RunFilters() {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={6} className="z-50">
-          <Popover.Popup className="w-72 max-w-[92vw] max-h-[var(--available-height)] overflow-y-auto rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg outline-none">
-            <div className="mb-2 flex items-center justify-between">
-              <Popover.Title className="text-sm font-medium">Filter runs</Popover.Title>
+          <Popover.Popup className="fleet-filter-menu grid max-h-[var(--available-height)] w-80 max-w-[92vw] gap-0.5 overflow-y-auto rounded-xl border border-input bg-popover p-1 text-xs text-popover-foreground shadow-lg outline-none">
+            <div className="flex items-center justify-between">
+              <Popover.Title className="text-[13px] font-medium">Filter runs</Popover.Title>
               <Popover.Close render={<Button variant="ghost" size="icon-sm" aria-label="Close filters" />}><X size={14} aria-hidden /></Popover.Close>
             </div>
-            <div className="grid gap-1.5">
-              {fields.map(item => <div key={item.field} className="grid gap-1">
-                <span className="text-xs text-secondary">{item.label}</span>
-                <Filter {...item} />
-              </div>)}
-            </div>
+            {fields.map(item => <label key={item.field} className="items-center gap-2">
+              {item.label}
+              <Filter {...item} />
+            </label>)}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -428,6 +425,12 @@ function Workspace({ fleet }: { fleet: FleetView }) {
     </>, document.getElementById('resource-controls')!);
   }
   const runs = fleet.view === 'runs';
+  const reload = document.getElementById(runs ? 'refresh-runs' : 'reload-library') as HTMLButtonElement;
+  const refresh = createPortal(<Tooltip label={runs ? 'Refresh Runs' : 'Refresh Builds'}>
+    <Button variant="outline" size="icon" className="fleet-refresh" aria-label="Refresh" onClick={() => reload.click()}>
+      <RefreshCw size={15} aria-hidden />
+    </Button>
+  </Tooltip>, reload.parentElement!);
   const filters = createPortal(
     <div role="search" aria-label={runs ? 'Flow runs' : 'Builds'} className="fleet-list-tools flex flex-wrap items-center gap-2">
       {runs ? <>
@@ -444,13 +447,14 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   if (!runs) {
     const waiting = document.getElementById('fleet-waiting');
     return <>
+      {refresh}
       {filters}
       {waiting && fleet.waiting.length > 0 && createPortal(<div className="mb-4"><WaitingSessions fleet={fleet} /></div>, waiting)}
       <Builds library={fleet.library} />
       {fleet.picker && createPortal(<TestBuild key={fleet.picker.id} picker={fleet.picker} />, document.getElementById('builds')!)}
     </>;
   }
-  return <>{filters}{createPortal(<Runs results={fleet.runs} />, document.getElementById('run-results')!)}</>;
+  return <>{refresh}{filters}{createPortal(<Runs results={fleet.runs} />, document.getElementById('run-results')!)}</>;
 }
 
 function DisconnectGrace({ policy }: { policy: NonNullable<SettingsView['grace']> }) {
@@ -519,7 +523,10 @@ function SettingsHeading({ model }: { model: SettingsView }) {
   const root = document.getElementById('settings-heading');
   const page = model.tabs.find(tab => tab.active);
   return root && createPortal(<div className="fleet-page-header">
-    <span className="text-secondary">{model.title}</span>
+    <a href="/" className="inline-flex min-h-11 items-center gap-1 text-accent-text md:hidden">
+      <ArrowLeft size={14} aria-hidden />Fleet
+    </a>
+    <span className="hidden text-secondary md:inline">{model.title}</span>
     {page && <><ChevronRight size={13} aria-hidden className="text-secondary" /><h1>{page.label}</h1></>}
   </div>, root);
 }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
-import { filterSessions, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
+import { filterSessions, previewStep, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
@@ -1092,6 +1092,19 @@ test('a shared run distinguishes environment failures and presents suggestions w
   assert.equal(view.workspace().runs, null);
 });
 
+test('the run preview links to the first failure, otherwise the step currently running', () => {
+  const flow = { idx: 0, name: 'Booking', status: 'running', steps: [
+    { status: 'passed', name: 'launch', durationMs: 80 },
+    { status: 'running', name: 'tap', durationMs: 0 },
+  ] };
+  assert.equal(previewStep(flow), 1);
+  assert.equal(previewStep({ ...flow, status: 'aborted' }), undefined);
+  assert.equal(previewStep({ ...flow, steps: [] }), undefined);
+  assert.equal(previewStep({ ...flow, steps: undefined }), undefined);
+  flow.steps[0].status = 'failed';
+  assert.equal(previewStep(flow), 0);
+});
+
 test('the timeline distinguishes waiting for a measurement from a zero-duration step', () => {
   for (const status of ['pending', 'not-run', 'running', 'skipped']) assert.equal(runDuration({ status, durationMs: 0 }), '');
   assert.equal(runDuration({ status: 'running', durationMs: 2350 }), '2.4 s');
@@ -1957,6 +1970,10 @@ test('opening a list from a filtered tab keeps the dashboard and adds a clean hi
   assert.equal(open('/#builds'), true);
   assert.equal(view.workspace().view, 'builds');
   assert.equal(page.location.search, '');
+  // A repeated click on the current page is handled without another history entry or load.
+  const current = view.workspace();
+  assert.equal(open('/#builds'), true);
+  assert.equal(view.workspace(), current);
   assert.equal(open('/#runs'), false);
   page.location.search = '?build=128';
   assert.equal(open('/#runs'), true);
@@ -2615,6 +2632,96 @@ test('build filters keep the list in place and accept another choice while resul
   pending.get('Backlog')!([sampleBuild]);
   await settle();
   assert.equal(view.workspace().library, latest);
+});
+
+test('returning to Builds keeps the catalog still while rechecking apps and releases', async () => {
+  const apps = [{ id: 4, name: 'Notes' }];
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: apps };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  const viewer = mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' });
+  page.render(viewer);
+  await settle();
+  const catalog = view.workspace().library;
+  assert.ok(catalog && 'items' in catalog && catalog.items?.length === 1 && catalog.preview);
+  page.location.hash = '#sessions';
+  page.showView();
+  let finish: () => void;
+  page.context.fetch = async (url: string) => {
+    if (url === '/api/v1/apps') return { ok: true, json: async () => apps };
+    assert.match(url, /builds\?app_id=4/);
+    return new Promise(resolve => {
+      finish = () => resolve({ ok: true, json: async () => ({ items: [], total: 0 }) });
+    });
+  };
+  page.location.hash = '#builds';
+  page.showView();
+  const busy = () => {
+    const loading = view.workspace().library;
+    assert.ok(loading && 'items' in loading && loading.loading);
+    assert.equal(loading.items, catalog.items);
+    assert.equal(page.element('library-message').className, 'sr-only');
+  };
+  busy();
+  await settle();
+  busy();
+  await assert.rejects(catalog.preview(23, new AbortController().signal), /no longer available/);
+  finish!();
+  await settle();
+  const updated = view.workspace().library;
+  assert.ok(updated && 'items' in updated && !updated.loading && updated.items?.length === 0);
+  apps.length = 0;
+  page.showView();
+  await settle();
+  const empty = view.workspace().library;
+  assert.ok(empty && 'apps' in empty && !empty.loading && !empty.apps.length && !empty.items);
+  page.render({ ...viewer, member_id: 'two' });
+  assert.equal(view.workspace().library, null);
+});
+
+test('switching tabs during an app change cannot restore builds under the wrong app', async () => {
+  const apps = [{ id: 4, name: 'Notes' }, { id: 5, name: 'Calendar' }];
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: apps };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const notes = view.workspace().library;
+  assert.ok(notes && 'apps' in notes && notes.items?.length === 1);
+  const pending: (() => void)[] = [];
+  page.context.fetch = async (url: string) => {
+    if (url === '/api/v1/apps') return { ok: true, json: async () => apps };
+    assert.match(url, /builds\?app_id=5/);
+    return new Promise(resolve => pending.push(() => resolve({ ok: true, json: async () => ({ items: [], total: 0 }) })));
+  };
+  notes.selectApp(5);
+  page.location.hash = '#sessions';
+  page.showView();
+  page.location.hash = '#builds';
+  page.showView();
+  await settle();
+  const calendar = view.workspace().library;
+  assert.ok(calendar && 'apps' in calendar && calendar.selected === 5);
+  assert.equal(page.element('app-title').textContent, 'Calendar');
+  assert.equal(calendar.items, null);
+  assert.equal(pending.length, 2);
+  pending[1]();
+  await settle();
+  const loaded = view.workspace().library;
+  assert.ok(loaded && 'items' in loaded && !loaded.loading && loaded.items?.length === 0);
+  pending[0]();
+  await settle();
+  assert.equal(view.workspace().library, loaded);
 });
 
 test('the app breadcrumb selects its catalog and lets the user change apps', async () => {

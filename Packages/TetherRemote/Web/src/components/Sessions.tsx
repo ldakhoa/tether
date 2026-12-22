@@ -95,7 +95,9 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
     >
       {bar && device && (
         <>
-          <span className="min-w-0 flex-1">{bar.text}</span>
+          <span className="min-w-0 flex-1 wrap-anywhere">{bar.text}
+            {bar.detail && <span className="max-[700px]:sr-only"> {bar.detail}</span>}
+          </span>
           {bar.action && (
             <button
               key={bar.action.kind}

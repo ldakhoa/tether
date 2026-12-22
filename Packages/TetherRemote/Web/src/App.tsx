@@ -1257,7 +1257,15 @@ function RemoteApp() {
     takingOver: Boolean(selectedDevice && takingOverDevices.has(selectedDevice.id)),
   });
   const ending = useEnding(selectedDevice?.id);
-  const endedHere = useEndedHere(selectedDevice?.id);
+  const endedVisible = useEndedHere(visibleDevice?.id);
+  const endedHere = !!selectedDevice && endedVisible;
+  useLayoutEffect(() => {
+    // The End Session button disappears on success. Keep the next Tab in the
+    // device area unless the user has already moved to another control.
+    if (endedVisible && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+      document.getElementById('device-title')?.focus({ preventScroll: true });
+    }
+  }, [endedVisible]);
   const ended = ending || endedHere || Boolean(selectedDevice && pageSessions.keepsSessions && endedStreams.has(selectedDevice.id));
   const controlReady = Boolean(liveDevice && control.ready && !ended);
   const canShakeSelected = controlReady && Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');

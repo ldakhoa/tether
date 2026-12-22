@@ -11,7 +11,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureLinkLabel, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runDuration, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureLinkLabel, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, previewStep, requestedServices, runDuration, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -28,69 +28,88 @@ function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'
   );
 }
 
-function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded?: boolean; preview?: () => void }) {
+function runSource(run: RunSummary) {
+  return run.isCi ? run.ci?.provider || 'CI' : 'Local';
+}
+
+function runElapsed(run: RunSummary) {
+  if (run.finishedAt == null) return null;
+  return run.finishedAt === run.createdAt ? '<1 s' : elapsed((run.finishedAt - run.createdAt) * 1000);
+}
+
+function flowStats(run: RunSummary, flows?: RunFlow[]) {
+  const running = flows?.filter(flow => flow.status === 'running').length;
+  return [
+    running && `${running} running`, run.passed && `${run.passed} passed`,
+    run.failed && `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`,
+    run.skipped && `${run.skipped} skipped`,
+  ].filter(Boolean);
+}
+
+function RunRevision({ ci }: Pick<RunSummary, 'ci'>) {
+  return <>
+    {ci?.branch && <a aria-label={`Search runs for branch ${ci.branch}`} href={runSearchLink(ci.branch)}>
+      <GitBranch size={14} aria-hidden />{ci.branch}
+    </a>}
+    {ci?.commit && <a className="font-mono" aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>
+      <GitCommitHorizontal size={15} aria-hidden />{ci.commit.slice(0, 10)}
+    </a>}
+  </>;
+}
+
+function Summary({ run, preview }: { run: RunSummary; preview?: () => void }) {
   const { build, ci } = run;
   const patch = selectorPatchLink(run);
-  const services = requestedServices(run.serviceTier, expanded);
-  const name = `${run.isCi ? ci?.provider || 'CI' : 'Local'} · ${new Date(run.createdAt * 1000).toLocaleString()}`;
-  const app = build && [build.appName, build.versionName, build.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
-  const context = [app, run.createdBy].filter(Boolean).join(' · ');
-  const links = expanded ? [] : runFailureLinks(run);
-  const failed = `${run.failed} failed${!links.length && run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`;
-  const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, failed, `${run.skipped} skipped`];
-  if (run.finishedAt != null) counts.push(run.finishedAt === run.createdAt ? '<1 s' : elapsed((run.finishedAt - run.createdAt) * 1000));
+  const services = requestedServices(run.serviceTier, false);
+  const source = runSource(run);
+  const started = new Date(run.createdAt * 1000);
+  const title = [build?.appName || `${source} run`, build?.versionName, build?.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
+  const name = `${title} · ${started.toLocaleString()}`;
+  const links = runFailureLinks(run);
+  const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, ...flowStats(run), runElapsed(run)].filter(Boolean);
   return (
-    <article className={expanded ? 'fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere' : 'fleet-run-row wrap-anywhere'}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Outcome result={run} />
-        <div className="ml-auto flex min-w-0 items-center gap-2">
-          <h3 className="min-w-0 text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`}
+    <article className="fleet-run-row wrap-anywhere">
+      <div className="min-w-0">
+        <h3 className="text-[13px] font-medium">
+          <a data-list-item="main" data-list-key={`run:${run.id}`} aria-label={name}
             aria-keyshortcuts={preview ? 'Space' : undefined} className="fleet-inline-link text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
             onKeyDown={event => {
               if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
               if (!event.repeat) preview();
-            }}>{name}</a>}</h3>
-          {preview && <Tooltip label={<>Preview run <kbd>Space</kbd></>}>
-            <Button variant="ghost" size="icon-sm" aria-label={`Preview run: ${name}`} aria-haspopup="dialog" onClick={preview}><Eye size={15} aria-hidden /></Button>
-          </Tooltip>}
-        </div>
+            }}>{title}</a>
+        </h3>
+        <p className="mt-1 text-xs text-secondary" title={started.toLocaleString()}>
+          {[build?.appName && source, run.createdBy, started.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })].filter(Boolean).join(' · ')}
+        </p>
+        {(ci?.branch || ci?.commit || services) && <div className="run-origin">
+          <RunRevision ci={ci} />
+          {services && <span>{services}</span>}
+        </div>}
+        {run.errorMessage && <p className="mt-1 whitespace-pre-wrap text-error">{run.errorMessage}</p>}
       </div>
-      {run.errorMessage && <p className="whitespace-pre-wrap font-medium">{run.errorMessage}</p>}
-      {(context || ci?.branch || ci?.commit) && <p className="text-xs text-secondary">{context}
-        {ci?.branch && <>{context && ' · '}<a className="fleet-inline-link hover:text-foreground hover:underline"
-          aria-label={`Search runs for branch ${ci.branch}`} href={runSearchLink(ci.branch)}>{ci.branch}</a></>}
-        {ci?.commit && <>{(context || ci.branch) && ' · '}<a className="fleet-inline-link font-mono hover:text-foreground hover:underline"
-          aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>{ci.commit.slice(0, 10)}</a></>}
-      </p>}
-      {services && <p className="text-xs text-secondary">{services}</p>}
-      <div className="run-stats flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-separator pt-2.5 text-xs tabular-nums">
-        <span className="mr-auto">{counts.join(' · ')}</span>
-        {patch && <a href={patch} className="fleet-inline-link -my-1 py-1 font-medium text-accent-text hover:underline">
-          Review selector patch
-        </a>}
-        {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome fleet-inline-link -my-1 py-1 font-medium hover:underline"
-          data-state={link.cause === 'product' ? 'failed' : link.cause}
-          aria-label={failureLinkLabel(link)}>
-          {link.label} {link.count}
-        </a>)}
+      <div className="run-stats">
+        <Outcome result={run} />
+        <span className="tabular-nums">{counts.join(' · ')}</span>
+        {(patch || !!links.length) && <div className="flex flex-wrap gap-x-3 gap-y-1">
+          {patch && <a href={patch} className="fleet-inline-link font-medium text-accent-text hover:underline">Review selector patch</a>}
+          {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome fleet-inline-link font-medium hover:underline"
+            data-state={link.cause === 'product' ? 'failed' : link.cause}
+            aria-label={failureLinkLabel(link)}>
+            {link.label} {link.count}
+          </a>)}
+        </div>}
       </div>
-      {expanded && (build || ci?.jobUrl) && <div className="flex flex-wrap gap-2">
-        {build && <>
-          <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#builds`}>Open Build</a>
-          <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#runs`}>Runs for This Build</a>
-        </>}
-        {ci?.jobUrl && /^https?:\/\//i.test(ci.jobUrl) && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={ci.jobUrl} rel="noreferrer noopener" target="_blank">
-          Open CI Job <ExternalLink size={12} aria-hidden />
-        </a>}
-      </div>}
+      {preview && <Tooltip label={<>Preview run <kbd>Space</kbd></>}>
+        <Button variant="ghost" size="icon-sm" aria-label={`Preview run: ${name}`} aria-haspopup="dialog" onClick={preview}><Eye size={15} aria-hidden /></Button>
+      </Tooltip>}
     </article>
   );
 }
 
-function RunHeading({ run }: { run: RunDetails }) {
+function RunHeading({ run }: { run: RunSummary & Pick<RunDetails, 'live'> }) {
   const { build, ci } = run;
-  const source = run.isCi ? ci?.provider || 'CI' : 'Local';
+  const source = runSource(run);
   const started = new Date(run.createdAt * 1000);
   const version = [build?.versionName, build?.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
   return <div className="run-heading">
@@ -102,12 +121,7 @@ function RunHeading({ run }: { run: RunDetails }) {
         <Outcome result={run} />
       </div>
       <div className="run-origin">
-        {ci?.branch && <a aria-label={`Search runs for branch ${ci.branch}`} href={runSearchLink(ci.branch)}>
-          <GitBranch size={14} aria-hidden />{ci.branch}
-        </a>}
-        {ci?.commit && <a className="font-mono" aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>
-          <GitCommitHorizontal size={15} aria-hidden />{ci.commit.slice(0, 10)}
-        </a>}
+        <RunRevision ci={ci} />
         <time dateTime={Number.isFinite(started.getTime()) ? started.toISOString() : undefined} title={started.toLocaleString()}>
           <Clock3 size={13} aria-hidden />{started.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
         </time>
@@ -131,24 +145,41 @@ function RunHeading({ run }: { run: RunDetails }) {
   </div>;
 }
 
+function RunLinks({ run: { build, ci } }: { run: RunSummary }) {
+  if (!build && !ci?.jobUrl) return null;
+  return <div className="run-links">
+    {build && <>
+      <a href={`/?build=${build.id}#builds`}><Box size={14} aria-hidden />Open Build</a>
+      <a href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Runs for This Build</a>
+    </>}
+    {ci?.jobUrl && /^https?:\/\//i.test(ci.jobUrl) && <a href={ci.jobUrl} rel="noreferrer noopener" target="_blank">
+      <ExternalLink size={14} aria-hidden />Open CI Job
+    </a>}
+  </div>;
+}
+
+function FlowCounts({ run, flows, visible }: { run: RunSummary; flows?: RunFlow[]; visible?: number }) {
+  const counts = flowStats(run, flows);
+  return <>
+    <h2 className="flex items-baseline gap-2 text-sm font-semibold">Flows
+      <span role="status" className="rounded-md bg-muted px-1.5 text-xs font-normal text-secondary tabular-nums">
+        {visible !== undefined && flows ? `${visible} of ${flows.length}` : run.total}
+      </span>
+    </h2>
+    {!!counts.length && <span className="text-xs text-secondary tabular-nums">{counts.join(' · ')}</span>}
+  </>;
+}
+
 function RunInfo({ run }: { run: RunDetails }) {
-  const { build, ci, serviceTier, deviceReset } = run;
+  const { serviceTier, deviceReset } = run;
   return <aside className="run-info" aria-label="Run information">
     <h3>Run information</h3>
     <dl>
-      <dt>Source</dt><dd>{run.isCi ? ci?.provider || 'CI' : 'Local'}</dd>
+      <dt>Source</dt><dd>{runSource(run)}</dd>
       {run.createdBy && <><dt>Requested by</dt><dd>{run.createdBy}</dd></>}
-      {run.finishedAt != null && <><dt>Duration</dt><dd>{run.finishedAt === run.createdAt ? '<1 s' : elapsed((run.finishedAt - run.createdAt) * 1000)}</dd></>}
+      {run.finishedAt != null && <><dt>Duration</dt><dd>{runElapsed(run)}</dd></>}
     </dl>
-    {(build || ci?.jobUrl) && <div className="run-links">
-      {build && <>
-        <a href={`/?build=${build.id}#builds`}><Box size={14} aria-hidden />Open Build</a>
-        <a href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Runs for This Build</a>
-      </>}
-      {ci?.jobUrl && /^https?:\/\//i.test(ci.jobUrl) && <a href={ci.jobUrl} rel="noreferrer noopener" target="_blank">
-        <ExternalLink size={14} aria-hidden />Open CI Job
-      </a>}
-    </div>}
+    <RunLinks run={run} />
     {(serviceTier || !!deviceReset?.devices.length) && <>
       <h3>Environment</h3>
       {serviceTier && <dl>
@@ -481,23 +512,12 @@ function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
     return () => document.removeEventListener('keydown', handle);
   }, []);
   const patch = selectorPatchLink(run);
-  const running = run.flows.filter(flow => flow.status === 'running').length;
-  const counts = [
-    running && `${running} running`, run.passed && `${run.passed} passed`,
-    run.failed && `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`,
-    run.skipped && `${run.skipped} skipped`,
-  ].filter(Boolean);
   return <div ref={report} className="run-report">
     <RunHeading run={run} />
     <div className="run-layout">
       <div className="run-flows">
         <div className="run-flow-bar">
-          <h2 className="flex items-baseline gap-2 text-sm font-semibold">Flows
-            <span role="status" className="rounded-md bg-muted px-1.5 text-xs font-normal text-secondary tabular-nums">
-              {filter !== null && failures.length > 0 ? `${visible.length} of ${run.flows.length}` : run.total}
-            </span>
-          </h2>
-          {!!counts.length && <span className="text-xs text-secondary tabular-nums">{counts.join(' · ')}</span>}
+          <FlowCounts run={run} flows={run.flows} visible={filter !== null && failures.length > 0 ? visible.length : undefined} />
           {movie?.play && <Button variant="outline" size="sm" onClick={() => movie.play?.(undefined, shortcuts)}>
             <Play size={12} aria-hidden />Play suite video
           </Button>}
@@ -533,7 +553,10 @@ function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
   </div>;
 }
 
-function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['preview']> }) {
+function RunPreview({ run, load }: { run: RunSummary; load: NonNullable<RunList['preview']> }) {
+  const { id } = run;
+  const source = [runSource(run), runElapsed(run)].filter(Boolean).join(' · ');
+  const patch = selectorPatchLink(run);
   const [flows, setFlows] = useState<RunFlow[] | null>(null);
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
@@ -547,46 +570,63 @@ function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['pre
     });
     return () => request.abort();
   }, [id, load, attempt]);
-  if (error) return <div role="alert" className="flex items-center justify-between gap-3 p-4">{error}
-    <Button variant="outline" size="sm" onClick={() => { setError(''); retry(value => value + 1); }}>Retry</Button>
+  return <div className="run-preview">
+    <RunHeading run={run} />
+    <div className="run-flows">
+      <div className="run-flow-bar">
+        <FlowCounts run={run} flows={flows ?? undefined} />
+        {patch && <a href={patch} className="text-xs font-medium text-accent-text hover:underline">Review selector patch</a>}
+      </div>
+      {error ? <div role="alert" className="flex items-center justify-between gap-3 py-4">{error}
+        <Button variant="outline" size="sm" onClick={() => { setError(''); retry(value => value + 1); }}>Retry</Button>
+      </div> : !flows?.length ? <p role="status" className="py-4 text-secondary">{flows ? 'No flows reported yet.' : 'Loading flows…'}</p>
+        : <PreviewFlows id={id} flows={flows} />}
+    </div>
+    {run.createdBy || run.serviceTier ? <details className="run-preview-info">
+      <summary>Run information<span className="ml-auto text-secondary font-normal">{source}</span></summary>
+      {run.createdBy && <p>Requested by {run.createdBy}</p>}
+      {run.serviceTier && <p>{requestedServices(run.serviceTier, true)}</p>}
+    </details> : <p className="py-2 text-xs text-secondary">{source}</p>}
+    <RunLinks run={run} />
   </div>;
-  if (!flows?.length) return <p role="status" className="p-4 text-secondary">{flows ? 'No flows reported yet.' : 'Loading flows…'}</p>;
+}
+
+function PreviewFlows({ id, flows }: { id: string; flows: RunFlow[] }) {
   const { groups, remaining } = previewGroups(flows);
   if (!groups.length) return <FlowRows id={id} flows={remaining} />;
   return <>
-    {groups.map(group => <div key={group.value} className="mt-3">
-      <h3 className="flex items-center gap-2 rounded-md bg-muted px-2 py-1 text-xs font-medium">
-        <span className="fleet-outcome" data-state={group.value === 'product' ? 'failed' : group.value}>{group.label}</span>
-        <span className="text-secondary tabular-nums">{group.flows.length}</span>
-      </h3>
-      <FlowRows id={id} flows={group.flows} grouped />
+    {groups.map(group => <div key={group.value}>
+      {groups.length > 1 && <h3 className="mb-1 mt-2 text-xs font-medium text-secondary">
+        {group.label} <span className="ml-1 tabular-nums">{group.flows.length}</span>
+      </h3>}
+      <FlowRows id={id} flows={group.flows} />
     </div>)}
-    {!!remaining.length && <details className="border-t border-separator px-2 pt-3">
-      <summary className="cursor-pointer text-xs font-medium text-secondary">Other flows ({remaining.length})</summary>
+    {!!remaining.length && <details className="run-preview-others">
+      <summary>Other flows ({remaining.length})</summary>
       <FlowRows id={id} flows={remaining} />
     </details>}
   </>;
 }
 
-function FlowRows({ id, flows, grouped }: { id: string; flows: RunFlow[]; grouped?: boolean }) {
-  return <ol className="divide-y divide-separator">{flows.map(flow => {
-    const index = firstFailedStep(flow);
+function FlowRows({ id, flows }: { id: string; flows: RunFlow[] }) {
+  return <div className="run-timeline">{flows.map(flow => {
+    const index = previewStep(flow);
     const step = index === undefined ? undefined : flow.steps?.[index];
     const href = runLink(id, flow.idx, index);
     const message = step?.message || flow.failureMessage || flow.skipReason;
-    return <li key={flow.idx} className="flex flex-wrap items-start gap-2 px-2 py-3">
-      <div className="min-w-36 flex-1 wrap-anywhere">
-        {href ? <a className="fleet-inline-link font-medium hover:underline" href={href}>{flow.name}</a> : flow.name}
-        {step && index !== undefined && <p className="mt-1 text-xs text-secondary">Step {index + 1} · {step.name}</p>}
-        {message && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs">{message}</p>}
-      </div>
+    return <article key={flow.idx} className="run-flow">
+      <h3 className="run-flow-heading">
+        <span className="run-flow-title font-medium">{flow.idx + 1}. {href
+          ? <a className="hover:underline" href={href}>{flow.name}</a> : flow.name}</span>
+        <Outcome result={flow} />
+        <span className="run-duration font-normal">{runDuration(flow)}</span>
+      </h3>
+      {step && index !== undefined && <p className="text-xs text-secondary">Step {index + 1} · {step.name}</p>}
+      {message && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs">{message}</p>}
       {flow.status === 'failed' && index !== undefined && flow.steps && !!step?.suggestions?.length &&
-        <div className="order-last min-w-0 basis-full wrap-anywhere">
-          <Selectors steps={flow.steps} index={index} preview={flow.name} />
-        </div>}
-      {grouped ? <span className="text-xs text-secondary tabular-nums">Flow {flow.idx + 1}</span> : <Outcome result={flow} />}
-    </li>;
-  })}</ol>;
+        <Selectors steps={flow.steps} index={index} preview={flow.name} />}
+    </article>;
+  })}</div>;
 }
 
 function Listing({ results }: { results: RunList }) {
@@ -624,8 +664,7 @@ function Listing({ results }: { results: RunList }) {
     {run && results.preview && <PreviewDialog kind="run" itemKey={run.id} index={index} count={results.items.length}
       move={offset => select(results.items[index + offset]?.id ?? run.id)} open={() => { if (!results.open?.(url)) location.assign(url); }} close={close}
       action={<a className={buttonVariants({ size: 'sm' })} href={url}>Open Run <kbd>↵</kbd></a>}>
-      <Summary run={run} expanded />
-      <PreviewFlows id={run.id} load={results.preview} />
+      <RunPreview run={run} load={results.preview} />
     </PreviewDialog>}
     {!results.items.length && <div className="fleet-empty">
       <ListChecks size={26} aria-hidden />

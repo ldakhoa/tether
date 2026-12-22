@@ -63,7 +63,7 @@ export function FilterPopover({ name, icon, active, children }: { name: string; 
     <Popover.Portal>
       <Popover.Positioner align="end" sideOffset={6} className="z-50">
         <Popover.Popup aria-label={name} initialFocus={type => type === 'keyboard'}
-          className="fleet-filter-menu grid max-h-[var(--available-height)] w-64 max-w-[92vw] gap-0.5 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs text-foreground shadow-lg">
+          className="fleet-filter-menu grid max-h-[var(--available-height)] w-64 max-w-[92vw] gap-0.5 overflow-y-auto rounded-xl border border-input bg-popover p-1 text-xs text-foreground shadow-lg">
           {children}
         </Popover.Popup>
       </Popover.Positioner>

@@ -616,7 +616,7 @@ buildLibrary = (() => {
       return { title, status, detail, deletion, original, name: build.name, bundle: build.bundle_id, recordings, total,
         comments: comments.map(note => ({ ...note, posted: date(note.createdAt) })) };
     }
-    snapshot = { ...snapshot, loading: false, items: items.map(buildRow), page: page + 1, pages: pagesCount, preview,
+    snapshot = { ...snapshot, loading: false, items: items.map(buildRow), itemsFor: app, page: page + 1, pages: pagesCount, preview,
       empty: search.value || filter.value ? 'No builds match these filters.' : 'No builds yet.',
       previous: page > 0 ? () => { page--; loadResults(); } : null,
       next: page + 1 < pagesCount ? () => { page++; loadResults(); } : null };
@@ -655,11 +655,13 @@ buildLibrary = (() => {
     load({ switching: true });
   }
 
-  function drawApps() {
+  function drawApps(keepResults = false) {
     const list = get('app-list');
     list.replaceChildren();
     if (!apps.some(app => app.id === selected)) selected = apps[0]?.id ?? null;
-    snapshot = { apps: apps.map(({ id, name }) => ({ id, name })), selected, selectApp, items: null };
+    const keep = keepResults && selected != null && selected === snapshot?.itemsFor;
+    snapshot = { apps: apps.map(({ id, name }) => ({ id, name })), selected, selectApp,
+      ...(keep ? { items: snapshot.items, itemsFor: selected, loading: true } : { items: null }) };
     get('app-title').textContent = apps.find(app => app.id === selected)?.name ?? '';
     if (!dashboard) for (const app of apps) {
       const control = button(app.name, true, () => selectApp(app.id));
@@ -773,13 +775,18 @@ buildLibrary = (() => {
     const serial = ++generation;
     const query = new URLSearchParams(location.search);
     const buildId = query.get('build');
+    const app = query.get('app');
     const detail = /^[1-9]\d*$/.test(buildId) && Number.isSafeInteger(Number(buildId));
     // Keep the last results on screen until the next set is ready. Only an
     // app switch needs to lock the title, Manage App and filter controls too.
     const swap = (switching || resultsOnly) && !!dashboard && !detail && !!snapshot?.apps && selected != null;
-    get('releases').inert = swap && switching;
+    // The selected app changes immediately, but its rows arrive later. Only reuse
+    // the last complete list when returning to the app those rows belong to.
+    const refreshing = !swap && !!dashboard && !detail && !!snapshot?.items && selected === snapshot.itemsFor
+      && (!app || app === String(selected));
+    get('releases').inert = (swap && switching) || (!swap && !detail && !!snapshot?.items && !refreshing);
     if (detail || snapshot?.review) snapshot = null;
-    else if (snapshot) snapshot = { ...snapshot, selected, loading: true, items: swap ? snapshot.items : null };
+    else if (snapshot) snapshot = { ...snapshot, selected, loading: true, items: swap || refreshing ? snapshot.items : null };
     publishDashboard();
     if (String(current?.id) !== buildId) {
       commentForm.reset();
@@ -791,7 +798,7 @@ buildLibrary = (() => {
     get('library-title').textContent = detail ? 'Review' : 'Builds';
     get('add-app').hidden = get('upload-build').hidden = detail || !editable;
     feedback('Loading…');
-    if (swap) get('library-message').className = 'sr-only';
+    if (swap || refreshing) get('library-message').className = 'sr-only';
     try {
       if (detail) {
         const [build, notes, movies] = await Promise.all([api(`builds/${buildId}`),
@@ -818,9 +825,8 @@ buildLibrary = (() => {
           const result = await api('apps');
           if (serial !== generation) return;
           apps = result;
-          const app = query.get('app');
           if (app && apps.some(item => String(item.id) === app)) selected = Number(app);
-          drawApps();
+          drawApps(refreshing);
           if (!selected) return;
         }
         const params = new URLSearchParams({ app_id: selected, limit: 100, page, q: search.value, status: filter.value });
@@ -836,7 +842,7 @@ buildLibrary = (() => {
       }
     } catch (error) {
       if (serial !== generation) return;
-      if (swap) drawApps();
+      if (swap || refreshing) drawApps();
       else if (snapshot && !snapshot.review) {
         snapshot = { ...snapshot, loading: false };
         publishDashboard();

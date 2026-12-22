@@ -125,6 +125,39 @@ test('only a reset can mail an existing member and uncertain delivery never retr
   assert.deepEqual(page.posted[1], { action: 'role', id: 'b', role: 'developer' });
 });
 
+test('team changes show the server explanation by the member, even when refreshing the roster removes them', async () => {
+  for (const action of ['role', 'remove']) {
+    const teammate = { ...member('qa').profile, id: 'b' };
+    const admin = member('admin');
+    let reads = 0;
+    const page = accountPage({ hash: '#team', answer: method => method === 'GET'
+      ? { status: 200, body: { ...admin, members: ++reads === 1 ? [admin.profile, teammate] : [admin.profile] } }
+      : { status: 409, body: { error: 'The team has already changed.' } } });
+    page.settings({ members: true });
+    await page.settle();
+    const [, person] = page.settings({ members: true }).members;
+    const failures: string[] = [];
+    assert.equal(await person.change(node(), action, 'developer', false, (text: string) => failures.push(text)), false);
+    assert.deepEqual(failures, ['The team has already changed.']);
+    assert.equal(page.settings({ members: true }).members.length, 1);
+    assert.equal(page.posted.length, 1);
+    assert.equal(reads, 2);
+  }
+});
+
+test('failed automatic capture leaves the switch off and reports the error next to it', async () => {
+  const page = accountPage({ hash: '#profile', answer: method => method === 'GET'
+    ? { status: 200, body: { ...member('qa'), member_id: 'a', manual_capture: false } }
+    : { status: 403, body: { error: 'Capture is unavailable.' } } });
+  const toggle = page.byId('capture-toggle');
+  toggle.setAttribute = (name: string, value: string) => { toggle[name] = value; };
+  await page.settle();
+  assert.equal(await toggle.onclick(), false);
+  assert.equal(toggle['aria-checked'], 'false');
+  assert.equal(page.byId('capture-feedback').textContent, 'Capture is unavailable.');
+  assert.deepEqual(page.posted, [{ action: 'manual_capture', member: 'a', enabled: true }]);
+});
+
 test('the account menu keeps the signed-in name separate from the saved workspace and page titles', async () => {
   const page = accountPage({ answer: () => ({ status: 200, body: member('admin') }) });
   await page.settle();

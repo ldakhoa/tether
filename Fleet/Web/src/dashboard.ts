@@ -380,6 +380,14 @@ export function firstFailedStep(flow: RunFlow) {
   return index === -1 ? undefined : index;
 }
 
+/** Open the same step the preview calls out, including a live step when nothing has failed. */
+export function previewStep(flow: RunFlow) {
+  const failure = firstFailedStep(flow);
+  if (failure !== undefined || flow.status !== 'running') return failure;
+  const active = flow.steps?.findIndex(step => step.status === 'running');
+  return active === -1 ? undefined : active;
+}
+
 // A selector patch refers to the original step position, even in a filtered preview.
 export function selectorReviews(steps: NonNullable<RunFlow['steps']>, index: number) {
   const step = steps[index];
@@ -481,7 +489,8 @@ export interface TeamMember {
   role: string;
   joined: string;
   emailDelivery?: boolean;
-  change: ((button: HTMLButtonElement, action: MemberAction, role?: string, emailLink?: boolean) => Promise<boolean>) | null;
+  change: ((button: HTMLButtonElement, action: MemberAction, role?: string, emailLink?: boolean,
+    onError?: (message: string) => void) => Promise<boolean>) | null;
 }
 
 export function memberFocusOrder(visible: TeamMember[], id: string) {

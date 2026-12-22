@@ -1753,7 +1753,7 @@ export class Mirror {
       : BARE_SHAPE;
     const zoomScale = this.#zoomMode === 'fit' ? null : this.#zoomMode;
     const standalone = !this.#preview && !this.#stage.classList?.contains('canvas-stage');
-    const margin = frameMargin(this.#device, drawsBody, standalone);
+    const margin = frameMargin(this.#device, drawsBody, standalone, this.#stage.clientHeight);
     const layout = frameLayout(shape, info.pointWidth, info.pointHeight, turns,
       this.#stage.clientWidth, this.#stage.clientHeight, margin, zoomScale);
     if (!layout) {

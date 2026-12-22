@@ -1391,10 +1391,11 @@ function showSections() {
   return showResources;
 }
 
-/** Switching from a report or a filtered list clears its query without reloading the shell. */
+/** Reselecting a list should not restart its requests. From a report, clear the query in place. */
 function openList(href) {
-  if (!joined || !lastFleet?.accounts || location.pathname !== '/' || !location.search ||
+  if (!joined || !lastFleet?.accounts || location.pathname !== '/' ||
       (href !== '/#builds' && href !== '/#runs')) return false;
+  if (!location.search) return href === '/' + location.hash;
   history.pushState(null, '', href);
   readFinding();
   showView();

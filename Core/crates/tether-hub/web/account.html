@@ -48,7 +48,10 @@
     <section id="manual-capture" hidden>
       <h2>Manual QA</h2>
       <p id="capture-detail" class="detail">Capture actions including touch positions while you control a device. Drafts stay in this tab for up to 30 seconds after a disconnect. Turning this off discards them.</p>
-      <button type="button" id="capture-toggle" aria-describedby="capture-detail" role="switch" aria-checked="false">Capture actions automatically</button>
+      <button type="button" id="capture-toggle" class="capture-switch" aria-describedby="capture-detail" role="switch" aria-checked="false">
+        Automatic capture<span aria-hidden="true"></span>
+      </button>
+      <p id="capture-feedback" class="detail failure" role="alert"></p>
     </section>
     <section>
       <h2>Change password</h2>

@@ -156,7 +156,9 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     const from = previous.current;
     previous.current = selected;
     if (!selected || recovery) setFromWaiting(recovery);
-    if (recovery && document.activeElement?.matches('.fleet-reminder')) {
+    if (!selected && !from && document.activeElement === document.body && !document.querySelector('dialog[open], [role="menu"]')) {
+      heading.current?.focus({ preventScroll: true });
+    } else if (recovery && document.activeElement?.matches('.fleet-reminder')) {
       heading.current?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     } else if (from !== selected && !document.querySelector('dialog[open], [role="menu"]')) {

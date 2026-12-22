@@ -51,6 +51,8 @@ export function Members({ members }: { members: TeamMember[] }) {
   const [query, setQuery] = useState('');
   const [change, setChange] = useState<Change | null>(null);
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
   const list = document.getElementById('members');
   const filter = document.getElementById('member-filter');
   const returnTo = useRef<{ ids: string[]; control: 'select' | 'button' } | null>(null);
@@ -76,9 +78,16 @@ export function Members({ members }: { members: TeamMember[] }) {
     secret.addEventListener('close', restore, { once: true });
     return () => secret.removeEventListener('close', restore);
   }, [current, pending, list, filter]);
+  useLayoutEffect(() => {
+    if (failure && !pending) feedback.current?.scrollIntoView({ block: 'nearest' });
+  }, [failure, pending]);
   if (!list || !filter) return null;
   const visible = filterMembers(members, query);
+  const alert = failure && <p ref={feedback} role="alert" className="basis-full scroll-my-3 wrap-anywhere text-xs text-error">
+    {failure.message}
+  </p>;
   function begin(next: Change) {
+    setFailure(null);
     returnTo.current = { ids: memberFocusOrder(visible, next.member.id), control: next.action === 'role' ? 'select' : 'button' };
     setChange(next);
   }
@@ -87,7 +96,8 @@ export function Members({ members }: { members: TeamMember[] }) {
     setChange(null);
     setPending(true);
     try {
-      await change.member.change(control, change.action, change.role, emailLink);
+      await change.member.change(control, change.action, change.role, emailLink,
+        message => setFailure({ id: change.member.id, message }));
     } finally { setPending(false); }
   }
   return <>
@@ -96,6 +106,7 @@ export function Members({ members }: { members: TeamMember[] }) {
       <span className="text-xs tabular-nums text-muted-foreground" role="status">{visible.length} of {members.length}</span>
     </div>, filter)}
     {createPortal(<>
+      {failure && !visible.some(member => member.id === failure.id) && <li>{alert}</li>}
       {visible.map(member => <li key={member.id} data-member={member.id}>
         <div className="min-w-0 flex-1 basis-52">
           <div className="font-medium">{member.name}</div>
@@ -114,6 +125,7 @@ export function Members({ members }: { members: TeamMember[] }) {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>}
+        {failure?.id === member.id && alert}
       </li>)}
       {!visible.length && <li className="text-secondary">No matching members</li>}
     </>, list)}
