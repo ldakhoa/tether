@@ -50,7 +50,6 @@ struct Measurements: Codable {
     var glass: OnDisplay?
     var resources: Resources
     var load: Double
-    var note: String?
     /// Which mirror this was, from 1, of how many at once. The resources are those of all together.
     var mirror: Int?
     var mirrors: Int?
@@ -58,8 +57,8 @@ struct Measurements: Codable {
     var minutes: [Measurements]?
 
     struct OnDisplay: Codable {
-        /// Per 1,200 frames: those that no refresh showed, and refreshes for which one stayed longer than it
-        /// should have, at the rate of the frames and of the display.
+        /// Per 1,200 frames: those that no refresh showed, and refreshes for which one stayed although the
+        /// next was drawn long enough before them.
         var dropped: Double
         var repeated: Double
         var jitter: Spread
@@ -178,6 +177,16 @@ enum Metrics {
         return seen
     }
 
+    /// How many refreshes too many a frame was on the display for, when the device drew the next one `step`
+    /// seconds after it. A step that is not a whole number of refreshes takes one more now and then. How
+    /// long a picture stays that stands still says nothing.
+    static func overstay(from start: TimeInterval, to end: TimeInterval, step: TimeInterval, refresh: TimeInterval) -> Double {
+        guard step <= Trace.pause else { return 0 }
+        // The device's clock and the display's differ a little.
+        let usual = max(1, (step / refresh - 0.05).rounded(.up))
+        return max(0, ((end - start) / refresh).rounded() - usual)
+    }
+
     private static func onDisplay(
         _ seen: [HandOvers.Shown], trace: Trace, delivered: [TimeInterval], refresh: TimeInterval, per1200: Double
     ) -> Measurements.OnDisplay? {
@@ -185,12 +194,12 @@ enum Metrics {
         let source = seen.map { trace.frames[$0.frame].source }
         let times = seen.map(\.time)
         let frames = Set(seen.map(\.frame))
-        /// How many refreshes one frame should stay for.
-        let usual = max(1, (Spread(seconds: zip(source, source.dropFirst()).map { $1 - $0 }).median / 1000 / refresh).rounded())
-        let stays = zip(times, times.dropFirst()).map { (($1 - $0) / refresh).rounded() }
+        let repeated = zip(seen, times.dropFirst()).reduce(0) { sum, stay in
+            sum + overstay(from: stay.0.time, to: stay.1, step: trace.step(after: stay.0.frame), refresh: refresh)
+        }
         var result = Measurements.OnDisplay(
             dropped: Double((first.frame...last.frame).filter { !frames.contains($0) }.count) * per1200,
-            repeated: stays.reduce(0) { $0 + max(0, $1 - usual) } * per1200,
+            repeated: repeated * per1200,
             jitter: Spread(seconds: deviations(times, from: source)),
             stepJitter: Spread(seconds: stepDeviations(times, from: source)),
             latency: Spread(seconds: seen.map { $0.time - delivered[$0.frame] })

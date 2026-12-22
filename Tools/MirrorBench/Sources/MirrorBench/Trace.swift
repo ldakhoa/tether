@@ -73,7 +73,12 @@ struct Trace: Sendable {
 
     /// Whether this frame is the first after the picture stood still.
     func answersTap(_ number: Int) -> Bool {
-        number > 0 && frames[number].source - frames[number - 1].source > Self.pause
+        number > 0 && step(after: number - 1) > Self.pause
+    }
+
+    /// How long after this frame the device drew the next one, in seconds.
+    func step(after number: Int) -> TimeInterval {
+        frames[min(number + 1, frames.count - 1)].source - frames[number].source
     }
 }
 

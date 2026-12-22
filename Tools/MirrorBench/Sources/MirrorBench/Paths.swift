@@ -66,8 +66,6 @@ protocol Path: AnyObject {
     /// Whether the frames' own surfaces are what the window server draws, so that a `DisplayWatch` can see
     /// what became of them.
     var showsSurfaces: Bool { get }
-    /// Something to say about the run that is not a measurement of it.
-    var note: String? { get }
     /// Someone touched the device.
     func touched()
     func stop()
@@ -75,7 +73,6 @@ protocol Path: AnyObject {
 
 extension Path {
     var showsSurfaces: Bool { true }
-    var note: String? { nil }
     func touched() {}
 }
 
@@ -174,12 +171,6 @@ private final class PresenterPath: Path {
             feed = nil
         }
         if let screen { presenter.follow { DisplayTiming(screen) } }
-    }
-
-    var note: String? {
-        presenter.compositeStart.map {
-            String(format: "window server starts %.2f to %.2f ms after a refresh", $0.lowerBound * 1000, $0.upperBound * 1000)
-        }
     }
 
     func touched() { presenter.inputOccurred() }

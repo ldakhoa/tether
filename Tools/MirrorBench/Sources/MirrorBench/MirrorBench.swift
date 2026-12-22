@@ -31,6 +31,7 @@ enum MirrorBench {
         var watchesDisplay = false
         var readsGlass = false
         var isTouched = false
+        var saysWhenDrawn = true
         var mainThreadLoad = MainThreadLoad.Kind.none
         var output: URL?
         var label = ""
@@ -76,6 +77,7 @@ enum MirrorBench {
           --display         find out which refresh first showed each frame, without a capture
           --glass           read it from a capture of the display too, as a check
           --touched         tell the presenter all the time that someone touches the device
+          --unstamped       do not say when the frames were drawn, as a simulator cannot
           --main-load kind  keep the main thread busy: none, commits, stalls (none)
           --built-in        use the Mac's own display instead of the main one
           --at x,y          where the window goes on it, in points from the bottom left (300,300)
@@ -116,6 +118,7 @@ enum MirrorBench {
             case "--display": options.watchesDisplay = true
             case "--glass": options.readsGlass = true
             case "--touched": options.isTouched = true
+            case "--unstamped": options.saysWhenDrawn = false
             case "--built-in": options.usesBuiltInDisplay = true
             case "--at":
                 let (x, y) = try pair(argument)
@@ -221,7 +224,9 @@ enum MirrorBench {
         let feeds = traces.indices.map { mirror -> Feed in
             // Devices do not draw in step with each other.
             let start = screen.time(after: soon, phase: phase + Double(mirror) / Double(traces.count)) - Trace.travel
-            return Feed(trace: traces[mirror], pictures: pictures[mirror], start: start) { watch?.add($0, frame: $1, mirror: mirror) }
+            return Feed(trace: traces[mirror], pictures: pictures[mirror], start: start, saysWhenDrawn: options.saysWhenDrawn) {
+                watch?.add($0, frame: $1, mirror: mirror)
+            }
         }
         let usage = UsageWatch(after: options.warmUp)
         await withTaskGroup(of: Void.self) { group in
@@ -265,7 +270,6 @@ enum MirrorBench {
                     return measured(start..<start + 60, resources)
                 }
             }
-            measurements.note = paths[mirror].note
             if traces.count > 1 { (measurements.mirror, measurements.mirrors) = (mirror + 1, traces.count) }
             if let output = options.output {
                 let run = "\(name)-\(seed)" + (traces.count > 1 ? "-\(mirror + 1)" : "")

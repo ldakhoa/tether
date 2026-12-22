@@ -25,7 +25,6 @@ enum Summary {
             line += String(format: " | first after a pause: %.2f/%.2f", answers.median, answers.p95)
             if let seen = (run.display ?? run.glass)?.answerLatency { line += String(format: ", on the display %.2f/%.2f", seen.median, seen.p95) }
         }
-        if let note = run.note { line += " | " + note }
         return line
     }
 

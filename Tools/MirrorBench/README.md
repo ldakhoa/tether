@@ -40,7 +40,7 @@ was ready on the Mac, and the *hand-over* when the system had been given it to s
 | step jitter | How much the time from one shown frame to the next differs from the time between drawing them. |
 | latency | From arrival to the end of the hand-over. |
 | first after a pause | The same for the frames that came after the picture had stood still, as the answer to a tap does. `--paths arrival,feed --profile taps` says what the schedule adds to a tap. |
-| cost, late | How long the hand-over call took, and how long after its planned time it began. |
+| cost, late | How long the hand-over call took, and how long after its planned time it began. A frame also begins late while it waits for the window server to take the one before it. |
 | CPU, energy, footprint | Of this process, which includes drawing the number into each picture. The window server's CPU time is next to it, from `ps`, and how busy the GPU was with everything that runs on the Mac. |
 
 Medians, 95th and 99th percentiles and the worst case are over the frames of a run. `summarize` shows the
@@ -55,13 +55,19 @@ picture of the display without it, or at once if it never drew it. The tool look
 millisecond which surfaces are still in use. Of a frame drawn with Metal the system says when it was
 shown; the AVFoundation path has no such numbers.
 
-It counts frames that no refresh showed (*dropped*), and refreshes for which a frame stayed longer than
-it should have at the rates of the frames and of the display (*repeated*). It times each frame from its
-arrival to the first refresh that showed it.
+It counts frames that no refresh showed (*dropped*), and refreshes for which a frame stayed although the
+device had drawn the next one long enough before them (*repeated*; a picture that stands still does not
+count). It times each frame from its arrival to the first refresh that showed it. Read that latency
+together with the losses: a frame that is lost had come early in its refresh and would have waited
+longest, so a path that loses many looks quicker.
 
 - The window server draws only what can be seen, so no other window may cover this one. Find it a free
   place with `--at`. A single point of its top edge is enough, for example under a transparent menu bar.
+  The window server then has almost nothing to draw, so it does less work, and is done sooner, than
+  for a mirror in full view.
 - The looking takes processor time. Measure CPU and energy in runs without `--display`.
+- On a display with a variable refresh rate the refreshes are taken to follow each other as fast as they
+  can. While it runs slower, a frame can seem to be shown sooner than it was.
 
 `--glass` checks these numbers with a capture of the part of the display where the window is, by the
 number in each picture (Screen Recording permission is needed). It refuses to while a window of another
@@ -85,4 +91,5 @@ frames coming from a display's stream, which is what the app does. The Metal and
 are there to compare with.
 
 `--main-load` keeps the main thread as busy as an app's. `--touched` tells the presenter that someone
-is touching the device, for the shorter wait that frames then get.
+is touching the device, for the shorter wait that frames then get. `--unstamped` keeps from it when the
+frames were drawn, which a simulator does not say.
