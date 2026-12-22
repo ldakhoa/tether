@@ -38,6 +38,10 @@ local to this page. **Free** means a Mac reports
 no holder or known load block for that device. Macs without session reporting don't claim
 their devices are free. The Mac still checks availability when you open a device.
 
+On a wide screen, opening a specific Fleet device starts with the device list hidden.
+Use **Show Sidebar** to pick another device. Opening a Mac directly starts with the list
+visible. The inspector keeps its own visibility setting.
+
 Press **⌘K** (**Ctrl+K** on Windows or Linux) on the dashboard to switch pages, refresh
 the fleet or clear device filters. Search by device, system or Mac across connected Macs,
 even outside the current filters. **Open device** starts the usual pairing flow; a session
@@ -155,18 +159,23 @@ browsers until the server stops or five attempts fail.
   In a single Fleet mirror, choose **More Actions ▸ Volume Up** or **Volume Down**.
   The menu stays open so you can click again or press Enter repeatedly. Escape returns
   focus to More Actions.
-- Beside the frame rate, the bar below the mirror says whether the picture is **Live**, **Idle**
-  (few frames arrive, as from a still screen) or **Stalled** (Tether has stopped answering, or
-  frames arrive and none is shown), whether the keys you type go to the **Device** or stay on the
-  **Page**, and how the picture is decoded. **H.264** (Fleet: **Smooth**) uses the browser's
-  decoder; **H.264 SW** (Fleet: **Standard**) uses Tether's software decoder. Click the software
-  label or **JPEG** for details. Where the bar is short of room, the dot and the keyboard's icon
-  stand for the activity and keyboard labels.
+- Open the inspector (⌥⌘I) and choose **Info ▸ Session** to see the frame rate, latency,
+  bitrate, keyboard destination (**Device** or **Page**) and decoder. **Idle** means the
+  screen is still. A dash in **Latency** means the browser has no recent frame to measure.
+  A **Stalled** warning appears above the device if Tether stops answering or frames arrive
+  without being displayed, even when the inspector is closed.
+  **H.264** (**Smooth** in Fleet) uses the browser's decoder. **H.264 SW** (**Standard**
+  in Fleet) uses Tether's software decoder. The info button beside the decoder explains
+  how the browser displays the picture and when it falls back to **JPEG**.
 - Shake, Mute, Control Center, Notification Center and Spotlight for iPhone and iPad simulators;
   Quick Settings and the notification shade for Android emulators; Siri or Assistant.
 - The Digital Crown of a watchOS simulator: scroll over its screen, or press ⌘↑ and ⌘↓.
 - The Design Tools' Magnifier and an orientation picker.
-- **Open URL** (the link button below the mirror, or ⌃⌘U): a custom scheme, a universal link or an
+- In a wide window, **Open URL**, sound, microphone and screen review sit together to
+  the right of the device when available. They move below the picture when you open the
+  inspector, switch to Canvas or make the window narrower. Home, screenshot, recording
+  and rotation stay below the picture.
+- Use **Open URL** (the link button or ⌃⌘U) for a custom scheme, a universal link or an
   Android intent URL, opened in whatever app the device chooses. It opens without a question on the
   Mac, since the person in the browser typed it, and shows in the activity list.
 - **Toggle Software Keyboard** (More Actions, or ⌘K) on an iPhone or iPad simulator: a simulator
@@ -285,8 +294,8 @@ host sends none until whoever runs it turns it on, with **Let Browsers Hear Devi
 app's Settings ▸ Remote or `tether serve --device-sound`. With it off, Tether records nothing and
 macOS asks for no permission.
 
-The speaker button under the device turns the sound on or off for that browser, which remembers
-the choice. Browsers play nothing before a click, so a page opened with the sound on waits for the
+The speaker button turns sound on or off for that browser, which remembers the choice.
+Browsers play nothing before a click, so a page opened with the sound on waits for the
 first click or key press anywhere on it. The button says its state in words as well, in its
 tooltip and to screen readers: off, on, waiting for a click, that the device has no sound and why,
 that the host sends none, that only the person using the device hears it, and that the Mac lacks
@@ -337,8 +346,8 @@ nothing new; `tether serve` says when it starts whether sound is on.
 
 To test a voice feature, enable **Settings ▸ Remote ▸ Allow Browser Microphones** on the Mac or
 start `tether serve --browser-microphone`. This is off by default and independent of the speaker.
-Use HTTPS or localhost. Open one supported device, click **Share Microphone with Device** under
-the mirror, then allow microphone access in your browser. The app on the device needs its own
+Use HTTPS or localhost. Open one supported device, click **Share Microphone with Device** and
+allow microphone access in your browser. The app on the device needs its own
 microphone permission. Any app on that device with access to its microphone can hear the input.
 
 The button turns red when sharing. Click again to stop. Hiding the tab, closing or replacing the

@@ -137,7 +137,7 @@ export class DemoClient implements WasmClient {
   /**
    * Frames, bytes and latency over the last second, as the real client's `statistics` gives
    * them: the median and 95th percentile of capture to screen. While the screen is still and no
-   * frame came in the last second, the latency last measured stays, so the pill keeps showing it.
+   * frame came in the last second, Session shows the last measured latency.
    */
   statistics(streamId: number, nowUs: number): StreamStatistics | undefined {
     const entry = this.#frames.get(streamId);

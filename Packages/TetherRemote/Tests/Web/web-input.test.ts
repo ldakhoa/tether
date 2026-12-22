@@ -606,6 +606,41 @@ function useStage(f) {
   }));
 }
 
+test('a modal keeps Escape and paste when its disabled submit button drops focus to the body', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities.keyboard = true;
+  f.input.setCapturesKeyboard(true);
+
+  let modal = true;
+  class Body extends EventTarget {
+    tagName = 'BODY';
+    ownerDocument = { querySelector: () => modal ? {} : null };
+    closest() { return null; }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  Object.defineProperty(globalThis, 'HTMLElement', { value: Body, configurable: true, writable: true });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'HTMLElement', original);
+    else Reflect.deleteProperty(globalThis, 'HTMLElement');
+  });
+  const body = new Body();
+  Object.assign(document, { activeElement: body });
+  function type() {
+    const key = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape', code: 'Escape' });
+    const paste = Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => 'hello' } });
+    for (const event of [key, paste]) Object.defineProperty(event, 'target', { value: body });
+    window.dispatchEvent(key);
+    document.dispatchEvent(paste);
+    return [key.defaultPrevented, paste.defaultPrevented];
+  }
+
+  assert.deepEqual(type(), [false, false]);
+  assert.deepEqual(f.sent, []);
+  modal = false;
+  assert.deepEqual(type(), [true, true]);
+  assert.deepEqual(f.sent.map(({ type }) => type), ['key', 'text']);
+});
+
 test('while the screen is held, nothing done on the stage reaches the device', (t) => {
   const f = fixture(t);
   f.mirror.capabilities = { touch: true, multiTouch: true, buttons: true, keyboard: true };

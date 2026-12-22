@@ -5,6 +5,7 @@ import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pi
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
 import { clipboardChord, hasCommandKey } from './clipboard.ts';
 import { elementRect } from './tools.ts';
+import { hasOpenDialog } from './shortcuts.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
 import type { Orientation, Point, Protocol, Rect, Size, TouchIndicator } from '../types.ts';
@@ -1000,7 +1001,9 @@ function isButton(target: EventTarget | null): boolean {
 /** Whether what has the focus takes typing of its own, so the device must not have it. */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (target.closest('dialog[open]')) return true;
+  // Disabling a dialog's submit button can move focus to the body. Escape
+  // and paste still belong to the open dialog until it closes.
+  if (hasOpenDialog(target.ownerDocument)) return true;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }

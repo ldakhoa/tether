@@ -9,3 +9,9 @@ export const TITLE_BAR_FULL_WIDTH = 560;
 export function titleBarIsCompact(width: number): boolean {
   return width > 0 && width < TITLE_BAR_FULL_WIDTH;
 }
+
+/** Leave room for the device name on small phones and beside a landscape inspector. */
+export function titleBarLayout(width: number) {
+  if (!titleBarIsCompact(width)) return 'full';
+  return width < 374 ? 'minimal' : 'compact';
+}

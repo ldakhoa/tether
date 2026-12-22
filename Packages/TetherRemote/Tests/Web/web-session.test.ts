@@ -18,6 +18,8 @@ import {
   decoding,
   keysGoToDevice,
   pictureActivity,
+  sessionLatency,
+  streamStatus,
 } from '../../Web/src/lib/sessionStatus.ts';
 import type { DecodingState, KeyboardState } from '../../Web/src/lib/sessionStatus.ts';
 
@@ -39,6 +41,14 @@ test('a screen that sends next to no frames is idle', () => {
   assert.equal(pictureActivity(1.4), 'Idle');
   assert.equal(pictureActivity(2), 'Live');
   assert.equal(pictureActivity(60), 'Live');
+});
+
+test('session latency distinguishes a missing sample from a fast frame', () => {
+  assert.equal(sessionLatency(), '–');
+  assert.equal(sessionLatency(0), '0 ms');
+  assert.equal(sessionLatency(7.6), '8 ms');
+  assert.equal(sessionLatency(7.6, 15.1), '8 ms (p95 15 ms)');
+  assert.equal(sessionLatency(undefined, 15.1), '–');
 });
 
 test('the decoder indicator says H.264 or JPEG, and for JPEG what would get H.264', () => {
@@ -140,4 +150,18 @@ test('a held click holds a simulator’s button for as long, and presses anythin
   assert.deepEqual(frameClick({ holds: false }, 3_000, true), { type: 'press' });
   assert.equal(toolButtonName('volumeUp'), 'volume_up');
   assert.equal(toolButtonName('lock'), 'lock');
+});
+
+test('a quiet picture belongs in Info and only a detected stall interrupts mirroring', () => {
+  assert.equal(streamStatus(null).activity, 'Live');
+  assert.equal(streamStatus({ fps: 0 }).activity, 'Idle');
+  for (const fps of [0, 1, 30]) {
+    assert.equal(streamStatus({ fps }).warning, null);
+    for (const stall of ['host', 'picture'] as const) {
+      const state = streamStatus({ fps, stall });
+      assert.equal(state.activity, 'Stalled');
+      assert.ok(state.warning);
+      assert.equal(state.warning, state.note);
+    }
+  }
 });

@@ -566,7 +566,7 @@ check('the switching summary compares the fresh session (the second sample) with
   // A count the fresh sample lacks shows as a dash rather than vanishing.
   assert.match(lines[1], /pipelines 1 → 4/);
   assert.match(lines[1], /animators – → 2/);
-  assert.equal(lines[2], 'status pill: 60 fps · 20 ms → 19 fps · 199 ms');
+  assert.equal(lines[2], 'stream status: 60 fps · 20 ms → 19 fps · 199 ms');
   assert.deepEqual(describeSwitching([]), []);
 });
 

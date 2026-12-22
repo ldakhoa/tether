@@ -9,6 +9,7 @@ import test from 'node:test';
 import { startingText, unavailabilityAdvice } from '../../Web/src/lib/devices.ts';
 import {
   frameLayout,
+  frameMargin,
   placeholderLayout,
   placeholderScreenSize,
   shapeForDevice,
@@ -104,6 +105,16 @@ test('the drawn device sits where the mirror puts a screen of the same size', ()
   const placeholder = placeholderLayout(phone, true, 700, 900);
   const mirror = frameLayout(shapeForDevice(phone, 402, 874), 402, 874, 0, 700, 900);
   assert.deepEqual(placeholder, mirror);
+});
+
+test('a short phone viewport with the inspector open leaves room for the picture without shifting on launch', () => {
+  const phone = device('ios', 'iPhone 17 Pro');
+  const margin = frameMargin(phone, true, true, 84);
+  const mirror = frameLayout(shapeForDevice(phone, 402, 874), 402, 874, 0, 312, 84, margin);
+  assert.ok(mirror && mirror.body.height >= 70);
+  assert.deepEqual(placeholderLayout(phone, true, 312, 84), mirror);
+  assert.equal(frameMargin(phone, true, false, 84), frameMargin(phone, true, false));
+  assert.equal(frameMargin(device('android', 'Pixel 9'), true, true, 84), 0);
 });
 
 test('without the device frame only the screen is drawn', () => {

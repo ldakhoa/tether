@@ -29,6 +29,10 @@ body:has(> #tour) #root { flex: 1; height: auto; min-height: 0; position: relati
   #tour nav button { padding: 7px 5px; font-size: 12px; }
   #tour p { font-size: 12px; min-height: 2.8em; margin: 4px 10px 8px; }
 }
+@media (max-width: 359px) {
+  #tour .tour-bar { padding-inline: 4px; }
+  #tour nav button { padding-inline: 3px; }
+}
 /* The inspector scrolls flush against both card edges. Paint the whole ring inside. */
 #root .tour-focus,
 #tools section.mac-card:is([aria-labelledby="settings-fold_timeline"],[aria-labelledby="settings-set_radio"]):has(.push-button:disabled):has([role="status"]),

@@ -31,6 +31,10 @@ function demoHost(): Plugin {
       const swap = resolved && swaps.get(resolved.id);
       return swap ?? null;
     },
+    generateBundle(_, bundle) {
+      const wasm = Object.keys(bundle).find((file) => file.endsWith('.wasm'));
+      if (wasm) this.error(`The browser demo must run without WebAssembly. Unexpected asset ${wasm}`);
+    },
     // The entry is demo.html, so as not to be the page's own index.html; the built folder serves
     // it as index.html.
     writeBundle(options) {

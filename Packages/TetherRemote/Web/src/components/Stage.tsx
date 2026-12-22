@@ -357,7 +357,7 @@ export function Stage({
       tabIndex={0}
       role="application"
       aria-label="Device screen"
-      aria-describedby="stage-hint"
+      aria-describedby={mirrorStatus === 'live' ? 'stage-hint mirror-state' : 'stage-hint'}
       onDragOver={media.onDragOver}
       onDrop={media.onDrop}
       data-live={String(mirrorStatus === 'live')}

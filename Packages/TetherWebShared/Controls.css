@@ -1,0 +1,71 @@
+/* Common control geometry. The host supplies its own surface and text colours. */
+:root {
+  --action-blue: #006ee6;
+  --action-blue-hover: #0066d6;
+  --radius-control: 7px;
+  --radius-row: 10px;
+  --radius-card: 12px;
+  --radius-sheet: 16px;
+  --radius-capsule: 999px;
+  --control-height: 28px;
+  --touch-target: 44px;
+  --control-motion: 230ms cubic-bezier(.2, .8, .22, 1);
+}
+
+/* Equal grid tracks let one thumb travel between labels without measuring text,
+   adding inline styles or moving the buttons' focus targets. */
+.mac-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  isolation: isolate;
+  padding: 3px;
+  border-radius: var(--radius-capsule);
+  background: var(--segment-track);
+}
+.mac-segmented-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--segment-height, var(--control-height));
+  padding-inline: 6px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--secondary-text);
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 500;
+}
+.mac-segmented-item:disabled { opacity: .5; }
+.mac-segmented-item:is([aria-pressed="true"], :hover:not(:disabled)) { color: var(--primary-text); }
+.mac-segmented:has(> [aria-pressed="true"]) > :first-child::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--segment-thumb);
+  box-shadow: var(--segment-thumb-shadow);
+  translate: var(--segment-offset, 0) 0;
+}
+.mac-segmented:has(> :nth-child(2)[aria-pressed="true"]) { --segment-offset: 100%; }
+.mac-segmented:has(> :nth-child(3)[aria-pressed="true"]) { --segment-offset: 200%; }
+.mac-segmented:has(> :nth-child(4)[aria-pressed="true"]) { --segment-offset: 300%; }
+.mac-segmented:has(> :nth-child(5)) > :first-child::before { display: none; }
+.mac-segmented:has(> :nth-child(5)) > [aria-pressed="true"] {
+  background: var(--segment-thumb);
+  box-shadow: var(--segment-thumb-shadow);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mac-segmented-item { transition: color 130ms ease; }
+  .mac-segmented-item:first-child::before { transition: translate var(--control-motion); }
+}
+@media (pointer: coarse) {
+  .mac-segmented-item { min-height: var(--touch-target); }
+}
+@media (forced-colors: active) {
+  .mac-segmented-item[aria-pressed="true"] { outline: 1px solid Highlight; }
+}

@@ -132,6 +132,8 @@ URLs only, makes no request outside itself (no `config.json`, no socket, no WebA
 geometry the module would compute is `src/demo/geometry.ts`, tested against the module), and
 keeps preferences in memory, so it works with storage blocked. It opens paired and connected,
 with the iPhone Duo selected. The host, and the screenshots of screens not yet shown, load on demand.
+The demo streams JPEG pictures only. The normal protocol module creates the software H.264
+worker, so the demo build leaves both that worker and its WebAssembly decoder out of the bundle.
 
 What the devices do:
 
@@ -163,9 +165,9 @@ What the devices do:
   posture is set, so the body has the new display's picture as it turns.
 - A device sends a frame only when its picture changes, as a real one does: a new screen of
   Lakeside fades in from the last one at the display's rate (at once with reduced motion), a
-  spinner turns at 15 frames a second, and a still screen sends nothing. The status pill's
-  frame rate counts those frames, and its latency is measured as the page measures a real
-  device's, from when the demo began drawing a frame to when the page showed it.
+  spinner turns at 15 frames a second, and a still screen sends nothing. **Info ▸ Session**
+  counts those frames and measures the time from when the demo began drawing a frame to
+  when the page showed it, just as it does for a real device.
 - What a drawing cannot do is declined with a sentence, as a real host declines: folding anything
   but the Duo, sending files and video-only streams among them. The hardware buttons do nothing.
 - An agent books the cabin in a loop of about 20 seconds through the page's real tool names
@@ -507,8 +509,8 @@ the characters of a US keyboard, as in the Mac app, because anything else would 
 its pasteboard, which Xcode syncs to the Mac's clipboard; the page names the characters and types
 nothing. Android devices and real iPhones and iPads take any text.
 
-The link button below the mirror, or ⌃⌘U, opens **Open URL**: one field, empty each time, where
-Return opens what was typed on the device with the `open_url` tool. The device chooses the app. The
+The link button or ⌃⌘U opens **Open URL** with an empty field. Return opens what was typed
+on the device with the `open_url` tool. The device chooses the app. The
 page can say only that the device accepted the URL, or show what the device said instead. A browser
 is not asked about at the Mac, because its own person typed the address, and `file:` addresses are
 refused, since on a simulator one can name a file of the Mac's. An Android intent URL
@@ -706,7 +708,7 @@ The toolbar's airplane button is **Take Offline** or **Bring Online**, for a hos
 
 ## The device's sound
 
-The speaker button under the device (`components/Speaker.tsx`, rules and words in `lib/sound.ts`,
+The speaker button (`components/Speaker.tsx`, rules and words in `lib/sound.ts`,
 playback in `lib/soundPlayer.ts`) plays the selected device's sound on a host of protocol version
 11 or later that has sound on ([Sound](../../../docs/remote.md#sound)).
 
@@ -741,20 +743,23 @@ folded, on the 3D foldable (which has its own), with the frame off or on the can
   at most 10 seconds; the host has no way to keep a button down while the mouse is.
 - A press leaves the keyboard where it was and touches nothing on the screen.
 
-The status pill holds what the page knows about the session, each part with a fixed width:
+The inspector's **Info ▸ Session** section shows the frame rate, latency, bitrate and
+details about the current stream. A new stream starts with fresh measurements.
 
-- **Live** or **Idle**: at most one frame in the last second is a still screen, not a fault. A
-  stalled stream on a connection that is still up looks the same.
-- **Device** or **Page**: where a key pressed now goes, following the focus and Capture Keyboard. A
-  change is announced to assistive technology.
-- **H.264** (Fleet: **Smooth**) uses WebCodecs, which may or may not use video hardware.
-  **H.264 SW** (Fleet: **Standard**) uses the software decoder. Click that label or **JPEG**
-  for an explanation of the fallback and how to try the browser's decoder again.
+- **Live** changes to **Idle** when at most one frame arrives per second. A **Stalled**
+  warning appears above the device if the host stops answering or frames arrive without
+  being displayed. It stays visible with the inspector closed.
+- **Device** or **Page** tells you where a keystroke goes, following focus and Capture
+  Keyboard. An open dialog keeps keys and pasted text on the page, even while a button
+  is disabled. Assistive technology announces changes without reading every new frame rate.
+- **H.264** (**Smooth** in Fleet) uses WebCodecs, which may use video hardware.
+  **H.264 SW** (**Standard** in Fleet) uses the software decoder. The info button by
+  the decoder explains the selected format, including any **JPEG** fallback.
 
-A bar short of room (measured by its own width, which a sidebar or the inspector takes from the
-window) drops the word beside the keyboard first, then **Live**/**Idle** and the decoder's name,
-keeping the dot, the keyboard's icon and any fallback label. On a window narrower than 480 px,
-**Take Offline** is in **More Actions** rather than in the title bar.
+In a wide single-device view, **Open URL**, sound, microphone and review sit to the
+right of the device. They move below the picture in Canvas, with the inspector open or
+when space is tight. Zoom and **Take Offline** move into **More Actions** when the
+title bar is narrower than 560 px. Below 374 px, **Device Frame** moves there too.
 
 ## Editing and duplicating an emulator
 

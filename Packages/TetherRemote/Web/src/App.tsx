@@ -1,6 +1,7 @@
 // Top-level Tether Remote browser application: wires the WebAssembly protocol session, live
 // mirror, input controller, responsive sidebar, toolbar, debugging tools and dialogs together.
 
+import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Connection, isLost } from './lib/connection.ts';
@@ -15,7 +16,7 @@ import { LiveStore, TouchStore, createStatisticsStore } from './lib/liveStore.ts
 import { canHoldButtons, sameButtons, toolButtonName } from './lib/frameButtons.ts';
 import type { PlacedButton } from './lib/frameButtons.ts';
 import { decoding } from './lib/sessionStatus.ts';
-import { useKeysToDevice } from './components/SessionIndicators.tsx';
+import { SessionIndicators, useKeysToDevice } from './components/SessionIndicators.tsx';
 import { buildProcess } from './lib/logProcess.ts';
 import { SideButtons } from './components/SideButtons.tsx';
 import { CrownTurner, hasDigitalCrown, rotateCrownArguments } from './lib/crown.ts';
@@ -118,7 +119,8 @@ import type {
 } from './lib/review.ts';
 import { Titlebar } from './components/Titlebar.tsx';
 import type { DevicesLayout } from './components/Titlebar.tsx';
-import { Toolbar } from './components/Toolbar.tsx';
+import { deviceToolPosition } from './lib/deviceTools.ts';
+import { DeviceUtilities, Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
 import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
@@ -155,7 +157,7 @@ import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/se
 import { AgentStore } from './lib/agents.ts';
 import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
 import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
-import { ACTING_SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
+import { ACTING_SHORTCUTS, hasOpenDialog, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import { pageSessions, SessionBar, SessionLayer, useEnding, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions, useTakingOverDevices } from './components/Sessions.tsx';
@@ -468,8 +470,10 @@ function RemoteApp() {
   const runRowActionRef = useRef<(device: Device, action: RowAction) => void>(() => {});
   const [viewInspectorOpen, setViewInspectorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
-  const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
+  const [mirrorRoom, setMirrorRoom] = useState({ width: 0, height: 0, stageHeight: 0 });
+  const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string; scrolling: boolean; bodyWidth?: number }>({
     rect: null,
+    scrolling: false,
     radius: '',
   });
   const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
@@ -552,7 +556,10 @@ function RemoteApp() {
   const [shortMatches, setShortMatches] = useState(
     () => (typeof matchMedia === 'function' ? matchMedia(SHORT_LAYOUT).matches : false),
   );
-  const [sidebarState, setSidebarState] = useState('');
+  // A Fleet device link has already answered the device picker. Opening the Mac
+  // itself still shows that picker. A narrow popover never changes this choice.
+  const [sidebarHidden, setSidebarHidden] = useState(() => !!linkedDevice && fleetRoute(location.pathname));
+  const [sidebarPopover, setSidebarPopover] = useState(false);
 
   const toolsTabs = useMemo(() => availableTabs(offeredTools), [offeredTools]);
   const toolNameSet = useMemo(() => new Set(offeredTools.map((tool) => tool.name)), [offeredTools]);
@@ -571,14 +578,10 @@ function RemoteApp() {
     && (toolsTabs.length > 0 || Boolean(selectedId && devices.some((d) => d.id === selectedId)));
   const inspectorShown = inspectorAvailable && toolsOpen;
   const compact = narrowMatches || shortMatches || (mediumMatches && inspectorShown);
-  const sidebarShown = compact ? sidebarState === 'popover' : sidebarState !== 'hidden';
-
-  const prevCompactRef = useRef(compact);
+  const sidebarState = compact ? (sidebarPopover ? 'popover' : '') : (sidebarHidden ? 'hidden' : '');
+  const sidebarShown = compact ? sidebarPopover : !sidebarHidden;
   useEffect(() => {
-    if (prevCompactRef.current !== compact) {
-      prevCompactRef.current = compact;
-      setSidebarState('');
-    }
+    if (!compact) setSidebarPopover(false);
   }, [compact]);
 
   useEffect(() => {
@@ -620,10 +623,14 @@ function RemoteApp() {
     // The frozen screenshot and SVG share the flat display, even when the live shell is folded.
     const projected = mirror.isModel3D && stageModeRef.current !== 'review';
     const nextRect = mirror.status === 'live' ? (projected ? mirror.screenBounds : mirror.frame) : null;
+    const bodyWidth = projected || !nextRect ? undefined : mirror.bodyWidth;
     const nextRadius = projected ? '0px' : mirror.screenRadius;
+    const scrolling = stageRef.current?.dataset.zoomed === 'true';
     setScreenGeometry((prev) => {
       if (
-        prev.radius === nextRadius
+        prev.scrolling === scrolling
+        && prev.bodyWidth === bodyWidth
+        && prev.radius === nextRadius
         && prev.rect?.x === nextRect?.x
         && prev.rect?.y === nextRect?.y
         && prev.rect?.width === nextRect?.width
@@ -631,7 +638,7 @@ function RemoteApp() {
       ) {
         return prev;
       }
-      return { rect: nextRect ? { ...nextRect } : null, radius: nextRadius };
+      return { rect: nextRect ? { ...nextRect } : null, radius: nextRadius, scrolling, bodyWidth };
     });
 
     const picture = active && mirror.status === 'live' && mirror.touchTarget ? mirror.frame : null;
@@ -1094,6 +1101,7 @@ function RemoteApp() {
         connection.on('sessionLinks', ({ links }: { links: [string, string][] }) => setSessionLinks(new Map(links))),
         pageSound.attach(connection),
         pageMicrophone.attach(connection, showToast),
+        pageMicrophone.status.subscribe(() => mirror.setSharingMicrophone(pageMicrophone.status.getSnapshot() !== 'off')),
         connection.on('disconnected', () => {
           setSessionLinks(null);
           toolsSession += 1;
@@ -1129,7 +1137,19 @@ function RemoteApp() {
         }
       }, 1000);
 
-      const resizeObserver = new ResizeObserver(() => layoutHighlight());
+      const resizeObserver = new ResizeObserver(() => {
+        layoutHighlight();
+        const stage = stageRef.current;
+        const pane = stage?.parentElement;
+        if (!stage || !pane) return;
+        // Base the breakpoint on the pane. Measuring the space left after
+        // docking the tools would make them jump back and forth at the cutoff.
+        const width = pane.clientWidth;
+        const height = pane.clientHeight;
+        const stageHeight = stage.clientHeight;
+        setMirrorRoom((prev) => prev.width === width && prev.height === height && prev.stageHeight === stageHeight
+          ? prev : { width, height, stageHeight });
+      });
       if (stageRef.current) resizeObserver.observe(stageRef.current);
 
       const onPageHide = () => connection.leave();
@@ -1219,7 +1239,15 @@ function RemoteApp() {
     takingOver: Boolean(selectedDevice && takingOverDevices.has(selectedDevice.id)),
   });
   const ending = useEnding(selectedDevice?.id);
-  const endedHere = useEndedHere(selectedDevice?.id);
+  const endedVisible = useEndedHere(visibleDevice?.id);
+  const endedHere = !!selectedDevice && endedVisible;
+  useLayoutEffect(() => {
+    // The End Session button disappears on success. Keep the next Tab in the
+    // device area unless the user has already moved to another control.
+    if (endedVisible && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+      document.getElementById('device-title')?.focus({ preventScroll: true });
+    }
+  }, [endedVisible]);
   const ended = ending || endedHere || Boolean(selectedDevice && pageSessions.keepsSessions && endedStreams.has(selectedDevice.id));
   const controlReady = Boolean(liveDevice && control.ready && !ended);
   const canShakeSelected = controlReady && Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
@@ -1233,6 +1261,10 @@ function RemoteApp() {
   const captureKey = liveDevice && controlReady && !canvasActive && mirrorView.deviceId === liveDevice.id
     && mirrorView.status === 'live' && mirrorView.info
     ? JSON.stringify([liveDevice.id, holder?.sinceMs]) : null;
+  // Keep microphone ownership tied to the stream and session, including when
+  // a new session reuses the same stream ID.
+  const microphoneStream = captureKey ? mirrorView.info?.streamId : undefined;
+  useLayoutEffect(() => () => pageMicrophone.stop(), [microphoneStream, captureKey]);
   useLayoutEffect(() => {
     if (captureSession && captureKey !== captureSession) setCaptureSession(null);
   }, [captureKey, captureSession]);
@@ -1343,7 +1375,8 @@ function RemoteApp() {
 
   // Sidebar controls.
   const showSidebar = useCallback((visible: boolean, moveFocus = true) => {
-    setSidebarState(compact ? (visible ? 'popover' : '') : (visible ? '' : 'hidden'));
+    if (compact) setSidebarPopover(visible);
+    else setSidebarHidden(!visible);
     if (!moveFocus) return;
     requestAnimationFrame(() => {
       if (visible) {
@@ -1372,7 +1405,7 @@ function RemoteApp() {
     else openSingle(id);
     chooseSelection(id);
     if (compact) {
-      setSidebarState('');
+      setSidebarPopover(false);
     }
     if (gridActiveRef.current) {
       focusStageOnReturn.current = true;
@@ -2826,7 +2859,7 @@ function RemoteApp() {
         return;
       }
       if (event.altKey && event.code === 'KeyI' && inspectorAvailable) {
-        if (fleet && (event.isComposing || event.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]'))) return;
+        if (fleet && (event.isComposing || event.defaultPrevented || hasOpenDialog(document))) return;
         event.preventDefault();
         if (!fleet || !event.repeat) toggleTools();
       } else if (!capturesKeyboard && !event.altKey && (event.code === 'Equal' || event.code === 'NumpadAdd')) {
@@ -2939,12 +2972,17 @@ function RemoteApp() {
       && stageMode === null,
     captures: capturesKeyboard,
   });
-  const session = single && selectedDevice ? {
+  const hasStream = Boolean(controlReady && selectedDevice && mirrorView.deviceId === selectedDevice.id
+    && mirrorView.status === 'live');
+  // A new stream or hold must not display the previous device's last sample.
+  useLayoutEffect(() => {
+    statisticsStore.set(null);
+  }, [statisticsStore, mirrorView.deviceId, mirrorView.info?.streamId, hasStream, holder?.sinceMs]);
+  const session = single && hasStream && selectedDevice ? {
     keys: keysToDevice,
     deviceName: selectedDevice.name,
     decoding: decoding({
-      codec: mirrorView.deviceId === selectedDevice.id && mirrorView.status === 'live'
-        ? mirrorView.info?.codec ?? null : null,
+      codec: mirrorView.info?.codec ?? null,
       preference: streamCodec,
       secure: globalThis.isSecureContext !== false,
       webCodecs: hasWebCodecs(),
@@ -2961,19 +2999,29 @@ function RemoteApp() {
     showToast,
   );
 
+  // Someone else's device takes no action from this page, and its picture never starts.
+  const deviceConnected = connected && (!selectedDevice || mayShow(sessionsSnapshot.byDevice.get(selectedDevice.id)));
+  const utilities = (
+    <DeviceUtilities
+      position={single && !inspectorShown ? deviceToolPosition(
+        mirrorRoom, screenGeometry.scrolling ? undefined : screenGeometry.rect?.width, showsFrame, screenGeometry.bodyWidth,
+      ) : null}
+      connected={deviceConnected}
+      mirrorStatus={mirrorView.status}
+      microphoneStream={microphoneStream}
+      speaker={speaker}
+      onOpenURL={canOpenURL ? showOpenURL : undefined}
+      canReview={selectedDevice?.state === 'booted' && canReview}
+      reviewing={reviewingCurrentScreen}
+      onToggleReview={() => (reviewActive ? endReview() : startReview())}
+    />
+  );
   const toolbar = (
     <Toolbar
-      microphoneStream={captureKey ? mirrorView.info?.streamId : undefined}
-      microphoneSession={captureKey}
-      speaker={speaker}
-      session={session}
+      utilities={utilities}
       device={selectedDevice}
-      // Someone else's device takes no action from this page, and its picture never starts.
-      connected={connected && (!selectedDevice || mayShow(sessionsSnapshot.byDevice.get(selectedDevice.id)))}
-      mirrorStatus={mirrorView.status}
-      mirrorDeviceId={mirrorView.deviceId}
+      connected={deviceConnected}
       capabilities={activeCapabilities}
-      statistics={statisticsStore}
       posture={mirrorView.posture}
       pendingAngle={pendingFoldAngle}
       pendingPosture={pendingFoldPosture}
@@ -2984,11 +3032,9 @@ function RemoteApp() {
       recordingBusy={recordingBusy}
       recordingStartedAt={fleet ? browserRecording.startedAt : recording?.startedAt ?? null}
       onDiscardRecording={fleet ? browserRecording.discard : undefined}
-      onRetryMirror={selectDevice}
       onPressButton={pressButton}
       onGoBack={() => void goBack()}
       onScreenshot={takeScreenshot}
-      onOpenURL={canOpenURL ? showOpenURL : undefined}
       onToggleRecording={toggleRecording}
       onRotateLeft={() => rotateDevice('left')}
       onRotateRight={() => rotateDevice('right')}
@@ -2998,23 +3044,12 @@ function RemoteApp() {
       onFoldAngle={(degrees) => fold({ type: 'hingeAngle', degrees })}
       agents={agentStore}
       onShowAgentActivity={showAgentActivity}
-      canReview={canReview}
-      reviewing={reviewingCurrentScreen}
-      onToggleReview={() => (reviewActive ? endReview() : startReview())}
     />
   );
 
   return (
     <MacTooltipProvider>
-      {/* The light on a running device's screen in the sidebar's glyphs. */}
-      <svg className="visually-hidden" aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient id="glyph-light-gradient" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-            <stop offset="1" stopColor="#ffffff" stopOpacity="0.35" />
-          </linearGradient>
-        </defs>
-      </svg>
+      <DeviceGlyphLight className="visually-hidden" />
 
       <div
         id="window"
@@ -3068,6 +3103,7 @@ function RemoteApp() {
             onShowSidebar={() => showSidebar(compact ? sidebarState !== 'popover' : true)}
             showSidebarButtonRef={showSidebarButtonRef}
             capturesKeyboard={capturesKeyboard}
+            keyboardDestination={session?.keys ? session.deviceName : null}
             onToggleCaptureKeyboard={toggleCaptureKeyboard}
             zoom={zoomState}
             onZoomOut={() => zoomTarget()?.zoomOut()}
@@ -3128,6 +3164,7 @@ function RemoteApp() {
             fleetHome={fleet ? { label: 'Back to Devices', href: FLEET_DEVICES_URL } : undefined}
           />
 
+          {hasStream && !gridActive && <SessionIndicators statistics={statisticsStore} session={session} />}
           <SessionBar device={gridActive ? null : selectedDevice} onEnd={() => {
             endReview();
             setCaptureSession(null);
@@ -3359,6 +3396,7 @@ function RemoteApp() {
           appInstall={appInstall}
           mirrorView={mirrorView}
           statistics={statisticsStore}
+          session={session}
           booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
             || cycles.has(selectedDevice.id)))}
           shuttingDown={Boolean(selectedDevice && shuttingDownIds.has(selectedDevice.id))}

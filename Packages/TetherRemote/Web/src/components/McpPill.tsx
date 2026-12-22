@@ -3,6 +3,7 @@
 // popover has the server, the agents connected, this device's latest calls and the way to the rest.
 // It keeps one size whatever it shows, so the capsules beside it never move.
 
+import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Popover } from '@base-ui/react/popover';
 import { Sparkle } from 'lucide-react';
 import { agentCountText, entriesFor, serverIsOn, serverStatusText } from '../lib/agents.ts';
@@ -23,22 +24,23 @@ export function McpPill({ store, deviceId, onShowAllActivity }: McpPillProps) {
   const recent = entriesFor(agents, deviceId);
   return (
     <Popover.Root modal={false}>
-      <Popover.Trigger
-        id="mcp-pill"
-        type="button"
-        aria-label="MCP Server"
-        aria-description={status}
-        title={status}
-        data-driving={driving ? 'true' : undefined}
-        className="flex flex-none items-center justify-center gap-[5px] h-[36px] px-3.5 rounded-full border-0 bg-accent text-on-accent hover:bg-accent-hover text-[13px] font-semibold whitespace-nowrap transition-colors max-[520px]:px-[11px] @max-[408px]/device-bar:px-[11px]"
-      >
-        <Sparkle
-          className={`w-[14px] h-[14px] flex-none ${driving ? 'motion-safe:animate-pulse' : ''}`}
-          strokeWidth={2.2}
-          aria-hidden
-        />
-        <span className="max-[520px]:sr-only @max-[408px]/device-bar:sr-only">MCP</span>
-      </Popover.Trigger>
+      <MacTooltip label={status} side="top" wrap>
+        <Popover.Trigger
+          id="mcp-pill"
+          type="button"
+          aria-label="MCP Server"
+          aria-description={status}
+          data-driving={driving ? 'true' : undefined}
+          className="flex flex-none items-center justify-center gap-[5px] h-[36px] px-3.5 rounded-full border-0 bg-accent text-on-accent hover:bg-accent-hover text-[13px] font-semibold whitespace-nowrap transition-colors max-[520px]:px-[11px] @max-[408px]/device-bar:px-[11px]"
+        >
+          <Sparkle
+            className={`w-[14px] h-[14px] flex-none ${driving ? 'motion-safe:animate-pulse' : ''}`}
+            strokeWidth={2.2}
+            aria-hidden
+          />
+          <span className="max-[520px]:sr-only @max-[408px]/device-bar:sr-only">MCP</span>
+        </Popover.Trigger>
+      </MacTooltip>
 
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={8} collisionPadding={8} className="z-50 outline-none">
