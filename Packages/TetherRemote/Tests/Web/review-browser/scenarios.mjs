@@ -471,8 +471,17 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
     },
     async ceilings() {
       await openEdit('r1');
-      const disabled = [...panel().querySelectorAll('input[type="checkbox"]')].filter((i) => i.disabled).length;
-      check(disabled === 5, `Expected 5 disabled checkboxes, got ${disabled}`);
+      // Base UI uses a switch with a hidden input. Glass uses a native button.
+      const switches = [...panel().querySelectorAll('fieldset [role="switch"]')];
+      check(switches.length === 5, `Expected 5 sharing switches, got ${switches.length}`);
+      for (const label of ['Screenshot', 'Crops', 'Elements', 'Network 10 s', 'Logs']) {
+        const control = switches.find(node => node.getAttribute('aria-label') === label);
+        check(control?.matches(':disabled, [aria-disabled="true"]'), `${label} was not disabled`);
+        const input = control.closest('label').querySelector('input[type="checkbox"]');
+        if (input) check(input.disabled, `${label} form input was not disabled`);
+        control.click();
+        check(control.getAttribute('aria-checked') === 'false', `${label} exceeded the sharing limit`);
+      }
       check(document.body.textContent.includes('Screen not shared'), 'Live picture visible when screenshot unshared');
     },
     async freeze() {
