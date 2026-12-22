@@ -495,6 +495,8 @@ async fn passes_on_only_its_own_copy_of_a_macs_settings() {
     assert_eq!(settings["versions"]["max"], 7);
     // The page learns it is the hub's copy, whatever the Mac says.
     assert_eq!(settings["fleetHub"], true);
+    assert!(settings.get("fleetQA").is_none());
+    assert!(settings.get("fleetCapture").is_none());
     assert_eq!(settings["fleetVideoLink"], "local");
     assert_eq!(answer.body, settings.to_string().as_bytes());
     assert_eq!(answer.header("content-type").unwrap(), "application/json");

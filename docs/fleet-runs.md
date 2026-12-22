@@ -8,9 +8,16 @@ or flow name. Choose **Environment problems** with **All statuses** to include r
 before a check could finish. The failure cause is for the whole run; individual flows may differ.
 Open a result to see the failure category, device, timings, checks and any suggested selector
 changes. A product failure means a check failed; an environment problem means the runner couldn't
-perform the test. **Failures only** hides other flows. Expand a flow to see each step. When the
-runner opts in with `--share-selectors`, **Copy Selector** copies a proposed change; the page
-never applies it or runs it for you.
+perform the test.
+
+**Run Details** opens running and failed flows so you can see the current step or the failure.
+Choose a flow heading to show or hide its steps. **Failures only** hides other flows. Use
+**Next failure** and **Previous failure** to move between them. When the runner opts in with
+`--share-selectors`, **Copy Selector** copies a proposed change. The page never applies it or
+runs it for you.
+
+**Run information** shows the source and links to the build and CI job when available.
+On narrow screens, scroll past the flows to find it and the device setup.
 
 When both ends support heartbeats, the CLI requests `"heartbeat": true`
 on `POST /api/v1/runs`. After the hub echoes the flag, the CLI sends

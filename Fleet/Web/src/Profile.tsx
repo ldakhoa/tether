@@ -22,11 +22,11 @@ function ThemeSetting() {
       <div id="theme-label" className="font-medium">Theme</div>
       <div id="theme-note" className="detail" role="status">{temporary ? 'Storage unavailable. Applies to this page only.' : 'Applies to Fleet in this browser.'}</div>
     </div>
-    <div role="radiogroup" aria-labelledby="theme-label" aria-describedby="theme-note" className="inline-flex rounded-lg bg-muted p-1 max-sm:w-full">
+    <div role="radiogroup" aria-labelledby="theme-label" aria-describedby="theme-note" className="fleet-tabs max-sm:w-full">
       {themes.map(([value, label, Icon]) => <label key={value} className="cursor-pointer max-sm:flex-1">
         <input type="radio" className="peer sr-only" name="fleet-theme" value={value}
           checked={current === value} onChange={() => setTemporary(!setTheme(value))} />
-        <span className="flex h-9 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground peer-checked:bg-card peer-checked:text-accent-text peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-ring md:h-7">
+        <span className="fleet-tab flex min-h-7 items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
           <Icon size={14} aria-hidden />{label}
         </span>
       </label>)}
@@ -171,11 +171,13 @@ export function Profile({ settings }: { settings: ProfileSettings }) {
         {edit('sign_out_others', 'Sign out others…')}
       </div>
       {form('sign_out_others')}
+      <div className="mt-4 flex justify-end border-t border-border pt-4">
+        <Button variant="outline" disabled={saving || !!editor} onClick={() => save({ action: 'leave' })}>
+          <LogOut size={14} aria-hidden />Sign out of this browser
+        </Button>
+      </div>
     </section>
     {!editor && error && <p className="my-3 text-sm text-error" role="alert">{error}</p>}
     <p className="detail" role="status">{notice}</p>
-    <Button variant="outline" disabled={saving || !!editor} onClick={() => save({ action: 'leave' })}>
-      <LogOut size={14} aria-hidden />Sign out of this browser
-    </Button>
   </>, container);
 }

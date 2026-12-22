@@ -32,15 +32,23 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 In **Devices**, group by system version, form factor or Mac. Select a group heading to
 collapse it. Favorites appear once, above the groups. Filter by version, status and form factor
 independently of grouping. Select the star next to the filters for **Favorites only**. This
-groups your favorites by the same setting as the full list. On a phone, open **Filters** to
-adjust these choices. The address remembers them and the search text. **Show hidden** stays
-local to this page. **Free** means a Mac reports
-no holder or known load block for that device. Macs without session reporting don't claim
+groups your favorites by the same setting as the full list. Use **Add filter** for system
+and form factor and **Display options** for grouping. The address remembers these choices
+and the search text. **Show hidden devices** stays local to this page. **Free** means
+a Mac reports no holder or known load block for that device. Macs without session reporting don't claim
 their devices are free. The Mac still checks availability when you open a device.
 
 On a wide screen, opening a specific Fleet device starts with the device list hidden.
-Use **Show Sidebar** to pick another device. Opening a Mac directly starts with the list
-visible. The inspector keeps its own visibility setting.
+Use **Show Sidebar** to pick another device. **Open Mac** in Resources starts with the
+list visible. The inspector keeps its own visibility setting.
+
+Select **Search** beside your name or press **/** outside a text field
+to find devices and sessions across the fleet. Team accounts can also find apps,
+builds by version or label, and runs by branch, commit, app, author or run ID.
+Choose a category to narrow the results. **Add filter** limits matches to names.
+**Display options** changes the sort order and shows or hides details.
+Use the arrow keys to select a result and Enter to open it. Escape clears the query.
+Press Escape again to return to Devices.
 
 Press **⌘K** (**Ctrl+K** on Windows or Linux) on the dashboard to switch pages, refresh
 the fleet or clear device filters. Search by device, system or Mac across connected Macs,
@@ -71,8 +79,10 @@ runs** to jump to the latest results. Turn off **Live updates** to hold the list
 You can still refresh it manually. Open reports continue to follow running jobs and
 unfinished videos. Automatic checks pause while the tab is hidden.
 
-On Devices, Sessions, Builds and Flow Runs, press **/** outside a text field to focus the
-list filter. **↓** and **↑** from the filter jump to the first and last available result.
+On Devices, Sessions, Builds and Flow Runs, choose the magnifying glass in the filter bar
+or press **⌘F** (**Ctrl+F** on Windows or Linux) to search the current list. Press **Escape**
+in that field to clear the query. From the filter, **↓** jumps to the first available
+result and **↑** to the last.
 Use the arrows to move, **Home** or **End** to jump, **Enter** to open, or **Escape** to
 return to the filter. Closed groups are skipped. Tab still reaches the other row actions.
 
@@ -80,7 +90,14 @@ From a build, choose **Test…** to see how many compatible devices you can open
 Mac. A busy Mac can still let you resume your own session. When several Macs match,
 choose **Browse devices on all Macs** to search by Mac, device or model, filter by
 system version and show **Available only**. Turn that filter off to see why a device
-is unavailable. Opening a device leaves installation for you to confirm on its page.
+is unavailable.
+
+On a hub with **Start QA**, opening a build link lets you review the target first.
+Choose **Start QA…** and check the Mac, device and build before confirming. A clean
+start, when offered for a disposable simulator or emulator, clears the selected app’s
+data after installation. Leave it unchecked to keep existing data. Approve installation
+on the Mac. After installation, choose **Launch** to open the app. If the connection
+drops, check the device and session before starting again.
 
 The dashboard estimates form factor from the model and platform, not the display name.
 Unrecognized devices appear under **Other**. An admin can choose **Edit Device Details**
@@ -694,6 +711,14 @@ Allow Debugging Tools in the Browser controls access to the panel.
   independently of that option.
 
 ### Recording a test
+
+On team hubs that offer it, turn on **Settings ▸ Profile ▸ Manual QA ▸ Automatic capture** to
+record eligible actions as you work in a device session you control. This setting is
+off by default. Use **Pause** to stop recording or **Review…** to choose a range
+and save a flow. A draft stays in the current tab for up to 30 seconds during a
+disconnect. Recording stops while disconnected. The tab can recover the draft only
+if you regain control of the same session. Save the flow before leaving the page
+or turning off automatic capture.
 
 On a live device you control, choose **More Actions ▸ Capture Flow…**. Review the actions,
 add checks and save a YAML file for the CLI. Optional [step pictures](flows.md#step-pictures)

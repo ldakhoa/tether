@@ -2,6 +2,7 @@ import { Ellipsis, KeyRound, UserMinus } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './components/ui/button.tsx';
+import { Switch } from './components/ui/switch.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { filterMembers, memberFocusOrder, roleName, type MemberAction, type TeamMember } from './dashboard.ts';
@@ -10,9 +11,10 @@ const roles = ['admin', 'developer', 'qa', 'viewer'].map(value => ({ value, labe
 type Change = { member: TeamMember; action: MemberAction; role?: string };
 
 function ConfirmChange({ change, cancel, confirm }: {
-  change: Change; cancel: () => void; confirm: (button: HTMLButtonElement) => void;
+  change: Change; cancel: () => void; confirm: (button: HTMLButtonElement, emailLink: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [emailLink, setEmailLink] = useState(false);
   useLayoutEffect(() => {
     const sheet = dialog.current!;
     sheet.showModal();
@@ -32,10 +34,13 @@ function ConfirmChange({ change, cancel, confirm }: {
       {member.role === 'admin' && action !== 'reset' && ' Invitations and reset links they issued will stop working.'}
       {action === 'role' && role === 'admin' && ' They will be able to manage members and reset passwords.'}
     </p>
+    {action === 'reset' && member.emailDelivery && <label className="email-option mt-3">
+      Email reset link<Switch aria-label="Email reset link" checked={emailLink} onCheckedChange={setEmailLink} />
+    </label>}
     <div className="mt-5 flex flex-wrap justify-end gap-2">
       <Button variant="outline" onClick={cancel}>Cancel</Button>
       <Button className={action === 'remove' ? 'bg-destructive text-white hover:bg-destructive/90' : undefined}
-        onClick={event => confirm(event.currentTarget)}>
+        onClick={event => confirm(event.currentTarget, emailLink)}>
         {action === 'remove' ? 'Remove member' : action === 'reset' ? 'Create reset link' : 'Change role'}
       </Button>
     </div>
@@ -46,6 +51,8 @@ export function Members({ members }: { members: TeamMember[] }) {
   const [query, setQuery] = useState('');
   const [change, setChange] = useState<Change | null>(null);
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
   const list = document.getElementById('members');
   const filter = document.getElementById('member-filter');
   const returnTo = useRef<{ ids: string[]; control: 'select' | 'button' } | null>(null);
@@ -71,18 +78,26 @@ export function Members({ members }: { members: TeamMember[] }) {
     secret.addEventListener('close', restore, { once: true });
     return () => secret.removeEventListener('close', restore);
   }, [current, pending, list, filter]);
+  useLayoutEffect(() => {
+    if (failure && !pending) feedback.current?.scrollIntoView({ block: 'nearest' });
+  }, [failure, pending]);
   if (!list || !filter) return null;
   const visible = filterMembers(members, query);
+  const alert = failure && <p ref={feedback} role="alert" className="basis-full scroll-my-3 wrap-anywhere text-xs text-error">
+    {failure.message}
+  </p>;
   function begin(next: Change) {
+    setFailure(null);
     returnTo.current = { ids: memberFocusOrder(visible, next.member.id), control: next.action === 'role' ? 'select' : 'button' };
     setChange(next);
   }
-  async function confirm(control: HTMLButtonElement) {
+  async function confirm(control: HTMLButtonElement, emailLink: boolean) {
     if (!change?.member.change || pending) return;
     setChange(null);
     setPending(true);
     try {
-      await change.member.change(control, change.action, change.role);
+      await change.member.change(control, change.action, change.role, emailLink,
+        message => setFailure({ id: change.member.id, message }));
     } finally { setPending(false); }
   }
   return <>
@@ -91,6 +106,7 @@ export function Members({ members }: { members: TeamMember[] }) {
       <span className="text-xs tabular-nums text-muted-foreground" role="status">{visible.length} of {members.length}</span>
     </div>, filter)}
     {createPortal(<>
+      {failure && !visible.some(member => member.id === failure.id) && <li>{alert}</li>}
       {visible.map(member => <li key={member.id} data-member={member.id}>
         <div className="min-w-0 flex-1 basis-52">
           <div className="font-medium">{member.name}</div>
@@ -109,6 +125,7 @@ export function Members({ members }: { members: TeamMember[] }) {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>}
+        {failure?.id === member.id && alert}
       </li>)}
       {!visible.length && <li className="text-secondary">No matching members</li>}
     </>, list)}

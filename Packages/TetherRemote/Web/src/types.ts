@@ -12,6 +12,8 @@ export interface Device {
   state: 'shutdown' | 'booting' | 'booted' | 'shuttingDown' | 'unavailable';
   unavailabilityReason?: string;
   canBoot: boolean;
+  /** Opaque per-guest registration token from hosts that negotiate guest-registration inventory. */
+  registrationId?: string;
 }
 
 export interface ConnectionState {

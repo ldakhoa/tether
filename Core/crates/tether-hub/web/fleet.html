@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Tether fleet</title>
 <link rel="icon" type="image/png" href="/fleet-icon.png">
@@ -14,9 +14,10 @@
 <body>
 <div id="fleet-shell"></div>
 <header>
+  <img id="workspace-logo" width="24" height="24" src="/fleet-icon.png" alt="">
   <h1 id="workspace">Tether fleet</h1>
   <nav id="views" aria-label="Views" hidden>
-    <a id="tab-macs" href="#macs" aria-current="page">Macs</a>
+    <a id="tab-macs" href="#macs" aria-current="page">Devices</a>
     <a id="tab-sessions" href="#sessions">Sessions</a>
     <a id="tab-builds" href="#builds" hidden>Builds</a>
     <a id="tab-runs" href="/#runs" hidden>Runs</a>
@@ -48,8 +49,6 @@
     </div>
     <p id="found" class="detail" role="status"></p>
     <div id="devices"></div>
-    <h2 class="heading">Macs</h2>
-    <div id="hosts"></div>
   </div>
   <div id="sessions" hidden>
     <div id="fleet-sessions"></div>
@@ -134,6 +133,8 @@
     <div id="run-pages" class="actions"></div>
   </div>
   <div id="resources" hidden>
+    <h2 class="heading">Mac resources</h2>
+    <div id="hosts"></div>
     <div class="toolbar">
       <div id="resource-controls"></div>
       <div id="ranges" role="group" aria-label="Time range"></div>

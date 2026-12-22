@@ -70,12 +70,104 @@ function accountPage(options: {
   });
   vm.runInContext(readFileSync(new URL('../../Core/crates/tether-hub/web/account.js', import.meta.url), 'utf8'), context);
   const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setTimeout(resolve, 0)); };
-  return { tabs, posted, replaced, settle, byId };
+  const settings = (features = {}) => {
+    let model: Node = {};
+    context.connectSettingsDashboard((next: Node) => { model = next; }, features);
+    return model;
+  };
+  return { tabs, posted, replaced, settle, byId, settings };
 }
 
 const member = (role: string) => ({
   profile: { id: 'a', name: 'Test Person', email: 'person@example.com', role, joined: 0 },
   workspace: 'Test Fleet', tokens: [], members: role === 'admin' ? [] : undefined,
+});
+
+test('sending an invitation requires a configured admin and a fresh opt-in for each link', async () => {
+  for (const [role, enabled] of [['qa', true], ['admin', false], ['admin', true]] as const) {
+    const allowed = enabled && role === 'admin';
+    const page = accountPage({ hash: '#team', answer: method => ({ status: 200, body: method === 'GET'
+      ? { ...member(role), email_delivery: enabled }
+      : { delivery: 'accepted', expires: 1800000000 } }) });
+    await page.settle();
+    const toggle = page.byId('invite-email-link');
+    const invite = () => page.byId('invite-form').onsubmit({ preventDefault() {} });
+    assert.equal(page.byId('invite-delivery').hidden, !allowed);
+    assert.equal(toggle.checked, false);
+    toggle.checked = true;
+    await invite();
+    assert.deepEqual(page.posted, [{ action: 'invite', ...(allowed && { email_link: true }) }]);
+    if (allowed) {
+      assert.match(page.byId('message').textContent, /accepted/i);
+      assert.equal(page.byId('secret-value').value, '');
+      assert.equal(toggle.checked, false);
+      await invite();
+      assert.deepEqual(page.posted[1], { action: 'invite' });
+    }
+  }
+});
+
+test('only a reset can mail an existing member and uncertain delivery never retries', async () => {
+  const teammate = { ...member('qa').profile, id: 'b' };
+  const page = accountPage({ hash: '#team', answer: method => ({ status: 200, body: method === 'GET'
+    ? { ...member('admin'), members: [teammate], email_delivery: true }
+    : { delivery: 'unconfirmed', link: '/reset#example', expires: 1800000000 } }) });
+  page.settings({ members: true });
+  await page.settle();
+  const [person] = page.settings({ members: true }).members;
+  assert.equal(person.emailDelivery, true);
+  await person.change(node(), 'reset', undefined, true);
+  assert.match(page.byId('secret-hint').textContent, /may already/i);
+  assert.equal(page.byId('secret-value').value, 'https://fleet.example.com/reset#example');
+  await page.settle();
+  assert.deepEqual(page.posted, [{ action: 'reset', id: 'b', email_link: true }]);
+  await person.change(node(), 'role', 'developer', true);
+  assert.deepEqual(page.posted[1], { action: 'role', id: 'b', role: 'developer' });
+});
+
+test('team changes show the server explanation by the member, even when refreshing the roster removes them', async () => {
+  for (const action of ['role', 'remove']) {
+    const teammate = { ...member('qa').profile, id: 'b' };
+    const admin = member('admin');
+    let reads = 0;
+    const page = accountPage({ hash: '#team', answer: method => method === 'GET'
+      ? { status: 200, body: { ...admin, members: ++reads === 1 ? [admin.profile, teammate] : [admin.profile] } }
+      : { status: 409, body: { error: 'The team has already changed.' } } });
+    page.settings({ members: true });
+    await page.settle();
+    const [, person] = page.settings({ members: true }).members;
+    const failures: string[] = [];
+    assert.equal(await person.change(node(), action, 'developer', false, (text: string) => failures.push(text)), false);
+    assert.deepEqual(failures, ['The team has already changed.']);
+    assert.equal(page.settings({ members: true }).members.length, 1);
+    assert.equal(page.posted.length, 1);
+    assert.equal(reads, 2);
+  }
+});
+
+test('failed automatic capture leaves the switch off and reports the error next to it', async () => {
+  const page = accountPage({ hash: '#profile', answer: method => method === 'GET'
+    ? { status: 200, body: { ...member('qa'), member_id: 'a', manual_capture: false } }
+    : { status: 403, body: { error: 'Capture is unavailable.' } } });
+  const toggle = page.byId('capture-toggle');
+  toggle.setAttribute = (name: string, value: string) => { toggle[name] = value; };
+  await page.settle();
+  assert.equal(await toggle.onclick(), false);
+  assert.equal(toggle['aria-checked'], 'false');
+  assert.equal(page.byId('capture-feedback').textContent, 'Capture is unavailable.');
+  assert.deepEqual(page.posted, [{ action: 'manual_capture', member: 'a', enabled: true }]);
+});
+
+test('the account menu keeps the signed-in name separate from the saved workspace and page titles', async () => {
+  const page = accountPage({ answer: () => ({ status: 200, body: member('admin') }) });
+  await page.settle();
+  page.byId('workspace-form').elements.name.value = 'Unsaved edit';
+  const model = page.settings();
+  assert.equal(model.title, 'Settings');
+  assert.equal(model.member, 'Test Person');
+  assert.equal(model.workspace, 'Test Fleet');
+  assert.equal(model.role, 'Admin');
+  assert.deepEqual(page.posted, []);
 });
 
 test('a link that is used up or expired says so before the form, and the check uses nothing up', async () => {

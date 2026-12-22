@@ -11,6 +11,8 @@ export interface DeviceRow {
   host: string;
   platform?: string;
   factor?: string;
+  model?: string;
+  state?: string;
   detail: string;
   status: { tone: string; text: string };
   waiting: string;
@@ -152,12 +154,14 @@ export interface DeviceViews {
 }
 
 export interface FleetView {
-  view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions';
+  view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions' | 'search';
+  openList?: (href: string) => boolean;
   sessions: { rows: ActiveSession[]; selected: string | null; grace: string };
   runs: RunResults | null;
   library: BuildLibrary | null;
   picker?: BuildPicker | null;
   title: string;
+  logo?: string | null;
   member: string;
   memberId: string;
   role?: string;
@@ -174,6 +178,7 @@ export interface FleetView {
   hidden: boolean;
   versions: SelectOption[];
   find: (next: FleetView['finding'], hidden: boolean) => void;
+  searchCatalog?: (path: string, method: 'GET', body: undefined, signal: AbortSignal) => Promise<unknown>;
   searchDevices?: (words: string) => { key: string; name: string; detail: string; open: () => void }[];
   groups: { key: string; label: string; entries: DeviceRow[] }[];
   waiting: ActiveSession[];
@@ -294,13 +299,14 @@ export interface RunFlow extends Outcome {
 }
 
 export interface RunDetails extends RunSummary {
-  live?: Array<{ href: string; name: string; flow: string | null }>;
+  live?: Array<{ href: string; name: string; platform?: string; flow: string | null }>;
   deviceReset?: { devices: Array<Device & { cold: boolean; runReset: { done: string[]; failed: string[] } }> };
   flows: RunFlow[];
 }
 
 export interface RunList {
   items: RunSummary[];
+  filtering?: boolean;
   live?: boolean;
   toggle?: (enabled: boolean) => void;
   updates?: (() => void) | null;
@@ -313,7 +319,7 @@ export interface RunList {
 
 export type RunResults = { run: RunDetails; returning?: boolean } | RunList | { loading: true };
 
-const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+export const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 export function runSearchLink(context: string) {
   return `/?${new URLSearchParams({ context })}#runs`;
@@ -372,6 +378,14 @@ export function failureCause({ status, failureKind, flaky }: Outcome) {
 export function firstFailedStep(flow: RunFlow) {
   const index = flow.steps?.findIndex(step => step.status === 'failed' || failureCause(step) !== null);
   return index === -1 ? undefined : index;
+}
+
+/** Open the same step the preview calls out, including a live step when nothing has failed. */
+export function previewStep(flow: RunFlow) {
+  const failure = firstFailedStep(flow);
+  if (failure !== undefined || flow.status !== 'running') return failure;
+  const active = flow.steps?.findIndex(step => step.status === 'running');
+  return active === -1 ? undefined : active;
 }
 
 // A selector patch refers to the original step position, even in a filtered preview.
@@ -450,6 +464,13 @@ export function outcomeLabel(result: Outcome): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+/** Zero is a placeholder until execution starts, but a measured result for a fast step. */
+export function runDuration({ status, durationMs }: Pick<RunFlow, 'status' | 'durationMs'>) {
+  if (durationMs == null || status === 'pending' || status === 'not-run' || status === 'skipped'
+    || (status === 'running' && durationMs === 0)) return '';
+  return elapsed(durationMs);
+}
+
 export function elapsed(milliseconds: number | null | undefined): string {
   if (milliseconds == null || !Number.isFinite(milliseconds) || milliseconds < 0) return '—';
   if (milliseconds < 1000) return `${milliseconds} ms`;
@@ -467,7 +488,9 @@ export interface TeamMember {
   email: string;
   role: string;
   joined: string;
-  change: ((button: HTMLButtonElement, action: MemberAction, role?: string) => Promise<boolean>) | null;
+  emailDelivery?: boolean;
+  change: ((button: HTMLButtonElement, action: MemberAction, role?: string, emailLink?: boolean,
+    onError?: (message: string) => void) => Promise<boolean>) | null;
 }
 
 export function memberFocusOrder(visible: TeamMember[], id: string) {
@@ -487,6 +510,7 @@ export function filterMembers(members: TeamMember[], query: string) {
 
 export interface SettingsView {
   view: 'settings';
+  leave?: () => void;
   profile?: import('./profileSettings.ts').ProfileSettings | null;
   tokens?: import('./tokenSettings.ts').TokenSettings | null;
   hooks?: import('./hookSettings.ts').HookSettings | null;
@@ -494,6 +518,8 @@ export interface SettingsView {
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; reset?: boolean; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];
   title: string;
+  workspace?: string;
+  logo?: string | null;
   member: string;
   role: string;
   tabs: { label: string; href: string; active: boolean }[];
@@ -589,7 +615,7 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
     for (const app of library.apps) {
       add({ key: `app:${app.id}`, group: 'Apps', label: app.name, icon: '/#builds', run: () => library.selectApp(app.id) });
     }
-    for (const build of library.items ?? []) {
+    for (const build of library.loading ? [] : library.items ?? []) {
       add({ key: `build:${build.id}`, group: 'Builds', label: build.title, detail: build.version, icon: '/#builds', run: build.open });
     }
   }

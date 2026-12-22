@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { FilterShortcuts } from './Filters.tsx';
+import { Keys } from './ShortcutGuide.tsx';
 import { listMove } from './listKeys.ts';
 
 type Kind = 'build' | 'run';
@@ -38,7 +39,7 @@ export function PreviewDialog({ kind, itemKey, index, count, move, open, close, 
     return () => popup.close();
   }, []);
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [itemKey]);
-  return <dialog ref={dialog} aria-labelledby={`preview-${kind}-title`} className="w-[min(580px,94vw)] border border-border p-0 text-[13px] text-foreground"
+  return <dialog ref={dialog} aria-labelledby={`preview-${kind}-title`} className="fleet-preview w-[min(560px,94vw)] p-0"
     onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}
     onKeyDown={event => {
       const action = listMove(event.nativeEvent, false, enabled);
@@ -50,20 +51,21 @@ export function PreviewDialog({ kind, itemKey, index, count, move, open, close, 
         if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) open(); }
       }
     }}>
-    <div className="flex max-h-[min(80dvh,720px)] flex-col">
-      <div className="flex items-center gap-1 border-b border-border px-3 py-2">
-        <h2 id={`preview-${kind}-title`} ref={heading} tabIndex={-1} className="flex-1 font-medium outline-none" aria-live="polite">
+    <div className="fleet-preview-frame" data-kind={kind}>
+      <div className="flex items-center border-b border-input py-2">
+        <h2 id={`preview-${kind}-title`} ref={heading} tabIndex={-1} className="flex-1 outline-none" aria-live="polite" aria-atomic="true">
           {kind === 'run' ? 'Run' : 'Build'} preview <span className="ml-1 text-xs text-muted-foreground tabular-nums">{index + 1} of {count}</span>
         </h2>
         <Button variant="ghost" size="icon-sm" aria-label={`Previous ${kind}`} disabled={!index} onClick={() => move(-1)}><ChevronUp size={16} /></Button>
         <Button variant="ghost" size="icon-sm" aria-label={`Next ${kind}`} disabled={index === count - 1} onClick={() => move(1)}><ChevronDown size={16} /></Button>
+        <span className="mx-1 h-4 w-px bg-input" aria-hidden />
         <Button variant="ghost" size="icon-sm" aria-label="Close preview" onClick={close}><X size={15} /></Button>
       </div>
-      <div key={itemKey} className="overflow-y-auto overscroll-contain p-3">
+      <div key={itemKey} className="fleet-preview-body thin-scroll overflow-y-auto overscroll-contain">
         {children}
       </div>
-      <footer className="flex items-center justify-between gap-2 border-t border-border px-4 py-2">
-        <span className="text-xs text-secondary">↑ ↓ Switch {kind}</span>
+      <footer className="flex items-center justify-between gap-2 border-t border-input py-3">
+        <span className="flex items-center gap-2 text-xs text-secondary"><Keys keys={['↑', '↓']} />Switch {kind}</span>
         {action}
       </footer>
     </div>

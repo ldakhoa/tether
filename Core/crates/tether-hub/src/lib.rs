@@ -39,6 +39,7 @@ mod library;
 mod notices;
 pub mod origin;
 mod page;
+mod public_https;
 mod runs;
 pub mod secrets;
 mod shares;
