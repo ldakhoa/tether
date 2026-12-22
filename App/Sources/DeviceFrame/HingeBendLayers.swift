@@ -172,14 +172,7 @@ final class HingeBendLayers {
         }
     }
 
-    /// Shows `contents` (the framebuffer surface) on both copies' screens.
-    func setScreenContents(_ contents: Any?) {
-        for drawing in [upperDrawing, lowerDrawing] {
-            drawing.screenLayer.contents = contents
-        }
-    }
-
-    /// The copies' screen layers, to tell Core Animation a surface was drawn into in place.
+    /// Both copies' screens, for the picture.
     var screenLayers: [CALayer] { [upperDrawing.screenLayer, lowerDrawing.screenLayer] }
 
     func setAppearance(dark: Bool) {

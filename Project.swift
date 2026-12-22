@@ -342,6 +342,7 @@ let project = Project(
                 .package(product: "TetherInspectorTesting"),
                 .package(product: "TetherLookin"),
                 .package(product: "TetherPhysical"),
+                .package(product: "TetherPresentation"),
                 .package(product: "TetherPrompts"),
                 .package(product: "TetherRecording"),
                 .package(product: "TetherRemoteHost"),

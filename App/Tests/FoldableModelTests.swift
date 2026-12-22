@@ -8,6 +8,7 @@ import simd
 import Testing
 import TetherCore
 import TetherCoreTesting
+import TetherPresentation
 @testable import Tether
 
 private let innerScreen = CGSize(width: 669, height: 951)
@@ -557,7 +558,7 @@ struct FoldableXcodeModelTests {
         layers.update(Self.layout(.cover, coverScreen, coverShape, .portrait), hingeAngle: nil, animated: false)
         try await waitUntilDrawn(layers)
         #expect(!layers.showsOutgoingPicture)
-        layers.outgoingPicture = CGImage.solid(gray: 0.6)
+        layers.outgoingPicture = Self.lastPicture()
         layers.update(Self.layout(.inner, innerScreen, innerShape, .landscapeRight), hingeAngle: 130, animated: true)
         // From the moment the display changes, not from the model's next frame.
         #expect(layers.showsOutgoingPicture)
@@ -583,7 +584,7 @@ struct FoldableXcodeModelTests {
         let layers = try FoldableModelLayers(model: model, view: nil)
         layers.update(Self.layout(.inner, innerScreen, innerShape, .landscapeRight), hingeAngle: 180, animated: false)
         try await waitUntilDrawn(layers)
-        layers.outgoingPicture = CGImage.solid(gray: 0.6)
+        layers.outgoingPicture = Self.lastPicture()
         layers.update(Self.layout(.cover, coverScreen, coverShape, .portrait), hingeAngle: 0, animated: true)
         #expect(layers.showsOutgoingPicture)
         // The cover's area, frame by frame, and whether the inner picture showed with it.
@@ -607,7 +608,7 @@ struct FoldableXcodeModelTests {
         #expect(shown.allSatisfy { $0.area * facing <= 0 })
 
         // Shown without a fold (a new window, a new device), there is nothing to carry away.
-        layers.outgoingPicture = CGImage.solid(gray: 0.6)
+        layers.outgoingPicture = Self.lastPicture()
         layers.update(Self.layout(.inner, innerScreen, innerShape, .landscapeRight), hingeAngle: 180, animated: false)
         #expect(!layers.showsOutgoingPicture)
         layers.stop()
@@ -630,7 +631,7 @@ struct FoldableXcodeModelTests {
         layers.advance(by: 1.0 / 60)
         #expect(!layers.isDrawn)
         // …when the cover display takes over.
-        layers.outgoingPicture = CGImage.solid(gray: 0.6)
+        layers.outgoingPicture = Self.lastPicture()
         layers.update(Self.layout(.cover, coverScreen, coverShape, .portrait), hingeAngle: 0, animated: true)
         try await waitUntilDrawn(layers)
         #expect(shown == [true])
@@ -707,6 +708,11 @@ struct FoldableXcodeModelTests {
         // Before the model has drawn its next frame, the cover's picture is still where it was.
         #expect((Self.gray(try #require(Self.render(layer, size: size)), at: probe) ?? 0) > 30)
         view.stop()
+    }
+
+    /// What a display showed last, as the mirror hands it to the model when the device turns from it.
+    private static func lastPicture() -> PictureLayer {
+        FramePresenter(showing: FakeDisplay(pixelSize: CGSize(width: 64, height: 64), scale: 1).latestFrame).makeLayer()
     }
 
     /// The mirror's layout of `display` in a view of `size`, as `MirrorNSView` hands it over.

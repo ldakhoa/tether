@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import simd
+import TetherPresentation
 
 /// Draws the foldable iPhone with Xcode's model, moving as Device Hub moves it.
 ///
@@ -15,7 +16,7 @@ import simd
 @MainActor
 final class FoldableModelLayers: NSObject {
     let layer = CALayer()
-    /// The display's picture; its contents are the framebuffer surface, in native orientation.
+    /// Where the display's picture goes, in native orientation.
     let screenLayer = CALayer()
     /// The last picture of the display just left, on its panel while that half turns away.
     let outgoingLayer = CALayer()
@@ -101,11 +102,11 @@ final class FoldableModelLayers: NSObject {
     /// The last picture of the display being left, for its half to carry away as the device
     /// opens or closes; nil when there is none to show. Set it before the update that changes the
     /// display.
-    var outgoingPicture: Any? {
+    var outgoingPicture: PictureLayer? {
         didSet {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            outgoingLayer.contents = outgoingPicture
+            PictureLayer.set(outgoingPicture, in: outgoingLayer)
             CATransaction.commit()
             if outgoingPicture == nil, outgoing != nil { endOutgoing() }
         }
