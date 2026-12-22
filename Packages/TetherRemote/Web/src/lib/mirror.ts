@@ -3,7 +3,7 @@
 // the Mac window shows it. Decoded frames wait in a small queue and an animation-frame loop shows
 // them on the display's refresh; `Presenter` (presenter.ts) decides which frame each refresh shows.
 
-import { displayFps, measureDisplayRate } from './displayRate.ts';
+import { displayFps, onDisplayFps } from './displayRate.ts';
 import {
   catalogEntry,
   foldableDisplayKind,
@@ -462,6 +462,12 @@ export class Mirror {
       this.#scheduleResize();
       this.#syncFoldableModel();
     };
+    if (this.#followsDisplayRate) {
+      this.#cleanups.push(onDisplayFps((fps) => {
+        this.#maxFps = fps;
+        this.#scheduleResize();
+      }));
+    }
     window.addEventListener('resize', onResize);
     this.#cleanups.push(() => window.removeEventListener('resize', onResize));
     if (typeof globalThis.matchMedia === 'function') {
@@ -902,11 +908,7 @@ export class Mirror {
     const maxLongSide = this.#recording?.longSide ?? streamLongSide(this.#connection.config, device?.platform, wanted);
     const start = this.#pendingStart = new AbortController();
     this.#requestedLongSide = maxLongSide;
-    if (this.#followsDisplayRate) {
-      this.#maxFps = displayFps();
-      // The window may have moved to another display since: the next stream asks for that one's rate.
-      measureDisplayRate();
-    }
+    if (this.#followsDisplayRate) this.#maxFps = displayFps();
     this.#streamFps = this.#targetFps();
     try {
       await this.#connection.startStream(

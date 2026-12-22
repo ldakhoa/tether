@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { displayFps, measureDisplayRate } from '../../Web/src/lib/displayRate.ts';
+import { displayFps, followDisplayRate } from '../../Web/src/lib/displayRate.ts';
 import { Mirror } from '../../Web/src/lib/mirror.ts';
 
 /** A page whose window can move to another display, with one mirror on it. */
@@ -144,11 +144,40 @@ class Page {
 /** Longer than a mirror waits before it asks for another stream. */
 const SETTLED_MS = 1000;
 
+test('a stream follows the refresh rate of the display its window moves to', async (t) => {
+  const page = new Page(t);
+  const stop = followDisplayRate();
+  page.refresh(40);
+  assert.equal(displayFps(), 60);
+  const mirror = await page.live();
+  try {
+    t.mock.timers.tick(SETTLED_MS);
+    const before = page.requests.length;
+    assert.deepEqual(page.requests.map(({ maxFps }) => maxFps), Array(before).fill(60));
+    // The same size and pixel ratio, so nothing but the display's place tells it apart.
+    page.display = { ...page.display, availLeft: 1920, hz: 120 };
+    t.mock.timers.tick(2000);
+    page.refresh(40);
+    assert.equal(displayFps(), 120);
+    t.mock.timers.tick(SETTLED_MS);
+    assert.equal(page.requests.length, before + 1);
+    assert.equal(page.requests.at(-1)!.maxFps, 120);
+    // A display measured once is not measured again while the window stays on it.
+    page.display.hz = 60;
+    t.mock.timers.tick(10_000);
+    page.refresh(40);
+    assert.equal(displayFps(), 120);
+  } finally {
+    mirror.destroy();
+    stop();
+  }
+});
+
 test('the software decoder gets no more than 60 pictures a second, also when a page falls back to it', async (t) => {
   const page = new Page(t);
   page.display.hz = 120;
   page.display.availLeft = 5000;
-  measureDisplayRate();
+  const stop = followDisplayRate();
   page.refresh(40);
   assert.equal(displayFps(), 120);
   const mirror = await page.live();
@@ -165,5 +194,6 @@ test('the software decoder gets no more than 60 pictures a second, also when a p
     assert.equal(page.requests.length, settled);
   } finally {
     mirror.destroy();
+    stop();
   }
 });
