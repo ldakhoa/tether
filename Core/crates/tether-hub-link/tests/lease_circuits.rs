@@ -60,6 +60,7 @@ impl HostActions for Mac {
             unavailable_reason: None,
             lab: None,
             tags: Vec::new(),
+            traits: Default::default(),
         }]
     }
 

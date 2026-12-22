@@ -32,6 +32,8 @@ pub enum Who {
     DeviceToken,
     /// The token of a Mac.
     HostToken,
+    /// A token for `tether-fleet admin`, made by an administrator.
+    AdminToken,
     /// A well-formed API token the hub never made, or has revoked.
     UnknownToken,
 }
@@ -49,6 +51,7 @@ impl Who {
             Who::WriteToken => "write token",
             Who::DeviceToken => "device token",
             Who::HostToken => "host token",
+            Who::AdminToken => "administrator token",
             Who::UnknownToken => "unknown token",
         }
     }
@@ -60,12 +63,13 @@ impl Who {
             Who::Admin | Who::Developer | Who::Qa | Who::Viewer => "signed-in member",
             Who::ViewToken | Who::WriteToken | Who::DeviceToken => "view, write or device token",
             Who::HostToken => "host token",
+            Who::AdminToken => "administrator token",
             Who::UnknownToken => "unknown or revoked token",
         }
     }
 
     /// Every kind of caller, in the order the guide lists them.
-    pub const ALL: [Who; 10] = [
+    pub const ALL: [Who; 11] = [
         Who::Nobody,
         Who::Admin,
         Who::Developer,
@@ -75,6 +79,7 @@ impl Who {
         Who::WriteToken,
         Who::DeviceToken,
         Who::HostToken,
+        Who::AdminToken,
         Who::UnknownToken,
     ];
 
@@ -373,6 +378,7 @@ pub fn table() -> Vec<Route> {
     routes.extend(devices());
     routes.extend(bookings());
     routes.extend(operations());
+    routes.extend(administration());
     routes.extend(watch());
     routes.extend(team());
     routes.extend(sign_in_proxy());
@@ -485,6 +491,12 @@ fn accounts() -> Vec<Route> {
         );
     }
     routes.push(token);
+    routes.push(
+        Route::new("POST /api/v1/admin/tokens")
+            .call(Admin, "/api/v1/admin/tokens", 200)
+            .json(json!({"name":"Night shift","days":30}))
+            .token(AdminToken, "/token"),
+    );
     let mut read = get(Route::new("GET /api/account"), Nobody);
     for (who, name, id) in [
         (Admin, "member_admin", "id_admin"),
@@ -496,7 +508,9 @@ fn accounts() -> Vec<Route> {
             .save(name, "/member_id")
             .save(id, "/profile/id");
         read = match who {
-            Admin => read.save("devtoken_admin", "/tokens/2/id"),
+            Admin => read
+                .save("devtoken_admin", "/tokens/2/id")
+                .save("mac_token", "/tokens/3/id"),
             Developer => read.save("devtoken_developer", "/tokens/0/id"),
             Qa => read.save("devtoken_qa", "/tokens/0/id"),
             _ => read,
@@ -609,6 +623,34 @@ fn team_settings() -> Vec<Route> {
             .call(Admin, "/api/account/logo", 200)
             .raw("image/png", png())
             .save("logo", "/logo"),
+    );
+    let picture = "/api/v1/profile/picture";
+    routes.push(
+        Route::new("PUT /api/v1/profile/picture")
+            .call(Viewer, picture, 400)
+            .raw("text/plain", b"not a picture".to_vec())
+            .call(Viewer, picture, 413)
+            .raw("image/png", vec![0; 2 * 1024 * 1024 + 1])
+            .call(Viewer, picture, 200)
+            .raw("image/png", png())
+            .save("picture", "/picture"),
+    );
+    routes.push(
+        Route::new("GET /api/v1/people/:id/picture/:version")
+            .probe("/api/v1/people/none/picture/none", json!({}))
+            .calls(&PEOPLE, "{picture}", 200)
+            .call(Admin, "/api/v1/people/none/picture/none", 404),
+    );
+    routes.push(Route::new("GET /api/v1/people/pictures").calls(
+        &PEOPLE,
+        "/api/v1/people/pictures",
+        200,
+    ));
+    routes.push(Route::new("GET /api/account").call(Viewer, "/api/account", 200));
+    routes.push(
+        Route::new("DELETE /api/v1/profile/picture")
+            .call(Viewer, picture, 200)
+            .call(Viewer, picture, 200),
     );
     routes.push(
         Route::new("GET /api/account/logo/:version")
@@ -786,6 +828,12 @@ fn devices() -> Vec<Route> {
             .call(DeviceToken, "/api/v1/baselines", 401)
             .header("origin", "https://hub.example.com"),
     );
+    routes.push(
+        Route::new("GET /api/v1/launch-defaults")
+            .call(DeviceToken, "/api/v1/launch-defaults", 200)
+            .call(DeviceToken, "/api/v1/launch-defaults", 401)
+            .header("origin", "https://hub.example.com"),
+    );
 
     let explain = |route: Route, query: &str, status| {
         route.call(
@@ -802,6 +850,11 @@ fn devices() -> Vec<Route> {
     let route = explain(route, "", 200);
     let route = explain(route, "?require=isolation=host,form=phone", 200);
     let route = explain(route, "?require=tag=ci", 200);
+    let route = explain(
+        route,
+        "?require=modelKey=apple/iphone-17-pro,retention=kept,isolation=vm",
+        200,
+    );
     let route = explain(
         route,
         "?sessionId={sim}&revision=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -1026,7 +1079,10 @@ fn bookings() -> Vec<Route> {
     let (denied, undecided, release) = (id(10), id(11), id(12));
     let route = post(route, &denied, "", 403, job("nightly"));
     let route = post(route, &undecided, "", 503, job("broken"));
-    let route = post(route, &release, "", 200, job("release"));
+    // Names no wait, so the receipt says the one `queue-wait` gave it.
+    let mut unnamed = job("release");
+    unnamed.as_object_mut().unwrap().remove("waitSeconds");
+    let route = post(route, &release, "", 200, unnamed);
     routes.push(post(route, &second, "", 200, waiting.clone()));
 
     let status = Route::new("GET /api/v1/bookings/:id");
@@ -1134,7 +1190,8 @@ fn away() -> Vec<Route> {
             .until("/items/0/reason", "host_offline"),
         Route::new("POST /api/v1/bookings/:id")
             .call(DeviceToken, &format!("/api/v1/bookings/{id}"), 503)
-            .json(json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60})),
+            // A booking that may not wait, which is what a refusal for an absent Mac takes.
+            .json(json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60,"waitSeconds":0})),
     ]
 }
 
@@ -1186,6 +1243,185 @@ fn operations() -> Vec<Route> {
         .call(Admin, &format!("{list}&cursor=none"), 400)
         .loose();
     vec![history, figures, own, sessions]
+}
+
+// MARK: Hub administration
+
+/// Every route an administrator token may use. The contract test compares this list with what the
+/// hub answers, so a new route is refused to such a token until someone adds it here.
+pub const FOR_ADMINISTRATOR_TOKENS: [&str; 16] = [
+    "GET /api/operations/events",
+    "GET /api/operations/usage",
+    "GET /api/v1/admin/devices",
+    "GET /api/v1/admin/devices/:device/tags",
+    "GET /api/v1/admin/holds",
+    "GET /api/v1/admin/hosts",
+    "GET /api/v1/admin/pools",
+    "GET /api/v1/admin/releases/:id",
+    "GET /api/v1/admin/settings",
+    "GET /api/v1/admin/status",
+    "GET /api/v1/admin/tokens",
+    "POST /api/v1/admin/holds/release",
+    "POST /api/v1/admin/hosts/:host/drain",
+    "POST /api/v1/admin/hosts/:host/resume",
+    "POST /api/v1/admin/tokens/revoke",
+    "PUT /api/v1/admin/devices/:device/tags",
+];
+
+/// What an administrator does without the fleet page, on the page and with a token for it.
+fn administration() -> Vec<Route> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let booking = format!("/api/v1/bookings/{now}-00000000-0000-4000-8000-000000000060");
+    let at = |path: &str| format!("/api/v1/admin/{path}");
+    let read = |name: &str| {
+        let path = at(name);
+        Route::new(&format!("GET {path}"))
+            .calls(&[Admin, AdminToken], &path, 200)
+            .call(AdminToken, &format!("{path}?format=text"), 200)
+    };
+    let mut routes = vec![
+        read("status"),
+        read("settings"),
+        read("hosts"),
+        read("pools"),
+    ];
+
+    // Tags from the hub, one of them the Mac's as well, and every reply that shows them.
+    let path = at("devices/{sim}/tags");
+    let unknown = at("devices/none/tags");
+    let tags = |route: Route, path: &str, status, tags: Value| {
+        route
+            .call(AdminToken, path, status)
+            .json(json!({"tags": tags}))
+    };
+    let route = Route::new("PUT /api/v1/admin/devices/:device/tags")
+        .probe(&unknown, json!({}))
+        .call(Admin, &path, 200)
+        .json(json!({"tags": ["ci", "demo"]}));
+    let route = tags(route, &path, 400, json!(["Not a tag"]));
+    routes.push(tags(route, &unknown, 404, json!(["demo"])));
+    routes.push(
+        Route::new("GET /api/v1/admin/devices/:device/tags")
+            .probe(&unknown, json!({}))
+            .calls(&[Admin, AdminToken], &path, 200)
+            .call(AdminToken, &format!("{path}?format=text"), 200)
+            .call(AdminToken, &unknown, 404),
+    );
+    routes.push(read("devices"));
+    routes.push(Route::new("GET /api/fleet").call(Admin, "/api/fleet", 200));
+    let shown = [
+        ("GET /api/v1/devices", "/api/v1/devices?tag=ci,demo"),
+        (
+            "GET /api/v1/devices/explain",
+            "/api/v1/devices/explain?sessionId={sim}&revision={sim_rev}&require=tag=demo",
+        ),
+    ];
+    for (id, path) in shown {
+        routes.push(
+            Route::new(id)
+                .call(DeviceToken, path, 200)
+                .until("/items/0/tagSources/demo/0", "hub"),
+        );
+    }
+    routes.push(tags(
+        Route::new("PUT /api/v1/admin/devices/:device/tags"),
+        &format!("{path}?format=text"),
+        200,
+        json!([]),
+    ));
+
+    // A booking to end. A member holds the Mac's iPad as well.
+    routes.push(
+        Route::new("POST /api/v1/bookings/:id")
+            .call(DeviceToken, &booking, 200)
+            .json(json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":600,"waitSeconds":30})),
+    );
+    routes.push(read("holds"));
+    let path = at("holds/release");
+    let post = |route: Route, status, body: Value| route.call(AdminToken, &path, status).json(body);
+    let route = Route::new("POST /api/v1/admin/holds/release")
+        .call(Admin, &path, 400)
+        .json(json!({"token":"none","run":"none"}));
+    let route = post(route, 404, json!({"holds":["none"]}));
+    let route = post(route, 404, json!({"host":"none"}));
+    let route = post(route, 409, json!({"all":true}));
+    let route = route
+        .call(AdminToken, &format!("{path}?format=text"), 202)
+        .json(json!({"token":"{devtoken_admin}","yes":true,"reason":"Needed for a demonstration."}))
+        .save("release", "/id");
+    routes.push(route);
+    let progress = at("releases/{release}");
+    routes.push(
+        Route::new("GET /api/v1/admin/releases/:id")
+            .calls(&[Admin, AdminToken], &progress, 200)
+            .call(AdminToken, &format!("{progress}?format=text"), 200)
+            .call(AdminToken, &at("releases/none"), 404),
+    );
+    routes.push(
+        Route::new("GET /api/v1/bookings/:id")
+            .call(DeviceToken, &booking, 200)
+            .until("/code", "ended_by_operator"),
+    );
+
+    for action in ["drain", "resume"] {
+        let path = at(&format!("hosts/{{host_id}}/{action}"));
+        routes.push(
+            Route::new(&format!("POST /api/v1/admin/hosts/:host/{action}"))
+                .probe(&at(&format!("hosts/none/{action}")), json!({}))
+                .calls(&[Admin, AdminToken], &path, 200)
+                .call(AdminToken, &format!("{path}?format=text"), 200)
+                .call(AdminToken, &at(&format!("hosts/none/{action}")), 404),
+        );
+    }
+
+    let path = at("tokens");
+    routes.push(
+        Route::new("POST /api/v1/admin/tokens")
+            .call(Admin, &path, 400)
+            .json(json!({"name":"Too long","days":91}))
+            .call(Admin, &format!("{path}?format=text"), 200)
+            .json(json!({"name":"Spare","days":1,"person":"{id_admin}"}))
+            .save("spare_token", "/id"),
+    );
+    routes.push(read("tokens"));
+    let path = at("tokens/revoke");
+    let post = |route: Route, status, body: Value| route.call(AdminToken, &path, status).json(body);
+    let route = Route::new("POST /api/v1/admin/tokens/revoke")
+        .call(Admin, &path, 400)
+        .json(json!({"tokens":["none"],"person":"none"}));
+    let route = post(route, 404, json!({"tokens":["none"]}));
+    // Without its token a Mac is out of the fleet.
+    let route = post(route, 403, json!({"tokens":["{mac_token}"]}));
+    let route = post(route, 409, json!({"person":"{id_admin}"}));
+    let route = post(route, 200, json!({"unused_for":"90d","yes":true}));
+    routes.push(
+        route
+            .call(AdminToken, &format!("{path}?format=text"), 200)
+            .json(json!({"tokens":["{spare_token}"]})),
+    );
+    routes.push(Route::new("GET /api/v1/admin/tokens").call(Admin, &at("tokens"), 200));
+
+    // The history says who did it, by the token's id.
+    let events = "/api/operations/events";
+    routes.push(
+        Route::new("GET /api/operations/events")
+            .call(
+                AdminToken,
+                &format!("{events}?event=admin.hold-released"),
+                200,
+            )
+            .until("/entries/0/event", "admin.hold-released")
+            .call(AdminToken, &format!("{events}?format=text"), 200),
+    );
+    routes.push(Route::new("GET /api/operations/usage").call(
+        AdminToken,
+        "/api/operations/usage?format=text",
+        200,
+    ));
+    routes
 }
 
 // MARK: Watch

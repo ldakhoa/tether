@@ -43,6 +43,16 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         }
     }
 
+    @Test func theHubUpdatesTetherOnlyWhereTheOwnerSaysSo() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let hub = ["--hub", "https://fleet.example.com"]
+        #expect(try !DaemonOptions.parse(hub, environment: env).hubUpdates)
+        #expect(try DaemonOptions.parse(hub + ["--hub-updates"], environment: env).hubUpdates)
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(["--hub-updates"], environment: env) }
+        let worker = ["--fleet-agent-access", "--fleet-agents-only", "--fleet-simulator", "phone@runtime", "--hub-updates"]
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + worker, environment: env) }
+    }
+
     @Test func avdIdleExitRequiresExplicitAutomationHost() throws {
         let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
         let host = hub + ["--fleet-agents-only", "--android-only"]

@@ -86,6 +86,7 @@ fn device(text: &str) -> Result<DeviceSummary, String> {
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     })
 }
 

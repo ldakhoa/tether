@@ -986,3 +986,143 @@ fn a_baseline_event_keeps_the_name_and_version_and_no_other_event_may_carry_one(
         ]
     );
 }
+
+const ONE: &str = "00000000-0000-0000-0000-00000000A001";
+
+fn device_event(
+    event: tether_hub_link::protocol::HostEventKind,
+    reason: &str,
+    count: Option<u32>,
+) -> tether_hub_link::protocol::HostEvent {
+    tether_hub_link::protocol::HostEvent {
+        event,
+        at: crate::fleet::now(),
+        device: Some(ONE.into()),
+        reason: Some(reason.into()),
+        count,
+    }
+}
+
+#[test]
+fn what_a_mac_says_of_a_device_is_a_typed_event_and_a_later_word_is_left_out() {
+    use tether_hub_link::protocol::HostEventKind as Kind;
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let sent = [
+        (Kind::Lost, "process_ended", None, "device.absence-detected"),
+        (Kind::Stopped, "restart", Some(3), "device.stopped"),
+        (Kind::Added, "simulator", None, "device.added"),
+        (Kind::Removed, "physical", None, "device.removed"),
+        (Kind::Tier, "slim-refused", None, "device.tier"),
+        (
+            Kind::CleanupRetried,
+            "waiting-90m",
+            Some(8),
+            "cleanup.retried",
+        ),
+        (
+            Kind::CleanupRecovered,
+            "waiting-2h",
+            Some(9),
+            "cleanup.recovered",
+        ),
+        (
+            Kind::CleanupAbandoned,
+            "waiting-0m",
+            Some(1),
+            "cleanup.abandoned",
+        ),
+    ];
+    let events = sent
+        .iter()
+        .map(|(kind, reason, count, _)| device_event(*kind, reason, *count))
+        .chain([device_event(Kind::Unknown, "later", None)])
+        .collect();
+    let now = tokio::time::Instant::now();
+    reports.receive(&journal, &sender("mac-1", 1), events, 0, now);
+    let kept: Vec<_> = journal
+        .kept()
+        .into_iter()
+        .map(|(event, _, detail)| (event.name(), detail.reason, detail.number, detail.device))
+        .collect();
+    let wanted: Vec<_> = sent
+        .iter()
+        .map(|(_, reason, count, name)| {
+            (
+                (*name).to_owned(),
+                Some((*reason).to_owned()),
+                count.map(i64::from),
+                Some(ONE.to_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(kept, wanted);
+}
+
+#[test]
+fn one_loss_is_one_event_whoever_sees_it_first() {
+    use std::time::Duration;
+    use tether_hub_link::protocol::HostEventKind as Kind;
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let start = tokio::time::Instant::now();
+    let from = sender("mac-1", 1);
+    let lost = || vec![device_event(Kind::Lost, "process_ended", None)];
+    let count = || numbers(&journal, Event::DeviceAbsent).len();
+    // The Mac's word is there, then the row goes: the hub has nothing to add.
+    reports.receive(&journal, &from, lost(), 0, start);
+    assert!(!reports.sees_lost("mac-1", ONE, start + Duration::from_secs(300)));
+    assert_eq!(count(), 1);
+    // Another Mac's device of the same ID is another device.
+    assert!(reports.sees_lost("mac-2", ONE, start));
+    // The hub was first: the Mac's word about the same loss makes no second event.
+    let next = start + Duration::from_secs(3600);
+    assert!(reports.sees_lost("mac-1", ONE, next));
+    reports.receive(&journal, &from, lost(), 0, next + Duration::from_secs(5));
+    assert_eq!(count(), 1);
+    // A later loss is a new one, also when the Mac connected again since.
+    let later = next + Duration::from_secs(3600);
+    reports.receive(&journal, &sender("mac-1", 2), lost(), 0, later);
+    assert_eq!(count(), 2);
+    // A Mac that says nothing (an older one) leaves the word to the hub.
+    assert!(reports.sees_lost("mac-1", "another", later));
+}
+
+#[test]
+fn a_loss_and_the_stop_after_a_hold_name_its_booking_and_nothing_else_does() {
+    use tether_hub_link::device_events::STOPPED_FOR_HOLD;
+    use tether_hub_link::protocol::HostEventKind as Kind;
+    let reports = super::host_events::Reports::default();
+    let now = crate::fleet::now();
+    let mut at = tokio::time::Instant::now();
+    let mut said = |kind, reason: &str| {
+        let journal = Journal::default();
+        // Far enough apart for each loss to be one of its own.
+        at += std::time::Duration::from_secs(3600);
+        let event = device_event(kind, reason, None);
+        reports.receive(&journal, &sender("mac-1", 1), vec![event], 0, at);
+        let mut kept = journal.kept();
+        assert_eq!(kept.len(), 1);
+        kept.remove(0).2.booking
+    };
+    assert_eq!(said(Kind::Lost, "process_ended"), None);
+    reports.held("mac-1", ONE, Some("booking-1"), now);
+    assert_eq!(
+        said(Kind::Lost, "process_ended").as_deref(),
+        Some("booking-1")
+    );
+    assert_eq!(said(Kind::Stopped, "person"), None);
+    assert_eq!(said(Kind::Tier, "slim"), None);
+    // The device stops after its hold.
+    reports.let_go("mac-1", ONE, "another", now - 300);
+    reports.let_go("mac-1", ONE, "booking-1", now - 60);
+    assert_eq!(
+        said(Kind::Stopped, STOPPED_FOR_HOLD).as_deref(),
+        Some("booking-1")
+    );
+    assert_eq!(said(Kind::Lost, "process_ended"), None);
+    // The next hold came without a booking, so the old one has no part in it.
+    reports.held("mac-1", ONE, None, now);
+    assert_eq!(said(Kind::Lost, "process_ended"), None);
+    assert_eq!(said(Kind::Stopped, STOPPED_FOR_HOLD), None);
+}

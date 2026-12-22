@@ -62,6 +62,7 @@ pub const KEPT: &[&str] = &[
     "TETHER_SERVE_COMPONENT_INSTALLS",
     "TETHER_SERVE_ACCEPT_ANDROID_LICENSES",
     "TETHER_ANDROID_EMULATOR_TRANSPORT",
+    "TETHER_ANDROID_AGENT_DEX",
     "TETHER_MAX_SIZE",
     "TETHER_IOS_MAX_SIZE",
     "TETHER_ANDROID_MAX_SIZE",
@@ -94,10 +95,18 @@ pub const KEPT: &[&str] = &[
     "TETHER_HUB_BOOKING_RECORDS",
     "TETHER_HUB_ADMISSION_TIMEOUT",
     "TETHER_HUB_AGENTS_ONLY_MACS",
+    "TETHER_HUB_ADMIN_TOKENS",
     "TETHER_HUB_COMPONENT_ANDROID",
     "TETHER_HUB_COMPONENT_INSTALLS",
     "TETHER_HUB_COMPONENT_IOS",
     "TETHER_HUB_RECORDING_LIMIT",
+    "TETHER_HUB_HOST_REPLY_WAIT",
+    "TETHER_HUB_QUEUE_WAIT",
+    "TETHER_HUB_QUEUE_WAIT_MAX",
+    "TETHER_HUB_ROUTING",
+    "TETHER_HUB_LOAD_HISTORY",
+    "TETHER_HUB_BUILD_UNPACKED_MAX",
+    "TETHER_HUB_MIN_FREE_DISK",
     "TETHER_HUB_SMTP_CONFIG",
     "TETHER_HUB_SMTP_HOST",
     "TETHER_HUB_SMTP_FROM",
@@ -122,6 +131,7 @@ pub const PATHS: &[&str] = &[
     "ANDROID_EMULATOR_HOME",
     "ANDROID_SDK_HOME",
     "JAVA_HOME",
+    "TETHER_ANDROID_AGENT_DEX",
     "DEVELOPER_DIR",
     "TETHER_DAEMON",
     "TETHER_SIM_DEVICE_SET",
@@ -145,12 +155,12 @@ pub const SECRETS: &[(&str, &[Kind], &str)] = &[
     (
         "TETHER_HUB_ADMIN_PASSWORD",
         &[Kind::Hub],
-        "Create the first administrator with `tether hub admin init` before installing, then install without TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD.",
+        "Create the first administrator with `tether hub init` or `tether hub admin init` before installing, then install without TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD.",
     ),
     (
         "TETHER_HUB_ADMIN_EMAIL",
         &[Kind::Hub],
-        "Create the first administrator with `tether hub admin init` before installing, then install without TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD.",
+        "Create the first administrator with `tether hub init` or `tether hub admin init` before installing, then install without TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD.",
     ),
     (
         "TETHER_HUB_SMTP_PASSWORD",
@@ -162,6 +172,7 @@ pub const SECRETS: &[(&str, &[Kind], &str)] = &[
         &[Kind::Hub],
         "Keep the SMTP password in a file only you can read and name it in TETHER_HUB_SMTP_PASSWORD_FILE.",
     ),
+    ("TETHER_HUB_ADMIN_TOKEN", &[], ""),
     ("TETHER_HUB_API_TOKEN", &[], ""),
     ("TETHER_HUB_RUN_TOKEN", &[], ""),
     ("TETHER_AUTH_TOKEN", &[], ""),
@@ -170,10 +181,6 @@ pub const SECRETS: &[(&str, &[Kind], &str)] = &[
 /// `TETHER_…` names the configuration guide lists that are neither kept nor secret, and why a
 /// service does without them.
 pub const ELSEWHERE: &[(&str, &str)] = &[
-    (
-        "TETHER_ANDROID_AGENT_DEX",
-        "belongs to the Android worker without a Mac, which no service runs yet",
-    ),
     (
         "TETHER_DEVICE",
         "picks a device for one command, not for a service",
@@ -189,6 +196,10 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
     (
         "TETHER_FLEET_SESSION",
         "names one person's device session for the commands they run",
+    ),
+    (
+        "TETHER_HUB_ADMIN_TOKEN_FILE",
+        "names the token file of the administrator's commands a person runs",
     ),
     (
         "TETHER_HUB_API_TOKEN_FILE",

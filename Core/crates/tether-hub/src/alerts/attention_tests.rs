@@ -292,3 +292,29 @@ fn every_guide_an_item_points_to_has_that_heading() {
         );
     }
 }
+
+#[test]
+fn a_cleanup_only_a_person_can_finish_is_listed_until_it_recovers() {
+    let mut watch = Watch::default();
+    tell(
+        &mut watch,
+        Event::CleanupAbandoned,
+        START,
+        Some("waiting-0m"),
+        Some("one"),
+    );
+    let items = list(&mut watch, START + 1, &live(), &facts());
+    assert_eq!(kinds(&items), ["cleanup.unconfirmed"]);
+    assert_eq!(items[0]["device_id"], "one");
+    // Another attempt changes nothing for the person: the journal does not even keep it here.
+    let detail = Detail::mac("studio", Some("Studio Mac")).device("one");
+    assert!(!uses(Event::CleanupRetried, &detail));
+    tell(
+        &mut watch,
+        Event::CleanupRecovered,
+        START + 2,
+        Some("waiting-1m"),
+        Some("one"),
+    );
+    assert!(list(&mut watch, START + 3, &live(), &facts()).is_empty());
+}

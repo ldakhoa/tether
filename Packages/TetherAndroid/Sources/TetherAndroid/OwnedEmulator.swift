@@ -7,6 +7,8 @@ struct OwnedEmulator: Sendable {
     let name: String
     let process: Process
     let ports: AndroidBackend.LaunchPorts
+    /// What an emulator that is leased out is kept from; nil for a person's own.
+    let isolation: EmulatorIsolation?
 
     func verify(_ emulator: RunningEmulator) throws {
         let pid = process.processIdentifier
@@ -32,10 +34,13 @@ struct OwnedEmulator: Sendable {
 /// Handle to one headless child. There is deliberately no attach-by-name path.
 /// The caller owns the private AVD files and may retire them only after stop.
 public final class DedicatedEmulator: Sendable {
-    private let owner: OwnedEmulator
+    let owner: OwnedEmulator
     private let device: DeviceDescriptor
     private let avd: AVD
     private let heartbeat: Task<Void, Never>
+    /// The emulator's own temporary folder. The daemon that joins the Wi-Fi of all emulators it
+    /// finds looks for them there, and workers are not each other's neighbours.
+    private let temporary: URL
 
     /// A negative filter for ordinary backends, never proof of ownership.
     /// SDK discovery can include live guests from other AVD homes.
@@ -75,20 +80,27 @@ public final class DedicatedEmulator: Sendable {
         let ports = try AndroidBackend.LaunchPorts.select(
             consoles: Array(stride(from: consoles.lowerBound, through: consoles.upperBound, by: 2)), grpcBase: nil,
             occupied: Set(running.flatMap { [$0.consolePort, $0.adbPort, $0.grpcPort].compactMap { $0 } }),
-            available: LoopbackSocket.canBind(port:))
+            available: LoopbackSocket.canBind(port:), usable: { EmulatorIsolation.ports(console: $0).isFree })
+        let isolation = EmulatorIsolation.ports(console: ports.console)
+        let temporary = FileManager.default.temporaryDirectory.appending(
+            path: "tether-fleet-" + name.suffix(8), directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let process = Process()
-        process.executableURL = sdk.emulatorURL
-        process.arguments = AndroidBackend.emulatorArguments(
+        process.executableURL = EmulatorIsolation.sandbox
+        process.arguments = isolation.arguments(emulator: sdk.emulatorURL, AndroidBackend.emulatorArguments(
             avdName: name, consolePort: ports.console, grpcPort: ports.grpc, coldBoot: false
-        ) + ["-no-snapshot", "-idle-grpc-timeout", String(idleSeconds)]
-        process.environment = Self.launchEnvironment(sdk: sdk, from: ProcessInfo.processInfo.environment)
+        ) + ["-no-snapshot", "-idle-grpc-timeout", String(idleSeconds)])
+        process.environment = Self.launchEnvironment(
+            sdk: sdk, temporary: temporary, from: ProcessInfo.processInfo.environment)
         let log = try AndroidBackend.openLog(port: ports.console)
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = log
         process.standardError = log
         self.device = device
         self.avd = avd
-        self.owner = OwnedEmulator(name: name, process: process, ports: ports)
+        self.temporary = temporary
+        self.owner = OwnedEmulator(name: name, process: process, ports: ports, isolation: isolation)
         // Port selection and discovery can take time. Recheck the worker's
         // files immediately before handing its home to the emulator.
         try beforeLaunch()
@@ -100,9 +112,15 @@ public final class DedicatedEmulator: Sendable {
     }
 
     /// Only what an emulator needs of the worker's environment. It must trust the adb key Tether
-    /// connects with, also when `ANDROID_SDK_HOME` says where that is.
-    static func launchEnvironment(sdk: AndroidSDK, from environment: [String: String]) -> [String: String] {
-        var passed = environment.filter { ["TMPDIR", "PATH", "USER", "LOGNAME", "LANG"].contains($0.key) }
+    /// connects with, also when `ANDROID_SDK_HOME` says where that is. It announces itself to no
+    /// adb server: nothing listens on port 1, and whoever has an adb server on this Mac is not to
+    /// find a worker's emulator in it.
+    static func launchEnvironment(
+        sdk: AndroidSDK, temporary: URL, from environment: [String: String]
+    ) -> [String: String] {
+        var passed = environment.filter { ["PATH", "USER", "LOGNAME", "LANG"].contains($0.key) }
+        passed["TMPDIR"] = temporary.path
+        passed["ANDROID_ADB_SERVER_PORT"] = "1"
         if environment["ANDROID_USER_HOME"]?.isEmpty == false || environment["ANDROID_SDK_HOME"]?.isEmpty == false {
             passed["ANDROID_USER_HOME"] = AdbKey.defaultURL(environment: environment).deletingLastPathComponent().path
         }
@@ -123,6 +141,11 @@ public final class DedicatedEmulator: Sendable {
                     let client = try GRPCClient(port: owner.ports.grpc, bearerToken: row.grpcToken)
                     defer { client.close() }
                     _ = try await EmulatorController(client: client).status()
+                    // Android's network daemon writes its own rules when it restarts. Only an
+                    // answer counts: a guest that is still booting gives none.
+                    if owner.isolation != nil, await AndroidBackend.hasFinishedBooting(row), try await !EmulatorIsolation.close(row) {
+                        owner.process.terminate()
+                    }
                 } catch {
                     // A missing announcement during boot is transient. If
                     // verification keeps failing, let the SDK expire the VM.
@@ -156,11 +179,26 @@ public final class DedicatedEmulator: Sendable {
             if let row = try Self.announcement(owner), (try? owner.verify(row)) != nil,
                await AndroidBackend.hasFinishedBooting(row) {
                 try owner.verify(row)
+                // Before the device is offered to anyone.
+                guard try await EmulatorIsolation.close(row) else {
+                    throw DeviceError.operationFailed(
+                        "Android did not take the rule that keeps apps from its adb daemon, so the emulator is not offered.")
+                }
                 return
             }
             try await Task.sleep(for: .milliseconds(500))
         }
         throw DeviceError.timedOut("the dedicated Android emulator to start")
+    }
+
+    /// What the booted guest and its configuration say of the device. A guest that does not answer
+    /// leaves out what only it can say.
+    public func facts() async -> DeviceFacts {
+        var guest: AndroidGuestFacts?
+        if let row = try? Self.announcement(owner), (try? owner.verify(row)) != nil {
+            guest = await AndroidGuestFacts.read(row)
+        }
+        return AndroidBackend.facts(for: avd, guest: guest)
     }
 
     /// The child process ended, by itself or otherwise. Never proof that its AVD is free.
@@ -210,6 +248,7 @@ public final class DedicatedEmulator: Sendable {
             guard ContinuousClock.now < deadline else { throw DeviceError.timedOut("the Fleet emulator to exit") }
             try await Task.sleep(for: .milliseconds(250))
         }
+        try? FileManager.default.removeItem(at: temporary)
         guard !AndroidSDK.runningEmulators().contains(where: { $0.avdName == owner.name }) else {
             throw DeviceError.operationFailed("Another process still reports the Fleet AVD.")
         }

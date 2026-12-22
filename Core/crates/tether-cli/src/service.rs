@@ -12,6 +12,7 @@ use tether_service::Kind;
 use tether_service::command::{self as service, Prepared, Problem, Situation, exit};
 use tether_service::log::Capture;
 use tether_service::manager::{Live, belongs_to};
+use tether_service::workers::this_program;
 
 use crate::spec::Action;
 use crate::{Invocation, read_invocation};
@@ -110,23 +111,34 @@ pub fn run(words: &[String], only: Option<Kind>) -> i32 {
             return exit::USAGE;
         }
     };
-    let prepare = |kind: Kind, options: &[String], situation: &Situation| {
-        prepare(kind, options, situation, &|name| {
-            situation.variable(name, &environment)
-        })
-    };
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     // The build this program belongs to: the variable, else the app bundle around it, so the
     // CLI inside a Debug app writes Debug names.
     service::run(
         &request,
-        &prepare,
+        &prepare_here,
         service_identity(),
         program,
         &mut out,
         &mut err,
     )
+}
+
+/// `tether update`: Tether itself, and the services that run from the same installation.
+pub fn update(words: &[String]) -> i32 {
+    tether_update::command::run(words, service_identity(), &prepare_here)
+}
+
+/// Checks a service's options with this machine's environment.
+fn prepare_here(
+    kind: Kind,
+    options: &[String],
+    situation: &Situation,
+) -> Result<Prepared<'static>, Problem> {
+    prepare(kind, options, situation, &|name| {
+        situation.variable(name, &environment)
+    })
 }
 
 fn service_identity() -> Option<tether_service::Identity> {
@@ -239,15 +251,6 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
-fn this_program() -> Result<PathBuf, String> {
-    let current =
-        std::env::current_exe().map_err(|error| format!("Could not find this program: {error}"))?;
-    Ok(service::stable_program(
-        &current,
-        std::env::var("PATH").ok().as_deref(),
-    ))
-}
-
 /// Reads the environment; tests give their own.
 type Variable<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -272,7 +275,7 @@ fn prepare(
     match kind {
         Kind::Hub => prepare_hub(options, situation, variable),
         Kind::Mac => prepare_mac(options, situation, variable),
-        Kind::Workers => prepare_workers(options),
+        Kind::Workers => prepare_workers(options, situation),
     }
 }
 
@@ -519,25 +522,13 @@ fn prepare_mac(
     })
 }
 
-/// How long the workers must keep running before `install` counts them as up.
-const WORKERS_STEADY_POLLS: u32 = 8;
-
-fn prepare_workers(options: &[String]) -> Result<Prepared<'static>, Problem> {
-    let home = home();
-    let options = service::absolute_options(options, &[], &home);
-    let Some((file, rest)) = options.split_first() else {
-        return Err(Problem::Usage(
-            "Name the workers file: tether service install workers <workers.json>.".into(),
-        ));
-    };
-    let file =
-        tether_service::files::absolute(file, &home, &std::env::current_dir().unwrap_or_default());
-    if !file.is_file() {
-        return Err(Problem::Failed(format!(
-            "There is no workers file at {}.",
-            file.display()
-        )));
-    }
+fn prepare_workers(
+    options: &[String],
+    situation: &Situation,
+) -> Result<Prepared<'static>, Problem> {
+    let (file, rest) =
+        tether_service::workers::file(options, &home(), "tether service install workers")?;
+    tether_service::workers::present(&file, situation)?;
     let tether = this_program()?;
     let beside = tether.with_file_name("tether-fleet");
     let program = if beside.is_file() {
@@ -551,33 +542,7 @@ fn prepare_workers(options: &[String]) -> Result<Prepared<'static>, Problem> {
             .find(|path| path.is_file())
             .ok_or_else(|| "tether-fleet is neither beside tether nor on PATH.".to_owned())?
     };
-    let mut arguments = vec![
-        "worker".to_owned(),
-        "run".to_owned(),
-        file.to_string_lossy().into_owned(),
-    ];
-    arguments.extend(rest.iter().cloned());
-    let mut polls = 0;
-    let ready = move || {
-        polls += 1;
-        if polls >= WORKERS_STEADY_POLLS {
-            Ok(())
-        } else {
-            Err("it has not kept running for two seconds yet".to_owned())
-        }
-    };
-    Ok(Prepared {
-        program,
-        arguments,
-        what: "this Mac's workers".into(),
-        ready: Box::new(ready),
-        notes: Vec::new(),
-        state: None,
-        default_state: None,
-        goal: None,
-        started_by: None,
-        occupied: Box::new(|| None),
-    })
+    tether_service::workers::prepared(program, &file, rest, situation)
 }
 
 #[cfg(test)]
@@ -1070,6 +1035,10 @@ mod tests {
             (
                 "--request",
                 "it belongs to hub admission test, not to serve",
+            ),
+            (
+                "--admin-password-file",
+                "only hub init reads it, once, and the hub's parser refuses it with serve",
             ),
         ];
         let refused = |long: &str| {

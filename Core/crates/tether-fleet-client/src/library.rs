@@ -396,11 +396,9 @@ pub fn booking_stats(client: &HttpClient) -> Result<Value, Problem> {
 /// This token's finished bookings since a duration ago (`24h`, `7d`), from the hub's history,
 /// which outlives restarts. A hub without the history refuses the query.
 pub fn booking_history(client: &HttpClient, since: &str) -> Result<Value, Problem> {
-    let valid = since.len() <= 8
-        && since.len() >= 2
-        && since.bytes().rev().skip(1).all(|b| b.is_ascii_digit())
-        && matches!(since.as_bytes()[since.len() - 1], b'm' | b'h' | b'd');
-    if !valid {
+    // Checked here too, so that only digits and a unit reach the query.
+    let plain = since.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !plain || since.len() > 8 || tether_hub_link::since::seconds(since).is_none() {
         return Err("Give --since as a duration such as 90m, 24h or 7d.".into());
     }
     let path = format!("/api/v1/bookings/stats?since={since}");

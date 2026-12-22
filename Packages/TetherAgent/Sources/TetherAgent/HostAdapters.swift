@@ -75,7 +75,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
             let options = BootOptions(serviceTier: device.serviceTier, slimChoice: device.serviceTier == nil ? device.isSlim : nil)
             stoppedAs.withLock { $0[deviceId] = options }
         }
-        try await bridging { try await registry.shutdown(id) }
+        try await stopping { try await registry.shutdown(id) }
     }
 
     /// `remember` keeps `slim` as the person's choice for this simulator (`SimulatorSlimChoices`),
@@ -158,18 +158,18 @@ final class RegistryDeviceHost: FfiDeviceHost {
     }
 
     func eraseSimulator(deviceId: String) async throws {
-        try await bridging { try await registry.eraseSimulator(DeviceID(deviceId)) }
+        try await stopping { try await registry.eraseSimulator(DeviceID(deviceId)) }
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
     func deleteDevice(deviceId: String) async throws {
-        try await bridging { try await registry.deleteDevice(DeviceID(deviceId)) }
+        try await stopping { try await registry.deleteDevice(DeviceID(deviceId)) }
         temporary.remove(deviceId)
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
     func wipeDeviceData(deviceId: String) async throws {
-        try await bridging { try await registry.wipeDeviceData(DeviceID(deviceId)) }
+        try await stopping { try await registry.wipeDeviceData(DeviceID(deviceId)) }
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 

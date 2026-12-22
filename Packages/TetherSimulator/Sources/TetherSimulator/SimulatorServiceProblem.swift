@@ -481,20 +481,50 @@ enum RunningProcesses {
     /// app, and Xcode 27's Device Hub with its helper.
     static let simulatorTools: Set<String> = ["xcodebuild", "Simulator", "DeviceHub", "DevicesTrampoline"]
 
+    /// The name of the simulator service, as far as the kernel keeps it (31 characters).
+    static let simulatorService = "com.apple.CoreSimulator.CoreSim"
+
+    /// Whether the simulator service that ran at `date` is gone: none runs, or the one that does
+    /// started later. False when the processes cannot be read.
+    static func simulatorServiceEnded(after date: Date) -> Bool {
+        guard let services = processes(named: { $0.hasPrefix(simulatorService) }) else { return false }
+        var started: Date?
+        for pid in services {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+            let start = Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+            started = min(started ?? start, start)
+        }
+        return ended(serviceStarted: started, after: date)
+    }
+
+    static func ended(serviceStarted started: Date?, after date: Date) -> Bool {
+        started.map { $0 > date } ?? true
+    }
+
     static func names() -> Set<String>? {
+        var names = Set<String>()
+        guard processes(named: { names.insert($0); return false }) != nil else { return nil }
+        return names
+    }
+
+    /// The processes whose name `matches`; nil when they cannot be read.
+    private static func processes(named matches: (String) -> Bool) -> [pid_t]? {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return nil }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
         let filled = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
         guard filled > 0 else { return nil }
-        var names = Set<String>()
+        var found: [pid_t] = []
         var buffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
         for pid in pids.prefix(Int(filled)) where pid > 0 {
             let length = buffer.withUnsafeMutableBufferPointer { proc_name(pid, $0.baseAddress, UInt32($0.count)) }
             if length > 0 {
-                names.insert(buffer.prefix(Int(length)).withUnsafeBufferPointer { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) })
+                let name = buffer.prefix(Int(length)).withUnsafeBufferPointer { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
+                if matches(name) { found.append(pid) }
             }
         }
-        return names
+        return found
     }
 }

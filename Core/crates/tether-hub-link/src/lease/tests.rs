@@ -1155,6 +1155,7 @@ fn reason_in_state(registry: &Registry, device: &str, state: &str) -> Option<Str
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     };
     registry.mark(&mut row);
     row.unavailable_reason
@@ -1318,6 +1319,7 @@ async fn a_failed_cleanup_quarantines_the_device() {
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     };
     registry.mark(&mut row);
     assert_eq!(row.state, "unavailable");

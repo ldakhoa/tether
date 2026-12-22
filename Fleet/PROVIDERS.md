@@ -75,7 +75,8 @@ validation, documentation and client-side filtering.
 | `rotation`, `settings`, `location` | Orientation control, appearance or simulated location |
 | `foldable` | Foldable device with multiple display states. Query the current posture before changing it. |
 | `digital_crown`, `action_button`, `emulator_events` | Watch crown, Watch Action button or Android emulator events |
-| `abi_arm64` | Runs `arm64-v8a` native code and no other. The hub refuses to install an APK without it |
+| `abi_arm64` | Runs `arm64-v8a` native code and no other. The hub refuses to install an APK without it. Report it exactly when `DeviceTraits::arm64_only` says so |
+| `abi_x86_64` | Runs native code for `x86_64` (and perhaps `x86`) and none for ARM. The hub refuses to install an APK that has neither. Report it exactly when `DeviceTraits::intel_only` says so |
 
 Announce only properties you can establish without opening a session. Report
 changes in the next complete snapshot. Missing features stay unknown. Repeated
@@ -88,6 +89,17 @@ A change of power state alone has no such effect. Keep the same feature set
 through a normal boot. Do not send speculative values or temporary transport
 readiness as features. Use the Mac's access, admission and session checks before
 any operation, even when the device advertises support.
+
+### Measured traits
+
+`DeviceSummary.traits` holds what the host measured, as `DeviceTraits` from
+[device_traits.rs](../Core/crates/tether-hub-link/src/device_traits.rs): `abi`, `gpu`, `form`,
+`model_key` and `retention`. Name the feature `device_traits_v1` in the hello
+(`HostActions::reports_traits`), or the hub drops them. Fill in only what you read from the device,
+its image or the host's hardware, and leave out the rest. Make `model_key` with the function of
+that name, so that one model has one key on every host, and `gpu` of an Android guest with
+`gpu_of_renderer`. A trait that appears once the device runs keeps the revision. One that changes to
+another value makes it another device.
 
 ### Native discovery
 
@@ -130,7 +142,7 @@ that snapshot to authorize delayed work.
 ## One owner per circuit
 
 Implement [DeviceAgent](../Core/crates/tether-hub-link/src/agent.rs) with a
-fresh owner per circuit. The [Mac adapter](../Core/crates/tether-ffi/src/hub_link/agent.rs)
+fresh owner per circuit. The [Mac adapter](../Core/crates/tether-device-agent/src/agent.rs)
 checks local device identity and ownership independently of hub admission.
 
 1. Reserve the exact provider device in `claim`. A configured pool lease

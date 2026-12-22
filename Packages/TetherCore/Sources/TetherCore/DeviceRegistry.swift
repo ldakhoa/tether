@@ -23,6 +23,14 @@ public actor DeviceRegistry {
     private let timeouts: StartTimeouts
     /// The places this Mac has for running devices. Every start here takes one first.
     public nonisolated let capacity: DeviceCapacity
+    /// The starts and stops Tether makes itself. Pass it to another registry over the same devices.
+    public nonisolated let stops: DeviceStops
+    private var runs = DeviceRuns()
+    /// The latest news, with a number that only grows.
+    private var news: [(number: UInt64, news: DeviceNews)] = []
+    private var newsCount: UInt64 = 0
+    /// News kept for a reader that is behind.
+    private static let newsLimit = 64
     private var snapshots: [String: [DeviceDescriptor]] = [:]
     private var inventory: [DeviceDescriptor] = []
     // A new object marks each uninterrupted period of unambiguous ownership.
@@ -77,9 +85,10 @@ public actor DeviceRegistry {
     public init(
         backends: [any DeviceBackend], offer: DeviceOffer = .everything, policy: SimulatorServicePolicy = .standard,
         limits: CapacitySettings = .standard, timeouts: StartTimeouts = .standard,
-        memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+        memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory, stops: DeviceStops = DeviceStops()
     ) {
         self.backends = backends
+        self.stops = stops
         self.offer = offer
         self.policy = policy
         self.timeouts = timeouts
@@ -140,6 +149,22 @@ public actor DeviceRegistry {
             guard let entry = presence[device.id] else { return nil }
             return (device, entry.token, { @Sendable in entry.report.withLock { $0 != nil } })
         }
+    }
+
+    /// The registered devices, and what happened to devices after news number `number`, oldest
+    /// first, from the same moment. Pass the returned number the next time.
+    public func registeredDevices(newsAfter number: UInt64) -> (
+        devices: [(device: DeviceDescriptor, token: UUID, current: @Sendable () -> Bool)], news: [DeviceNews], number: UInt64
+    ) {
+        (registeredDevices(), news.filter { $0.number > number }.map { $0.news }, newsCount)
+    }
+
+    private func add(_ items: [DeviceNews]) {
+        for item in items {
+            newsCount += 1
+            news.append((newsCount, item))
+        }
+        if news.count > Self.newsLimit { news.removeFirst(news.count - Self.newsLimit) }
     }
 
     /// A browser binds its draft to the guest it saw. Read both fields in one actor turn.
@@ -321,6 +346,7 @@ public actor DeviceRegistry {
             throw DeviceError.operationFailed(limit.refusal)
         }
         starting.insert(key)
+        let asked = stops.begin(key, nil)
         defer {
             starting.remove(key)
             capacity.giveBack(id.rawValue, token: place)
@@ -336,12 +362,38 @@ public actor DeviceRegistry {
                 [timeouts.ios, timeouts.slim].compactMap(\.self).min()
             }
             if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit) {
+                let stop = stops.begin(key, .startFailed)
                 try? await owner.shutdown(id)
+                stops.end(key, stop, settles: true)
             }
+            if case DeviceError.operationFailed(DeviceError.serviceTierNotConfirmed) = error,
+               let tier = options.serviceTier?.name ?? policy.defaultTier {
+                add([.tierRefused(id, tier)])
+            }
+            stops.end(key, asked, settles: true)
             await refreshAfterChange()
+            // The list may be as it was, and the news still have to be read.
+            updates.send(inventory)
             throw error
         }
+        // From here on the device runs, and what happens to it is no part of the start.
+        stops.end(key, asked, settles: false)
         await refreshAfterChange()
+        if let device = inventory.first(where: { $0.id == id }), device.isBooted, let backend = snapshots[device.backendID] {
+            // The start is over, so a tier that was not certain while it lasted is now.
+            let found = follow(backend, from: device.backendID, first: false)
+            if !found.isEmpty { updates.send(inventory) }
+        }
+    }
+
+    @discardableResult
+    private func follow(_ devices: [DeviceDescriptor], from backendID: String, first: Bool) -> [DeviceNews] {
+        let backend = backends.first { $0.id == backendID }
+        let found = runs.follow(
+            devices.filter(offer.includes), from: backendID, first: first, unanswered: devices.isEmpty, stops: stops
+        ) { device, date in backend?.serviceEnded(for: device, after: date) ?? false }
+        add(found)
+        return found
     }
 
     private static func ranOut(_ error: any Error, after elapsed: Duration, of limit: TimeInterval) -> Bool {
@@ -400,6 +452,8 @@ public actor DeviceRegistry {
         guard sessions[id] == nil, closing[id] == nil else {
             throw DeviceError.operationFailed("The device session changed while closing.")
         }
+        let asked = stops.begin(key, DeviceStopReason.current)
+        defer { stops.end(key, asked, settles: true) }
         try await operation(owner)
         await refreshAfterChange()
     }
@@ -753,6 +807,7 @@ public actor DeviceRegistry {
            zip(previous, devices).allSatisfy({ a, b in a.id.rawValue.utf8.elementsEqual(b.id.rawValue.utf8) }) {
             return
         }
+        follow(devices, from: backendID, first: snapshots[backendID] == nil)
         snapshots[backendID] = devices
         revisions[backendID, default: 0] &+= 1
         // IDs are case-insensitive in lookup and are the key for both session

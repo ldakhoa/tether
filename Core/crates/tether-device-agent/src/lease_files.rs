@@ -1,4 +1,4 @@
-//! What a held virtual device does for its lease: reach its ports ([`super::ports`]), copy a file
+//! What a held virtual device does for its lease: reach its ports ([`crate::ports`]), copy a file
 //! into or out of an app's data folder, add a photo or video, install a build. All but the ports
 //! run through the Mac's own tools with the hold's session, so the Mac's approval questions apply
 //! as they do to any agent: a declined or unanswered question is reported as such, never bypassed.
@@ -22,24 +22,24 @@ use tether_hub_link::lease::server::{End, LeaseDevice, Outcome};
 use tether_hub_link::lease::{Code, DeviceOperation};
 use tokio_util::sync::CancellationToken;
 
-use super::ports::{FfiDevicePorts, HeldPorts};
+use crate::ports::{DevicePorts, HeldPorts};
 
 /// The device side of one hold's lease files.
-pub(super) struct LeaseFiles {
+pub(crate) struct LeaseFiles {
     tools: Arc<ToolHost>,
     client: AgentClient,
     device: String,
     lease: Arc<dyn DeviceHolds>,
     /// What the Mac knows of its devices' ports, when its owner lets agents use them.
-    ports: Option<Arc<dyn FfiDevicePorts>>,
+    ports: Option<Arc<dyn DevicePorts>>,
 }
 
-pub(super) fn device(
+pub(crate) fn device(
     tools: Arc<ToolHost>,
     client: AgentClient,
     device: String,
     lease: Arc<dyn DeviceHolds>,
-    ports: Option<Arc<dyn FfiDevicePorts>>,
+    ports: Option<Arc<dyn DevicePorts>>,
 ) -> Arc<dyn LeaseDevice> {
     Arc::new(LeaseFiles {
         tools,
@@ -80,7 +80,7 @@ fn outcome(code: Code, end: DeviceEnd) -> Outcome {
 }
 
 /// How the device's work ended, for the hold that waits for it.
-pub(super) fn link_end(end: DeviceEnd) -> End {
+pub(crate) fn link_end(end: DeviceEnd) -> End {
     match end {
         DeviceEnd::Known => End::Known,
         DeviceEnd::Stopped => End::Stopped,

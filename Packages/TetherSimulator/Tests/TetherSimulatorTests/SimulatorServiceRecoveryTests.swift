@@ -9,6 +9,15 @@ import TetherCore
 /// test uses a fake Mac: the real service is never ended here.
 @Suite("Simulator service problems")
 struct SimulatorServiceRecoveryTests {
+    @Test func aServiceThatStartedLaterOrIsNotThereEnded() {
+        let then = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(RunningProcesses.ended(serviceStarted: nil, after: then))
+        #expect(RunningProcesses.ended(serviceStarted: then + 5, after: then))
+        #expect(!RunningProcesses.ended(serviceStarted: then - 5, after: then))
+        // The kernel keeps 31 characters of a process name.
+        #expect(RunningProcesses.simulatorService.utf8.count == 31)
+    }
+
     // CoreSimulator's own texts (Xcode 27.2), with made-up versions, ids and paths.
     static let changed = "CoreSimulator.framework was changed while the process was running.  This is not a supported configuration and can occur if Xcode.app was updated while the process was running.  "
     static let fixtures: [(String, SimulatorServiceProblem)] = [

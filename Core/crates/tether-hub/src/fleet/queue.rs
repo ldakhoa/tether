@@ -98,6 +98,16 @@ impl Queue {
         Some((waiting.count(), highest))
     }
 
+    /// How many requests wait for any device of the Mac, and since when the oldest does.
+    pub(super) fn length(&self) -> (usize, Option<Instant>) {
+        let now = Instant::now();
+        let waiting = self.0.iter().filter(|entry| entry.deadline > now);
+        (
+            waiting.clone().count(),
+            waiting.map(|entry| entry.rank.since).min(),
+        )
+    }
+
     /// The place in which the request with this ticket will be served, from 1.
     fn position(&self, device: &str, ready: &Arc<Notify>) -> Option<usize> {
         let now = Instant::now();
@@ -227,7 +237,7 @@ impl Drop for Ticket<'_> {
 
 impl LiveHost {
     fn available_for_queue(&self, device: &str) -> bool {
-        !self.drain_agents
+        !self.takes_no_grants()
             && self.pending_circuits < super::MAX_PENDING_CIRCUITS
             && !self.agent_leases.contains_key(device)
             && self.agent_cold(device).is_some()
@@ -239,6 +249,9 @@ impl<'a> AgentLease<'a> {
     /// A load update or a full transport can invalidate a reservation before
     /// the Mac sees it. Only try unused, immediately available alternatives
     /// from the original authorized list. Never requeue or retry a sent open.
+    ///
+    /// `sent` is told which candidate's Mac was asked, with its lease, in the same step and
+    /// before anything can end this: from there on only that Mac knows whether its device is free.
     pub(crate) async fn open_selected(
         self,
         selected: usize,
@@ -246,6 +259,7 @@ impl<'a> AgentLease<'a> {
         flexible: bool,
         deadline: Option<Instant>,
         limit_for: impl Fn(usize) -> Option<std::time::Duration>,
+        sent: impl Fn(usize, &mut Self),
     ) -> Result<(usize, Self, super::Circuit, Option<bool>), CircuitError> {
         let shared = self.shared;
         let owner = self.owner.clone();
@@ -259,6 +273,7 @@ impl<'a> AgentLease<'a> {
             lease.expires_at = limit_for(index).map(|limit| Instant::now() + limit);
             let reason = match lease.dispatch(deadline) {
                 Ok(wait) => {
+                    sent(index, &mut lease);
                     let cold = flexible.then_some(wait.cold);
                     let circuit = tokio::select! {
                         biased;
@@ -336,6 +351,12 @@ impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
             state: CandidateState::Join,
         });
         self.count += 1;
+    }
+
+    /// Gives up the place for `target`, which the request may not have any more. The others keep
+    /// theirs, and the group ends as unavailable when none is left.
+    pub(crate) fn remove(&mut self, target: (&str, &str, &str)) {
+        self.pending.retain(|candidate| candidate.target != target);
     }
 
     /// A probe that loses to another hold must never acquire a queue position or retry.

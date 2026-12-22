@@ -310,13 +310,61 @@ pub(crate) fn save_draft(name: &str, yaml: String) -> Result<String, &'static st
     Ok(path)
 }
 
+/// Writes a flow over the file with the checksum `before`, or a new one.
+pub(super) fn save_finished(path: &Path, yaml: &str, before: Option<String>) -> Result<(), String> {
+    PendingWrite {
+        path: path.to_owned(),
+        data: yaml.as_bytes().to_vec(),
+        before,
+    }
+    .save()
+    .map_err(|error| format!("Cannot write {}: {error}", path.display()))
+}
+
+/// Replaces the `finish` object of a saved report, and of `report`, its contents.
+pub(super) fn set_finish(path: &Path, report: &mut Value, finish: Value) -> Result<(), String> {
+    const INVALID: &str = "Invalid import report.";
+    let saved = serde_json::to_vec_pretty(report).map_err(|_| INVALID)?;
+    let mut next = report.clone();
+    let fields = next.as_object_mut().ok_or(INVALID)?;
+    fields.remove("checksum");
+    fields.insert("finish".into(), finish);
+    let signature = checksum(next.to_string().as_bytes());
+    next["checksum"] = json!(signature);
+    let data = serde_json::to_vec_pretty(&next).map_err(|_| INVALID)?;
+    if data.len() > MAX_REPORT {
+        return Err("Import report exceeds 16 MiB.".into());
+    }
+    PendingWrite {
+        path: path.to_owned(),
+        data,
+        before: Some(checksum(&saved)),
+    }
+    .save()
+    .map_err(|error| format!("Cannot write {}: {error}", path.display()))?;
+    *report = next;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Writing {
+    /// Only where nothing is yet.
+    New,
+    /// Replace unedited output of the same source.
+    Overwrite,
+    /// Skip what is unchanged, and stop at anything else.
+    Resume,
+    /// Skip what is unchanged, and replace unedited output of a source that changed.
+    Finish,
+}
+
 pub(super) fn publish(
     outcomes: &mut [Outcome],
-    overwrite: bool,
-    resume: bool,
+    mode: Writing,
     mut remaining: usize,
     agent: Option<&super::repair::Agent<'_>>,
 ) -> Result<(), String> {
+    let resume = matches!(mode, Writing::Resume | Writing::Finish);
     let sources: HashSet<_> = outcomes
         .iter()
         .flat_map(|item| item.files.iter().map(|file| path_key(file)))
@@ -335,16 +383,18 @@ pub(super) fn publish(
                 return Err(format!("Cannot replace an input: {}", path.display()));
             }
         }
-        let flow = existing(&paths.flow)?;
+        let mut flow = existing(&paths.flow)?;
         let report = existing(&paths.report)?;
-        if !overwrite && !resume && (report.is_some() || flow.is_some()) {
+        if mode == Writing::New && (report.is_some() || flow.is_some()) {
             return Err(format!(
                 "Output for {} already exists. Review it before using --overwrite.",
                 paths.source.display()
             ));
         }
-        let before = flow.as_deref().map(checksum);
+        let on_disk = flow.as_deref().map(checksum);
+        let mut before = on_disk.clone();
         let mut previous_repair = None;
+        let mut previous_finish = None;
         if let Some(data) = &report {
             let mut previous: Value = serde_json::from_slice(data).map_err(|_| refuse())?;
             if serde_json::to_vec_pretty(&previous).map_err(|_| refuse())? != *data {
@@ -354,16 +404,33 @@ pub(super) fn publish(
                 .as_object_mut()
                 .and_then(|object| object.remove("checksum"))
                 .ok_or_else(refuse)?;
+            // A flow finished by an agent is not what the converter wrote, but it is ours.
+            let finished =
+                super::finish::wrote(&previous["finish"], &paths.flow, before.as_deref());
             if signature != checksum(previous.to_string().as_bytes())
                 || previous["version"] != 1
                 || previous["source"]["format"] != item.report["source"]["format"]
                 || previous["source"]["files"][0] != json!(paths.source)
                 || previous["output"]["path"] != json!(paths.flow)
-                || (flow.is_some() && previous["output"]["sha256"] != json!(before))
+                || (flow.is_some() && !finished && previous["output"]["sha256"] != json!(before))
             {
                 return Err(refuse());
             }
+            if finished && resume {
+                flow = None;
+                before = None;
+            }
             previous_repair = previous.as_object_mut().and_then(|o| o.remove("repair"));
+            previous_finish = previous
+                .as_object_mut()
+                .and_then(|o| o.remove("finish"))
+                .map(|finish| {
+                    if previous["source"]["revisions"] == item.report["source"]["revisions"] {
+                        finish
+                    } else {
+                        super::finish::started_over(&finish)
+                    }
+                });
         } else if flow.is_some() {
             return Err(refuse());
         }
@@ -377,24 +444,29 @@ pub(super) fn publish(
         if resume && let Some(review) = previous_repair {
             item.report["repair"] = review;
         }
+        if resume && let Some(finish) = previous_finish {
+            item.report["finish"] = finish;
+        }
         item.report["checksum"] = json!(checksum(item.report.to_string().as_bytes()));
         let data = serde_json::to_vec_pretty(&item.report).map_err(|error| error.to_string())?;
         if data.len() > MAX_REPORT {
             return Err("Import report exceeds 16 MiB.".into());
         }
         if resume && let Some(saved) = &report {
-            if *saved != data
-                || (item.yaml.is_some() && flow.is_none())
-                || item.retained
-                || (agent.is_some() && item.yaml.is_none() && item.report["repair"].is_null())
-            {
+            let same = *saved == data
+                && (item.yaml.is_none() || flow.is_some())
+                && !item.retained
+                && (agent.is_none() || item.yaml.is_some() || !item.report["repair"].is_null());
+            if same {
+                item.action = Action::Unchanged;
+                continue;
+            }
+            if mode == Writing::Resume {
                 return Err(format!(
                     "Source or output changed for {}. Review the existing import before continuing.",
                     paths.source.display()
                 ));
             }
-            item.action = Action::Unchanged;
-            continue;
         }
         if remaining == 0 {
             item.action = Action::Deferred;
@@ -407,7 +479,7 @@ pub(super) fn publish(
                 PendingWrite {
                     path: paths.flow.clone(),
                     data: yaml.into_bytes(),
-                    before,
+                    before: on_disk,
                 },
                 false,
             ));

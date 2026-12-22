@@ -50,13 +50,13 @@ it cannot use is refused as a whole: the hub keeps the destinations it had, reco
 | --- | --- | --- |
 | `mac.offline` | yes | A Mac of the fleet that has connected before has been gone for two minutes, counted from when it was last seen or, after a restart of the hub, from the start; `alert.cleared` when it is back. A Mac removed from the fleet, one whose token expired or was revoked, and a disposable worker that closed its link after its one job are not reported, also after a restart. A worker that went away or stopped answering is. A Mac still away when the hub restarts keeps its alert and is not announced back; one that has been removed or whose token ended loses it without a message. |
 | `mac.refused` | no | The hub refused a Mac it knows because its token expired. A token the hub does not know is recorded as `worker.refused` without a name and alerts nobody. |
-| `cleanup.unconfirmed` | no | A Mac could not confirm that a used device was cleaned up (per device). |
+| `cleanup.unconfirmed` | no | A Mac could not confirm that a used device was cleaned up, or gave a cleanup up (`cleanup.abandoned`), so the device waits for a person (per device). |
 | `memory.pressure` | yes | A Mac's memory pressure has been above normal for five minutes; it ends when the Mac reports normal, is removed or its token ends. A Mac that disconnects keeps an alert already sent until it reports its level again, and the five minutes start again with its next report. |
 | `disk.low` | yes | A Mac reports under 4 GiB free; it ends 15 minutes after the last report (after a restart of the hub, 15 minutes after the start), or when the Mac is removed or its token ends. |
-| `device.lost` | no | A device someone held left its Mac's list during the hold (per device). The hub notices this itself, for every Mac except a disposable worker, whose list is empty after its one hold as a rule; a worker reports a device it lost as `cleanup.unconfirmed`. |
+| `device.lost` | no | A device stopped by itself, or left its Mac's list, while someone held it (per device). The Mac says so at once, with the reason. The hub also notices a device that leaves the list, for every Mac except a disposable worker, whose list is empty after its one hold as a rule. Both are one alert. A device that stopped because the simulator service did, or that a person or a tool turned off, sends none. |
 | `booking.waiting` | yes | A booking for a Mac has waited over ten minutes; it ends when no booking for that Mac has. |
 | `certificate.due` | yes | The hub's own HTTPS certificate expires within 14 days, or has expired. |
-| `settings.refused` | yes | The hub refused a changed `hub.json` or `alerts.json` (per file); it ends when a changed file loads or the one in force is put back. |
+| `settings.refused` | yes | The hub refused a changed `hub.json`, `alerts.json`, `settings.json` or `launch-defaults.json` (per file); it ends when a changed file loads or the one in force is put back. |
 | `history.failing` | yes | The hub cannot write its samples or its events. This one is sent straight from memory, not through the queue, since the queue is in the database that fails. |
 
 An alert that lasts is sent when it begins, again every 24 hours while it lasts, and only

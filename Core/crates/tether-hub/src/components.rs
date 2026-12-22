@@ -340,7 +340,7 @@ pub(crate) struct NotTaken {
 }
 
 impl NotTaken {
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: Code::BadRequest,
@@ -363,20 +363,24 @@ impl From<Reason> for NotTaken {
     }
 }
 
-/// The chosen Macs of the fleet, each once.
-fn chosen(shared: &Shared, ask: &Ask) -> Result<Vec<(String, String)>, NotTaken> {
+/// The chosen Macs of the fleet, each once: those `named`, or `all`.
+pub(crate) fn chosen(
+    shared: &Shared,
+    named: &[String],
+    all: bool,
+) -> Result<Vec<(String, String)>, NotTaken> {
     let fleet = shared.enrolled_hosts();
-    if ask.all_hosts != ask.hosts.is_empty() {
+    if all != named.is_empty() {
         return Err(NotTaken::invalid("Choose Macs by name, or all of them."));
     }
     if fleet.is_empty() {
         return Err(NotTaken::invalid("The fleet has no Macs."));
     }
-    if ask.all_hosts {
+    if all {
         return Ok(fleet);
     }
     let mut hosts: Vec<(String, String)> = Vec::new();
-    for wanted in &ask.hosts {
+    for wanted in named {
         let Some(host) = fleet
             .iter()
             .find(|(id, _)| id == wanted)
@@ -436,7 +440,7 @@ pub(crate) fn begin(shared: &Shared, ask: &Ask, actor: Option<&str>) -> Result<V
         ));
     }
     shared.refresh();
-    let hosts = chosen(shared, ask)?;
+    let hosts = chosen(shared, &ask.hosts, ask.all_hosts)?;
     let limits = shared.limits();
     let refused = component.as_ref().and_then(|component| {
         let allowed = match component.platform() {

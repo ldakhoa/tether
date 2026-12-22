@@ -125,8 +125,13 @@ impl Standing {
                     },
                 );
             }
-            Event::DeviceQuarantined => keep(&mut self.cleanup, device(), stands()),
-            Event::DeviceDeleted | Event::DevicePurged | Event::DeviceRecovered => {
+            Event::DeviceQuarantined | Event::CleanupAbandoned => {
+                keep(&mut self.cleanup, device(), stands());
+            }
+            Event::DeviceDeleted
+            | Event::DevicePurged
+            | Event::DeviceRecovered
+            | Event::CleanupRecovered => {
                 self.cleanup.remove(&device());
             }
             Event::DeviceAbsent => keep(&mut self.lost, device(), stands()),

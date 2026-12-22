@@ -1,5 +1,9 @@
-//! Readings from this Mac. A reading is a sample, not a reservation: the memory figures are the
-//! operator's estimates, and only macOS pressure and free disk space are measured.
+//! Readings from this machine. A reading is a sample, not a reservation: the memory figures are
+//! the operator's estimates, and only memory pressure and free disk space are measured.
+//!
+//! Pressure is given in macOS's three levels on every system: 1 is normal, 2 a warning and 4
+//! critical. Linux has no such level, so [`linux_pressure`] makes it from how long programs had to
+//! wait for memory (`/proc/pressure/memory`) and from how much is left (`MemAvailable`).
 use std::path::Path;
 
 use tether_fleet_client::worker::installed::Installed;
@@ -35,9 +39,45 @@ fn memory() -> (Option<i32>, Option<f64>) {
     (test_pressure().or(pressure), bytes.map(|b| b as f64 / GB))
 }
 
+#[cfg(target_os = "linux")]
+fn memory() -> (Option<i32>, Option<f64>) {
+    let read = |path| std::fs::read_to_string(path).ok();
+    let memory = read("/proc/meminfo");
+    let pressure = linux_pressure(
+        memory.as_deref().unwrap_or_default(),
+        read("/proc/pressure/memory").as_deref(),
+    );
+    let bytes = tether_hub_link::load::physical_memory();
+    (test_pressure().or(pressure), bytes.map(|b| b as f64 / GB))
+}
+
+/// The pressure level of a Linux machine, from the text of `/proc/meminfo` and, where the kernel
+/// keeps it, of `/proc/pressure/memory`. `None` when the memory left cannot be read.
+#[cfg(any(target_os = "linux", test))]
+fn linux_pressure(meminfo: &str, stalls: Option<&str>) -> Option<i32> {
+    let (used, total) = tether_hub_link::load::linux_memory(meminfo)?;
+    let left = (total - used) as f64 / total as f64;
+    // The share of the last ten seconds in which some, or all, programs waited for memory.
+    let stalled = |kind: &str| {
+        stalls
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| line.strip_prefix(kind)?.trim_start().strip_prefix("avg10="))
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    Some(if left < 0.05 || stalled("full") >= 10.0 {
+        4
+    } else if left < 0.10 || stalled("some") >= 10.0 {
+        2
+    } else {
+        1
+    })
+}
+
 /// Debug builds only: the end-to-end tests fix the pressure level so they do not depend on how
-/// busy the Mac that runs them is. Release builds always read macOS.
-#[cfg(all(target_os = "macos", debug_assertions))]
+/// busy the machine that runs them is. Release builds always read the system.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), debug_assertions))]
 fn test_pressure() -> Option<i32> {
     std::env::var("TETHER_FLEET_TEST_PRESSURE")
         .ok()
@@ -45,7 +85,7 @@ fn test_pressure() -> Option<i32> {
         .filter(|level| [1, 2, 4].contains(level))
 }
 
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(debug_assertions)))]
 fn test_pressure() -> Option<i32> {
     None
 }
@@ -62,7 +102,7 @@ pub fn installed() -> Installed {
     Installed::read(report::android_sdk())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn memory() -> (Option<i32>, Option<f64>) {
     (None, None)
 }
@@ -92,9 +132,13 @@ pub fn boot_session() -> Option<String> {
         .then(|| text.to_owned())
 }
 
+/// The id Linux gives each start of the machine, a UUID as well.
 #[cfg(not(target_os = "macos"))]
 pub fn boot_session() -> Option<String> {
-    None
+    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let text = text.trim();
+    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .then(|| text.to_owned())
 }
 
 /// Tells `tether-fleet component` and the hub's installations about this pool: where its devices
@@ -120,9 +164,31 @@ pub fn read(state: &Path) -> Readings {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "macos")]
     #[test]
-    fn this_mac_reports_pressure_memory_and_disk() {
+    fn a_linux_machine_says_how_short_of_memory_it_is_in_the_same_levels() {
+        let memory = |available: u64| {
+            format!("MemTotal:       1000 kB\nMemFree:  1 kB\nMemAvailable:    {available} kB\n")
+        };
+        let stalls = |some: &str, full: &str| {
+            format!(
+                "some avg10={some} avg60=0.00 avg300=0.00 total=12\n\
+                 full avg10={full} avg60=0.00 avg300=0.00 total=3\n"
+            )
+        };
+        let level =
+            |available, stalls: Option<&str>| super::linux_pressure(&memory(available), stalls);
+        assert_eq!(level(600, Some(&stalls("0.00", "0.00"))), Some(1));
+        assert_eq!(level(600, None), Some(1), "a kernel without the figures");
+        assert_eq!(level(90, None), Some(2));
+        assert_eq!(level(40, None), Some(4));
+        assert_eq!(level(600, Some(&stalls("14.50", "2.00"))), Some(2));
+        assert_eq!(level(600, Some(&stalls("40.00", "11.00"))), Some(4));
+        assert_eq!(super::linux_pressure("", None), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn this_machine_reports_pressure_memory_and_disk() {
         let readings = super::read(std::path::Path::new("/"));
         assert!(readings.pressure.is_some());
         assert!(readings.memory_gb.is_some_and(|gb| gb > 1.0));

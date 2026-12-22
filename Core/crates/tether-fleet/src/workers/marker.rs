@@ -13,7 +13,12 @@ pub const IOS_ONLY: &str = ".tether-ios-only";
 pub const ANDROID_ONLY: &str = ".tether-android-only";
 pub const OCCUPIED: &str = ".tether-occupied";
 pub const PREPARING: &str = ".tether-preparing-";
+/// The extended attribute that holds a record. Linux lets programs write only names that begin
+/// with `user.`.
+#[cfg(not(target_os = "linux"))]
 pub const ATTRIBUTE: &str = "dev.tether.fleet.worker.v1";
+#[cfg(target_os = "linux")]
+pub const ATTRIBUTE: &str = "user.dev.tether.fleet.worker.v1";
 pub const POOL_SLOTS: u8 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

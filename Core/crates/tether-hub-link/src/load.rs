@@ -1,8 +1,8 @@
-//! How busy a Mac is, for the hub: processor and memory use of the whole machine.
+//! How busy a machine is, for the hub: processor and memory use of the whole machine.
 //!
 //! A [`LoadSource`] reads the machine's counters as they stand; a [`LoadMeter`] turns two
-//! readings into a [`LoadReport`]. [`SystemLoad`] is the real source on macOS (and reads nothing
-//! elsewhere); tests give the connector a source of their own.
+//! readings into a [`LoadReport`]. [`SystemLoad`] is the real source on macOS and Linux (and reads
+//! nothing elsewhere); tests give the connector a source of their own.
 //!
 //! **Processor use** is the share of processor time spent on anything but idling between two
 //! readings, all cores together being 100%: user, system and low-priority (nice) time over all
@@ -15,6 +15,11 @@
 //! Activity Monitor shows as Memory Used (App Memory, Wired Memory and Compressed), out of the
 //! memory the Mac has (`hw.memsize`). Near 100% the Mac is compressing and swapping, and
 //! everything on it slows down.
+//!
+//! **On Linux** both come from `/proc`. Processor use counts everything in the first line of
+//! `/proc/stat` but idling and waiting for a disk; time a virtual machine's host took away counts
+//! as used, because nobody here can have it. Memory use is what `/proc/meminfo` does not call
+//! available (`MemTotal` less `MemAvailable`), so file cache does not count there either.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -151,8 +156,8 @@ impl std::fmt::Debug for LoadWatch {
     }
 }
 
-/// The machine this process runs on. On macOS it reads the kernel's counters; elsewhere it reads
-/// nothing, and a Mac's link then sends no load.
+/// The machine this process runs on. On macOS and Linux it reads the kernel's counters; elsewhere
+/// it reads nothing, and the link then sends no load.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemLoad;
 
@@ -169,18 +174,74 @@ impl LoadSource for SystemLoad {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+impl LoadSource for SystemLoad {
+    fn counters(&self) -> Option<Counters> {
+        // Files the kernel makes on the spot: reading them never waits for a disk.
+        let (busy_ticks, total_ticks) =
+            linux_processor(&std::fs::read_to_string("/proc/stat").ok()?)?;
+        let (memory_used_bytes, memory_total_bytes) =
+            linux_memory(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
+        Some(Counters {
+            busy_ticks,
+            total_ticks,
+            memory_used_bytes,
+            memory_total_bytes,
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl LoadSource for SystemLoad {
     fn counters(&self) -> Option<Counters> {
         None
     }
 }
 
-/// All the memory this Mac has, in bytes; `None` on another system.
+/// Busy and total ticks of all processors, from the text of `/proc/stat`.
+#[cfg(any(target_os = "linux", test))]
+fn linux_processor(stat: &str) -> Option<(u64, u64)> {
+    let ticks = stat
+        .lines()
+        .find_map(|line| line.strip_prefix("cpu "))?
+        .split_whitespace()
+        // user, nice, system, idle, iowait, irq, softirq, steal. What follows, the time of
+        // guests, is part of the user time already.
+        .take(8)
+        .map(|field| field.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let idle = ticks
+        .get(3)?
+        .saturating_add(ticks.get(4).copied().unwrap_or(0));
+    let total = ticks
+        .iter()
+        .fold(0u64, |sum, tick| sum.saturating_add(*tick));
+    Some((total.saturating_sub(idle), total))
+}
+
+/// Used and total memory in bytes, from the text of a Linux machine's `/proc/meminfo`.
+pub fn linux_memory(meminfo: &str) -> Option<(u64, u64)> {
+    let kilobytes = |label: &str| {
+        meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix(label)?.strip_prefix(':'))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    };
+    let total = kilobytes("MemTotal").filter(|total| *total > 0)?;
+    let used = total.saturating_sub(kilobytes("MemAvailable")?);
+    Some((used.saturating_mul(1024), total.saturating_mul(1024)))
+}
+
+/// All the memory this machine has, in bytes; `None` where it cannot be read.
 pub fn physical_memory() -> Option<u64> {
     #[cfg(target_os = "macos")]
     return macos::total_memory();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux_memory(&std::fs::read_to_string("/proc/meminfo").ok()?).map(|(_, total)| total);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
 
@@ -376,11 +437,23 @@ mod tests {
         assert_eq!(LoadMeter::new(Arc::new(Nothing)).read(false), None);
     }
 
-    /// Reads this machine once, only to check the numbers are in range.
-    #[cfg(target_os = "macos")]
     #[test]
-    fn reads_this_mac() {
-        let counters = SystemLoad.counters().expect("the counters of this Mac");
+    fn reads_what_a_linux_machine_says_about_itself() {
+        let stat = "cpu  100 20 30 700 50 4 6 10 90 5\ncpu0 1 1 1 1 1 1 1 1 0 0\nbtime 1\n";
+        // Idling and waiting for a disk are not work; guests are in the user time already.
+        assert_eq!(linux_processor(stat), Some((170, 920)));
+        assert_eq!(linux_processor("cpu  1 2 x 4\n"), None);
+        assert_eq!(linux_processor("intr 5\n"), None);
+        let memory = "MemTotal:        8000 kB\nMemFree:  100 kB\nMemAvailable:    6000 kB\n";
+        assert_eq!(linux_memory(memory), Some((2000 * 1024, 8000 * 1024)));
+        assert_eq!(linux_memory("MemTotal: 8000 kB\n"), None);
+    }
+
+    /// Reads this machine once, only to check the numbers are in range.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn reads_this_machine() {
+        let counters = SystemLoad.counters().expect("the counters of this machine");
         assert!(counters.total_ticks > 0 && counters.busy_ticks <= counters.total_ticks);
         assert!(counters.memory_total_bytes >= 1 << 30, "{counters:?}");
         assert!(counters.memory_used_bytes > 0);

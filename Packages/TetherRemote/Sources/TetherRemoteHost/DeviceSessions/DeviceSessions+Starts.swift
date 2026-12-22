@@ -101,6 +101,7 @@ extension DeviceSessions {
         _ deviceID: String, owner: String, restart: Bool = false, current: @Sendable () -> Bool = { true }
     ) -> FleetAgentAccess {
         expireDueAgent(deviceID)
+        if current(), stoppedRefusal(deviceID, agent: .agent(name: owner)) != nil { return .refused(SessionWording.deviceStopped) }
         guard current(), !Task.isCancelled, registrationCurrent(deviceID), holds[deviceID]?.holder == .agent(name: owner),
               let device = devices[deviceID], !device.isReal else {
             return .refused("The agent needs control of this virtual device.")
@@ -151,6 +152,7 @@ extension DeviceSessions {
     /// nothing, so the turn itself is taken only once they have answered.
     public func agentStartRefusal(_ deviceID: String, owner: String, restart: Bool) -> String? {
         expireDueAgent(deviceID)
+        if stoppedRefusal(deviceID, agent: .agent(name: owner)) != nil { return SessionWording.deviceStopped }
         guard registrationCurrent(deviceID), holds[deviceID]?.holder == .agent(name: owner),
               let device = devices[deviceID], !device.isReal else {
             return "The agent needs control of this virtual device."
@@ -178,6 +180,7 @@ extension DeviceSessions {
         // the device between the caller's access check and this actor turn.
         let hold = holds[deviceID]
         if requester == .agent {
+            if current(), stoppedRefusal(deviceID, agent: .agent(name: owner)) != nil { return .refused(SessionWording.deviceStopped) }
             guard hold?.holder == .agent(name: owner), current() else {
                 return .refused("The agent session changed before the start.")
             }

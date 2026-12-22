@@ -126,6 +126,11 @@ pub trait HostActions: Send + Sync + 'static {
         None
     }
 
+    /// Whether this host measures its devices' traits ([`crate::device_traits`]).
+    fn reports_traits(&self) -> bool {
+        false
+    }
+
     fn supports_rescan(&self) -> bool {
         false
     }
@@ -257,10 +262,15 @@ pub struct ConnectorConfig {
     /// Lets the hub see, and as far as the Mac's own policy allows change, the iOS runtimes and
     /// Android images of this Mac. None on a program that does not offer it.
     pub components: Option<crate::components::ComponentOptions>,
+    /// Reports updates of Tether to the hub and, when its owner allows it, takes the hub's
+    /// request for one. None on a program that is not updated by `tether update`.
+    pub updates: Option<crate::updates::UpdateOptions>,
     /// The service tiers this Mac starts a simulator with; the hello names those it does not.
     pub tiers: crate::mac::Tiers,
     /// Whether anyone may open a live view of this Mac's devices. The hello says when not.
     pub watching: bool,
+    /// The system this machine runs. The hello names every one but a Mac.
+    pub system: crate::system::HostSystem,
 }
 
 impl ConnectorConfig {
@@ -278,8 +288,10 @@ impl ConnectorConfig {
             service_headers: crate::service_headers::HeaderFile::none(),
             reports_events: false,
             components: None,
+            updates: None,
             tiers: crate::mac::Tiers::default(),
             watching: true,
+            system: crate::system::HostSystem::Mac,
         }
     }
 }
@@ -299,8 +311,10 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("service_headers", &self.service_headers.current())
             .field("reports_events", &self.reports_events)
             .field("components", &self.components.as_ref().map(|c| c.policy))
+            .field("updates", &self.updates.as_ref().map(|u| u.allowed))
             .field("tiers", &self.tiers)
             .field("watching", &self.watching)
+            .field("system", &self.system)
             .finish()
     }
 }
@@ -362,6 +376,8 @@ pub struct Connector {
     devices_changed: Arc<Notify>,
     cancel: CancellationToken,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// Looks at the update folder for as long as the link lives.
+    looking: Option<tokio::task::JoinHandle<()>>,
     components: Option<Arc<crate::components::Components>>,
 }
 
@@ -402,12 +418,19 @@ impl Connector {
         let components = config
             .components
             .map(|options| Arc::new(crate::components::Components::new(options, events.clone())));
+        let updates = config.updates.map(crate::updates::Updates::new);
+        let looking = updates
+            .clone()
+            .map(|updates| tokio::spawn(updates.run(status.clone(), cancel.child_token())));
         let link = Link {
             events: events.clone(),
             components: components.clone(),
+            updates,
+            offered: Arc::default(),
             reports_events: config.reports_events,
             tiers: config.tiers,
             watching: config.watching,
+            system: config.system,
             dialer,
             token: config.token.trim().to_owned(),
             page: config.page,
@@ -431,6 +454,7 @@ impl Connector {
             devices_changed,
             cancel,
             task: Some(task),
+            looking,
             components,
         })
     }
@@ -471,7 +495,10 @@ impl Connector {
             let _ = tokio::task::spawn_blocking(components.stopper()).await;
         }
         self.cancel.cancel();
-        if let Some(task) = self.task.take() {
+        for task in [self.task.take(), self.looking.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = task.await;
         }
     }
@@ -490,9 +517,13 @@ struct Link {
     /// Events waiting for the hub (see [`Connector::report_event`]).
     events: Arc<crate::outbox::EventOutbox>,
     components: Option<Arc<crate::components::Components>>,
+    updates: Option<Arc<crate::updates::Updates>>,
+    /// The devices this Mac offers, across connections, so that a new one tells only changes.
+    offered: Arc<std::sync::Mutex<crate::device_events::Offered>>,
     reports_events: bool,
     tiers: crate::mac::Tiers,
     watching: bool,
+    system: crate::system::HostSystem,
     dialer: Dialer,
     token: String,
     page: SocketAddr,
@@ -640,6 +671,9 @@ impl Link {
         if reports_baselines {
             capabilities.push(crate::protocol::FEATURE_BASELINES.to_owned());
         }
+        if self.actions.reports_traits() {
+            capabilities.push(crate::device_traits::FEATURE_DEVICE_TRAITS.to_owned());
+        }
         // Sessions and agents are the only paths that hold a device past one request.
         if self.sessions && self.actions.allows_agents() {
             capabilities.push(crate::protocol::FEATURE_LEASE_IDLE.to_owned());
@@ -688,11 +722,18 @@ impl Link {
         if self.components.is_some() {
             capabilities.push(crate::protocol::FEATURE_COMPONENTS.to_owned());
         }
+        if let Some(updates) = &self.updates {
+            capabilities.push(crate::protocol::FEATURE_UPDATES.to_owned());
+            if updates.holds_back().await {
+                capabilities.push(crate::protocol::FEATURE_UPDATING.to_owned());
+            }
+        }
         // What this Mac refuses, so that a Mac from before, which says nothing, refuses nothing.
         capabilities.extend(self.tiers.features().map(str::to_owned));
         if !self.watching {
             capabilities.push(crate::mac::FEATURE_WATCHING_OFF.to_owned());
         }
+        capabilities.extend(self.system.feature().map(str::to_owned));
         let hello = HostMessage::Hello {
             protocol: PROTOCOL_VERSION,
             tether_version: self.tether_version.clone(),
@@ -742,6 +783,13 @@ impl Link {
             && features
                 .iter()
                 .any(|feature| feature == crate::lab::FEATURE_LAB_DEVICES);
+        let updates = self.updates.as_ref().filter(|updates| {
+            let known = features
+                .iter()
+                .any(|feature| feature == crate::protocol::FEATURE_UPDATES);
+            updates.welcomed(known);
+            known
+        });
         self.publish(LinkStatus::Connected { host_id, host_name });
 
         let (mut sink, mut stream) = socket.split();
@@ -759,6 +807,9 @@ impl Link {
                 admission: shares_admission,
                 lease: self.lease.clone(),
                 lab: shares_lab,
+                // A disposable worker's one device comes and goes with its job.
+                changes: (self.reports_events && !self.actions.single_use())
+                    .then(|| (self.offered.clone(), self.events.clone())),
             },
             starting_tx,
             session.clone(),
@@ -826,6 +877,8 @@ impl Link {
         });
         let _components = components
             .map(|components| AbortOnDrop(tokio::spawn(components.reporter(outgoing.clone()))));
+        let _updates =
+            updates.map(|updates| AbortOnDrop(tokio::spawn(updates.reporter(outgoing.clone()))));
         // A hub from before load reports closes the link on a message it does not know, so load
         // goes only to a hub that says it takes it.
         let takes_load = features.iter().any(|feature| feature == FEATURE_LOAD);
@@ -924,6 +977,16 @@ impl Link {
                             Ok(HubMessage::Component(request)) => {
                                 if let Some(components) = components {
                                     components.take(request, &outgoing);
+                                }
+                            }
+                            Ok(HubMessage::Update(request)) => {
+                                if let Some(updates) = updates {
+                                    updates.take(request);
+                                }
+                            }
+                            Ok(HubMessage::UpdateNoted(noted)) => {
+                                if let Some(updates) = updates {
+                                    updates.noted(noted).await;
                                 }
                             }
                             Ok(HubMessage::OpenCircuit { circuit }) => {
@@ -1256,6 +1319,8 @@ struct Shares {
     lease: Option<Arc<crate::lease::scope::Registry>>,
     /// Enrolled lab phones: only to a hub that lists the lab feature.
     lab: bool,
+    /// Devices that came, went or changed, told as events.
+    changes: Option<OfferedChanges>,
 }
 
 async fn report_runtimes(
@@ -1322,6 +1387,12 @@ async fn report_baselines(
     }
 }
 
+/// What the Mac offered before, and where changes of it are told.
+type OfferedChanges = (
+    Arc<std::sync::Mutex<crate::device_events::Offered>>,
+    Arc<crate::outbox::EventOutbox>,
+);
+
 /// Sends the devices after the welcome and whenever they change, and says in `starting` whether
 /// one of them is starting up.
 async fn report_devices(
@@ -1335,6 +1406,8 @@ async fn report_devices(
 ) {
     let mut last = None;
     loop {
+        // When a change that has to last a moment before it is told is looked at again.
+        let mut settles = None;
         if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
             devices = crate::protocol::bounded_inventory(devices, actions.single_use());
             devices.retain(|device| {
@@ -1352,6 +1425,14 @@ async fn report_devices(
                 }
                 if let Some(lease) = &shares.lease {
                     lease.mark(device);
+                }
+            }
+            if let Some((offered, events)) = &shares.changes {
+                let mut offered = offered.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = offered.observe(&devices, Instant::now());
+                settles = changed.again;
+                for event in changed.events {
+                    events.push(event);
                 }
             }
             starting.send_if_modified(|current| {
@@ -1380,7 +1461,8 @@ async fn report_devices(
             }
         }
         let wait = async {
-            match poll {
+            let settle = settles.map(|at| at.saturating_duration_since(Instant::now()));
+            match poll.into_iter().chain(settle).min() {
                 Some(interval) => {
                     let _ = timeout(interval, changed.notified()).await;
                 }
@@ -1892,6 +1974,7 @@ mod tests {
                 unavailable_reason: None,
                 lab: None,
                 tags: Vec::new(),
+                traits: Default::default(),
             }]
         }
     }
@@ -2094,6 +2177,50 @@ mod tests {
         });
     }
 
+    #[test]
+    fn updates_are_reported_only_to_a_hub_that_takes_them() {
+        use crate::protocol::FEATURE_UPDATES;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for features in [&[][..], &[FEATURE_UPDATES]] {
+                let folder = tempfile::tempdir().unwrap();
+                let (hub, mut types) = hub(features).await;
+                let mut config = reporting_events(hub);
+                config.updates = Some(crate::updates::UpdateOptions {
+                    allowed: false,
+                    folder: tether_update::state::Folder::at(folder.path().join("Update")),
+                    own: folder.path().join("bin/tether-daemon"),
+                    program: folder.path().join("bin/tether"),
+                });
+                let connector = Connector::start(config, Arc::new(Booting)).unwrap();
+                connected(&connector).await;
+                if features.is_empty() {
+                    sleep(Duration::from_millis(400)).await;
+                    assert!(matches!(connector.status(), LinkStatus::Connected { .. }));
+                    while let Ok(kind) = types.try_recv() {
+                        assert_ne!(kind, "updates");
+                    }
+                } else {
+                    let reported = async {
+                        while let Some(kind) = types.recv().await {
+                            if kind == "updates" {
+                                return;
+                            }
+                        }
+                        panic!("the link ended");
+                    };
+                    timeout(Duration::from_secs(60), reported)
+                        .await
+                        .expect("a report in time");
+                }
+                connector.stop().await;
+            }
+        });
+    }
+
     /// A link that stops sends what it already queued, such as a retiring worker's last
     /// events, before it closes.
     #[test]
@@ -2254,6 +2381,7 @@ mod tests {
                 unavailable_reason: None,
                 lab: None,
                 tags: Vec::new(),
+                traits: Default::default(),
             }]
         }
         async fn session_grace(&self, grace: Duration) {
@@ -2383,19 +2511,24 @@ mod tests {
 
     #[tokio::test]
     async fn the_hello_names_only_what_a_mac_refuses() {
-        for (tiers, watching, named) in [
-            ("all", true, vec![]),
+        use crate::system::HostSystem;
+        for (tiers, watching, system, named) in [
+            ("all", true, HostSystem::Mac, vec![]),
             (
                 "stock",
                 false,
+                HostSystem::Mac,
                 vec!["no_lean_tier", "no_slim_tier", "watching_off"],
             ),
+            // Another machine than a Mac says so, whatever it refuses.
+            ("all", true, HostSystem::LinuxX86, vec!["host_linux_x86_64"]),
         ] {
             let (hub, mut messages) = scripted_hub(serde_json::json!({}), vec![]).await;
             let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
             config.load_source = None;
             config.tiers = crate::mac::Tiers::parse(tiers, "--service-tiers").unwrap();
             config.watching = watching;
+            config.system = system;
             let connector = Connector::start(config, Arc::new(Holding::default())).unwrap();
             let hello = timeout(Duration::from_secs(10), messages.recv())
                 .await
@@ -2406,7 +2539,9 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .filter_map(|name| name.as_str())
-                .filter(|name| name.starts_with("no_") || *name == "watching_off")
+                .filter(|name| {
+                    name.starts_with("no_") || name.starts_with("host_") || *name == "watching_off"
+                })
                 .collect();
             assert_eq!(said, named);
             connector.stop().await;

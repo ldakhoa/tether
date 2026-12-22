@@ -14,6 +14,7 @@ use tether_hub_link::baseline::report::{Report, Summary};
 use tether_hub_link::capacity::{
     AgentCapacity, MacCapacity, MemoryCapacity, PlatformCapacity, Weights,
 };
+use tether_hub_link::device_traits::DeviceTraits;
 use tether_hub_link::lab::LabSummary;
 use tether_hub_link::lease::Feature;
 use tether_hub_link::lease::scope::LeaseConfig;
@@ -100,6 +101,13 @@ impl HostActions for ScriptedMac {
         devices[0].model = Some("Phone".into());
         devices[0].capabilities = vec!["ui_tree".into(), "logs".into()].into();
         devices[0].tags = vec!["ci".into()];
+        devices[0].traits = DeviceTraits {
+            abi: vec!["arm64".into()],
+            gpu: Some("hardware".into()),
+            form: Some("phone".into()),
+            model_key: Some("apple/iphone-17-pro".into()),
+            retention: Some("kept".into()),
+        };
         android.id = "test-emulator".into();
         android.name = "Test Pixel".into();
         android.kind = "emulator".into();
@@ -173,6 +181,10 @@ impl HostActions for ScriptedMac {
             }),
             start_seconds: Some(660),
         })
+    }
+
+    fn reports_traits(&self) -> bool {
+        self.files.is_some()
     }
 
     fn reports_runtimes(&self) -> bool {

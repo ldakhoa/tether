@@ -141,6 +141,11 @@ pub fn missing(what: Missing) -> Response<Body> {
             "This Mac's devices are kept for agents and CI, so they do not open in a browser. \
              The person who runs that Mac can change this in how it joins the fleet.",
         ),
+        Missing::NoBrowser => (
+            "Not in a browser",
+            "This is not a Mac, and only a Mac's devices can be used in a browser. Agents and CI \
+             use the devices of this machine; you can watch one that they share.",
+        ),
     };
     let mut response = file(
         format!(
@@ -168,13 +173,27 @@ pub enum Missing {
     Page,
     /// The address names a Mac whose devices only automation uses.
     Reserved,
+    /// The address names a machine that is not a Mac, which has no page to open.
+    NoBrowser,
 }
 
 impl Missing {
     pub fn status(self) -> StatusCode {
         match self {
             Self::Mac | Self::Page => StatusCode::NOT_FOUND,
-            Self::Reserved => StatusCode::FORBIDDEN,
+            Self::Reserved | Self::NoBrowser => StatusCode::FORBIDDEN,
+        }
+    }
+
+    /// The same for a program, in one sentence.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::Mac => "There is no Mac by that name in this fleet.",
+            Self::Page => "Nothing here.",
+            Self::Reserved => "This Mac is reserved for automation.",
+            Self::NoBrowser => {
+                "This machine is reserved for automation: only a Mac's devices can be used in a browser."
+            }
         }
     }
 }

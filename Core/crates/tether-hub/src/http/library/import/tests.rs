@@ -103,15 +103,23 @@ async fn follows_a_redirect_and_validates_the_download_like_a_file() {
         &zip,
     );
     let mut servers = [("builds.example.com", first), ("cdn.example.com", second)].into_iter();
-    let upload = fetch(address(LINK).unwrap(), temp.path(), 1024 * 1024, |host| {
-        let (expected, stream) = servers.next().unwrap();
-        assert_eq!(host, expected);
-        ready(Ok(stream))
-    })
+    let upload = fetch(
+        address(LINK).unwrap(),
+        temp.path(),
+        1024 * 1024,
+        0,
+        |host| {
+            let (expected, stream) = servers.next().unwrap();
+            assert_eq!(host, expected);
+            ready(Ok(stream))
+        },
+    )
     .await
     .unwrap();
     assert_eq!(std::fs::read(&upload.path).unwrap(), zip);
-    let (_path, asset) = upload.prepare("builds", temp.path()).unwrap();
+    let (_path, asset) = upload
+        .prepare("builds", temp.path(), 1024 * 1024, 0)
+        .unwrap();
     let meta = asset.build.unwrap();
     assert_eq!(meta.platform, "ios");
     assert_eq!(meta.bundle_id.as_deref(), Some("org.example.notes"));
@@ -157,7 +165,7 @@ async fn rejects_bad_servers_and_removes_partial_files() {
     ] {
         let (socket, sent) = answer(&format!("HTTP/1.1 {head}"), body.as_bytes());
         let mut one = Some(socket);
-        let result = fetch(address(LINK).unwrap(), temp.path(), 8, |_| {
+        let result = fetch(address(LINK).unwrap(), temp.path(), 8, 0, |_| {
             ready(Ok(one.take().unwrap()))
         })
         .await;
@@ -173,7 +181,7 @@ async fn rejects_bad_servers_and_removes_partial_files() {
 async fn limits_redirects_and_drops_the_connection_on_cancellation() {
     let temp = tempfile::tempdir().unwrap();
     let mut hops = 0;
-    let result = fetch(address(LINK).unwrap(), temp.path(), 8, |_| {
+    let result = fetch(address(LINK).unwrap(), temp.path(), 8, 0, |_| {
         hops += 1;
         ready(Ok(answer(
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: /again",
@@ -188,7 +196,7 @@ async fn limits_redirects_and_drops_the_connection_on_cancellation() {
     let (client, mut server) = duplex(4096);
     let mut one = Some(client);
     {
-        let loading = fetch(address(LINK).unwrap(), temp.path(), 8, |_| {
+        let loading = fetch(address(LINK).unwrap(), temp.path(), 8, 0, |_| {
             ready(Ok(one.take().unwrap()))
         });
         tokio::pin!(loading);

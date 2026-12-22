@@ -577,6 +577,7 @@ extension DeviceSessions {
             let delay = min(Self.firstRetry * pow(2, Double(cleanup.retries)), Self.retryCeiling)
             cleanup.retryAt = clock.now.addingTimeInterval(delay)
         }
+        if !cleanup.superseded { cleanupFailed(deviceID, attempts: cleanup.retries + 1) }
         failedCleanups[deviceID, default: FailedCleanup()].cleanups.append(cleanup)
         updateRetries(on: deviceID)
     }

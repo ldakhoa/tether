@@ -10,6 +10,9 @@
 //! | `POST /api/account/sign-in-proxy` | through the sign-in proxy | sign in again, link or unlink |
 //! | `POST /api/account/logo` | an administrator | replace the workspace logo with a PNG or JPEG |
 //! | `GET /api/account/logo/<version>` | a member | the current workspace logo |
+//! | `PUT`, `DELETE /api/v1/profile/picture` | a signed-in person | set or remove their own picture |
+//! | `GET /api/v1/people/pictures`, `/<id>/picture/<version>` | a member | who has a picture, and one of them |
+//! | `/api/v1/admin/…` | an administrator, or their token | holds, settings, tokens and Macs (see `admin`) |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
 //! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
@@ -60,6 +63,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, JoinRefused, Member, SESSION_LIFETIME, Shared};
 use crate::{ConnectionPermit, accounts, control, page};
 
+mod admin;
 mod browser;
 mod components;
 mod devices;
@@ -68,20 +72,25 @@ mod library;
 mod logo;
 mod operations;
 mod overview;
+mod picture;
 mod proxy;
 mod refusals;
 mod sessions;
 mod sign_in_proxy;
 mod watch;
 
-pub(crate) use devices::Bookings;
+pub(crate) use devices::{BookingEnded, Bookings, watch_release};
 pub(crate) use devices::{DirectHolds, LeaseKeys};
 pub(crate) use watch::Watches;
 
 pub type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
-/// How long a Mac has to answer a request with its head, and to send all of `config.json`.
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a Mac's page has to answer a request passed on to it with its head, and to send all
+/// of `config.json`: the `host-reply-wait` setting.
+fn host_reply_wait(shared: &Shared) -> Duration {
+    Duration::from_secs(shared.limits().host_reply_wait)
+}
+
 /// Default limit for small JSON requests such as account changes.
 const MAX_API_BODY: usize = 4 * 1024;
 
@@ -266,12 +275,7 @@ fn missing(
     if wants_page(method, headers) {
         return secure(shared, page::missing(what));
     }
-    let sentence = match what {
-        page::Missing::Mac => "There is no Mac by that name in this fleet.",
-        page::Missing::Page => "Nothing here.",
-        page::Missing::Reserved => "This Mac is reserved for automation.",
-    };
-    error(shared, what.status(), sentence)
+    error(shared, what.status(), what.sentence())
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
@@ -472,6 +476,9 @@ async fn route(
         return Ok(secure(&shared, response));
     }
     let sender = via.peer(&shared.trusted_proxies).sender(request.headers());
+    if let Some(token) = bearer(request.headers()) {
+        shared.note_token(token);
+    }
     if path == CONTROL_PATH {
         return Ok(host_endpoint(shared, request, None, sender));
     }
@@ -510,6 +517,7 @@ async fn route(
     if request.method() == Method::GET {
         if path == "/api/v1/devices"
             || path == "/api/v1/baselines"
+            || path == "/api/v1/launch-defaults"
             || path.starts_with("/api/v1/devices/")
             || path.starts_with("/api/v1/sessions/")
             || matches!(path.as_str(), "/api/v1/token" | "/api/v1/status")
@@ -553,8 +561,22 @@ async fn route(
     {
         return Ok(library::handle(shared, request, route).await);
     }
+    let protected = protected(&shared.policy, request.headers(), &via, &peer);
     if path.starts_with("/api/operations/") {
-        return Ok(operations::handle(shared, request).await);
+        return Ok(operations::handle(shared, request, protected).await);
+    }
+    // These take methods and callers of their own, and check the origin themselves.
+    if let Some(rest) = path.strip_prefix("/api/v1/admin/") {
+        return Ok(admin::handle(shared.clone(), request, rest, protected, sender).await);
+    }
+    if path == "/api/v1/profile/picture"
+        && matches!(*request.method(), Method::PUT | Method::DELETE)
+    {
+        let client = peer.client(request.headers());
+        return Ok(picture::change(&shared, request, client, sender).await);
+    }
+    if path.starts_with("/api/v1/people/") && request.method() == Method::GET {
+        return Ok(picture::read(&shared, &request));
     }
     if request.method() == Method::POST
         && !same_origin(&shared, request.headers())
@@ -914,12 +936,56 @@ fn not_member(shared: &Shared) -> Response<Body> {
 }
 
 fn local_setup(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> bool {
-    shared.policy.public().is_none()
-        && peer.direct_loopback()
-        && !request.headers().keys().any(|key| {
-            matches!(key.as_str(), "forwarded" | "x-real-ip" | "via")
-                || key.as_str().starts_with("x-forwarded-")
-        })
+    shared.policy.public().is_none() && peer.direct_loopback() && !passed_on(request.headers())
+}
+
+/// What a proxy says the client's own request came over.
+const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// Whether a proxy says it passed the request on.
+fn passed_on(headers: &HeaderMap) -> bool {
+    headers.keys().any(|key| {
+        matches!(key.as_str(), "forwarded" | "x-real-ip" | "via")
+            || key.as_str().starts_with("x-forwarded-")
+    })
+}
+
+/// Whether nobody between the client and the hub could read the request, or the refusal of an
+/// administrator token on it. It could not be read if it came over HTTPS, to the hub itself or to
+/// a proxy in front of it that says so, or if it never left this computer.
+///
+/// A proxy has to say so: one that also takes plain HTTP and sends no word of it looks the same
+/// as one that does not. On loopback a proxy nobody named in `--trusted-proxies` is told by the
+/// public name in `Host`, because a program on this computer uses a loopback name.
+fn protected(
+    policy: &crate::origin::OriginPolicy,
+    headers: &HeaderMap,
+    via: &Via,
+    peer: &proxy::Peer<'_>,
+) -> Result<(), &'static str> {
+    if matches!(via, Via::Tls(_)) {
+        return Ok(());
+    }
+    let loopback_name = || {
+        header_text(headers, &header::HOST)
+            .and_then(crate::origin::authority)
+            .is_some_and(|(name, _)| crate::origin::is_loopback_name(&name))
+    };
+    if peer.direct_loopback()
+        && !passed_on(headers)
+        && (policy.public().is_none() || loopback_name())
+    {
+        return Ok(());
+    }
+    let proxied =
+        peer.only_host(policy).is_some() || (peer.direct_loopback() && policy.public().is_some());
+    // None as well when the header came more than once.
+    match header_text(headers, &FORWARDED_PROTO) {
+        Some(scheme) if proxied && scheme.eq_ignore_ascii_case("https") => Ok(()),
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => Err(admin::UNPROTECTED),
+        _ if proxied => Err(admin::UNSAID),
+        _ => Err(admin::UNPROTECTED),
+    }
 }
 
 fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> Response<Body> {
@@ -1058,12 +1124,12 @@ async fn change_account(
     })
     .await;
     match result {
-        Ok(Ok(accounts::Reply::SignedIn(key))) => {
+        Ok(Ok(accounts::Reply::SignedIn(key, answer))) => {
             if let Some(cookie) = previous {
                 shared.leave(&cookie);
             }
             let cookie = shared.open_session(key, accounts::LIFETIME, ACCOUNT_SESSIONS);
-            let mut response = json_response(shared, StatusCode::OK, json!({}));
+            let mut response = json_response(shared, StatusCode::OK, answer);
             response.headers_mut().insert(
                 header::SET_COOKIE,
                 session_set_cookie(shared, &cookie, accounts::LIFETIME.as_secs()),
@@ -1198,7 +1264,7 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
         let samples = reader.history.range(from, to, step)?;
         let recent = reader
             .history
-            .hosts_since(now - crate::history::KEEP.as_secs() as i64)?;
+            .hosts_since(now - reader.history.keep_seconds())?;
         Ok::<_, rusqlite::Error>((samples, recent))
     })
     .await;
@@ -1354,7 +1420,7 @@ async fn preview(shared: &Arc<Shared>, request: &Request<Incoming>) -> Response<
         Err(NoPreview::AutomationOnly) => error(
             shared,
             StatusCode::FORBIDDEN,
-            "This Mac is reserved for automation.",
+            shared.reserved(&host).sentence(),
         ),
         Err(NoPreview::NotNow) => error(
             shared,
@@ -1377,7 +1443,7 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
         return error(
             shared,
             StatusCode::FORBIDDEN,
-            "This Mac is reserved for automation.",
+            shared.reserved(id).sentence(),
         );
     }
     if let Some(refusal) = not_json(shared, &request) {
@@ -1551,7 +1617,7 @@ async fn mac_address(
             shared,
             request.method(),
             request.headers(),
-            page::Missing::Reserved,
+            shared.reserved(id),
         );
     }
     let method = request.method().clone();
@@ -1676,7 +1742,7 @@ async fn ask_mac(
             return Err(error(
                 shared,
                 StatusCode::FORBIDDEN,
-                "This Mac is reserved for automation.",
+                shared.reserved(id).sentence(),
             ));
         }
         Ok(circuit) => circuit,
@@ -1723,7 +1789,7 @@ async fn ask_mac(
             () = shutdown.cancelled() => {}
         }
     });
-    match tokio::time::timeout(RESPONSE_TIMEOUT, sender.send_request(request)).await {
+    match tokio::time::timeout(host_reply_wait(shared), sender.send_request(request)).await {
         Ok(Ok(response)) => Ok(response),
         Ok(Err(_)) => Err(no_answer()),
         Err(_) => Err(error(
@@ -1869,7 +1935,7 @@ async fn config(shared: &Shared, id: &str, member: &Member, video_link: &str) ->
         return refused("This Mac sent its settings encoded, which the hub does not read.");
     }
     let body = Limited::new(response.into_body(), MAX_CONFIG_BYTES).collect();
-    let body = match tokio::time::timeout(RESPONSE_TIMEOUT, body).await {
+    let body = match tokio::time::timeout(host_reply_wait(shared), body).await {
         Ok(Ok(body)) => body.to_bytes(),
         Ok(Err(failure)) if failure.is::<LengthLimitError>() => {
             return refused("This Mac's settings are larger than the hub takes (64 KiB).");
@@ -2165,6 +2231,85 @@ mod tests {
         assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval'"));
         assert!(policy.contains("frame-ancestors 'none'"));
         assert!(page_policy(None).contains("connect-src 'self';"));
+    }
+
+    #[test]
+    fn an_administrator_token_needs_a_proxy_that_says_it_was_reached_over_https() {
+        type Header = (&'static str, &'static str);
+        const PROTO: &str = "x-forwarded-proto";
+        const CLIENT: Header = ("x-forwarded-for", "192.0.2.4");
+        fn ask(
+            policy: &crate::origin::OriginPolicy,
+            via: &Via,
+            trusted: &HashSet<IpAddr>,
+            host: &'static str,
+            more: &[Header],
+        ) -> Result<(), &'static str> {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            for &(name, value) in more {
+                headers.append(
+                    HeaderName::from_static(name),
+                    HeaderValue::from_static(value),
+                );
+            }
+            protected(policy, &headers, via, &via.peer(trusted))
+        }
+        let public = crate::origin::Origin::parse("https://fleet.example.com");
+        assert!(public.is_some());
+        let public = crate::origin::OriginPolicy::new(public);
+        let local = crate::origin::OriginPolicy::new(None);
+        let loopback = IpAddr::from([127, 0, 0, 1]);
+        let listed = HashSet::from([loopback]);
+        let nobody = HashSet::new();
+        let name = "fleet.example.com";
+        let plain = Via::Plain(loopback);
+
+        // A trusted proxy, the tunnel, and a proxy on this computer that nobody listed.
+        for (via, trusted) in [
+            (&plain, &listed),
+            (&Via::Tunnel, &nobody),
+            (&plain, &nobody),
+        ] {
+            let ask = |more: &[Header]| ask(&public, via, trusted, name, more);
+            assert_eq!(ask(&[(PROTO, "https")]), Ok(()));
+            assert_eq!(ask(&[(PROTO, "HTTPS"), CLIENT]), Ok(()));
+            assert_eq!(ask(&[]), Err(admin::UNSAID));
+            assert_eq!(ask(&[CLIENT]), Err(admin::UNSAID));
+            assert_eq!(ask(&[(PROTO, "http")]), Err(admin::UNPROTECTED));
+            for more in [
+                &[(PROTO, "http, https")][..],
+                &[(PROTO, "https, https")],
+                &[(PROTO, "")],
+                &[(PROTO, "https"), (PROTO, "https")],
+                &[(PROTO, "http"), (PROTO, "https")],
+            ] {
+                assert_eq!(ask(more), Err(admin::UNSAID), "{more:?}");
+            }
+        }
+
+        // A program on this computer, with and without a public origin.
+        for policy in [&public, &local] {
+            for host in ["localhost:48640", "127.0.0.1:48640", "[::1]:48640"] {
+                assert_eq!(ask(policy, &plain, &nobody, host, &[]), Ok(()));
+                assert!(ask(policy, &plain, &nobody, host, &[CLIENT]).is_err());
+            }
+        }
+        // Without a public origin there is no proxy whose word counts.
+        let said = [(PROTO, "https")];
+        for trusted in [&nobody, &listed] {
+            let answer = ask(&local, &plain, trusted, "localhost", &said);
+            assert_eq!(answer, Err(admin::UNPROTECTED));
+        }
+        // Whoever connects from elsewhere is no proxy of this hub, whatever they say.
+        let far = Via::Plain(IpAddr::from([192, 0, 2, 7]));
+        let answer = ask(&public, &far, &listed, name, &said);
+        assert_eq!(answer, Err(admin::UNPROTECTED));
+        // The hub's own HTTPS needs nobody's word.
+        assert_eq!(
+            ask(&public, &Via::Tls(loopback), &nobody, name, &[]),
+            Ok(())
+        );
     }
 
     #[test]

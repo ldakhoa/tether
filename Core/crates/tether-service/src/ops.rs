@@ -236,7 +236,8 @@ fn wait_goal(
     }
 }
 
-fn quoted(word: &str) -> String {
+/// `word` as a shell would need it typed.
+pub fn quoted(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()
@@ -414,6 +415,7 @@ fn wait_ready(
     installed: Option<&Installed>,
     sign: (&mut dyn FnMut() -> Result<(), String>, Option<&'static str>),
     since: SystemTime,
+    within: Duration,
 ) -> Result<u32, String> {
     let (ready, started_by) = sign;
     let manager = context.manager();
@@ -447,10 +449,10 @@ fn wait_ready(
                 }
             }
         }
-        if waited >= READY_WITHIN {
+        if waited >= within {
             return Err(format!(
                 "it did not come up within {} seconds: {reason}",
-                READY_WITHIN.as_secs()
+                within.as_secs()
             ));
         }
         context.system.sleep(POLL);
@@ -468,8 +470,9 @@ fn come_up(
     sign: (&mut dyn FnMut() -> Result<(), String>, Option<&'static str>),
     goal: Option<&Goal>,
     since: SystemTime,
+    within: Duration,
 ) -> Result<(u32, Option<Reached>), String> {
-    let pid = wait_ready(context, service, installed, sign, since)?;
+    let pid = wait_ready(context, service, installed, sign, since, within)?;
     let reached = match goal {
         None => None,
         Some(goal) => match wait_goal(context, service, installed, goal, since, pid) {
@@ -606,6 +609,7 @@ pub fn install(context: &Context, install: Install, out: &mut dyn Write) -> Resu
             (install.ready, install.started_by),
             install.goal.as_ref(),
             attempt,
+            READY_WITHIN,
         )
     });
     let (pid, reached) = match started {
@@ -1159,6 +1163,7 @@ fn bring_up(
         (&mut *sign.ready, sign.started_by),
         sign.goal.as_ref(),
         attempt,
+        READY_WITHIN,
     );
     match started {
         Ok((pid, reached)) => {
@@ -1296,6 +1301,127 @@ pub fn restart<'s>(
         out,
     )?;
     bring_up(context, &service, &installed, sign, out)
+}
+
+/// What an installed unit runs, for a program about to be exchanged: only a unit Tether wrote
+/// and nobody changed, because writing it again would lose the change.
+pub fn unchanged(context: &Context, service: &Service) -> Result<Installed, String> {
+    let (_, installed) = require(context, Some(service.clone()), service.kind)?;
+    checked_own(&context.unit_path(service), false, "change")?;
+    Ok(installed)
+}
+
+/// Writes the unit again with another program and everything else as it was. The running
+/// service goes on; the manager starts `program` the next time it loads the unit, at the next
+/// login at the latest.
+pub fn repoint(context: &Context, service: &Service, program: &Path) -> Result<(), String> {
+    let installed = unchanged(context, service)?;
+    if installed.program == program {
+        return Ok(());
+    }
+    files::text(program)?;
+    let text = unit::render(
+        context.platform,
+        &Unit {
+            label: context.id(service).trim_end_matches(".service").to_owned(),
+            kind: service.kind,
+            program: program.to_path_buf(),
+            arguments: installed.arguments,
+            environment: installed.environment,
+            working_directory: context.home.home.clone(),
+        },
+    )?;
+    files::write_private(&context.unit_path(service), &text)?;
+    context.manager().reload();
+    Ok(())
+}
+
+/// Stops the service and waits until its process is gone.
+pub fn take_out(context: &Context, service: &Service, out: &mut dyn Write) -> Result<(), String> {
+    let installed = require(context, Some(service.clone()), service.kind)?.1;
+    let limit = service.kind.stop_timeout_for(&installed.arguments);
+    stop_and_wait(context, service, limit, out)
+}
+
+/// A service that came up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Came {
+    pub pid: u32,
+    /// Whether it reached its [`Goal`]; `None` when it has none.
+    pub reached: Option<bool>,
+}
+
+/// Loads the unit as it is on disk and waits at most `within` for each sign of life, then
+/// until the process has kept running for `steady`. The service must be out.
+pub fn bring_back(
+    context: &Context,
+    service: &Service,
+    mut sign: Sign,
+    within: Duration,
+    steady: Duration,
+) -> Result<Came, String> {
+    let installed = require(context, Some(service.clone()), service.kind)?.1;
+    check_program(&installed)?;
+    if let Some(taken) = (sign.occupied)() {
+        return Err(taken);
+    }
+    let attempt = SystemTime::now();
+    let id = context.id(service);
+    let manager = context.manager();
+    manager.start(&id, &context.unit_path(service))?;
+    let goal = sign.goal.map(|goal| Goal { within, ..goal });
+    let (pid, reached) = come_up(
+        context,
+        service,
+        Some(&installed),
+        (&mut *sign.ready, sign.started_by),
+        goal.as_ref(),
+        attempt,
+        within,
+    )?;
+    let mut waited = Duration::ZERO;
+    while waited < steady {
+        context.system.sleep(POLL);
+        waited += POLL;
+        if manager.query(&id).running() != Some(pid) {
+            return Err(format!("it ended soon after it started (pid {pid})"));
+        }
+    }
+    Ok(Came {
+        pid,
+        reached: reached.map(|reached| reached == Reached::Yes),
+    })
+}
+
+/// Whether the process that runs the service now said it reached `goal`, and has not said since
+/// that it was refused.
+pub fn has_reached(context: &Context, service: &Service, goal: &Goal) -> bool {
+    let Some(pid) = context.manager().query(&context.id(service)).running() else {
+        return false;
+    };
+    let Ok((_, installed)) = require(context, Some(service.clone()), service.kind) else {
+        return false;
+    };
+    let lines = said(
+        context,
+        service,
+        Some(&installed),
+        SystemTime::UNIX_EPOCH,
+        pid,
+    );
+    lines
+        .iter()
+        .rev()
+        .find_map(|line| {
+            if line.contains(goal.reached_by) {
+                return Some(true);
+            }
+            goal.refused_by
+                .iter()
+                .any(|refused| line.contains(refused))
+                .then_some(false)
+        })
+        .unwrap_or(false)
 }
 
 /// Prints the last lines, then (with `follow`) what comes, until `keep_going` says stop.

@@ -43,16 +43,25 @@ const DEVICE_BUILD: &str =
 const BUNDLE: &str = "An .aab cannot be installed. Upload the APK instead.";
 const BAD_NAME: &str = "Upload a simulator .app.zip, .tar.gz or .tgz, or an Android .apk.";
 
+/// Checks the uploaded build at `source` and writes the file the hub keeps to `output`. `limit`
+/// bounds the upload and the stored file, `unpacked` what the entries of the archive may add up to.
 pub(crate) fn prepare(
     source: &Path,
     filename: &str,
     output: &Path,
     limit: u64,
+    unpacked: u64,
 ) -> std::result::Result<Metadata, String> {
-    prepare_file(source, filename, output, limit).map_err(|err| err.to_string())
+    prepare_file(source, filename, output, limit, unpacked).map_err(|err| err.to_string())
 }
 
-fn prepare_file(source: &Path, filename: &str, output: &Path, limit: u64) -> Result<Metadata> {
+fn prepare_file(
+    source: &Path,
+    filename: &str,
+    output: &Path,
+    limit: u64,
+    unpacked: u64,
+) -> Result<Metadata> {
     let filename = filename.to_ascii_lowercase();
     let apk = filename.ends_with(".apk");
     let tar = filename.ends_with(".tgz") || filename.ends_with(".tar.gz");
@@ -93,7 +102,7 @@ fn prepare_file(source: &Path, filename: &str, output: &Path, limit: u64) -> Res
         resources: Vec::new(),
         paths: BTreeMap::new(),
         path_bytes: 0,
-        remaining: limit,
+        remaining: unpacked,
     };
     if tar {
         read_tar(source.try_clone()?, &mut contents)?;

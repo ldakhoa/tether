@@ -126,7 +126,7 @@ pub(super) async fn qa(
     let Ok(file) = super::devices::library_file(shared, input.build, platform).await else {
         return conflict();
     };
-    if let Some(reason) = file.refusal(shared.arm64_only(host, &input.device)) {
+    if let Some(reason) = file.refusal(shared.only_abi(host, &input.device)) {
         return error(shared, StatusCode::CONFLICT, &reason);
     }
     let Some(checked) = checked_build(shared, &member.id, &input, file, platform).await else {

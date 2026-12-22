@@ -104,6 +104,8 @@ public enum SessionRefusal: Error, Hashable, Sendable {
     case holderPresent(DeviceSessionState)
     /// The asker holds no session on the device.
     case notHeld
+    /// The device of a fleet agent's hold stopped by itself: the hold is over.
+    case deviceStopped
     /// The device is free, but the Mac is too busy to hand it out: over its load limit.
     case macBusy(SessionOverload)
 }

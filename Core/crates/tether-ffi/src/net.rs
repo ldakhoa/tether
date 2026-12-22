@@ -292,6 +292,8 @@ impl From<CertificateTrust> for FfiNetworkCertificateTrust {
 pub enum FfiNetworkEngineBind {
     /// 127.0.0.1 only: a simulator on this Mac.
     Loopback,
+    /// 127.0.0.1 only: an emulator that is kept from this Mac's loopback, also by the proxy.
+    Guest,
     /// Every interface: a phone or tablet on the local network.
     Lan,
 }
@@ -300,6 +302,7 @@ impl From<FfiNetworkEngineBind> for Bind {
     fn from(b: FfiNetworkEngineBind) -> Self {
         match b {
             FfiNetworkEngineBind::Loopback => Self::Loopback,
+            FfiNetworkEngineBind::Guest => Self::Guest,
             FfiNetworkEngineBind::Lan => Self::Lan,
         }
     }
@@ -309,6 +312,7 @@ impl From<Bind> for FfiNetworkEngineBind {
     fn from(b: Bind) -> Self {
         match b {
             Bind::Loopback => Self::Loopback,
+            Bind::Guest => Self::Guest,
             Bind::Lan => Self::Lan,
         }
     }

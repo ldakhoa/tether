@@ -54,12 +54,42 @@ struct OwnedEmulatorTests {
         let shared = AndroidBackend.launchEnvironment(sdk: sdk, from: given)
         #expect(shared["HOME"] == home)
         #expect(shared["SECRET"] == "x")
-        let own = DedicatedEmulator.launchEnvironment(sdk: sdk, from: given)
-        #expect(own == ["HOME": home, "PATH": "/usr/bin", "ANDROID_AVD_HOME": "/private/avds", "ANDROID_SDK_ROOT": "/sdk"])
+        let temporary = URL(filePath: "/private/tmp/own")
+        let own = DedicatedEmulator.launchEnvironment(sdk: sdk, temporary: temporary, from: given)
+        // No adb server is told of it, and no other emulator's Wi-Fi is found.
+        #expect(own == [
+            "HOME": home, "PATH": "/usr/bin", "ANDROID_AVD_HOME": "/private/avds", "ANDROID_SDK_ROOT": "/sdk",
+            "TMPDIR": "/private/tmp/own", "ANDROID_ADB_SERVER_PORT": "1",
+        ])
         #expect(AndroidSDK.discoveryDirectories(environment: own).first?.path.hasPrefix(home + "/") == true)
-        let moved = DedicatedEmulator.launchEnvironment(sdk: sdk, from: ["ANDROID_SDK_HOME": "/keys"])
+        let moved = DedicatedEmulator.launchEnvironment(
+            sdk: sdk, temporary: temporary, from: ["ANDROID_SDK_HOME": "/keys"])
         #expect(moved["ANDROID_USER_HOME"] == "/keys/.android")
         #expect(AdbKey.defaultURL(environment: moved).path == "/keys/.android/adbkey")
+    }
+
+    @Test func theSandboxOpensOnlyTheNamedPortsOfThisMac() throws {
+        let isolation = EmulatorIsolation.ports(console: 5600)
+        let arguments = isolation.arguments(emulator: URL(filePath: "/sdk/emulator/emulator"), ["-avd", "x"])
+        #expect(arguments.first == "-p")
+        #expect(Array(arguments.dropFirst(2)) == [
+            "/sdk/emulator/emulator", "-avd", "x", "-modem-simulator-port", "9600", "-qemu", "-no-reboot",
+        ])
+        let denied = try #require(isolation.profile.range(of: "(deny network-outbound (remote ip \"localhost:*\"))"))
+        // The last rule that matches decides.
+        let opened = isolation.profile[denied.upperBound...]
+        #expect(opened.components(separatedBy: "(allow network-outbound").count == 5)
+        for port in [9600, 9601, 8081, 53] { #expect(opened.contains("\"localhost:\(port)\"")) }
+        for port in AndroidToolPorts.consoles.lowerBound...AndroidToolPorts.workerConsoles.upperBound + 1 {
+            #expect(!opened.contains(":\(port)\""))
+        }
+    }
+
+    @Test func aGuestIsClosedOnlyWhenItSaysSo() {
+        #expect(EmulatorIsolation.isClosed(output: "closed\n"))
+        #expect(EmulatorIsolation.isClosed(output: "asks for a key\r\n"))
+        #expect(!EmulatorIsolation.isClosed(output: ""))
+        #expect(!EmulatorIsolation.isClosed(output: "iptables: No chain/target/match by that name.\n"))
     }
 
     @Test func validatesEveryEndpointAndTheWorkerProcess() throws {

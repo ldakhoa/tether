@@ -332,6 +332,67 @@ impl Shared {
         }
     }
 
+    /// The pool of every Mac of the fleet: a Mac has one. The requests that wait for its devices,
+    /// with a direct one for any of several Macs counted at each of them; the devices it keeps
+    /// ready against how many it should; and whether it takes agents now.
+    pub(crate) fn pool_rows(&self) -> Vec<Value> {
+        // Reads the live bookings, so it comes before the registry and the hosts.
+        let mut away: HashMap<String, Vec<i64>> = HashMap::new();
+        for (host, seconds) in self.bookings.waits() {
+            away.entry(host).or_default().push(seconds);
+        }
+        let fleet = self.fleet();
+        let hosts = lock(&self.hosts);
+        let clock = tokio::time::Instant::now();
+        (fleet.hosts.iter())
+            .map(|record| {
+                let live = hosts.get(&record.id);
+                let (waiting, oldest) = match live {
+                    Some(host) => {
+                        let (waiting, since) = host.queue.length();
+                        let oldest = since.map(|since| {
+                            let waited = clock.saturating_duration_since(since).as_secs();
+                            i64::try_from(waited).unwrap_or(i64::MAX)
+                        });
+                        (waiting, oldest)
+                    }
+                    None => {
+                        let waits = away.get(&record.id);
+                        (
+                            waits.map_or(0, Vec::len),
+                            waits.and_then(|waits| waits.iter().max().copied()),
+                        )
+                    }
+                };
+                let mut row = json!({
+                    "host": record.id, "host_name": record.name,
+                    "connected": live.is_some(),
+                    "draining": live.map_or(record.drain_agents, |host| host.drain_agents),
+                    "queue": {"waiting": waiting, "oldest_seconds": oldest},
+                });
+                if let Some(host) = live {
+                    row["mode"] = json!(host.pool_mode());
+                    row["agents"] = json!(host.device_agent);
+                    row["free"] = json!(free_devices(&host.devices, host.sessions));
+                    row["total"] = json!(host.devices.len());
+                    // Only a disposable worker keeps devices ready; a part that is off is absent.
+                    if let Some(kinds) = host.pool() {
+                        let sum = |name: &str| -> u64 {
+                            (kinds.as_array().into_iter().flatten())
+                                .filter_map(|kind| kind[name].as_u64())
+                                .sum()
+                        };
+                        row["warm"] = json!({
+                            "ready": sum("ready"), "preparing": sum("preparing"),
+                            "target": sum("target"),
+                        });
+                    }
+                }
+                row
+            })
+            .collect()
+    }
+
     pub(crate) fn inventory(&self) -> Inventory {
         let mut inventory = Inventory::default();
         for (id, host) in lock(&self.hosts).iter() {

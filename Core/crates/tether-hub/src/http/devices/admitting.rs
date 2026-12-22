@@ -324,6 +324,9 @@ pub(super) async fn connect(
                 device,
                 run: None,
                 booking: false,
+                flow: headers
+                    .get(metadata::FLOW_HEADER)
+                    .is_some_and(|value| value == "1"),
             },
             limit,
         )

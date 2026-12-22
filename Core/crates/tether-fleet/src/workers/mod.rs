@@ -1,18 +1,23 @@
-//! `tether-fleet worker`: one supervisor keeps a Mac's disposable workers ready. Each device runs
-//! in its own `tether serve` process with its own private state, token file and log; the
-//! supervisor only starts them, reads their events and decides what to start next.
+//! `tether-fleet worker`: one supervisor keeps a machine's disposable workers ready. Each device
+//! runs in its own process with its own private state, token file and log: `tether serve` on a
+//! Mac, `tether-fleet worker serve` (see [`serve`]) on a machine that is not one. The supervisor
+//! only starts them, reads their events and decides what to start next.
 pub(crate) mod child;
+pub(crate) mod compare;
 pub(crate) mod config;
 pub(crate) mod host;
 mod learn;
-mod marker;
+pub(crate) mod marker;
 pub(crate) mod named;
 mod plan;
 pub(crate) mod recover;
 mod run;
+pub(crate) mod serve;
 mod slots;
 mod status;
 pub(crate) mod store;
+
+pub use run::supervisor_running;
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,17 +37,21 @@ const HELP: &str = "Usage: tether-fleet worker <command> <workers-file> [options
 
   check <file>                     Validate the file, pool, tokens and baselines; start nothing
   setup <file>                     Create the private pool, slots and state folders (safe to repeat)
-  run <file>                       Supervise workers in the foreground (for launchd); SIGTERM drains
+  run <file>                       Supervise workers in the foreground (for launchd or systemd);
+                                   SIGTERM drains
   status <file>                    Show each slot, the limits and what fills next
   forget <file> [<baseline>]       Forget learned usage, for one baseline or all
   recover <file> <slot> [--apply]  Inspect a parked slot; --apply removes its one guest and frees it
   empty <file> [--platform ios|android] [--apply]
                                    Stop this pool's workers, end their leases and recover the slots
+  serve --hub <origin> [options]   One worker: an Android device for one lease, without a Mac.
+                                   run starts it; see serve --help
 
 Add --json for machine-readable output. The workers file must be private (0600).
 See docs/fleet-disposable-workers.md.";
 
-/// Socket paths must fit macOS's 104-byte limit with the longest slot number.
+/// Socket paths must fit macOS's 104-byte limit with the longest slot number. Linux allows a few
+/// bytes more; the same limit there keeps one rule for a state folder.
 pub(crate) const SOCKET_LIMIT: usize = 103;
 
 pub fn now_ms() -> u64 {
@@ -82,6 +91,12 @@ pub mod paths {
 }
 
 pub fn run(args: &[String]) -> Result<i32, String> {
+    // It has options of its own, and it reads its token before anything else happens.
+    if let [_, command, rest @ ..] = args
+        && command == "serve"
+    {
+        return serve::run(rest);
+    }
     let json = args.iter().any(|arg| arg == "--json");
     let apply = args.iter().any(|arg| arg == "--apply");
     let mut platform = None;
@@ -110,11 +125,6 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let ["worker", command, file, rest @ ..] = words.as_slice() else {
         return Err(HELP.into());
     };
-    if !cfg!(target_os = "macos") {
-        return Err(
-            "tether-fleet worker runs on the Mac that hosts the devices; it needs macOS.".into(),
-        );
-    }
     let usage = |ok: bool| if ok { Ok(()) } else { Err(HELP.to_string()) };
     let path = Path::new(file);
     match *command {
@@ -201,9 +211,18 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                 .to_owned(),
         );
     }
+    let program = if file.own_worker() {
+        "tether-fleet"
+    } else {
+        "tether"
+    };
     if !file.daemon_program().is_file() {
-        problems
-            .push("The tether command was not found. Set \"daemon\" to its absolute path.".into());
+        problems.push(format!(
+            "The {program} command was not found. Set \"daemon\" to its absolute path."
+        ));
+    }
+    if file.own_worker() {
+        own_worker_checks(&file, &mut problems, &mut warnings);
     }
     let mut targets = Vec::new();
     for target in &file.targets {
@@ -222,6 +241,9 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         }
         match Baseline::load(&file.pool, &target.baseline) {
             Ok(baseline) => {
+                if let Err(refusal) = file.serves(baseline.platform()) {
+                    problems.push(format!("{} {refusal}", target.id()));
+                }
                 let stale = installed.stale(&baseline, max_age, now);
                 if let Some(stale) = stale {
                     let says = format!("{} is stale. {}", target.id(), stale.sentence());
@@ -319,11 +341,17 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         true,
         file.timing()?.idle.as_secs(),
     );
+    // The worker would refuse them too, but only once it starts.
+    if file.own_worker()
+        && let Err(refusal) = serve::accepts(&arguments)
+    {
+        problems.push(refusal);
+    }
     if json {
         print_json(&json!({
             "valid": problems.is_empty(), "problems": problems, "warnings": warnings,
             "targets": targets, "slots": file.limits.total, "tokens": tokens,
-            "worker": {"program": "tether", "arguments": arguments, "token_variable": child::TOKEN_VARIABLE},
+            "worker": {"program": program, "arguments": arguments, "token_variable": child::TOKEN_VARIABLE},
         }));
     } else {
         for warning in &warnings {
@@ -345,7 +373,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             "{} slots, {tokens} with a private token file.",
             file.limits.total
         );
-        println!("Each worker runs: tether {}", arguments.join(" "));
+        println!("Each worker runs: {program} {}", arguments.join(" "));
         println!(
             "with the slot's token in {} and nothing else from this environment but HOME, USER, LANG, the developer tool folders and the paths of certificate and header files.",
             child::TOKEN_VARIABLE
@@ -363,6 +391,39 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         exit::OK
     } else {
         exit::FAILED
+    })
+}
+
+/// What a machine must have to serve Android without a Mac: the lines of `doctor android --serve`,
+/// with the disk of the state folder, and a state folder short enough for the adb socket in it.
+fn own_worker_checks(file: &WorkersFile, problems: &mut Vec<String>, warnings: &mut Vec<String>) {
+    problems.extend(too_deep_for_adb(file));
+    // Disk space is read where the folder will be, also before `setup` has made it.
+    let folder = file
+        .state
+        .ancestors()
+        .find(|folder| folder.is_dir())
+        .unwrap_or(Path::new("/"));
+    for line in crate::android::Sdk::locate().serve_checks(folder) {
+        match line.status {
+            crate::doctor::Status::Ok => {}
+            crate::doctor::Status::Warning => warnings.push(line.message),
+            crate::doctor::Status::Fail => problems.push(line.message),
+        }
+    }
+}
+
+/// What to say when the longest path of an adb socket under the state folder is no socket path.
+fn too_deep_for_adb(file: &WorkersFile) -> Option<String> {
+    use tether_android_host::world::{ADB_SOCKET, SOCKET_PATH_LIMIT};
+    let socket = file.daemon_state(16).join(serve::WORLD).join(ADB_SOCKET);
+    let length = socket.as_os_str().len();
+    (length >= SOCKET_PATH_LIMIT).then(|| {
+        format!(
+            "The state folder path is {} characters too long for adb's socket. Choose a shorter \
+             one.",
+            length + 1 - SOCKET_PATH_LIMIT
+        )
     })
 }
 
@@ -530,7 +591,7 @@ fn show_status(path: &Path, json: bool) -> Result<i32, String> {
     let mut file = WorkersFile::load(path)?;
     let now = now_ms();
     // The supervisor's lock, not the age of a file, says whether it runs.
-    let running = run::supervisor_running(&file);
+    let running = supervisor_running(&file);
     let live = if running {
         store::read_private(&paths::status(&file), 1 << 20)?
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -609,12 +670,47 @@ fn forget(path: &Path, baseline: Option<&str>, json: bool) -> Result<i32, String
     Ok(exit::OK)
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn worker_says_in_one_sentence_that_it_needs_a_mac() {
-        let args = ["worker", "status", "/tmp/workers.json"].map(String::from);
-        let error = super::run(&args).unwrap_err();
-        assert!(error.contains("needs macOS"), "{error}");
+    fn serve_is_a_command_of_its_own_with_its_own_options() {
+        let args = ["worker", "serve", "--help"].map(String::from);
+        assert_eq!(run(&args), Ok(exit::OK));
+        let args = ["worker", "serve", "--apply"].map(String::from);
+        assert_eq!(run(&args), Ok(exit::USAGE));
+        // Every other command wants the workers file first.
+        let args = ["worker", "status"].map(String::from);
+        assert!(
+            run(&args)
+                .unwrap_err()
+                .starts_with("Usage: tether-fleet worker")
+        );
+    }
+
+    #[test]
+    fn the_supervisor_reads_a_workers_file_on_every_system() {
+        let missing = tempfile::tempdir().unwrap().path().join("workers.json");
+        let args = ["worker", "status", missing.to_str().unwrap()].map(String::from);
+        let error = run(&args).unwrap_err();
+        assert!(
+            error.starts_with("Cannot open the workers file."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_state_folder_too_deep_for_adb_is_a_problem_before_anything_starts() {
+        let file = |state: &str| -> WorkersFile {
+            serde_json::from_value(json!({"version": 1, "hub": "https://hub.example.com",
+                "pool": "/srv/pool", "state": state, "tokens": "/srv/tokens",
+                "daemon": "/usr/local/bin/tether-fleet",
+                "targets": [{"baseline": "pixel@1", "ready": 1}]}))
+            .unwrap()
+        };
+        assert_eq!(too_deep_for_adb(&file("/srv/tether")), None);
+        let said = too_deep_for_adb(&file(&format!("/srv/{}", "x".repeat(90)))).unwrap();
+        assert!(said.contains("too long for adb's socket"), "{said}");
     }
 }

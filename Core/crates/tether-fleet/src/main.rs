@@ -1,3 +1,4 @@
+mod admin;
 mod android;
 mod baseline;
 mod component;
@@ -9,6 +10,7 @@ mod network;
 mod pool;
 mod probe;
 mod profile;
+mod service;
 mod setup;
 mod workers;
 
@@ -62,7 +64,11 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
   flow check <paths>…      Validate files or directories offline
   flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
   flow import <paths>…     Convert YAML or review code offline with --from maestro|xcuitest|espresso|appium
+                           Add --finish-with AGENT --build ID to have your own agent write the missing steps
   mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
+  admin <command>          Look after the hub itself with an administrator token: status, holds,
+                           release, hosts, drain, resume, pools, tokens, events, usage, settings
+                           (see tether-fleet admin --help)
 
 Local host tools, without --hub:
   doctor [ios|android]     Check local host tools without starting devices (--json)
@@ -71,7 +77,11 @@ Local host tools, without --hub:
   baseline prepare|save <pool> <name@version>  Set up one device and save it for every worker
   pool status|drain|resume <absolute-path>  Manage local worker admission (--json)
   worker check|setup|run|status|forget|recover|empty <file>  Keep disposable workers ready
+  worker serve             Serve one Android emulator for one lease, without a Mac (run starts it)
+  service install|status|start|stop|restart|logs|print|remove <workers-file>
+                           Run the workers of this machine as a service
   doctor worker            Inspect worker cleanup markers (--state-dir <path>, --pool-slot <path>, --json)
+  doctor workers <file>    Compare a pool's devices with its records and name what to recover (--json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
   setup [ios|android]      Guide Xcode or Android SDK setup in a local terminal
   component list|install|remove  The iOS runtimes and Android images of this Mac (--json)
@@ -131,7 +141,7 @@ const BOOKING: &[Opt] = &[
     Opt::value(
         "wait-seconds",
         "seconds",
-        "Queue for 0–300 seconds on create. Wait for a status change for 1–5 seconds on status.",
+        "On create, queue for 0–3600 seconds if the hub allows it (default: the hub's queue-wait, else 0). Wait for a status change for 1–5 seconds on status.",
     ),
     Opt::value(
         "require",
@@ -219,11 +229,14 @@ const RUNS: &[Opt] = &[
 
 fn main() {
     let given = Given::from_environment();
+    let admin = admin::given();
     let writer = std::env::var("TETHER_HUB_RUN_TOKEN").ok();
     unsafe {
         std::env::remove_var(token::VARIABLE);
         std::env::remove_var(token::FILE_VARIABLE);
         std::env::remove_var("TETHER_HUB_RUN_TOKEN");
+        std::env::remove_var(tether_hub_link::administration::TOKEN_VARIABLE);
+        std::env::remove_var(tether_hub_link::administration::TOKEN_FILE_VARIABLE);
     }
     let Some(args) = std::env::args_os()
         .skip(1)
@@ -233,7 +246,7 @@ fn main() {
         eprintln!("tether-fleet: arguments must be UTF-8");
         std::process::exit(exit::USAGE);
     };
-    let code = run(&args, &given, writer.as_deref())
+    let code = run(&args, &given, &admin, writer.as_deref())
         .unwrap_or_else(|problem| problem.report("tether-fleet", wants_json(&args)));
     std::process::exit(code);
 }
@@ -256,7 +269,12 @@ fn command(args: &[String]) -> Result<&str, String> {
     Err("missing command; try tether-fleet --help".into())
 }
 
-fn run(args: &[String], given: &Given, writer: Option<&str>) -> Result<i32, Problem> {
+fn run(
+    args: &[String],
+    given: &Given,
+    admin: &Given,
+    writer: Option<&str>,
+) -> Result<i32, Problem> {
     let name = command(args)?;
     let mut options = COMMON.iter().collect::<Vec<_>>();
     match name {
@@ -264,8 +282,14 @@ fn run(args: &[String], given: &Given, writer: Option<&str>) -> Result<i32, Prob
         "pool" => return Ok(pool::run(args)?),
         "baseline" => return Ok(baseline::run(args)?),
         "worker" => return Ok(workers::run(args)?),
+        // Its words are read in order, so it comes first.
+        "service" if args.first().is_some_and(|word| word == name) => {
+            return Ok(service::run(&args[1..]));
+        }
+        "service" => return Err("Put service first: tether-fleet service status --json.".into()),
         "setup" => return Ok(setup::run(args)?),
         "component" => return Ok(component::run(args)?),
+        "admin" => return admin::run(args, admin),
         "migrate" => return Ok(network::run(args)?),
         "device" => {
             return Ok(tether_fleet_client::hold::run(
@@ -416,8 +440,11 @@ fn run(args: &[String], given: &Given, writer: Option<&str>) -> Result<i32, Prob
         let selection = match *action {
             "create" => {
                 let mut value = json!({"sessionId":parsed.value("session").ok_or("Missing --session.")?,
-                    "revision":parsed.value("revision").ok_or("Missing --revision.")?,
-                    "waitSeconds":seconds("wait-seconds","0")?});
+                    "revision":parsed.value("revision").ok_or("Missing --revision.")?});
+                // Left out, the hub's `queue-wait` applies.
+                if parsed.value("wait-seconds").is_some() {
+                    value["waitSeconds"] = json!(seconds("wait-seconds", "0")?);
+                }
                 if parsed.value("lease-seconds").is_some() {
                     value["leaseSeconds"] = json!(length("lease-seconds")?);
                 }
@@ -501,7 +528,8 @@ fn run(args: &[String], given: &Given, writer: Option<&str>) -> Result<i32, Prob
     if name == "flow" {
         flow::validate(&parsed)?;
         let mut token = None;
-        if words[0] == "run" {
+        let finishing = words[0] == "import" && parsed.value("finish-with").is_some();
+        if words[0] == "run" || finishing {
             let origin = profile::origin(hub)?;
             token = read_token()?;
             parsed.set_default_hub(origin);
@@ -510,7 +538,7 @@ fn run(args: &[String], given: &Given, writer: Option<&str>) -> Result<i32, Prob
             || parsed.value("timeout").is_some()
             || parsed.value("token-file").is_some()
         {
-            return Err("--hub, --token-file, --device and --timeout require flow run".into());
+            return Err("--hub, --token-file, --device and --timeout require flow run or flow import --finish-with".into());
         }
         if parsed.positionals[0] != "import" {
             let paths = inputs::expand(&parsed.positionals[1..])?;
@@ -865,7 +893,13 @@ fn print_rows(name: &str, rows: &[Value]) {
                     .filter_map(|(name, field)| {
                         let actual = field["actual"].as_str()?;
                         let source = field["source"].as_str()?;
-                        Some(format!("{name}={actual} ({source})"))
+                        // What the operator declared otherwise, which the device then never meets.
+                        Some(match field["declared"].as_str() {
+                            Some(declared) => {
+                                format!("{name}={actual} ({source}, declared {declared})")
+                            }
+                            None => format!("{name}={actual} ({source})"),
+                        })
                     })
                     .collect::<Vec<_>>()
                     .join(", ")

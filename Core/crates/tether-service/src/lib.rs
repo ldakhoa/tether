@@ -1,9 +1,10 @@
 //! Runs Tether's long-lived programs as services of the logged-in user, and checks, restarts and
 //! removes them: a LaunchAgent on macOS, a systemd user unit on Linux. `tether service`,
-//! `tether hub service` and `tether-hub service` are built on it, and `tether-fleet doctor
-//! service` reads what it writes.
+//! `tether hub service`, `tether-hub service` and `tether-fleet service` are built on it, and
+//! `tether-fleet doctor service` reads what it writes.
 //!
-//! Three kinds of service exist ([`Kind`]): the hub, a Mac joined to a hub, and a Mac's workers.
+//! Three kinds of service exist ([`Kind`]): the hub, a Mac joined to a hub, and the disposable
+//! workers of a machine.
 //! The programs check their own options; this crate writes the unit, starts it, waits for the
 //! program's own answer and takes the unit away again when none comes.
 //!
@@ -24,6 +25,7 @@ pub mod log;
 pub mod manager;
 pub mod ops;
 pub mod unit;
+pub mod workers;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -40,7 +42,7 @@ pub enum Kind {
     Hub,
     /// `tether serve --hub …`: a Mac joined to a hub.
     Mac,
-    /// `tether-fleet worker run <workers.json>`: the disposable workers of a Mac.
+    /// `tether-fleet worker run <workers.json>`: the disposable workers of a machine.
     Workers,
 }
 
@@ -70,7 +72,7 @@ impl Kind {
         match self {
             Self::Hub => "the hub",
             Self::Mac => "this Mac's link to the hub",
-            Self::Workers => "this Mac's workers",
+            Self::Workers => "this machine's workers",
         }
     }
 

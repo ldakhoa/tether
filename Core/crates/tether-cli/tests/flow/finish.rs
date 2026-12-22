@@ -1,0 +1,339 @@
+//! `flow import --finish-with` through the command, with a program that answers from a file.
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+
+const PYTHON: &str = "def test_home(driver):\n    driver.find_element(AppiumBy.ID, open_id).click()\n    assert driver.find_element(AppiumBy.ID, home_id).is_displayed()\n";
+const DONE: &str = r#"{"done":true}"#;
+
+fn element(id: &str) -> Value {
+    json!({"ref":format!("@{id}"),"identifier":id,"label":id,"role":"Button","enabled":true,"center":{"x":100,"y":200}})
+}
+
+fn hub() -> Hub {
+    let mut hub = Hub::default();
+    hub.devices[0]["revision"] = json!("R".repeat(43));
+    hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
+    hub.elements = vec![element("open"), element("home")];
+    hub
+}
+
+/// The program: one line of `answers` for each line it reads.
+fn agent(world: &World, answers: &[&str]) -> String {
+    let folder = world.folder().canonicalize().unwrap();
+    let folder = folder.display();
+    file(world, "answers", &(answers.join("\n") + "\n"));
+    file(
+        world,
+        "agent",
+        &format!(
+            "#!/bin/sh\necho $$ >> '{folder}/starts'\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  printf '%s\\n' \"$line\" >> '{folder}/heard'\n  sed -n \"${{n}}p\" '{folder}/answers'\ndone\n"
+        ),
+    );
+    let path = world.folder().join("agent");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+fn read(world: &World, name: &str) -> String {
+    std::fs::read_to_string(world.folder().join(name)).unwrap_or_default()
+}
+
+fn starts(world: &World) -> usize {
+    read(world, "starts").lines().count()
+}
+
+fn finish(
+    hub: Hub,
+    world: &World,
+    format: &str,
+    source: &str,
+    agent: &str,
+    more: &[&str],
+    env: &[(&str, &str)],
+) -> (Ran, Trace) {
+    let mut args = vec![
+        source,
+        "--from",
+        format,
+        "--finish-with",
+        agent,
+        "--build",
+        "7",
+        "--within",
+        "2",
+    ];
+    args.extend_from_slice(more);
+    hub.command(world, "import", &args, env)
+}
+
+#[test]
+fn every_source_format_becomes_a_flow_whose_replayed_bytes_are_published() {
+    for (format, source, text, line, platform) in [
+        (
+            "maestro",
+            "main.yaml",
+            "appId: com.example.Notes\n---\n- launchApp\n- tapOn: {id: open}\n- assertTrue: ${ready}\n",
+            5,
+            "ios",
+        ),
+        ("appium", "main.py", PYTHON, 3, "ios"),
+        (
+            "espresso",
+            "main.kt",
+            "@Test fun home() {\n  onView(withText(openText)).perform(click())\n  onView(withText(homeText)).check(matches(isDisplayed()))\n}\n",
+            3,
+            "android",
+        ),
+        (
+            "xcuitest",
+            "main.swift",
+            "func testHome() {\n  app.buttons[openName].tap()\n  XCTAssertTrue(app.staticTexts[homeName].exists)\n}\n",
+            3,
+            "ios",
+        ),
+    ] {
+        let world = allow();
+        file(&world, source, text);
+        let cover = format!(r#"{{"step":{{"visible":{{"id":"home"}}}},"covers":[{line}]}}"#);
+        let program = agent(&world, &[r#"{"step":{"tap":{"id":"open"}}}"#, &cover, DONE]);
+        let device = || {
+            let mut hub = hub();
+            if platform == "android" {
+                hub.build["platform"] = json!("android");
+                hub.devices[0]["kind"] = json!("emulator");
+                hub.devices[0]["platform"] = json!("Android");
+            }
+            hub
+        };
+        let (ran, trace) = finish(device(), &world, format, source, &program, &["--yes"], &[]);
+        assert_eq!(
+            ran.code, 0,
+            "{format}: {} {} {trace:?}",
+            ran.stdout, ran.stderr
+        );
+        let result = ran.json();
+        let unit = &result["units"][0];
+        assert_eq!(unit["state"], "finished", "{format}: {result}");
+        assert_eq!(unit["flow"], ".tether/flows/main.yaml");
+        assert_eq!(unit["covered"], json!([line]));
+        assert_eq!(unit["turns"], 3);
+        assert_eq!(result["complete"], true);
+        let flow = read(&world, ".tether/flows/main.yaml");
+        assert!(flow.contains("app_id: \"com.example.Notes\""), "{flow}");
+        assert!(flow.ends_with(
+            "steps:\n  - \"launch\"\n  - {\"tap\":{\"id\":\"open\"}}\n  - {\"visible\":{\"id\":\"home\"}}\n"
+        ));
+        assert!(
+            !world
+                .folder()
+                .join(".tether/import/main.candidate.yaml")
+                .exists()
+        );
+        // Once to work it out and once to replay it, each released.
+        let count = |name: &str| {
+            trace
+                .actions()
+                .iter()
+                .filter(|action| action.ends_with(name))
+                .count()
+        };
+        assert_eq!((count(":hold"), count(":disconnect_device")), (2, 2));
+        assert_eq!(count(":launch_app"), 2);
+        assert_eq!(starts(&world), 1);
+        // The same command has nothing left to do.
+        let (again, trace) = finish(device(), &world, format, source, &program, &[], &[]);
+        assert_eq!(again.code, 0, "{} {}", again.stdout, again.stderr);
+        assert_eq!(again.json()["units"][0]["state"], "finished");
+        assert!(trace.actions().is_empty());
+        assert_eq!(starts(&world), 1);
+        // A changed source starts over, and its flow is replaced.
+        file(&world, source, &format!("{text}\n"));
+        let (changed, _) = finish(device(), &world, format, source, &program, &["--yes"], &[]);
+        assert_eq!(changed.code, 0, "{} {}", changed.stdout, changed.stderr);
+        assert_eq!(starts(&world), 2);
+    }
+}
+
+#[test]
+fn a_missing_secret_is_typed_by_a_later_run_without_the_agent_and_reaches_nobody() {
+    let world = allow();
+    file(
+        &world,
+        "main.py",
+        &format!("{PYTHON}    field.send_keys(os.environ[\"PASSWORD\"])\n"),
+    );
+    let program = agent(
+        &world,
+        &[
+            r#"{"step":{"visible":{"id":"home"}},"covers":[3]}"#,
+            r#"{"step":{"type":{"secret":"PASSWORD"}}}"#,
+            DONE,
+        ],
+    );
+    let run = |more: &[&str], env: &[(&str, &str)]| {
+        finish(hub(), &world, "appium", "main.py", &program, more, env)
+    };
+    let (ran, trace) = run(&["--yes"], &[]);
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    let unit = ran.json()["units"][0].clone();
+    assert_eq!(unit["state"], "captured", "{unit}");
+    assert_eq!(unit["secret"], "PASSWORD");
+    assert!(unit["next"].as_str().unwrap().contains("--secret PASSWORD"));
+    assert!(!world.folder().join(".tether/flows/main.yaml").exists());
+    assert!(!trace.actions().contains(&"A:type_text"));
+
+    let value = "correct horse";
+    let (ran, trace) = run(&["--secret", "PASSWORD"], &[("PASSWORD", value)]);
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(trace.payload("A:type_text")["text"], value);
+    assert_eq!(starts(&world), 1);
+    for text in [
+        ran.stdout,
+        ran.stderr,
+        read(&world, "heard"),
+        read(&world, ".tether/import/main.report.json"),
+        read(&world, ".tether/flows/main.yaml"),
+    ] {
+        assert!(!text.contains(value));
+    }
+}
+
+#[test]
+fn only_a_passed_replay_of_an_unchanged_source_is_published() {
+    for (scenario, state) in [
+        ("failed-replay", "failed"),
+        ("unconfirmed-release", "captured"),
+        ("changed-source", "captured"),
+    ] {
+        let world = allow();
+        file(&world, "main.py", PYTHON);
+        let program = agent(
+            &world,
+            &[r#"{"step":{"visible":{"id":"home"}},"covers":[3]}"#, DONE],
+        );
+        let mut hub = hub();
+        match scenario {
+            "failed-replay" => hub.elements_in_holds = 1,
+            "unconfirmed-release" => hub.close = "disconnect_device",
+            _ => hub.edit_on_release = Some(world.folder().join("main.py")),
+        }
+        let (ran, _) = finish(hub, &world, "appium", "main.py", &program, &["--yes"], &[]);
+        assert_eq!(ran.code, 1, "{scenario}: {} {}", ran.stdout, ran.stderr);
+        let unit = ran.json()["units"][0].clone();
+        assert_eq!(unit["state"], state, "{scenario}: {unit}");
+        if state == "failed" {
+            assert_eq!(unit["failedStep"], json!({"number":2,"name":"visible"}));
+        }
+        assert!(!world.folder().join(".tether/flows/main.yaml").exists());
+        assert!(
+            world
+                .folder()
+                .join(".tether/import/main.candidate.yaml")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn dropped_assertions_wait_for_a_person_and_then_pass_the_same_replay() {
+    let world = allow();
+    file(
+        &world,
+        "main.py",
+        &format!("{PYTHON}    assert total == 3\n"),
+    );
+    let program = agent(
+        &world,
+        &[
+            r#"{"step":{"visible":{"id":"home"}},"covers":[3]}"#,
+            r#"{"drop":4,"reason":"not on the screen"}"#,
+            DONE,
+        ],
+    );
+    let run = |more: &[&str]| finish(hub(), &world, "appium", "main.py", &program, more, &[]);
+    let (ran, trace) = run(&["--yes", "--accept-dropped"]);
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    let unit = ran.json()["units"][0].clone();
+    assert_eq!(unit["state"], "dropped", "{unit}");
+    assert_eq!(unit["dropped"], json!([4]));
+    assert!(!ran.stdout.contains("not on the screen"));
+    assert!(!read(&world, ".tether/import/main.report.json").contains("not on the screen"));
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| **action == "A:hold")
+            .count(),
+        1
+    );
+    let (ran, trace) = run(&[]);
+    assert_eq!(ran.code, 1);
+    assert!(trace.actions().is_empty());
+    let candidate = read(&world, ".tether/import/main.candidate.yaml");
+    let (ran, _) = run(&["--accept-dropped"]);
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(ran.json()["units"][0]["dropped"], json!([4]));
+    assert_eq!(read(&world, ".tether/flows/main.yaml"), candidate);
+    assert_eq!(starts(&world), 1);
+}
+
+#[test]
+fn an_interrupt_during_a_step_releases_the_device_and_ends_the_program() {
+    let world = allow();
+    file(&world, "main.py", PYTHON);
+    let program = agent(&world, &[r#"{"step":{"type":"hello"}}"#, DONE]);
+    let hub = Hub {
+        interrupt: Some(("type_text", libc::SIGINT, false)),
+        ..hub()
+    };
+    let (ran, trace) = finish(hub, &world, "appium", "main.py", &program, &["--yes"], &[]);
+    assert_eq!(ran.code, 130, "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(trace.actions().last(), Some(&"A:closed"));
+    let pid: libc::pid_t = read(&world, "starts").trim().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(Instant::now() < until, "the program still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !world
+            .folder()
+            .join(".tether/import/main.candidate.yaml")
+            .exists()
+    );
+}
+
+#[test]
+fn nothing_is_booked_or_started_without_consent_or_with_options_that_do_not_fit() {
+    let world = allow();
+    file(&world, "main.py", PYTHON);
+    let program = agent(&world, &[DONE]);
+    for more in [
+        &[][..],
+        &["--yes", "--preview"],
+        &["--yes", "--overwrite"],
+        &["--yes", "--agent-timeout", "5"],
+        &["--yes", "--minutes", "0"],
+        &["--yes", "--minutes", "61"],
+        &["--yes", "--session", "x"],
+        &["--yes", "--no-install"],
+        &["--yes", "--retries", "1"],
+        &["--yes", "--secret", "NOT_SET_ANYWHERE"],
+    ] {
+        let (ran, trace) = finish(hub(), &world, "appium", "main.py", &program, more, &[]);
+        assert_eq!(ran.code, 2, "{more:?}: {} {}", ran.stdout, ran.stderr);
+        assert!(trace.actions().is_empty(), "{more:?}");
+        assert_eq!(starts(&world), 0);
+    }
+    let ran = world.tether(&[
+        "flow",
+        "import",
+        "main.py",
+        "--from",
+        "appium",
+        "--minutes",
+        "5",
+    ]);
+    assert_eq!(ran.code, 2);
+}

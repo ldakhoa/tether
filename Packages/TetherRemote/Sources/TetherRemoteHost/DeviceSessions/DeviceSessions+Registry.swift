@@ -19,26 +19,36 @@ extension DeviceSessions {
             admission: admission, shutdownStore: shutdownStore, deviceScope: deviceScope
         ) { _ in throw SessionRefusal.notHeld }
         let updates = registry.deviceUpdates()
-        await sessions.updateRegistry(targets(in: registry))
-        await sessions.followRegistry(updates, registry: registry)
+        // What happened before the sessions began is not theirs to tell.
+        let (targets, _, read) = await snapshot(of: registry, after: .max)
+        await sessions.updateRegistry(targets)
+        await sessions.followRegistry(updates, registry: registry, after: read)
         return sessions
     }
 
-    private static func targets(in registry: DeviceRegistry) async -> [RegistryTarget] {
-        await registry.registeredDevices().map { device, token, current in
+    private static func snapshot(
+        of registry: DeviceRegistry, after number: UInt64
+    ) async -> (targets: [RegistryTarget], news: [DeviceNews], number: UInt64) {
+        let (devices, news, number) = await registry.registeredDevices(newsAfter: number)
+        let targets = devices.map { device, token, current in
             RegistryTarget(device: SessionDevice(device), token: token, current: current) {
-                try await registry.shutdown(device.id, requiring: token)
+                try await DeviceStopReason.$current.withValue(.hold) {
+                    try await registry.shutdown(device.id, requiring: token)
+                }
             }
         }
+        return (targets, news, number)
     }
 
-    private func followRegistry(_ updates: AsyncStream<[DeviceDescriptor]>, registry: DeviceRegistry) {
+    private func followRegistry(_ updates: AsyncStream<[DeviceDescriptor]>, registry: DeviceRegistry, after number: UInt64) {
         following?.cancel()
         following = Task { [weak self] in
+            var number = number
             for await _ in updates {
-                let snapshot = await Self.targets(in: registry)
+                let snapshot = await Self.snapshot(of: registry, after: number)
                 guard !Task.isCancelled else { return }
-                await self?.updateRegistry(snapshot)
+                number = snapshot.number
+                await self?.updateRegistry(snapshot.targets, news: snapshot.news)
             }
         }
     }

@@ -128,6 +128,14 @@ pub const FEATURE_EVENTS: &str = "events_v1";
 /// does not allow. A hub lists it in its welcome only to such a Mac; without it a Mac reports
 /// nothing, because an older hub closes the link on a message it does not know.
 pub const FEATURE_COMPONENTS: &str = "components_v1";
+/// The feature that says a Mac reports updates of Tether itself ([`HostMessage::Updates`]) and
+/// answers [`HubMessage::Update`], which it refuses unless its owner started it with
+/// `--hub-updates`. A hub lists it in its welcome only to such a Mac, gives out none of its
+/// devices while an update holds them back, and says so with [`HubMessage::UpdateNoted`].
+pub const FEATURE_UPDATES: &str = "updates_v1";
+/// Listed in a hello beside [`FEATURE_UPDATES`] while an update holds the Mac's devices back, so
+/// that the hub gives none out before the first report.
+pub const FEATURE_UPDATING: &str = "updating";
 /// The feature that says a Mac takes a still of a device's screen when the hub asks for one
 /// ([`HubMessage::ScreenPreview`]). A Mac lists it in [`HostMessage::Hello`] only when its owner
 /// started it with `--screen-previews`, and never when it serves agents alone; a hub asks only a
@@ -258,6 +266,10 @@ pub enum HostMessage {
     Components(tether_components::Report),
     /// The answer to a [`HubMessage::Component`] that asks for a list.
     ComponentList(tether_components::ListAnswer),
+    /// Whether the hub may update Tether on this Mac, and the update that runs or the last one.
+    /// Sent after the welcome, whenever it changes and every few seconds while an update runs,
+    /// only to a hub whose welcome lists [`FEATURE_UPDATES`].
+    Updates(tether_update::Report),
     /// A message of a later version: a hub reads it as nothing. Never sent.
     #[serde(other)]
     Unknown,
@@ -335,6 +347,27 @@ pub enum HostEventKind {
     SettleStarted,
     /// That wait ended (`count`: its seconds).
     SettleEnded,
+    /// A device stopped by itself while someone held it (`reason`: `process_ended`, `disconnected`
+    /// or `outside`; `count`: how often by then, when more than once).
+    Lost,
+    /// A device was stopped or restarted (`reason`: `person`, `tool`,
+    /// [`hold`](crate::device_events::STOPPED_FOR_HOLD), `start_failed`, `restart`, `outside` or
+    /// `simulator_service`; `count` as above).
+    Stopped,
+    /// The Mac offers a device it did not offer before (`reason`: its kind).
+    Added,
+    /// The Mac no longer offers a device (`reason`: its kind).
+    Removed,
+    /// A device runs with another service tier than before (`reason`: the tier), or its system
+    /// did not take the one asked for (`reason`: the tier and `-refused`).
+    Tier,
+    /// A cleanup that had failed was tried again and failed again (`count`: the attempts so far;
+    /// `reason`: how long the device waits already, such as `waiting-90m`).
+    CleanupRetried,
+    /// A cleanup that had failed succeeded (`count` and `reason` as above).
+    CleanupRecovered,
+    /// Tether no longer tries: only a person can help (`count` and `reason` as above).
+    CleanupAbandoned,
     /// A kind from a later version: the hub ignores it.
     #[serde(other)]
     Unknown,
@@ -477,6 +510,11 @@ pub enum HubMessage {
     /// lists [`FEATURE_COMPONENTS`]. An installation's result comes with
     /// [`HostMessage::Components`], on this connection or a later one.
     Component(tether_components::Request),
+    /// Install this version of Tether. Sent only to a Mac whose hello lists [`FEATURE_UPDATES`];
+    /// what comes of it is in [`HostMessage::Updates`], on this connection or a later one.
+    Update(tether_update::Request),
+    /// The answer to a [`HostMessage::Updates`] with an update.
+    UpdateNoted(tether_update::Noted),
     /// A member asks, from the hub's page, to end their waiting session on device `device`.
     /// Sent only to a Mac whose hello lists [`FEATURE_END_SESSION`]. The Mac ends it only when
     /// the session is member `member`'s, and answers [`HostMessage::SessionEndAnswer`].
@@ -621,6 +659,13 @@ pub struct DeviceSummary {
     /// statement, which a hub from before ignores.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// What the Mac measured of the device, sent by a Mac that lists
+    /// [`crate::device_traits::FEATURE_DEVICE_TRAITS`]. A trait it did not measure is absent.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::device_traits::DeviceTraits::is_empty"
+    )]
+    pub traits: crate::device_traits::DeviceTraits,
 }
 
 /// A start that waits on a Mac that starts one device at a time.
@@ -744,7 +789,12 @@ impl DeviceSummary {
             && self.worker_image == other.worker_image
             && self.model == other.model
             && self.name == other.name
-            && self.capabilities == other.capabilities
+            // The architecture is compared once, with the measured traits.
+            && self.capabilities.same_except(
+                &other.capabilities,
+                &[crate::device_filter::ARM64_ONLY, crate::device_filter::X86_ONLY],
+            )
+            && self.traits.compatible(&other.traits)
             && self.lab.as_ref().map(|lab| &lab.tags) == other.lab.as_ref().map(|lab| &lab.tags)
     }
 
@@ -790,6 +840,7 @@ impl DeviceSummary {
             truncate(&mut start.reason);
         }
         self.tags = crate::mac::bounded_tags(self.tags);
+        self.traits = self.traits.bounded();
         self
     }
 }
@@ -984,6 +1035,7 @@ mod tests {
             unavailable_reason: None,
             lab: None,
             tags: Vec::new(),
+            traits: Default::default(),
         };
         let text = serde_json::to_string(&held).unwrap();
         assert_eq!(
@@ -1051,6 +1103,7 @@ mod tests {
             unavailable_reason: None,
             lab: None,
             tags: Vec::new(),
+            traits: Default::default(),
         };
         let text = serde_json::to_string(&waiting).unwrap();
         assert_eq!(
@@ -1116,6 +1169,7 @@ mod tests {
             unavailable_reason: Some("Device is locked".into()),
             lab: None,
             tags: Vec::new(),
+            traits: Default::default(),
         };
         let text = serde_json::to_string(&unavailable).unwrap();
         assert_eq!(
@@ -1378,9 +1432,14 @@ mod tests {
         for same in [
             serde_json::json!({"state": "shutdown"}),
             serde_json::json!({"lab": {"tags": ["ci"], "state": "held"}}),
+            // Measured once it ran, with the capability that follows from it.
+            serde_json::json!({"traits": {"abi": ["arm64-v8a"], "gpu": "hardware"},
+                "capabilities": [crate::device_filter::ARM64_ONLY]}),
         ] {
             assert!(first.same_device(&row(same)));
         }
+        let measured = |gpu: &str| row(serde_json::json!({"traits": {"gpu": gpu}}));
+        assert!(!measured("hardware").same_device(&measured("software")));
         let mut image = first.clone();
         image.worker_image = Some("another".into());
         assert!(!first.same_device(&image));

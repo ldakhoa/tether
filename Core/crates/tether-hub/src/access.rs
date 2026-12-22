@@ -334,6 +334,13 @@ fn state(settings: &Settings) -> Result<PathBuf, &'static str> {
     dir.canonicalize().map_err(|_| CONFIG)
 }
 
+/// Whether a certificate was imported into this state folder.
+pub(crate) fn has_certificate(folder: &Path) -> bool {
+    folder
+        .canonicalize()
+        .is_ok_and(|dir| matches!(load(&dir), Ok(Some(_))))
+}
+
 fn load(dir: &Path) -> Result<Option<Manifest>, &'static str> {
     let path = dir.join(MANIFEST);
     match path.symlink_metadata() {

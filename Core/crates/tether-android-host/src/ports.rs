@@ -58,6 +58,9 @@ pub fn shared_folder() -> PathBuf {
 pub struct Reservation {
     pub console: u16,
     pub grpc: u16,
+    /// Where the emulator reaches its own modem. It connects there itself, so an emulator that
+    /// may not connect to this machine needs to know the port beforehand.
+    pub modem: u16,
     _locks: Vec<File>,
 }
 
@@ -72,7 +75,8 @@ impl Reservation {
 }
 
 /// Reserves a console port from `consoles` whose adb port is free too, and a gRPC port from
-/// `console + 3000` on (every second port up to 100 above), outside every console range.
+/// `console + 3000` on (every second port up to 100 above), outside every console range. The modem
+/// gets `console + 4000`.
 pub fn reserve(
     folder: &Path,
     consoles: RangeInclusive<u16>,
@@ -93,6 +97,13 @@ pub fn reserve(
         if !(is_free(console) && is_free(console + 1)) {
             continue;
         }
+        let modem = console.saturating_add(4000);
+        let Some(modem_lock) = take(folder, modem)? else {
+            continue;
+        };
+        if grpc == Some(modem) || !is_free(modem) {
+            continue;
+        }
         let base = grpc.unwrap_or(console.saturating_add(3000));
         let choices: Vec<u16> = match grpc {
             Some(port) => vec![port],
@@ -109,7 +120,8 @@ pub fn reserve(
                 return Ok(Reservation {
                     console,
                     grpc: port,
-                    _locks: vec![console_lock, grpc_lock],
+                    modem,
+                    _locks: vec![console_lock, grpc_lock, modem_lock],
                 });
             }
         }
@@ -167,7 +179,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         assert!(!is_free(port));
         drop(listener);
-        assert!(is_free(port));
+        // A program that another test starts at this moment has a copy of the listener until it
+        // runs.
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !is_free(port) {
+            assert!(std::time::Instant::now() < until, "{port} still answers");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -185,15 +203,17 @@ mod tests {
     #[test]
     fn two_workers_never_get_the_same_ports() {
         let (_dir, folder) = folder();
-        let first = reserve(&folder, CONSOLE_PORTS, None).unwrap();
-        let second = reserve(&folder, CONSOLE_PORTS, None).unwrap();
+        // Ports of this test's own: the others look at and take ports of this machine meanwhile.
+        let consoles = 5660..=5680;
+        let first = reserve(&folder, consoles.clone(), None).unwrap();
+        let second = reserve(&folder, consoles.clone(), None).unwrap();
         assert_ne!(first.console, second.console);
         assert_ne!(first.grpc, second.grpc);
         let console = first.console;
         drop(first);
         // Released with the reservation.
         assert_eq!(
-            reserve(&folder, CONSOLE_PORTS, None).unwrap().console,
+            reserve(&folder, consoles.clone(), None).unwrap().console,
             console
         );
     }

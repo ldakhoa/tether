@@ -191,6 +191,13 @@ pub(super) async fn handle(
                 None,
             )
         }
+        Err(Error(StatusCode::INSUFFICIENT_STORAGE, message)) if message == DISK_RESERVE => refuse(
+            &shared,
+            StatusCode::INSUFFICIENT_STORAGE,
+            Code::DiskReserve,
+            &message,
+            None,
+        ),
         Err(Error(status, message)) => error(&shared, status, &message),
     }
 }
@@ -270,7 +277,8 @@ async fn execute(
         tokio::time::timeout(
             crate::uploads::UPLOAD_TIME,
             async {
-                let mut input = multipart(request, &folder, limit).await?;
+                let keep = shared.limits().min_free_disk;
+                let mut input = multipart(request, &folder, limit, keep).await?;
                 if route == "builds" && let Some(url) = input.fields.as_object_mut().and_then(|fields| fields.remove("url")) {
                     if input.upload.is_some() {
                         return Err(invalid("Choose either a build file or a URL."));
@@ -280,7 +288,7 @@ async fn execute(
                     input.upload = Some(tokio::select! {
                         biased;
                         () = cancel => return Err(unauthorized()),
-                        result = import::download(url.as_str().unwrap_or_default(), &folder, limit) => result?,
+                        result = import::download(url.as_str().unwrap_or_default(), &folder, limit, keep) => result?,
                     });
                 }
                 Ok::<_, Error>(input)
@@ -326,11 +334,15 @@ async fn execute(
     };
     let worker = shared.clone();
     let route = route.to_owned();
+    let limits = shared.limits();
     let (reply, unhashed) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let prepared = input
             .upload
-            .map(|upload| upload.prepare(&route, &folder))
+            .map(|upload| {
+                let unpacked = limits.build_unpacked_max.unwrap_or(upload.limit);
+                upload.prepare(&route, &folder, unpacked, limits.min_free_disk)
+            })
             .transpose()?;
         // Pin the final package, including any repackaging, before publishing
         // it. Hash outside the database transaction and recheck membership.
@@ -651,18 +663,24 @@ impl From<multer::Error> for Error {
     }
 }
 
-fn check_space(folder: &Path, bytes: u64) -> Result<()> {
+/// The sentence of an upload refused for the disk reserve, which also tells its refusal code.
+const DISK_RESERVE: &str = "The hub needs more free space for this upload.";
+
+/// Refuses an upload of `bytes` that would leave less than `keep` (the `min-free-disk` setting)
+/// free on the disk `folder` is on.
+fn check_space(folder: &Path, bytes: u64, keep: u64) -> Result<()> {
     let space = rustix::fs::statvfs(folder).map_err(std::io::Error::from)?;
-    if space.f_bavail.saturating_mul(space.f_frsize) < bytes.saturating_add(64 * MIB) {
-        return Err(Error(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "The hub needs more free space for this upload.".into(),
-        ));
+    if space.f_bavail.saturating_mul(space.f_frsize) < bytes.saturating_add(keep) {
+        return Err(Error(StatusCode::INSUFFICIENT_STORAGE, DISK_RESERVE.into()));
     }
     Ok(())
 }
 
-fn prepare_screenshot(folder: &Path, bytes: bytes::Bytes) -> Result<(NamedTempFile, &'static str)> {
+fn prepare_screenshot(
+    folder: &Path,
+    bytes: bytes::Bytes,
+    keep: u64,
+) -> Result<(NamedTempFile, &'static str)> {
     let Some(mime) = tether_hub_link::agent::screenshot_mime(&bytes) else {
         return Err(Error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -670,7 +688,7 @@ fn prepare_screenshot(folder: &Path, bytes: bytes::Bytes) -> Result<(NamedTempFi
         ));
     };
     std::fs::create_dir_all(folder)?;
-    check_space(folder, bytes.len() as u64)?;
+    check_space(folder, bytes.len() as u64, keep)?;
     let mut file = NamedTempFile::new_in(folder)?;
     file.write_all(&bytes)?;
     Ok((file, mime))
@@ -709,7 +727,8 @@ async fn upload_screenshot(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let folder = library::folder(&worker.history);
-        let prepared = body.and_then(|body| prepare_screenshot(&folder, body.to_bytes()));
+        let keep = worker.limits().min_free_disk;
+        let prepared = body.and_then(|body| prepare_screenshot(&folder, body.to_bytes(), keep));
         let actor = authenticate(&worker, &parts.method, "runs", &parts.headers)?;
         let mut database = worker.history.database();
         let transaction = database.transaction()?;
@@ -750,6 +769,7 @@ async fn receive(
     name: String,
     folder: &Path,
     limit: u64,
+    keep: u64,
 ) -> Result<Upload> {
     tokio::pin!(chunks);
     let (file, path) = NamedTempFile::new_in(folder)?.into_parts();
@@ -762,7 +782,7 @@ async fn receive(
             return Err(too_large());
         }
         if bytes >= checkpoint {
-            check_space(folder, chunk.len() as u64)?;
+            check_space(folder, chunk.len() as u64, keep)?;
             checkpoint = bytes + 8 * MIB;
         }
         file.write_all(&chunk).await?;
@@ -774,7 +794,12 @@ async fn receive(
     Ok(Upload { path, name, limit })
 }
 
-async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Result<Input> {
+async fn multipart(
+    request: Request<Incoming>,
+    folder: &Path,
+    limit: u64,
+    keep: u64,
+) -> Result<Input> {
     let boundary = multer::parse_boundary(
         header_text(request.headers(), &header::CONTENT_TYPE).unwrap_or(""),
     )?;
@@ -789,7 +814,7 @@ async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Res
         return Err(too_large());
     }
     tokio::fs::create_dir_all(folder).await?;
-    check_space(folder, length)?;
+    check_space(folder, length, keep)?;
     let constraints = Constraints::new().size_limit(SizeLimit::new().whole_stream(total));
     let mut parts = Multipart::with_constraints(
         crate::uploads::rate_limited(
@@ -810,7 +835,7 @@ async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Res
             if upload.is_some() || name.len() > 512 {
                 return Err(invalid("Choose a single file with a shorter name."));
             }
-            upload = Some(receive(field.map_err(Error::from), name, folder, limit).await?);
+            upload = Some(receive(field.map_err(Error::from), name, folder, limit, keep).await?);
         } else {
             let key = field
                 .name()
@@ -832,14 +857,22 @@ async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Res
 }
 
 impl Upload {
-    fn prepare(self, route: &str, folder: &Path) -> Result<(TempPath, Asset)> {
+    /// `unpacked` is what an archive may unpack to, `keep` what the disk must keep free.
+    fn prepare(
+        self,
+        route: &str,
+        folder: &Path,
+        unpacked: u64,
+        keep: u64,
+    ) -> Result<(TempPath, Asset)> {
         let mut path = self.path;
         let mut build = None;
         let mime = if route == "builds" {
-            check_space(folder, path.metadata()?.len())?;
+            check_space(folder, path.metadata()?.len(), keep)?;
             let output = NamedTempFile::new_in(folder)?.into_temp_path();
             build = Some(
-                crate::archive::prepare(&path, &self.name, &output, self.limit).map_err(invalid)?,
+                crate::archive::prepare(&path, &self.name, &output, self.limit, unpacked)
+                    .map_err(invalid)?,
             );
             path = output;
             "application/octet-stream"

@@ -24,6 +24,52 @@ folder, so a [backup](#back-up-and-restore) holds it.
 People and Macs reach the hub over HTTPS through a proxy. A Mac opens the connection to the hub,
 so it needs no open port of its own.
 
+## Set up a hub
+
+`tether hub init` takes a new hub from nothing to ready. Run it in a terminal as the user the hub
+will run as:
+
+```sh
+tether hub init
+```
+
+It asks for the address people open, how the hub is reached there, the first administrator's email
+and password, whether this Mac joins, and whether to install the [service](#start-at-login). It
+shows the plan and writes nothing before you agree. Then it creates the administrator, writes the
+[settings file](fleet-configuration.md#the-settings-file), installs the service if you asked for
+it, and prints how to add a Mac, invite someone and check the hub with `tether-fleet doctor hub`.
+
+An option answers its question in advance, and every other
+[setting of the hub](fleet-configuration.md#the-hub) is an option here too; what you give is kept
+in the settings file. `--yes` asks nothing that has a default and goes ahead. Without a terminal,
+as in a script, `init` needs `--admin-email`, `--admin-password-file` and `--yes`, and says which
+one is missing:
+
+```sh
+tether hub init --yes --join --service \
+  --public-origin https://fleet.example.com \
+  --admin-email ana@example.com --admin-password-file ~/.config/tether-admin-password
+```
+
+The password file holds the password alone, on one line, and only you may be able to read it
+(`chmod 600`). Delete it afterwards. There is no option or variable that takes the password itself.
+
+With `--https`, the hub cannot start before it has a certificate. `init` then offers no service, and
+refuses `--service`; its next steps are the [import](fleet-access.md) and the command that installs
+the service.
+
+**When it stops halfway.** Up to the plan, stopping leaves nothing behind. After that, run the same
+command again: it says that an earlier setup did not finish, and continues. The administrator is
+created first, so no state in between lets somebody else claim the hub.
+
+**A hub that is set up already** is refused and left as it is. `--force` replaces its settings file
+alone, with the settings you give now and no others. The old file stays beside the new one as
+`settings.json.<time>`; accounts, Macs and data are not touched. Restart the hub afterwards. To
+change one setting, use `tether hub config set` instead.
+
+`init` sets up `tether-hub` on Linux in the same way, without `--join`. For the
+[container](fleet-hub.md#in-a-container), use its variables.
+
 ## Start at login
 
 `tether service` runs the hub, a Mac or its workers as a service of the logged-in user: a
@@ -44,13 +90,19 @@ Quit the Tether app on that account first. The app and the standalone host use t
 and the second one to start stops with a message that says so. `tether-fleet doctor service` finds
 a Mac service and the app on the same socket.
 
-Create the first administrator with `tether hub admin init` before the first start. Then install
-the hub, joined by this Mac:
+Set up the hub and install its service, joined by this Mac, with one command:
+
+```sh
+tether hub init --join --service
+tether service status
+tether hub health
+```
+
+[`init`](#set-up-a-hub) asks for the address people open and for the first administrator. For a hub
+that is set up already, or to give the service options of its own, install it separately:
 
 ```sh
 tether service install hub --join --detached --public-origin https://fleet.example.com
-tether service status
-tether hub health
 ```
 
 `install` takes the options of the command the service runs (`tether hub serve`, `tether serve` or
@@ -140,6 +192,35 @@ unit, the state folder, the token file and the log, a program path that changes 
 upgrade, and a stale socket. `tether-fleet doctor --fix` offers each repair it can make, one
 question at a time; see [Troubleshooting](fleet-troubleshooting.md#a-service-does-not-run).
 
+### Workers of a Linux machine
+
+A Linux machine that serves Android has `tether-fleet` alone, whose `service` takes the same verbs
+for its workers:
+
+```sh
+tether-fleet service install ~/fleet/workers.json
+tether-fleet service status
+tether-fleet service logs --lines 200
+```
+
+That is a systemd user unit. `stop` and `restart` signal the supervisor alone, which drains: a
+device that a lease holds gets `drain_grace` before its lease ends. When the supervisor crashes,
+its workers and their leases go on, and the next one follows them. One emulator stopped for lack of
+memory does not stop the service.
+
+A user unit cannot limit which devices its programs open. For a machine that only serves the fleet,
+`print --system` shows a system unit for an account of its own, `tether-fleet`, that may open
+`/dev/kvm` and no other device, sees no home folders and writes only to `/var/lib/tether-fleet`:
+
+```sh
+tether-fleet service print --system /var/lib/tether-fleet/workers.json
+```
+
+Its first lines say how to create the account and install the unit. The Android SDK has to be
+outside the home folders; the unit names `ANDROID_HOME` from your environment, or
+`/opt/android-sdk`. It is a starting point: check it on your distribution before you rely on it, and
+read [what a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
+
 ### Your own LaunchAgent or unit
 
 `tether service print` writes the unit Tether would install. To manage it yourself, save that text
@@ -194,6 +275,7 @@ server {
         proxy_pass http://127.0.0.1:48640;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_request_buffering off;
@@ -214,6 +296,7 @@ and certificate replacement.
 | --- | --- | --- |
 | `421` | The request's host is not the public origin's. | Correct `--public-origin`, or have the proxy keep `Host`. |
 | `403` "must come from the hub's own page" | The `Origin` header is missing or is another site's. | Have the proxy pass `Origin` on unchanged. |
+| `403` "does not say how it was reached" | An [administrator token](fleet-hub.md#from-another-computer) came through a proxy that sends no `X-Forwarded-Proto`. | Have the proxy [send it](fleet-proxy.md#what-to-send). |
 | `426` | A WebSocket arrived without its upgrade. | Pass `Upgrade` and `Connection` on, over HTTP/1.1. |
 
 ### A private certificate authority
@@ -341,6 +424,14 @@ when its worker ended without confirming that its device was deleted: it crashed
 reported `cleanup_unconfirmed`. The supervisor never reuses, retries or cleans a parked slot, so
 the Mac keeps working with one slot fewer. `tether-fleet worker status` shows the reason.
 
+[`tether-fleet doctor workers`](fleet-cli.md#compare-a-worker-pool-with-its-records) looks at all
+slots at once, also for devices that no record knows and records without a device, and prints the
+`recover` command of each parked slot:
+
+```sh
+tether-fleet doctor workers ~/FleetWorkers/workers.json
+```
+
 The supervisor can keep running: it gives up a parked slot's lock, and the other slots and their
 leases go on. Inspect the slot:
 
@@ -352,8 +443,9 @@ tether-fleet worker recover ~/FleetWorkers/workers.json 2
 meanwhile; the slot of a running worker is refused (`Slot 2 is in use`). It
 checks that no process holds the slot, that the pool's occupancy record names this slot's state
 folder and the generation its worker logged, and looks for the one simulator in the slot's
-private device set, or the one Android device in its private Android home. It prints what it
-found and changes nothing. Then:
+private device set, or the one Android device in its private Android home (`FleetAVDs`, or
+`FleetWorld` for [a worker without a Mac](fleet-configuration.md#an-android-worker-without-a-mac)).
+It prints what it found and changes nothing. Then:
 
 ```sh
 tether-fleet worker recover ~/FleetWorkers/workers.json 2 --apply
@@ -381,6 +473,7 @@ or `qemu-system-…` and runs that device.
 The supervisor runs the same checks by itself once after the Mac restarts, for each slot whose
 worker started in the earlier boot session, and parks the slot when they do not pass. See
 [After the Mac restarts](fleet-disposable-workers.md#after-the-mac-restarts).
+
 ## Saved devices and disk space
 
 A [saved device](fleet-disposable-workers.md#save-a-device-you-set-up) takes some gigabytes in the
@@ -401,12 +494,34 @@ start of each copy may repeat work that the update caused. Prepare a new version
 runtime, the baseline is `runtime_missing` and its workers do not start until the runtime is
 installed again.
 
+## What the hub is doing
+
+`tether hub status` prints the hub's version, its Macs, the storage and the work. An administrator
+on another computer gets the same with
+[`tether-fleet admin status`](fleet-hub.md#from-another-computer). With `--json` it also has these
+fields. They hold counts and times only, and a part that is off has no field:
+
+| Field | Meaning |
+| --- | --- |
+| `hub.version`, `hub.started_at` | The version, and when this hub started. |
+| `hub.settings_reload` | When the hub last read the [settings file](fleet-configuration.md#the-settings-file) again while running (`at`), and whether it was `applied` or `refused` (`result`). |
+| `hub.https`, `hub.tunnel` | The [HTTPS certificate](fleet-access.md) with its end, and the [tunnel](fleet-access.md#reach-the-hub-through-an-ssh-tunnel). |
+| `pools` | One entry for each Mac: `queue.waiting` and `queue.oldest_seconds`, whether it is paused (`draining`), the devices that are `free` of the `total`, and `warm` with the devices that are `ready` against the `target` of a Mac that keeps devices ready. |
+| `booking_states` | How many bookings are `held`, `waiting` and `ending`. |
+| `storage` | The bytes of builds, recordings, run videos and the database, their sum (`used_bytes`), and what is free on the disk (`free_bytes`). A number that cannot be read now is `null`. |
+| `alerts` | With [alert destinations](fleet-alerts.md): how many there are, and how many alerts are not delivered yet (`undelivered`). |
+
+`tether hub settings` lists every setting of the running hub: the value in force, where it came
+from, and whether a change in the file waits for a restart. Secrets, paths and programs appear only
+as `set` or `not set`.
+
 ## Who holds devices and who waits
 
 `tether hub status` ends with the bookings that hold a device and those that wait for one: the
 Mac, the device, the token and its owner, and for how long. `--json` has them under `bookings`,
 each list with its `total` and at most 200 `items`. An administrator reads the same over HTTPS
-from `GET /api/operations/bookings`.
+from `GET /api/operations/bookings`. `tether hub holds` lists people in the browser and direct
+connections too, and [`tether hub release`](fleet-hub.md#end-a-hold) ends any of them.
 
 ## Usage
 
@@ -481,41 +596,148 @@ revoking it, or the owner losing the role, refuses it at the next request. Membe
 administrators, build tokens and device tokens are refused. A hub from before this version does
 not recognise the token at all, so going back to it never widens what the token can do.
 
-## Upgrade
+## Update Tether
 
-1. Let running jobs end, then stop the hub (`tether service stop hub`) and back it up.
-2. Keep the previous version's package until the new one has proved itself. When the new version
-   changed how the hub's database is laid out, an older hub refuses the state folder ("the
-   database is from a newer version of the hub"), so going back means the old version **and** the
-   backup. When it did not, the old version starts on the same folder. With
-   [sign-in through a proxy](fleet-proxy.md#sign-in-through-your-companys-sign-in-proxy), an
-   older hub drops the proxy links and the list of removed people the next time it changes
-   `hub.json`, so a removed person could join again through a rule after the next upgrade: go
-   back with the backup.
-3. Upgrade the hub (`brew upgrade tether`, or the way you installed it) and run
-   `tether service restart hub`. `tether service status` says `restart due` while a service still
-   runs the older program. `tether hub status` shows each Mac as it reconnects.
-4. Upgrade the other Macs one at a time, each with `tether service restart mac` (stop `workers`
-   first and restart them last). [Different versions](fleet-macs.md#macs-and-hubs-of-different-versions)
-   work together in the meantime.
+`tether update` updates a Tether that Homebrew or npm installed and that runs as a
+[service](#start-at-login), and restarts its services with the new version. Update the hub first,
+then the Macs: a hub works with older Macs, and
+[different versions](fleet-macs.md#macs-and-hubs-of-different-versions) work together in the
+meantime.
 
-To roll back, stop the service, install the previous package, and start it again; when the new
-version changed the database, restore the backup first. If the program moved (a package manager
-that installs each version in its own folder), `tether service status` says `broken`: run
-`tether service install` again from the program's path, or `tether-fleet doctor --fix program`.
+### The hub
+
+On the hub's computer:
+
+```sh
+tether update --check
+tether update --backup /Volumes/Backup
+```
+
+A hub is updated only with `--backup`, a folder that exists already. Between the old hub's last
+moment and the new one's first, Tether copies the state folder there as
+`tether-hub-<version>-<time>`. An older hub cannot open the database of a newer one, so the way back
+after the new hub has run is the old version **and** that copy. The copy holds everything the hub
+holds: protect it the same way.
+
+When a Mac runs from the same installation (`hub serve --join`, or a second service), both are
+updated together, the Mac first and the hub after it. Restarting the hub ends the holds of all its
+Macs, so the update waits for every one of them.
+
+### The Macs
+
+At a Mac, run `tether update`. To do it from the hub, the person at the Mac allows it first; it is
+off otherwise:
+
+```sh
+tether service install mac --hub https://fleet.example.com \
+  --hub-token-file ~/.config/tether-hub-token --detached --hub-updates
+```
+
+Then, on the hub's computer:
+
+```sh
+tether hub host update "Studio Mac" "Desk Mac"
+tether hub host update --all
+```
+
+The Macs get the hub's own version, or an older one named with `--version`. The hub takes one Mac
+after the other and stops at the first that refuses, fails or stops answering; the ones after it
+are `not_started`. A Mac that still reports its update after two hours is `unknown`, and the next
+one gets its turn. A Mac nothing could be sent to is `skipped` and does not stop the others: it is
+not connected, does not allow updates, or is too old. Update a Mac that is too old there once. The
+Mac app updates itself and counts as too old here.
+
+The command waits and exits 0 only when every chosen Mac runs the version, or a newer one.
+`--detach` returns at once. The hub goes on when the command is stopped, but a hub that restarts
+asks nobody again. A Mac that was asked goes on in either case, and reports how it ended when it
+is connected again.
+
+### What an update does
+
+1. **checking**: asks the package manager whether it offers the version.
+2. **copying**: keeps a private copy of the present version, one at most.
+3. **waiting**: the hub gives out none of the Mac's devices to agents (`updating`), and the update
+   waits up to an hour for them to finish with theirs. The Mac's
+   [workers](fleet-disposable-workers.md) are stopped; they return their guests first. People's
+   browser sessions go on. A [pause](#pause-agent-admission-for-maintenance) that an administrator
+   set is separate: neither ends the other.
+4. **installing**: runs `brew upgrade` or `npm install --global` for this one package, as you, never
+   with `sudo`. The services still run the old version.
+5. **restarting**: starts each service with the new version and waits up to two minutes for it to
+   answer, and again as long for a Mac that was connected to its hub to be connected again.
+6. **returning**, only when that fails: starts the services with the version from before.
+
+`--now` does not wait for agents. The restart then ends their holds, and what they were doing with
+the device fails. Browsers lose the connection for the length of the restart either way.
+
+The work goes on when the terminal closes. When something ends the updater, another process of it
+takes over. A Mac that restarts in the middle starts its services with whichever version they name
+at that moment; run `tether update` again, which first ends the interrupted update.
+
+`tether update --check` on the Mac, and `tether hub status` on the hub, say what runs. In
+`tether hub status --json` a Mac has `takes_updates`, `newest_version` when it has looked,
+`updating` (`version` and `stage`) and `update_failed` (`version`, `stage`, `reason`, `message`,
+`at`, and `down` when nothing could be started). [The hub's events](fleet-hub.md#recent-hub-events)
+have each start and end.
+
+### Going back by hand
+
+After a failed update the services run the version from before, from the installation or, when that
+was replaced, from Tether's copy in `~/Library/Application Support/Tether/Update/Previous`. The next
+`tether update` takes them back to the installed program. What the package manager printed is in
+`output.log` beside it.
+
+To leave a new version that started but does not suit you, install the previous one with npm
+(`npm install --global @tether-cli/tether@<version>`; Homebrew keeps only the newest) and run
+`tether service restart` for each service. For a hub, stop it first, move its state folder aside and
+copy the backup to its place, as in [Back up and restore](#back-up-and-restore). With
+[sign-in through a proxy](fleet-proxy.md#sign-in-through-your-companys-sign-in-proxy) that matters
+even when the old hub would open the newer database: it drops the proxy links and the list of
+removed people the next time it changes `hub.json`, so a removed person could join again.
+
+### Installed another way
+
+Tether does not update a checkout, a container, the command inside the Mac app, `npx`'s cache, a
+project's dependency or a package of another user; `tether update` says which it is. There, in this
+order:
+
+1. Let running jobs end, stop the hub (`tether service stop hub`) and back it up.
+2. Keep the previous version until the new one has proved itself.
+3. Install the new version the way you installed this one, and run `tether service restart hub`.
+   `tether service status` says `restart due` while a service still runs the older program.
+4. Update the other Macs one at a time, each with `tether service restart mac` (stop `workers`
+   first and restart them last).
+
+If the program moved (a package manager that installs each version in its own folder),
+`tether service status` says `broken`: run `tether service install` again from the program's path,
+or `tether-fleet doctor --fix program`.
 
 ## Remove a Mac or the hub
 
 To retire a Mac, run `tether hub host remove "Studio Mac"` on the hub. Its token stops working at
 once. An administrator can do the same over HTTPS with
 [`POST /api/hosts/:host/remove`](fleet-api.md#post-apihostshostremove), which asks for the Mac's
-name. Then, on that Mac, run `tether service remove workers` (when it has them) and
-`tether service remove mac --log`, and delete its token file and its state folder. `remove` stops
-the service, deletes the unit and lists what it left: it never deletes state, and the log only with
-`--log`.
+name. Then, on that Mac, remove its services and delete its token file and its state folder, here at
+their usual places:
 
-To remove the hub, run `tether service remove hub --log` and delete `~/.local/state/tether-hub`.
-That deletes every account, build, comment and recording.
+```sh
+tether service remove workers --log
+tether service remove mac --log
+rm ~/.config/tether-hub-token
+rm -r ~/Library/Application\ Support/Tether/standalone
+```
+
+`remove` stops the service, deletes the unit and lists what it left: it never deletes state, and the
+log only with `--log`. Leave out `workers` where there are none. Skip the last line when the Mac
+goes on running `tether serve` on its own: the folder also holds its pairings and settings.
+
+To remove the hub, stop its service and delete its state folder. That deletes every account, build,
+comment and recording, so [back up](#back-up-and-restore) first what you may want again:
+
+```sh
+tether service remove hub --log
+rm -r ~/.local/state/tether-hub
+```
 
 To remove everything from one account, in this order:
 

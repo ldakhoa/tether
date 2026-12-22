@@ -648,7 +648,7 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
         );
         assert_eq!(
             listed.iter().any(|tool| tool["name"] == "connect_device"
-                && tool["inputSchema"]["properties"]["routing"]["enum"] == json!(["warm"])
+                && tool["inputSchema"]["properties"]["routing"]["enum"] == json!(["list", "warm"])
                 && tool["annotations"]["readOnlyHint"] == false),
             devices
         );
@@ -806,6 +806,55 @@ fn fleet_connection_loss_requires_reconnecting_before_another_action() {
         let after = client.tool("query_ui_tree", session.clone());
         assert!(after.to_string().contains("for this sessionId first"));
     }
+    world.runtime.block_on(host).unwrap();
+}
+
+#[test]
+fn a_device_can_be_connected_again_at_once_after_its_hold_ended_unused() {
+    use tether_hub_link::agent::{self, Reply};
+    let world = allow();
+    let listener = world
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let host = world.runtime.spawn(async move {
+        let mut first = accept_device(&listener).await;
+        agent::send(&mut first, &Reply::Ready, agent::MAX_REPLY)
+            .await
+            .unwrap();
+        // What a hub does when nobody used the device for too long.
+        drop(first);
+        let mut second = accept_device(&listener).await;
+        agent::send(&mut second, &Reply::Ready, agent::MAX_REPLY)
+            .await
+            .unwrap();
+        let _ = stopped.await;
+    });
+    let mut command = cli(&world.socket, &["mcp", "fleet", &origin, "--allow-devices"]);
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut client) = Agent::start(command, "tether-fleet");
+    let session = json!({"sessionId": "A".repeat(43)});
+    let connected = client.tool("connect_device", session.clone());
+    assert!(connected.to_string().contains("connected"), "{connected}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut again = client.tool("connect_device", session.clone());
+    while again["result"]["isError"] == true && Instant::now() < deadline {
+        // The end may still be on its way.
+        std::thread::sleep(Duration::from_millis(50));
+        again = client.tool("connect_device", session.clone());
+    }
+    assert_ne!(again["result"]["isError"], true, "{again}");
+    // A hold that goes on is not replaced.
+    let refused = client.tool("connect_device", session);
+    assert!(
+        refused
+            .to_string()
+            .contains("Disconnect the current device first"),
+        "{refused}"
+    );
+    stop.send(()).unwrap();
     world.runtime.block_on(host).unwrap();
 }
 

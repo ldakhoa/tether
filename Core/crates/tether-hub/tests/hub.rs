@@ -1470,6 +1470,7 @@ fn device(id: u32, name: &str, kind: &str, state: &str) -> tether_hub_link::Devi
         unavailable_reason: None,
         lab: None,
         tags: Vec::new(),
+        traits: Default::default(),
     }
 }
 

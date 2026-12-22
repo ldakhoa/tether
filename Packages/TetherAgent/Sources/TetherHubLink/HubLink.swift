@@ -79,6 +79,16 @@ public final class HubLink: Sendable {
     private let load: MacLoad?
     private let labPhones: LabPhones?
     private let components: Components?
+    private let updates: Updates?
+
+    /// How `tether update` may be started on a Mac that `tether serve` serves. The app has none:
+    /// it updates itself.
+    public enum Updates: Sendable, Equatable {
+        /// Only at the Mac. The hub hears about it and gives out no device meanwhile.
+        case local
+        /// Also by the hub's administrators (`tether serve --hub-updates`).
+        case fromHub
+    }
 
     /// Lets the hub have this Mac install iOS runtimes and Android images
     /// (`tether serve --component-installs`). The Rust core runs a fixed list of commands and
@@ -259,6 +269,7 @@ public final class HubLink: Sendable {
     ///   - agents: what fleet agents reach here; nil keeps them out.
     ///   - statement: what this Mac says about its devices: tags, service tiers, live views.
     ///   - components: what the hub may have this Mac install; nil allows nothing.
+    ///   - updates: how Tether is updated on this Mac; nil when `tether update` does not.
     ///   - previews: the registry to take small stills of the devices' screens from when the hub
     ///     asks for one; nil offers none.
     ///   - baseline: what a disposable worker's device was made from; nil for any other Mac.
@@ -266,13 +277,14 @@ public final class HubLink: Sendable {
     public init(
         server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: Agents? = nil,
         labPhones: LabPhones? = nil, statement: MacStatement = MacStatement(),
-        components: Components? = nil, previews: DeviceRegistry? = nil,
+        components: Components? = nil, updates: Updates? = nil, previews: DeviceRegistry? = nil,
         baseline: Baseline? = nil
     ) throws {
         self.statement = statement
         self.hub = try Self.origin(of: hub)
         self.labPhones = labPhones
         self.components = components
+        self.updates = updates
         self.previews = previews
         self.baseline = baseline
         self.server = server
@@ -328,6 +340,7 @@ public final class HubLink: Sendable {
             })
         }
         if let sessions {
+            tasks.append(contentsOf: HubLinkDeviceReports.start(self, sessions: sessions))
             tasks.append(Task { [weak self] in
                 for await _ in await sessions.updates() {
                     guard let self else { return }
@@ -481,6 +494,7 @@ public final class HubLink: Sendable {
                     componentInstalls: components?.installs.rawValue,
                     acceptAndroidLicenses: components?.acceptAndroidLicenses ?? false,
                     componentStateDir: components?.stateDirectory,
+                    reportsUpdates: updates != nil, hubUpdates: updates == .fromHub,
                     baselinePool: baseline?.pool, baselinePin: baseline?.pin
                 ),
                 host: host,
@@ -592,6 +606,8 @@ final class LinkHost: FfiHubLinkHost {
     private let statement: MacStatement
     /// Stills of the devices' screens, on a Mac that offers them.
     private let previews: ScreenPreviews?
+    /// Each held device as it was listed last, for one that leaves the list while its hold goes on.
+    private let heldDevices = Mutex<[String: DeviceDescriptor]>([:])
 
     init(
         owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?, registry: DeviceRegistry?,
@@ -689,7 +705,7 @@ final class LinkHost: FfiHubLinkHost {
         let held = inventory?.held ?? []
         let waits = await sessions?.startWaits() ?? [:]
         let byDevice = Dictionary(held.map { ($0.deviceID, $0) }, uniquingKeysWith: { first, _ in first })
-        return devices.map { device in
+        return await withStoppedDevices(devices, held: Set(byDevice.keys)).map { device in
             hubDevice(
                 device,
                 session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) },
@@ -701,6 +717,29 @@ final class LinkHost: FfiHubLinkHost {
                 tags: statement.tags(of: device.kind)
             )
         }
+    }
+
+    /// `devices`, and those that left the list because they stopped by themselves during a hold.
+    /// The hub ends the hold of a device that is not listed, and the agent would read that instead
+    /// of what happened.
+    private func withStoppedDevices(_ devices: [DeviceDescriptor], held: Set<String>) async -> [DeviceDescriptor] {
+        let stopped = await sessions?.stoppedDevices() ?? []
+        let listed = Dictionary(devices.map { ($0.id.rawValue, $0) }, uniquingKeysWith: { first, _ in first })
+        return devices + heldDevices.withLock { last -> [DeviceDescriptor] in
+            last = last.filter { held.contains($0.key) }
+            for id in held { if let device = listed[id] { last[id] = device } }
+            return stopped.sorted().compactMap { id in
+                guard listed[id] == nil, var device = last[id] else { return nil }
+                device.state = .unavailable
+                device.unavailabilityReason = "The device stopped by itself."
+                return device
+            }
+        }
+    }
+
+    /// The words the core knows a stopped device by, for a refusal that says so.
+    private static func inCoreWords(_ refusal: String) -> String {
+        refusal == SessionWording.deviceStopped ? deviceStoppedSentence() : refusal
     }
 
     func sessionGrace(seconds: UInt64) async {
@@ -737,7 +776,7 @@ final class LinkHost: FfiHubLinkHost {
         }
         if request == .renew {
             if let refusal = await sessions.renewAgent(device, owner: owner, current: current) {
-                return .refused(message: refusal)
+                return .refused(message: Self.inCoreWords(refusal))
             }
             guard current() else { return .refused(message: "Fleet agent access ended.") }
             return .granted
@@ -745,9 +784,10 @@ final class LinkHost: FfiHubLinkHost {
         // A real device is listed here only when it is an enrolled lab phone; the Rust core
         // asks for one only after its lab check, under its own alias.
         let labPhones = self.labPhones
+        let gone = await sessions.stoppedDevices().contains(device)
         guard await desk.devices().contains(where: {
             $0.id.rawValue == device && ($0.kind == .simulator || $0.kind == .emulator || (labPhones && $0.kind == .physical))
-        }), current() else {
+        }) || gone, current() else {
             return .refused(message: labPhones ? "The device is not available." : "No such virtual device.")
         }
         let answer: FleetAgentAccess
@@ -766,7 +806,7 @@ final class LinkHost: FfiHubLinkHost {
         }
         switch answer {
         case .granted: return .granted
-        case .refused(let message): return .refused(message: message)
+        case .refused(let message): return .refused(message: Self.inCoreWords(message))
         case .load: return .load
         case .anotherStarting: return .anotherStarting
         case .lowMemory: return .lowMemory
@@ -797,7 +837,7 @@ final class LinkHost: FfiHubLinkHost {
             !Task.isCancelled && link?.permitsAgent(generation: generation) == true
         }
         switch await sessions.beginStart(device, by: .agent, owner: owner, current: current) {
-        case .refused(let sentence): return .refused(sentence: sentence)
+        case .refused(let sentence): return .refused(sentence: Self.inCoreWords(sentence))
         case .go(let note):
             guard current() else {
                 await sessions.endStart(device, owner: owner)
@@ -809,7 +849,7 @@ final class LinkHost: FfiHubLinkHost {
 
     func agentStartRefusal(device: String, owner: String, restart: Bool) async -> String? {
         guard let sessions else { return "Device sessions are unavailable." }
-        return await sessions.agentStartRefusal(device, owner: owner, restart: restart)
+        return await sessions.agentStartRefusal(device, owner: owner, restart: restart).map(Self.inCoreWords)
     }
 
     func endAgentStart(device: String, owner: String) async {
@@ -937,8 +977,17 @@ func hubDevice(
         start: start,
         model: device.modelName.isEmpty ? nil : device.modelName,
         unavailableReason: device.state == .unavailable && !reason.isEmpty ? reason : nil,
-        tags: tags
+        tags: tags,
+        facts: device.facts.map(FfiDeviceFacts.init) ?? FfiDeviceFacts()
     )
+}
+
+extension FfiDeviceFacts {
+    init(_ facts: DeviceFacts) {
+        self.init(
+            deviceType: facts.deviceType, maker: facts.maker, form: facts.form?.rawValue,
+            architectures: facts.architectures, renderer: facts.renderer, metal: facts.metal)
+    }
 }
 
 /// A public runtime identifier for a disposable device. Keep SDK roots, names

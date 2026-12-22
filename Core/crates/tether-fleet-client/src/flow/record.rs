@@ -8,6 +8,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::{Case, Flow};
 use crate::devices::Row;
@@ -39,6 +40,9 @@ pub struct Recording {
     share_selectors: bool,
     share_screenshots: bool,
     videos: Option<super::video::Uploads>,
+    /// Cancelled when an app got variables of the hub in a run that did not begin private. What
+    /// is reported from then on is what a private run reports.
+    pub(super) exposed: CancellationToken,
 }
 
 /// What became of the hub's record of a run that was meant to be recorded. Written to the JSON
@@ -481,7 +485,12 @@ impl Recording {
                     if private {
                         diagnostic!("video sharing disabled because a flow uses secrets");
                     } else {
-                        recording.videos = super::video::Uploads::start(raw, token, run.id.clone());
+                        recording.videos = super::video::Uploads::start(
+                            raw,
+                            token,
+                            run.id.clone(),
+                            recording.exposed.clone(),
+                        );
                         if recording.videos.is_none() {
                             diagnostic!("could not start flow video uploads");
                         }
@@ -537,16 +546,25 @@ impl Recording {
         })
     }
 
+    /// Whether the hub gets the outcome of this run only, without names of devices, selectors,
+    /// expectations, pictures or videos.
+    fn private(&self) -> bool {
+        self.exposed.is_cancelled() || self.run.as_ref().is_none_or(|run| run.private)
+    }
+
     pub fn device(&mut self, slot: usize, device: &Row, watch_id: Option<&str>) {
         let Some(run) = self.active() else {
             return;
         };
+        let private = self.private();
         let mut body = json!({"sessionId":format!("{}-{slot}",run.id), "platform":device.platform, "cold":device.is_shut_down()});
-        run.device(&mut body, device);
-        if let Some(id) = watch_id.filter(|_| self.share_live && !run.private) {
+        if !private {
+            run.device(&mut body, device);
+        }
+        if let Some(id) = watch_id.filter(|_| self.share_live && !private) {
             body["watchId"] = json!(id);
         }
-        if !run.private && label(&device.name) && device.name.len() <= 200 {
+        if !private && label(&device.name) && device.name.len() <= 200 {
             body["deviceName"] = json!(device.name);
         }
         if let Err(message) = run.post("device", body) {
@@ -559,22 +577,25 @@ impl Recording {
             return;
         };
         let mut body = json!({"sessionId":format!("{}-{slot}", run.id)});
-        if self.share_live && label(&device.name) && device.name.len() <= 200 {
+        let private = self.private();
+        if self.share_live && !private && label(&device.name) && device.name.len() <= 200 {
             body["deviceName"] = json!(device.name);
         }
-        run.device(&mut body, device);
+        if !private {
+            run.device(&mut body, device);
+        }
         if let Err(message) = run.post(&format!("flows/{index}/start"), body) {
             self.error("start flow", message);
         }
     }
 
     pub(super) fn video(&self) -> Option<super::video::Publisher> {
-        self.active()?;
+        self.active().filter(|_| !self.private())?;
         self.videos.as_ref().map(|videos| videos.publisher.clone())
     }
 
     pub fn capture_screen(&self) -> bool {
-        self.share_screenshots && self.active().is_some()
+        self.share_screenshots && !self.private() && self.active().is_some()
     }
 
     pub fn result(
@@ -587,6 +608,7 @@ impl Recording {
         let Some(run) = self.active() else {
             return;
         };
+        let private = self.private();
         let steps: Vec<_> = case.steps.iter().enumerate().map(|(index, step)| {
             let mut entry = json!({"index":index, "name":step.name, "status":step.status, "durationMs":step.duration_ms});
             if let Some(reach) = step.evidence.reach {
@@ -600,8 +622,10 @@ impl Recording {
             }
             if let Some(message) = step.evidence.message {
                 entry["message"] = json!(message);
+            } else if let Some(note) = &step.note {
+                entry["message"] = json!(note);
             }
-            if !run.private && !step.evidence.expectations.is_empty() {
+            if !private && !step.evidence.expectations.is_empty() {
                 entry["expectations"] = json!(step.evidence.expectations);
                 if !step.evidence.remove_lines.is_empty() {
                     entry["removeLines"] = json!(step.evidence.remove_lines);
@@ -619,7 +643,9 @@ impl Recording {
             body["videoPending"] = json!(true);
         }
         if let Some(device) = device {
-            run.device(&mut body, device);
+            if !private {
+                run.device(&mut body, device);
+            }
             if matches!(
                 device.platform.as_str(),
                 "iOS" | "iPadOS" | "watchOS" | "tvOS" | "visionOS" | "android"
@@ -633,6 +659,7 @@ impl Recording {
         if let Some(problem) = &case.problem {
             body["failureKind"] = json!(problem.kind);
             if self.share_selectors
+                && !private
                 && !problem.suggestions.is_empty()
                 && let Some(step) = body["steps"]
                     .as_array_mut()
@@ -706,6 +733,9 @@ impl Recording {
                 }
                 code => json!({"status":"aborted", "exitCode":code, "failureKind":"environment"}),
             };
+            if self.exposed.is_cancelled() && body["errorMessage"].is_null() {
+                body["errorMessage"] = json!(super::report::HUB_VARIABLES);
+            }
             if self.release_unconfirmed {
                 let message = super::report::RELEASE_WARNING;
                 body["errorMessage"] = match body["errorMessage"].as_str() {
@@ -718,7 +748,10 @@ impl Recording {
             }
         }
         if let Some(uploads) = self.videos.take() {
-            uploads.finish(deadline, matches!(code, 130 | 143));
+            uploads.finish(
+                deadline,
+                matches!(code, 130 | 143) || self.exposed.is_cancelled(),
+            );
         }
         if self.automatic {
             // Reporting is optional here: say so plainly, and leave the flows' result alone.

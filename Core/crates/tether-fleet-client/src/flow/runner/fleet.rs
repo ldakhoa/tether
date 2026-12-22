@@ -1,8 +1,10 @@
 #[cfg(test)]
 mod admission_tests;
 mod external;
+mod held;
 pub use external::external;
 pub(in crate::flow) use external::supervise_at_interval;
+pub(in crate::flow) use held::{Held, Waited, refused as refused_as, with_device};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +15,14 @@ use serde_json::{Value, json};
 use tether_core::tools::{Tool, reach};
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{ACTIVITY, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP};
-use tether_hub_link::metadata;
+use tether_hub_link::{launch_defaults, metadata};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{Case, Driver, Flow, Launches, Options, Problem, Recording, Runner, Step};
+use super::{
+    Case, Driver, Flow, HUB_VARIABLES, Launches, Options, Problem, Recording, Runner, Step,
+};
 use crate::devices::Row;
 use crate::fleet_mcp::devices::{Connection, OpenError, QueueWait, valid_image};
 use crate::flow::{
@@ -273,6 +277,10 @@ struct Device {
     takes_environment: bool,
     /// The longest one start may take on the device's Mac, in seconds.
     start_seconds: u64,
+    /// The hub's line in the answer of a launch that failed, until the runner reads it.
+    launch_note: Option<String>,
+    /// Released on purpose, before the run's end, so that nothing more of it is shared.
+    withheld: bool,
 }
 
 impl Device {
@@ -302,6 +310,8 @@ impl Device {
             flow: 0,
             takes_environment: true,
             start_seconds: selection.start_seconds,
+            launch_note: None,
+            withheld: false,
         };
         let started = alternates
             .and_then(|pool| pool.queued_at)
@@ -660,7 +670,22 @@ impl Driver for Device {
     }
 
     fn connection_loss(&self) -> Option<&'static str> {
-        (self.connection.is_none() && !self.stop.is_cancelled()).then_some(LOST)
+        (self.connection.is_none() && !self.withheld && !self.stop.is_cancelled()).then_some(LOST)
+    }
+
+    fn refused_launch_note(&mut self) -> Option<String> {
+        self.launch_note.take()
+    }
+
+    /// Releases the device: that also closes a live view, which nothing else ends, and its Mac
+    /// throws away the video of the flow.
+    fn withhold(&mut self) {
+        self.withheld = true;
+        self.watch_id = None;
+        self.video = None;
+        if let Err(message) = self.release() {
+            diagnostic!("{message}");
+        }
     }
 
     fn perform(&mut self, tool: Tool, args: Value, _: bool) -> Result<Value, Problem> {
@@ -675,7 +700,12 @@ impl Driver for Device {
             {
                 Ok(json!({"content":[{"type":"image","mimeType":mime,"data":data}]}))
             }
-            Reply::Failed { message } => Err(failed_reply(tool, &message)),
+            Reply::Failed { message } => {
+                if tool == Tool::LaunchApp {
+                    self.launch_note = launch_defaults::note_in(&message).map(str::to_owned);
+                }
+                Err(failed_reply(tool, &message))
+            }
             _ => Err(Problem::environment(
                 "Unexpected response from the fleet device.",
             )),
@@ -799,6 +829,7 @@ pub(in crate::flow) fn run_fleet(
         initial: Mutex::new(devices.split_off(workers).into()),
     };
     let ci = recording.ci;
+    let exposed = recording.exposed.clone();
     let recording = Mutex::new(recording);
     let queue = Mutex::new(pending);
     let drained = CancellationToken::new();
@@ -807,7 +838,7 @@ pub(in crate::flow) fn run_fleet(
         for (slot, mut selection) in devices.into_iter().enumerate() {
             let alternates = &alternates;
             let (fleet, queue, recording, failure) = (&fleet, &queue, &recording, &failure);
-            let drained = &drained;
+            let (drained, exposed) = (&drained, &exposed);
             scope.spawn(move || {
                 let mut label = format!("Device {}", slot + 1);
                 let mut prepare = || {
@@ -833,7 +864,7 @@ pub(in crate::flow) fn run_fleet(
                     if drained.is_cancelled() {
                         return Ok(None);
                     }
-                    if fleet.live && !options.private {
+                    if fleet.live && !options.private && !exposed.is_cancelled() {
                         let url = device.share(fleet)?;
                         if !ci {
                             diagnostic!("watch {label}: {url}");
@@ -863,13 +894,16 @@ pub(in crate::flow) fn run_fleet(
                     typing: options.typing,
                     cancelled: Some(&fleet.stop),
                     secrets: options.secrets,
-                    launches: Launches::default(),
+                    launches: Launches {
+                        exposed: exposed.clone(),
+                        ..Launches::default()
+                    },
                 };
                 recording
                     .lock()
                     .unwrap()
                     .device(slot, row, runner.driver.watch_id.as_deref());
-                while !fleet.stop.is_cancelled() {
+                while !fleet.stop.is_cancelled() && !exposed.is_cancelled() {
                     let (index, flow, case) = {
                         let mut pending = queue.lock().unwrap();
                         let Some(next) = pending.pop_front() else {
@@ -918,10 +952,16 @@ pub(in crate::flow) fn run_fleet(
                         .and_then(|publisher| runner.driver.stop_video(publisher));
                     let publisher = {
                         let mut report = recording.lock().unwrap();
-                        case.video_pending = stopped.is_some();
+                        let publisher = report.video();
+                        case.video_pending = stopped.is_some() && publisher.is_some();
                         report.result(index, case, Some(row), screenshot.as_ref());
-                        report.video()
+                        publisher
                     };
+                    if exposed.is_cancelled() {
+                        // The other devices stop too, also one that still waits for its turn.
+                        drained.cancel();
+                        break;
+                    }
                     if let (Some((clip, bytes, limited)), Some(publisher)) = (stopped, publisher)
                         && clip
                             .collect(&publisher, index, bytes, limited, |seq| {
@@ -949,6 +989,8 @@ pub(in crate::flow) fn run_fleet(
     recording.release_unconfirmed = alternates.release_unconfirmed.load(Ordering::Relaxed);
     let reason = if fleet.stop.is_cancelled() {
         CANCELLED
+    } else if exposed.is_cancelled() {
+        HUB_VARIABLES
     } else {
         failure.into_inner().unwrap()
     };

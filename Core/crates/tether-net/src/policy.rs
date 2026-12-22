@@ -2,9 +2,12 @@
 //!
 //! A listener bound to every interface is an open proxy while it runs, so it only serves
 //! clients on this Mac or the local network, and those on the network may not use it to reach
-//! services that listen only on this Mac's loopback interface.
+//! services that listen only on this Mac's loopback interface. Neither may an emulator that is
+//! itself kept from that interface.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use crate::model::Bind;
 
 /// True for a client address the proxy serves: loopback, private (RFC 1918), link-local and
 /// unique-local addresses.
@@ -15,14 +18,16 @@ pub fn is_allowed_client(addr: IpAddr) -> bool {
     }
 }
 
-/// True when `client` may have the proxy connect to `target`. Clients on this Mac may reach
-/// anything; others may not reach loopback (or unspecified, which also means this Mac).
-pub fn is_allowed_target(client: IpAddr, target: IpAddr) -> bool {
-    if client.to_canonical().is_loopback() {
-        return true;
-    }
+/// True when the proxy may connect to this Mac's loopback for `client`: a program on this Mac,
+/// unless the listener is there for a guest.
+pub fn reaches_loopback(bind: Bind, client: IpAddr) -> bool {
+    bind != Bind::Guest && client.to_canonical().is_loopback()
+}
+
+/// True for an address that leads to this Mac's loopback (unspecified means this Mac as well).
+pub fn is_loopback(target: IpAddr) -> bool {
     let target = target.to_canonical();
-    !(target.is_loopback() || target.is_unspecified() || is_this_host_v4(target))
+    target.is_loopback() || target.is_unspecified() || is_this_host_v4(target)
 }
 
 /// 0.0.0.0/8 reaches this host on macOS as well.
@@ -96,32 +101,26 @@ mod tests {
     }
 
     #[test]
-    fn network_clients_cannot_reach_this_macs_loopback() {
-        let phone = ip("192.168.1.20");
-        for refused in [
+    fn only_programs_on_this_mac_reach_its_loopback() {
+        for client in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert!(reaches_loopback(Bind::Loopback, ip(client)), "{client}");
+            assert!(reaches_loopback(Bind::Lan, ip(client)), "{client}");
+            assert!(!reaches_loopback(Bind::Guest, ip(client)), "{client}");
+        }
+        assert!(!reaches_loopback(Bind::Lan, ip("192.168.1.20")));
+        for loopback in [
             "127.0.0.1",
             "127.0.0.2",
             "::1",
             "0.0.0.0",
+            "0.1.2.3",
             "::",
             "::ffff:127.0.0.1",
         ] {
-            assert!(!is_allowed_target(phone, ip(refused)), "{refused}");
+            assert!(is_loopback(ip(loopback)), "{loopback}");
         }
-        for allowed in ["93.184.216.34", "192.168.1.1", "10.0.0.5", "2606:2800::1"] {
-            assert!(is_allowed_target(phone, ip(allowed)), "{allowed}");
-        }
-    }
-
-    #[test]
-    fn clients_on_this_mac_can_reach_anything() {
-        for client in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
-            for target in ["127.0.0.1", "::1", "0.0.0.0", "8.8.8.8", "192.168.1.1"] {
-                assert!(
-                    is_allowed_target(ip(client), ip(target)),
-                    "{client} {target}"
-                );
-            }
+        for other in ["93.184.216.34", "192.168.1.1", "10.0.0.5", "2606:2800::1"] {
+            assert!(!is_loopback(ip(other)), "{other}");
         }
     }
 

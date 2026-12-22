@@ -110,6 +110,7 @@ async fn store_build(
     name: &str,
     folder: &Path,
     limit: u64,
+    keep: u64,
 ) -> Result<Upload> {
     if response.status() != StatusCode::OK {
         return Err(unavailable());
@@ -129,20 +130,20 @@ async fn store_build(
         if length > limit {
             return Err(too_large());
         }
-        check_space(folder, length)?;
+        check_space(folder, length, keep)?;
     }
     let chunks = crate::uploads::rate_limited(
         response.into_body().into_data_stream(),
         length.unwrap_or(limit),
     )
     .map_err(|_| unavailable());
-    receive(chunks, name.to_owned(), folder, limit).await
+    receive(chunks, name.to_owned(), folder, limit, keep).await
 }
 
-pub(super) async fn download(link: &str, folder: &Path, limit: u64) -> Result<Upload> {
+pub(super) async fn download(link: &str, folder: &Path, limit: u64, keep: u64) -> Result<Upload> {
     let uri = address(link)?;
     let tls = public_https::connector().map_err(|_| unavailable())?;
-    fetch(uri, folder, limit, |host| {
+    fetch(uri, folder, limit, keep, |host| {
         let tls = tls.clone();
         async move {
             public_https::connect(&tls, &host, false)
@@ -160,6 +161,7 @@ async fn fetch<S, F>(
     mut uri: Uri,
     folder: &Path,
     limit: u64,
+    keep: u64,
     mut connect: impl FnMut(String) -> F,
 ) -> Result<Upload>
 where
@@ -179,7 +181,7 @@ where
         .await
         .map_err(|_| unavailable())??;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return store_build(response, name, folder, limit).await;
+            return store_build(response, name, folder, limit, keep).await;
         }
         if hop == MAX_REDIRECTS {
             break;

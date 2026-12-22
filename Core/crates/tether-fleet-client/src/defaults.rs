@@ -9,6 +9,8 @@ pub const ADMISSION_SECONDS: u64 = 600;
 pub const RETRIES: usize = 0;
 /// `flow import --agent-timeout`.
 pub const AGENT_SECONDS: u64 = 60;
+/// `flow import --minutes`, for one test of `--finish-with`.
+pub const FINISH_MINUTES: u64 = 20;
 /// Where `flow import` writes.
 pub const FLOWS_FOLDER: &str = ".tether/flows";
 /// Where `flow run` writes failure details.

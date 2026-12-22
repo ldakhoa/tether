@@ -4,7 +4,8 @@
 //! the connection it came over (a Mac cannot speak for another), keeps only a device ID and a
 //! short code or a baseline's name and version from what the Mac sent, and takes at most
 //! [`PER_MINUTE`] a minute from one Mac, however often it connects; the rest are counted in one
-//! `worker.events-limited` event a minute.
+//! `worker.events-limited` event a minute. What a Mac says about updates of its Tether
+//! ([`Reports::update`]) counts in the same minute.
 //!
 //! [`HostMessage::Events`]: tether_hub_link::protocol::HostMessage::Events
 
@@ -17,6 +18,7 @@ use tokio::time::Instant;
 use tether_hub_link::protocol::{HostEvent, HostEventKind, agent_device_id};
 
 use crate::journal::{Detail, Event, Journal};
+use crate::updates::News;
 
 /// The most events the hub takes from one Mac in a minute.
 pub(crate) const PER_MINUTE: u32 = 120;
@@ -54,6 +56,15 @@ pub(crate) fn event(kind: HostEventKind) -> Option<Event> {
         HostEventKind::BaselineStale => Event::BaselineStale,
         HostEventKind::SettleStarted => Event::SettleStarted,
         HostEventKind::SettleEnded => Event::SettleEnded,
+        // The hub has said so itself since before a Mac could: one name for one fact.
+        HostEventKind::Lost => Event::DeviceAbsent,
+        HostEventKind::Stopped => Event::DeviceStopped,
+        HostEventKind::Added => Event::DeviceAdded,
+        HostEventKind::Removed => Event::DeviceRemoved,
+        HostEventKind::Tier => Event::DeviceTier,
+        HostEventKind::CleanupRetried => Event::CleanupRetried,
+        HostEventKind::CleanupRecovered => Event::CleanupRecovered,
+        HostEventKind::CleanupAbandoned => Event::CleanupAbandoned,
         HostEventKind::Unknown => return None,
     })
 }
@@ -95,7 +106,10 @@ pub(crate) struct Sender<'a> {
 /// What each Mac has sent this minute. It is kept by Mac, not by connection, so that connecting
 /// again does not start a new minute. [`Reports::close`] removes it when the minute is over.
 #[derive(Default)]
-pub(crate) struct Reports(Mutex<HashMap<String, Minute>>);
+pub(crate) struct Reports {
+    minutes: Mutex<HashMap<String, Minute>>,
+    devices: Devices,
+}
 
 struct Minute {
     started: Instant,
@@ -107,6 +121,35 @@ struct Minute {
     told: bool,
     /// Events the Mac says it dropped since then.
     dropped: u32,
+    /// Whether the start of an update was recorded this minute, and whether the end of one was.
+    update_started: bool,
+    update_ended: bool,
+}
+
+/// The minute of the Mac `from` speaks for. One that is over at `now` is closed first.
+fn current<'a>(
+    minutes: &'a mut HashMap<String, Minute>,
+    journal: &Journal,
+    from: &Sender,
+    now: Instant,
+) -> &'a mut Minute {
+    if minutes.get(from.mac).is_some_and(|minute| minute.over(now))
+        && let Some(minute) = minutes.remove(from.mac)
+    {
+        minute.record(journal, from.mac);
+    }
+    minutes
+        .entry(from.mac.to_owned())
+        .or_insert_with(|| Minute {
+            started: now,
+            label: from.label.to_owned(),
+            accepted: 0,
+            limited: 0,
+            told: false,
+            dropped: 0,
+            update_started: false,
+            update_ended: false,
+        })
 }
 
 impl Minute {
@@ -138,22 +181,8 @@ impl Reports {
         dropped: u32,
         now: Instant,
     ) {
-        let mut minutes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if minutes.get(from.mac).is_some_and(|minute| minute.over(now))
-            && let Some(minute) = minutes.remove(from.mac)
-        {
-            minute.record(journal, from.mac);
-        }
-        let minute = minutes
-            .entry(from.mac.to_owned())
-            .or_insert_with(|| Minute {
-                started: now,
-                label: from.label.to_owned(),
-                accepted: 0,
-                limited: 0,
-                told: false,
-                dropped: 0,
-            });
+        let mut minutes = self.minutes.lock().unwrap_or_else(|e| e.into_inner());
+        let minute = current(&mut minutes, journal, from, now);
         // The number is the Mac's own, so each report with another one would be a row of its own:
         // the first is recorded, the rest of the minute is added up.
         if dropped > 0 && !std::mem::replace(&mut minute.told, true) {
@@ -174,9 +203,18 @@ impl Reports {
                 continue;
             }
             minute.accepted += 1;
+            let at = dated(reported.at, from.previous_end, crate::fleet::now());
             let mut detail = Detail::mac(from.mac, Some(from.label));
             if let Some(device) = reported.device.as_deref().filter(|id| agent_device_id(id)) {
+                if reported.event == HostEventKind::Lost
+                    && !self.devices.first_word(from.mac, device, Word::Mac, now)
+                {
+                    continue;
+                }
                 detail = detail.device(device);
+                if let Some(booking) = self.devices.booking(from.mac, device, &reported, at) {
+                    detail = detail.booking(&booking);
+                }
             }
             let reason = reported.reason.as_deref();
             if let Some(code) = code(reason).or_else(|| baseline(reported.event, reason)) {
@@ -185,15 +223,64 @@ impl Reports {
             if let Some(count) = reported.count {
                 detail = detail.number(i64::from(count));
             }
-            let at = dated(reported.at, from.previous_end, crate::fleet::now());
             journal.record_detail_at(event, Some(from.connection), detail, at);
         }
+    }
+
+    /// Records the start or the end of an update of the Mac's Tether, unless the Mac's minute is
+    /// full: then it is counted with the rest, and the answer is false.
+    ///
+    /// Two places go beyond [`PER_MINUTE`], so that events before an update cannot hide it: the
+    /// first start and the first end of each minute, and the one start and the one end of an
+    /// update the hub asked for ([`News::asked`]), of which there are only as many as an
+    /// administrator asked for.
+    pub(crate) fn update(
+        &self,
+        journal: &Journal,
+        from: &Sender,
+        news: News,
+        now: Instant,
+    ) -> bool {
+        let mut minutes = self.minutes.lock().unwrap_or_else(|e| e.into_inner());
+        let minute = current(&mut minutes, journal, from, now);
+        let recorded = if news.event == Event::UpdateStarted {
+            &mut minute.update_started
+        } else {
+            &mut minute.update_ended
+        };
+        let is_first = !std::mem::replace(recorded, true);
+        if minute.accepted >= PER_MINUTE && !is_first && !news.asked {
+            // Counted once, however often the Mac repeats it.
+            if !news.again {
+                minute.limited = minute.limited.saturating_add(1);
+            }
+            return false;
+        }
+        minute.accepted = minute.accepted.saturating_add(1);
+        journal.record_detail(news.event, Some(from.connection), news.detail);
+        true
+    }
+
+    /// Whether the hub is the first to see that Mac `mac` no longer lists the held `device`. False
+    /// when the Mac has reported the loss itself: one loss is one event and one alert.
+    pub(crate) fn sees_lost(&self, mac: &str, device: &str, now: Instant) -> bool {
+        self.devices.first_word(mac, device, Word::Hub, now)
+    }
+
+    /// Booking `booking` got `device` of Mac `mac` at `at`. A hold without a booking has none.
+    pub(crate) fn held(&self, mac: &str, device: &str, booking: Option<&str>, at: i64) {
+        self.devices.held(mac, device, booking, at);
+    }
+
+    /// Booking `booking` let `device` go at `at`.
+    pub(crate) fn let_go(&self, mac: &str, device: &str, booking: &str, at: i64) {
+        self.devices.let_go(mac, device, booking, at);
     }
 
     /// Records what was counted in each minute that is over at `now` (in all of them when None,
     /// as the hub stops) and forgets those minutes.
     pub(crate) fn close(&self, journal: &Journal, now: Option<Instant>) {
-        let mut minutes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut minutes = self.minutes.lock().unwrap_or_else(|e| e.into_inner());
         minutes.retain(|mac, minute| {
             let over = now.is_none_or(|now| minute.over(now));
             if over {
@@ -201,6 +288,116 @@ impl Reports {
             }
             !over
         });
+    }
+}
+
+/// Who said that a held device was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    /// The Mac, with the reason and at once.
+    Mac,
+    /// The hub, from the device missing in the Mac's list.
+    Hub,
+}
+
+/// How long the other side's word about the same loss may follow. The Mac's comes first and the
+/// row goes once the hold is over, which is at most this long after the device stopped. The Mac's
+/// own word is late only when its report waited for the row's.
+const HUB_AFTER_MAC: Duration = Duration::from_secs(15 * 60);
+const MAC_AFTER_HUB: Duration = Duration::from_secs(2 * 60);
+/// How long after a hold its device may be stopped for it to be that hold's stop, in seconds.
+const STOPPED_AFTER_HOLD: i64 = 15 * 60;
+/// How far the Mac's clock may differ from the hub's, in seconds, for a loss to count to a hold.
+const CLOCKS_DIFFER: i64 = 120;
+/// The most devices remembered at once, over all Macs.
+const DEVICE_LIMIT: usize = 8192;
+
+/// What the hub remembers of devices to complete a Mac's word about them: the last booking that
+/// held each one, and who last said that it was lost. Both locks are leaves.
+#[derive(Default)]
+struct Devices {
+    lost: Mutex<HashMap<(String, String), (Word, Instant)>>,
+    bookings: Mutex<HashMap<(String, String), Held>>,
+}
+
+struct Held {
+    booking: String,
+    since: i64,
+    until: Option<i64>,
+}
+
+impl Devices {
+    fn first_word(&self, mac: &str, device: &str, word: Word, now: Instant) -> bool {
+        let mut lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        lost.retain(|_, (_, at)| now.duration_since(*at) < HUB_AFTER_MAC);
+        let key = (mac.to_owned(), device.to_owned());
+        let told = lost.get(&key).is_some_and(|&(first, at)| {
+            let since = now.duration_since(at);
+            match (first, word) {
+                (Word::Mac, Word::Hub) => since < HUB_AFTER_MAC,
+                (Word::Hub, Word::Mac) => since < MAC_AFTER_HUB,
+                _ => false,
+            }
+        });
+        if told {
+            return false;
+        }
+        if lost.len() < DEVICE_LIMIT || lost.contains_key(&key) {
+            lost.insert(key, (word, now));
+        }
+        true
+    }
+
+    fn held(&self, mac: &str, device: &str, booking: Option<&str>, at: i64) {
+        let mut bookings = self.bookings.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (mac.to_owned(), device.to_owned());
+        let Some(booking) = booking else {
+            bookings.remove(&key);
+            return;
+        };
+        if bookings.len() >= DEVICE_LIMIT {
+            bookings.retain(|_, held| held.until.is_none_or(|end| at - end < STOPPED_AFTER_HOLD));
+        }
+        if bookings.len() < DEVICE_LIMIT || bookings.contains_key(&key) {
+            bookings.insert(
+                key,
+                Held {
+                    booking: booking.to_owned(),
+                    since: at,
+                    until: None,
+                },
+            );
+        }
+    }
+
+    fn let_go(&self, mac: &str, device: &str, booking: &str, at: i64) {
+        let mut bookings = self.bookings.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = bookings.get_mut(&(mac.to_owned(), device.to_owned()))
+            && held.booking == booking
+        {
+            held.until = Some(at);
+        }
+    }
+
+    /// The booking a loss during a hold, or the stop at a hold's end, at `at` belongs to.
+    fn booking(&self, mac: &str, device: &str, event: &HostEvent, at: i64) -> Option<String> {
+        let after = match event.event {
+            HostEventKind::Lost => 2,
+            HostEventKind::Stopped
+                if event.reason.as_deref()
+                    == Some(tether_hub_link::device_events::STOPPED_FOR_HOLD) =>
+            {
+                STOPPED_AFTER_HOLD
+            }
+            _ => return None,
+        };
+        let bookings = self.bookings.lock().unwrap_or_else(|e| e.into_inner());
+        bookings
+            .get(&(mac.to_owned(), device.to_owned()))
+            .filter(|held| {
+                at >= held.since - CLOCKS_DIFFER && held.until.is_none_or(|end| at <= end + after)
+            })
+            .map(|held| held.booking.clone())
     }
 }
 

@@ -29,7 +29,13 @@ pub struct Input<'a> {
 }
 
 /// True when a phase has taken `factor` times its usual length and at least `after_ms`.
-fn stalled(record: &SlotRecord, learned: &Learned, factor: u32, after_ms: u64, now: u64) -> bool {
+pub(super) fn stalled(
+    record: &SlotRecord,
+    learned: &Learned,
+    factor: u32,
+    after_ms: u64,
+    now: u64,
+) -> bool {
     let Some((phase, began)) = phase_of(record) else {
         return false;
     };

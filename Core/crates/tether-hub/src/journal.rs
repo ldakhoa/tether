@@ -19,6 +19,12 @@ pub(crate) const QUEUE_LIMIT: usize = 4096;
 pub(crate) const COLLAPSE_SECONDS: i64 = 60;
 /// The most distinct events collapsed at once.
 const COLLAPSE_KEYS: usize = 1024;
+/// The same for what an administrator token reads. A script that asks every few seconds would
+/// otherwise push everything else out of the history.
+const READ_COLLAPSE_SECONDS: i64 = 3600;
+/// The most reads collapsed for that long at once, so that they leave room for other events.
+/// Further ones are collapsed for [`COLLAPSE_SECONDS`].
+const READ_COLLAPSE_KEYS: usize = 256;
 /// The most events of one Mac, and of the hub itself, that wait for the alerts.
 const ALERT_SHARE: usize = 256;
 const INVALID: &str = "Invalid response from the hub log socket.";
@@ -137,6 +143,15 @@ pub(crate) enum Event {
     ComponentFailed,
     #[serde(rename = "component.removed")]
     ComponentRemoved,
+    // An administrator's request, then what each Mac reports about its own Tether.
+    #[serde(rename = "update.requested")]
+    UpdateRequested,
+    #[serde(rename = "update.started")]
+    UpdateStarted,
+    #[serde(rename = "update.finished")]
+    UpdateFinished,
+    #[serde(rename = "update.failed")]
+    UpdateFailed,
     #[serde(rename = "device.boot_stalled")]
     BootStalled,
     #[serde(rename = "device.recovered")]
@@ -166,6 +181,34 @@ pub(crate) enum Event {
     SettleStarted,
     #[serde(rename = "seed.settle_ended")]
     SettleEnded,
+    // A Mac's own word about a device; `device.absence-detected` above is also one of these.
+    #[serde(rename = "device.stopped")]
+    DeviceStopped,
+    #[serde(rename = "device.added")]
+    DeviceAdded,
+    #[serde(rename = "device.removed")]
+    DeviceRemoved,
+    #[serde(rename = "device.tier")]
+    DeviceTier,
+    #[serde(rename = "cleanup.retried")]
+    CleanupRetried,
+    #[serde(rename = "cleanup.recovered")]
+    CleanupRecovered,
+    #[serde(rename = "cleanup.abandoned")]
+    CleanupAbandoned,
+    // What an administrator did without the fleet page (see `crate::administration`). `actor` is
+    // the person or the administrator token; the hub's own user has none.
+    #[serde(rename = "admin.token-used")]
+    AdminTokenUsed,
+    #[serde(rename = "admin.hold-released")]
+    AdminHoldReleased,
+    #[serde(rename = "admin.token-created")]
+    AdminTokenCreated,
+    #[serde(rename = "admin.token-revoked")]
+    AdminTokenRevoked,
+    /// Gave a device tags or took them off; `number` is how many it has from the hub now.
+    #[serde(rename = "admin.device-tagged")]
+    AdminDeviceTagged,
     #[serde(rename = "worker.events-dropped")]
     WorkerDropped,
     #[serde(rename = "worker.events-limited")]
@@ -193,7 +236,8 @@ impl Event {
 }
 
 /// What an event is about. Only ids and labels that exist for the purpose, enumerated reason
-/// codes and numbers: never a path, token, address, app content or text someone typed.
+/// codes and numbers: never a path, token, address, app content or text someone typed. One text is
+/// typed for the record: the reason an administrator gives for ending a hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Detail {
     /// The Mac's id, and the label it had then (for `alert.failed`, the label is the name of
@@ -262,12 +306,14 @@ pub(crate) struct Record {
     pub event: Event,
     pub connection: Option<u64>,
     pub detail: Detail,
-    /// How many more times it happened in the [`COLLAPSE_SECONDS`] after its first row.
+    /// How many more times it happened while its first row stood for all of them.
     pub repeated: u64,
 }
 
 struct Window {
     started: i64,
+    /// How many seconds it stays open.
+    length: i64,
     repeats: u64,
 }
 
@@ -308,12 +354,12 @@ impl Durable {
         }
     }
 
-    /// Queues the rows for collapsed repeats whose minute is over at `now` (all when None).
+    /// Queues the rows for collapsed repeats whose time is over at `now` (all when None).
     fn close_windows(&mut self, now: Option<i64>) {
         let over: Vec<(Event, Detail)> = self
             .windows
             .iter()
-            .filter(|(_, window)| now.is_none_or(|now| now - window.started >= COLLAPSE_SECONDS))
+            .filter(|(_, window)| now.is_none_or(|now| now - window.started >= window.length))
             .map(|(key, _)| key.clone())
             .collect();
         for key in over {
@@ -331,10 +377,22 @@ impl Durable {
         }
     }
 
+    /// How long repeats of a new `key` are collapsed.
+    fn length(&self, key: &(Event, Detail)) -> i64 {
+        let read = key.0 == Event::AdminTokenUsed
+            && (key.1.reason.as_deref()).is_some_and(crate::administration::only_reads);
+        let long = |window: &&Window| window.length == READ_COLLAPSE_SECONDS;
+        if read && self.windows.values().filter(long).count() < READ_COLLAPSE_KEYS {
+            READ_COLLAPSE_SECONDS
+        } else {
+            COLLAPSE_SECONDS
+        }
+    }
+
     fn add(&mut self, record: Record) {
         let key = (record.event, collapse_key(record.event, &record.detail));
         if let Some(window) = self.windows.get_mut(&key) {
-            if record.at - window.started < COLLAPSE_SECONDS && record.at >= window.started {
+            if record.at - window.started < window.length && record.at >= window.started {
                 window.repeats += 1;
                 return;
             }
@@ -354,10 +412,12 @@ impl Durable {
             self.close_windows(Some(record.at));
         }
         if self.windows.len() < COLLAPSE_KEYS {
+            let length = self.length(&key);
             self.windows.insert(
                 key,
                 Window {
                     started: record.at,
+                    length,
                     repeats: 0,
                 },
             );
@@ -593,6 +653,20 @@ impl Default for Options {
     }
 }
 
+/// The time `--since` names: whole seconds since 1970, or how long before `now`.
+fn since_time(text: &str, now: i64) -> Result<i64, String> {
+    if let Ok(at) = text.parse::<i64>() {
+        return (at >= 0).then_some(at).ok_or_else(invalid_since);
+    }
+    tether_hub_link::since::seconds(text)
+        .map(|ago| (now - ago).max(0))
+        .ok_or_else(invalid_since)
+}
+
+fn invalid_since() -> String {
+    "--since needs a time in whole seconds since 1970, or a duration such as 10m, 2h or 3d, up to 400d.".to_owned()
+}
+
 impl Options {
     pub(crate) fn parse(
         lines: Option<&str>,
@@ -612,12 +686,7 @@ impl Options {
                 .ok_or("--lines must be an integer from 1 through 512.")?;
         }
         if let Some(s) = since {
-            options.since = Some(
-                s.parse()
-                    .ok()
-                    .filter(|v| *v >= 0)
-                    .ok_or("--since needs a time in whole seconds since 1970.")?,
-            );
+            options.since = Some(since_time(s, crate::fleet::now())?);
         }
         if let Some(s) = after {
             if since.is_some() {
@@ -1025,6 +1094,19 @@ pub(crate) async fn run(
 mod tests {
     use super::*;
 
+    #[test]
+    fn since_is_a_time_or_how_long_ago() {
+        let now = 1_000_000;
+        assert_eq!(since_time("500", now), Ok(500));
+        assert_eq!(since_time("10m", now), Ok(now - 600));
+        assert_eq!(since_time("3d", now), Ok(now - 259_200));
+        // Longer ago than the clock has run.
+        assert_eq!(since_time("400d", now), Ok(0));
+        for text in ["-1", "1w", "90s", "", "soon"] {
+            assert!(since_time(text, now).is_err(), "{text:?}");
+        }
+    }
+
     fn read(journal: &Journal) -> Snapshot {
         serde_json::from_value(journal.snapshot()).unwrap()
     }
@@ -1091,6 +1173,72 @@ mod tests {
         snapshot.entries[2].sequence = 8;
         assert!(snapshot.select(&query).is_err());
         assert!(Options::parse(None, Some("-1"), None, false).is_err());
+    }
+
+    fn used(journal: &Journal, token: &str, word: &str, at: i64) {
+        let detail = Detail::default().actor(Some(token)).reason(word);
+        journal.record_detail_at(Event::AdminTokenUsed, None, detail, at);
+    }
+
+    #[test]
+    fn a_day_of_reads_by_one_token_takes_two_rows_an_hour() {
+        const DAY: i64 = 86_400;
+        let journal = Journal::default();
+        let start = 1_700_000_000;
+        let mut rows = Vec::new();
+        for at in (start..start + DAY).step_by(10) {
+            used(&journal, "token-1", "status", at);
+            rows.extend(journal.take(Some(at)));
+        }
+        rows.extend(journal.take(None));
+        assert_eq!(rows.len(), 48);
+        // No use is lost.
+        let uses: u64 = rows.iter().map(|row| row.repeated.max(1)).sum();
+        assert_eq!(uses, DAY as u64 / 10);
+    }
+
+    #[test]
+    fn a_change_another_word_and_another_token_have_rows_of_their_own() {
+        let journal = Journal::default();
+        let start = 1_700_000_000;
+        for at in [start, start + 120, start + 240] {
+            used(&journal, "token-1", "status", at);
+            used(&journal, "token-1", "holds", at);
+            used(&journal, "token-2", "status", at);
+            used(&journal, "token-1", "release", at);
+        }
+        let rows = journal.take(Some(start + 240));
+        let count = |token: &str, word: &str| {
+            (rows.iter())
+                .filter(|row| {
+                    row.detail.actor.as_deref() == Some(token)
+                        && row.detail.reason.as_deref() == Some(word)
+                })
+                .count()
+        };
+        assert_eq!(count("token-1", "status"), 1);
+        assert_eq!(count("token-1", "holds"), 1);
+        assert_eq!(count("token-2", "status"), 1);
+        assert_eq!(count("token-1", "release"), 3);
+    }
+
+    #[test]
+    fn collapsed_reads_leave_room_for_other_events() {
+        let journal = Journal::default();
+        let start = 1_700_000_000;
+        for n in 0..COLLAPSE_KEYS {
+            used(&journal, &format!("token-{n}"), "status", start);
+        }
+        journal.take(Some(start + COLLAPSE_SECONDS));
+        assert_eq!(
+            journal.durable.lock().unwrap().windows.len(),
+            READ_COLLAPSE_KEYS
+        );
+        for _ in 0..5 {
+            let detail = Detail::default().actor(Some("token-1")).reason("busy");
+            journal.record_detail_at(Event::BookingRejected, None, detail, start + 60);
+        }
+        assert_eq!(journal.take(Some(start + 60)).len(), 1);
     }
 
     #[test]

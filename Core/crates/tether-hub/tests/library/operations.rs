@@ -561,6 +561,63 @@ async fn a_device_that_leaves_its_macs_list_while_held_is_recorded_as_lost() {
     fleet.stop().await;
 }
 
+/// A Mac that can say why a held device was lost says so first. The device leaves its list later,
+/// which is the same loss: one event, with the Mac's reason, also after a new connection.
+#[tokio::test]
+async fn a_loss_the_mac_reported_is_not_recorded_again_when_the_device_leaves_its_list() {
+    let mut fleet = Fleet::start("operations-loss-told").await;
+    let admin = admin(&fleet).await;
+    let token = fleet.add_mac("Studio Mac");
+    let features = ["sessions", tether_hub_link::protocol::FEATURE_EVENTS];
+    let held = || {
+        json!({"type": "devices", "devices": [
+            {"id": device(1), "name": "Test iPhone", "kind": "simulator", "platform": "iOS",
+             "os_version": "26.0", "state": "booted",
+             "session": {"state": "held", "holder": "local", "since": 1_700_000_000}}]})
+        .to_string()
+    };
+    let listed = async |wanted: usize| {
+        for _ in 0..1200 {
+            let hosts = ok(fleet.get("/api/fleet", &admin).await)["hosts"].clone();
+            if hosts[0]["devices"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == wanted)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the list never had {wanted} devices");
+    };
+    let (mut control, _) = hand_mac(&fleet, &token, &features).await;
+    control.send(Message::text(held())).await.unwrap();
+    listed(1).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let lost = json!({"type": "events", "events": [
+        {"event": "lost", "at": now, "device": device(1), "reason": "process_ended"},
+        {"event": "a_later_word", "at": now, "device": device(1)}]});
+    control.send(Message::text(lost.to_string())).await.unwrap();
+    let told = saved(&fleet, &admin, "device.absence-detected", "Studio Mac", 1).await;
+    assert_eq!(told[0]["reason"], "process_ended", "{told:?}");
+    assert_eq!(told[0]["device"], device(1));
+    // The link breaks and comes back before the device leaves the list.
+    drop(control);
+    let (mut control, _) = hand_mac(&fleet, &token, &features).await;
+    control.send(Message::text(held())).await.unwrap();
+    listed(1).await;
+    let empty = json!({"type": "devices", "devices": []}).to_string();
+    control.send(Message::text(empty)).await.unwrap();
+    listed(0).await;
+    // Events are written once a second.
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    let all = saved(&fleet, &admin, "device.absence-detected", "Studio Mac", 1).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    fleet.stop().await;
+}
+
 /// A disposable worker lists nothing once its one hold has ended: that is its ordinary end, not a
 /// lost device, so the hub records nothing (and so raises no `device.lost` alert).
 #[tokio::test]

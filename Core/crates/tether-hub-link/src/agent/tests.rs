@@ -302,6 +302,9 @@ struct Mac {
     slow_tree: AtomicBool,
     reading: Notify,
     finish_read: Notify,
+    /// The device stopped by itself.
+    stopped: AtomicBool,
+    calls: AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -326,6 +329,10 @@ impl DeviceAgent for Mac {
             self.finish_renew.notified().await;
         }
         !self.revoked.load(Ordering::SeqCst)
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
     }
 
     async fn frame(&self) -> Option<Vec<u8>> {
@@ -353,6 +360,18 @@ impl DeviceAgent for Mac {
     }
 
     async fn call(&self, request: Request, _: CancellationToken) -> Reply {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if request.tool == "tap" {
+            self.reading.notify_one();
+            self.finish_read.notified().await;
+            return if self.stopped() {
+                Reply::Failed {
+                    message: "The device is not running.".into(),
+                }
+            } else {
+                Reply::Done { text: "ok".into() }
+            };
+        }
         if request.tool == "boot_device" {
             self.booting.notify_one();
             self.booted.notified().await;
@@ -1334,4 +1353,129 @@ fn a_file_address_is_never_a_link_for_a_held_device() {
     for url in ["https://example.com/file:", "example://open", "profile://x"] {
         assert!(!is_file_url(url), "{url}");
     }
+}
+
+/// The answer that ends a hold whose device stopped by itself.
+async fn told_of_the_stop(client: &mut DuplexStream, mac: &Mac) {
+    let Reply::Failed { message } = reply(client).await else {
+        panic!("the holder was not told");
+    };
+    assert_eq!(message, DEVICE_STOPPED);
+    assert_eq!(
+        crate::refusal::Code::of_sentence(&message),
+        Some(crate::refusal::Code::DeviceStopped)
+    );
+    mac.released.notified().await;
+    assert_eq!(
+        client.read(&mut [0]).await.unwrap(),
+        0,
+        "the hold has ended"
+    );
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_request_after_a_device_stopped_by_itself_says_so_and_ends_the_hold_once() {
+    for tool in ["query_ui_tree", "tap", "boot_device"] {
+        let (mut client, mac) = connect().await;
+        mac.stopped.store(true, Ordering::SeqCst);
+        // The hold is still there a while after the stop.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+        let arguments = if tool == "tap" {
+            json!({"x":1,"y":1})
+        } else {
+            json!({})
+        };
+        send(
+            &mut client,
+            &json!({"tool":tool,"arguments":arguments}),
+            MAX_REQUEST,
+        )
+        .await
+        .unwrap();
+        told_of_the_stop(&mut client, &mac).await;
+        assert_eq!(mac.calls.load(Ordering::SeqCst), 0, "{tool} never ran");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_under_way_when_the_device_stops_is_answered_once_and_never_repeated() {
+    let (mut client, mac) = connect().await;
+    send(
+        &mut client,
+        &json!({"tool":"tap","arguments":{"x":1,"y":1}}),
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    mac.reading.notified().await;
+    mac.stopped.store(true, Ordering::SeqCst);
+    mac.finish_read.notify_one();
+    told_of_the_stop(&mut client, &mac).await;
+    assert_eq!(mac.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_ends_after_the_stop_is_not_passed_on() {
+    let (mut client, mac) = connect().await;
+    mac.slow_tree.store(true, Ordering::SeqCst);
+    request(&mut client, "query_ui_tree").await;
+    mac.reading.notified().await;
+    mac.stopped.store(true, Ordering::SeqCst);
+    mac.finish_read.notify_one();
+    told_of_the_stop(&mut client, &mac).await;
+    assert_eq!(mac.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_that_was_done_before_the_stop_keeps_its_answer() {
+    let (mut client, mac) = connect().await;
+    send(
+        &mut client,
+        &json!({"tool":"tap","arguments":{"x":1,"y":1}}),
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    mac.reading.notified().await;
+    mac.finish_read.notify_one();
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    mac.stopped.store(true, Ordering::SeqCst);
+    request(&mut client, "query_ui_tree").await;
+    told_of_the_stop(&mut client, &mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_whose_device_stopped_does_not_wait_for_its_holder_for_ever() {
+    // An idle hold of this hub may last half an hour.
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    tokio::spawn(serve_idle(
+        host,
+        mac.clone(),
+        false,
+        Duration::from_secs(1800),
+    ));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    mac.stopped.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    let waited = started.elapsed();
+    assert!(
+        waited >= STOPPED_WAITS && waited <= STOPPED_WAITS + RENEW_INTERVAL * 3,
+        "{waited:?}"
+    );
+    mac.released.notified().await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_can_still_give_a_stopped_device_back() {
+    let (mut client, mac) = connect().await;
+    mac.stopped.store(true, Ordering::SeqCst);
+    request(&mut client, "disconnect_device").await;
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    mac.released.notified().await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 1);
 }

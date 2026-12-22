@@ -177,6 +177,9 @@ impl CertificateTrust {
 pub enum Bind {
     /// 127.0.0.1 only: a simulator on this Mac.
     Loopback,
+    /// 127.0.0.1 only: an emulator that is kept from this Mac's loopback. Its connections come
+    /// from this Mac, and the proxy does not let them do what the emulator itself may not.
+    Guest,
     /// Every interface: a phone or tablet on the local network.
     Lan,
 }

@@ -1,4 +1,4 @@
-//! The private file that says what one Mac keeps ready. Strict on purpose: an unknown field, a
+//! The private file that says what one machine keeps ready. Strict on purpose: an unknown field, a
 //! loose permission or an oversized file is refused before anything starts.
 use std::fs::File;
 use std::io::Read;
@@ -23,7 +23,8 @@ pub struct WorkersFile {
     pub pool: PathBuf,
     pub state: PathBuf,
     pub tokens: PathBuf,
-    /// The `tether` command that starts each worker. Defaults to the one next to this program.
+    /// The program that starts each worker: the `tether` command, or on a machine that is not a
+    /// Mac `tether-fleet`. Defaults to the one next to this program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon: Option<PathBuf>,
     #[serde(default)]
@@ -501,14 +502,41 @@ impl WorkersFile {
     pub fn daemon_program(&self) -> PathBuf {
         self.daemon.clone().unwrap_or_else(default_program)
     }
+
+    /// Whether the workers are `tether-fleet worker serve` and not `tether serve`: always on a
+    /// machine that is not a Mac, and on a Mac when `daemon` names `tether-fleet`.
+    pub fn own_worker(&self) -> bool {
+        !cfg!(target_os = "macos")
+            || self.daemon_program().file_name() == Some(std::ffi::OsStr::new(OWN_PROGRAM))
+    }
+
+    /// Whether these workers can run devices of `platform`, or the rest of a sentence about a
+    /// baseline that says why not.
+    pub fn serves(&self, platform: Platform) -> Result<(), &'static str> {
+        if platform == Platform::Ios && self.own_worker() {
+            Err(
+                "is a baseline for iOS simulators, which need a Mac. These workers serve Android \
+                 emulators.",
+            )
+        } else {
+            Ok(())
+        }
+    }
 }
 
-/// The `tether` command next to this program.
+const OWN_PROGRAM: &str = "tether-fleet";
+
+/// The program next to this one that runs a worker on this system.
 pub fn default_program() -> PathBuf {
+    let name = if cfg!(target_os = "macos") {
+        "tether"
+    } else {
+        OWN_PROGRAM
+    };
     std::env::current_exe()
         .ok()
-        .and_then(|path| path.parent().map(|dir| dir.join("tether")))
-        .unwrap_or_else(|| PathBuf::from("/usr/local/bin/tether"))
+        .and_then(|path| path.parent().map(|dir| dir.join(name)))
+        .unwrap_or_else(|| Path::new("/usr/local/bin").join(name))
 }
 
 #[cfg(test)]
@@ -545,6 +573,25 @@ mod tests {
         ] {
             assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn simulators_are_for_the_workers_of_a_mac() {
+        let mut file = file(json!([{"baseline":"phone@1","ready":1}]), json!({})).unwrap();
+        file.daemon = Some("/usr/local/bin/tether-fleet".into());
+        assert!(file.own_worker());
+        assert!(file.serves(Platform::Android).is_ok());
+        assert!(
+            file.serves(Platform::Ios)
+                .unwrap_err()
+                .contains("need a Mac")
+        );
+        file.daemon = Some("/usr/local/bin/tether".into());
+        assert_eq!(file.own_worker(), !cfg!(target_os = "macos"));
+        assert_eq!(
+            file.serves(Platform::Ios).is_ok(),
+            cfg!(target_os = "macos")
+        );
     }
 
     #[test]

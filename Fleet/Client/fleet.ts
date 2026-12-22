@@ -22,6 +22,20 @@ export interface Device extends Pin {
   agentDraining?: boolean;
   agentHeld?: boolean;
   workerImage?: string;
+  /** What the Mac measured of the device. A trait it did not measure is left out. */
+  traits?: Traits;
+  /** Traits the operator declared otherwise than the Mac measured them; no value of them matches. */
+  conflicts?: string[];
+  /** What a booking that names no wait queues for, on a hub with a `queue-wait`. */
+  queueWaitSeconds?: number;
+}
+
+export interface Traits {
+  abi?: string[];
+  gpu?: string;
+  form?: string;
+  modelKey?: string;
+  retention?: string;
 }
 
 export type Readiness = 'ready' | 'busy' | 'unknown' | 'incompatible';
@@ -30,7 +44,7 @@ export interface Assessment extends Device {
   reason: string;
   missing: string[];
   unknown: string[];
-  requirements: Record<string, { actual: string | null; source: 'connector' | 'operator' | 'unknown' }>;
+  requirements: Record<string, { actual: string | null; source: 'connector' | 'operator' | 'unknown'; declared?: string; conflict?: boolean }>;
   /** Every reason a claim would not work now; the first one is `reason`. Older hubs leave it out. */
   blockers?: Blocker[];
 }
@@ -95,6 +109,10 @@ export interface Selection extends Pin {
   /** Left out, the hub's own default length applies; a hub without one refuses the booking. */
   leaseSeconds?: number;
   maxLeaseSeconds?: number;
+  /**
+   * How long to queue for a busy device, 0 to 3600 as the hub allows. Left out, the hub's
+   * `queue-wait`, which is none unless its operator set one.
+   */
   waitSeconds?: number;
   /**
    * For the hub's admission program: at most 16 pairs, with keys from a-z, 0-9, _, . and - and
@@ -116,6 +134,8 @@ export interface Receipt {
   expiresAt?: number | null;
   attachBy?: number | null;
   queuePosition?: number | null;
+  /** Only when the booking named no wait and the hub's `queue-wait` gave it one. */
+  waitSeconds?: number;
   queueMs?: number | null;
   attachMs?: number | null;
   grant?: 'ready' | 'waiting' | 'refused' | null;
@@ -260,7 +280,9 @@ function device(value: unknown): value is Device {
     && typeof value.platform === 'string' && typeof value.busy === 'boolean'
     && (value.agentDraining === undefined || typeof value.agentDraining === 'boolean')
     && (value.agentHeld === undefined || typeof value.agentHeld === 'boolean')
-    && (value.workerImage === undefined || typeof value.workerImage === 'string');
+    && (value.workerImage === undefined || typeof value.workerImage === 'string')
+    && (value.traits === undefined || object(value.traits))
+    && (value.conflicts === undefined || names(value.conflicts));
 }
 
 function readiness(value: unknown): value is Readiness {
@@ -456,7 +478,7 @@ export function fleetClient(origin: string, token: string, options: ClientOption
     if (data.status === 'interrupted') return { requestId: id, status: 'interrupted' };
     if (!states.some(s => s === data.status) || !pinned(data)) throw new FleetError();
     if (data.grant != null && data.grant !== 'ready' && data.grant !== 'waiting' && data.grant !== 'refused') throw new FleetError();
-    for (const key of ['leaseSeconds', 'maxLeaseSeconds', 'attachBy', 'expiresAt', 'queuePosition', 'queueMs', 'attachMs', 'readyMs', 'firstReplyMs', 'bootReplyMs', 'firstFrameMs', 'grantedMs']) {
+    for (const key of ['leaseSeconds', 'maxLeaseSeconds', 'attachBy', 'expiresAt', 'queuePosition', 'waitSeconds', 'queueMs', 'attachMs', 'readyMs', 'firstReplyMs', 'bootReplyMs', 'firstFrameMs', 'grantedMs']) {
       const value = data[key];
       if (value != null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) throw new FleetError();
     }
@@ -464,9 +486,9 @@ export function fleetClient(origin: string, token: string, options: ClientOption
   }
 
   async function* updates(id: string, session: string, revision: string, signal?: AbortSignal): AsyncGenerator<Receipt, void> {
-    // The hub accepts at most five minutes of queueing. Bound the observer
-    // independently in case a stale or incompatible server stays pending.
-    const limit = AbortSignal.timeout(310_000);
+    // No hub queues for longer than an hour. Bound the observer independently
+    // in case a stale or incompatible server stays pending.
+    const limit = AbortSignal.timeout(3_610_000);
     const stop = signal ? AbortSignal.any([signal, limit]) : limit;
     for (;;) {
       if (stop.aborted) throw new FleetError();
@@ -520,7 +542,7 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       check(validId(sessionId) && validId(revision));
       check(leaseSeconds === undefined || duration(leaseSeconds) > 0);
       check(maxLeaseSeconds === undefined || duration(maxLeaseSeconds) >= (leaseSeconds ?? 1));
-      check(waitSeconds === undefined || (Number.isInteger(waitSeconds) && waitSeconds >= 0 && waitSeconds <= 300));
+      check(waitSeconds === undefined || (Number.isInteger(waitSeconds) && waitSeconds >= 0 && waitSeconds <= 3600));
       check(metadata === undefined || pairs(metadata));
       const result = await booking(id, '', { sessionId, revision, leaseSeconds, maxLeaseSeconds, waitSeconds, runId, metadata }, signal);
       if (result.status !== 'interrupted' && (result.sessionId !== sessionId || result.revision !== revision)) throw new FleetError();

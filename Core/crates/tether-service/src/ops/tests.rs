@@ -564,7 +564,7 @@ fn stop_waits_for_a_long_cleanup_and_says_so() {
         });
         result.unwrap();
         assert!(
-            text.starts_with("Started this Mac's workers (pid "),
+            text.starts_with("Started this machine's workers (pid "),
             "{text}"
         );
         let (result, text) = run(|out| {
@@ -577,8 +577,8 @@ fn stop_waits_for_a_long_cleanup_and_says_so() {
             )
         });
         result.unwrap();
-        assert!(text.contains("Stopping this Mac's workers"));
-        assert!(text.contains("Started this Mac's workers"));
+        assert!(text.contains("Stopping this machine's workers"));
+        assert!(text.contains("Started this machine's workers"));
     }
 }
 
@@ -763,7 +763,7 @@ fn an_update_waits_for_a_long_cleanup_before_it_loads_the_new_unit() {
         result.unwrap();
         assert!(
             text.starts_with(&format!(
-                "Stopping this Mac's workers (pid {first}); it may take up to 30 minutes"
+                "Stopping this machine's workers (pid {first}); it may take up to 30 minutes"
             )),
             "{text}"
         );
@@ -818,7 +818,7 @@ fn a_failed_update_with_a_slow_stop_puts_the_old_unit_back_once_both_are_gone() 
             "{error}"
         );
         assert_eq!(
-            text.matches("Stopping this Mac's workers").count(),
+            text.matches("Stopping this machine's workers").count(),
             2,
             "{text}"
         );
@@ -1479,4 +1479,65 @@ fn removing_a_joined_hub_names_the_macs_state_too() {
         text.contains(&format!("This Mac's state: {}", state.display())),
         "{text}"
     );
+}
+
+#[test]
+fn a_repointed_unit_keeps_everything_but_its_program_and_leaves_the_service_running() {
+    for platform in PLATFORMS {
+        let bench = Bench::new();
+        let fake = Fake::new();
+        let context = bench.context(platform, &fake);
+        let (service, _) = installed_hub(&context, &bench);
+        let before = unchanged(&context, &service).unwrap();
+        let pid = fake.job(&context.id(&service)).unwrap().pid;
+        let copy = bench.folder.path().join("copy/tether");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, "").unwrap();
+        repoint(&context, &service, &copy).unwrap();
+        let after = unchanged(&context, &service).unwrap();
+        assert_eq!(after.program, copy);
+        assert_eq!(after.arguments, before.arguments);
+        assert_eq!(after.environment, before.environment);
+        assert_eq!(fake.job(&context.id(&service)).unwrap().pid, pid);
+        // And back again, byte for byte what install wrote.
+        let path = context.unit_path(&service);
+        repoint(&context, &service, &before.program).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        repoint(&context, &service, &before.program).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(unit::ownership(&text), Ownership::Own);
+
+        std::fs::write(&path, text.replace("hub", "bub")).unwrap();
+        assert!(repoint(&context, &service, &copy).is_err());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("copy"));
+    }
+}
+
+#[test]
+fn a_service_brought_back_must_keep_running() {
+    for platform in PLATFORMS {
+        let bench = Bench::new();
+        let fake = Fake::new();
+        let context = bench.context(platform, &fake);
+        let (service, _) = installed_hub(&context, &bench);
+        let within = Duration::from_secs(120);
+        let bring = || bring_back(&context, &service, Sign::steady(), within, READY_WITHIN);
+        run(|out| take_out(&context, &service, out)).0.unwrap();
+        let came = bring().unwrap();
+        assert_eq!(came.reached, None);
+        assert_eq!(fake.job(&context.id(&service)).unwrap().pid, Some(came.pid));
+
+        run(|out| take_out(&context, &service, out)).0.unwrap();
+        *fake.starter.lock().unwrap() = Box::new(|_| None);
+        assert!(bring().unwrap_err().contains("stopped at once"));
+
+        run(|out| take_out(&context, &service, out)).0.unwrap();
+        *fake.starter.lock().unwrap() = Box::new(|_| Some(0));
+        let never = Sign {
+            ready: Box::new(|| Err("no answer yet".into())),
+            ..Sign::steady()
+        };
+        let said = bring_back(&context, &service, never, within, Duration::ZERO).unwrap_err();
+        assert!(said.contains("within 120 seconds: no answer yet"), "{said}");
+    }
 }

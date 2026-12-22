@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::Code;
+use tether_hub_link::system::HostSystem;
 
 use super::holder::{Config, Permissions, USUAL_CEILING, process_alive, process_start};
 use super::store::{Record, Store, name_rule, now, valid_name};
@@ -70,7 +72,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "wait",
         "seconds",
-        "Queue up to 0–300 seconds for a busy device (default 0).",
+        "Queue up to 0–3600 seconds for a busy device, if the hub allows it (default: the hub's queue-wait, else 0).",
     ),
     Opt::flag(
         "boot",
@@ -520,7 +522,10 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
         println!("  device     {}{platform}", clean(device));
     }
     if let Some(host) = &record.host {
-        println!("  Mac        {}", clean(host));
+        match &record.host_system {
+            Some(system) => println!("  machine    {} ({})", clean(host), clean(system)),
+            None => println!("  Mac        {}", clean(host)),
+        }
     }
     if let Some(session) = &record.session_id {
         println!("  session    {session}");
@@ -545,7 +550,7 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
         println!("  allowed    {}", record.permissions.join(", "));
     }
     if let Some(limit) = record.idle_limit_seconds {
-        println!("  idle limit {limit}s on the Mac");
+        println!("  idle limit {limit}s on the {}", host_noun(&record));
     }
     if let Some(last) = &record.last_action {
         println!(
@@ -562,6 +567,14 @@ fn status(parsed: &Parsed, rest: &[&str], store: &Store) -> Outcome {
         println!("  ended      {}", clean(reason));
     }
     Ok(exit::OK)
+}
+
+/// The machine that has the device, for a person.
+fn host_noun(record: &Record) -> &'static str {
+    match HostSystem::from_word(record.host_system.as_deref()) {
+        Some(system) => system.noun(),
+        None => "machine",
+    }
 }
 
 fn clock(seconds: i64) -> String {
@@ -1438,7 +1451,7 @@ fn connect(
             "--keep needs a --max-lease-seconds above --lease-seconds",
         ));
     }
-    let wait = number(parsed, "wait", 0..=300)?.unwrap_or(crate::defaults::BUSY_WAIT_SECONDS);
+    let asked_wait = number(parsed, "wait", 0..=LONGEST_WAIT_SECONDS)?;
     let idle = number(parsed, "idle", 1..=86_400)?;
     let bind_pid = match parsed.value("bind-pid") {
         None => None,
@@ -1513,11 +1526,12 @@ fn connect(
         (target, Some(booking.to_owned()), true)
     } else {
         (
-            select(&client, parsed, wait)?,
+            select(&client, parsed, asked_wait)?,
             (!physical).then(crate::library::booking_id),
             false,
         )
     };
+    let wait = queue_wait(asked_wait, &target);
     let ceiling = target["maxLeaseSeconds"].as_u64().unwrap_or(USUAL_CEILING);
     let (lease, max) = lengths(lease, max, keep, physical, ceiling)?;
     let text = |key: &str| target[key].as_str().map(clean);
@@ -1552,6 +1566,7 @@ fn connect(
             None => platform,
         }),
         host: text("host"),
+        host_system: text("hostSystem"),
     };
     if !crate::fleet_mcp::devices::valid_session(&config.session_id) {
         return Err(usage("Check the session ID and revision."));
@@ -1681,9 +1696,17 @@ fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
     Ok(permissions)
 }
 
+/// How long to queue for the device of `row`: what `--wait` says, else what its hub has a
+/// request that names no wait queue for.
+fn queue_wait(asked: Option<u64>, row: &Value) -> u64 {
+    asked
+        .or_else(|| row["queueWaitSeconds"].as_u64())
+        .unwrap_or(crate::defaults::BUSY_WAIT_SECONDS)
+}
+
 /// Chooses one device the way `flow run` does: the filters must match, a pin must not be
-/// redirected, and a free booted device comes first. A busy one only with --wait.
-fn select(client: &HttpClient, parsed: &Parsed, wait: u64) -> Result<Value, Problem> {
+/// redirected, and a free booted device comes first. A busy one only with a wait.
+fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Result<Value, Problem> {
     let mut filters = Map::new();
     for (option, key) in [
         ("platform", "platform"),
@@ -1791,7 +1814,7 @@ fn select(client: &HttpClient, parsed: &Parsed, wait: u64) -> Result<Value, Prob
             },
         ));
     };
-    if busy(&best) && wait == 0 {
+    if busy(&best) && queue_wait(asked_wait, &best) == 0 {
         return Err(Problem::new(
             Code::DeviceBusy,
             "Every matching device is busy. Pass --wait SECONDS to queue for one.",
@@ -1885,11 +1908,18 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(number(&parse(&["--wait", "301"]), "wait", 0..=300).is_err());
+        let waits = 0..=LONGEST_WAIT_SECONDS;
+        assert!(number(&parse(&["--wait", "3601"]), "wait", waits.clone()).is_err());
         assert_eq!(
-            number(&parse(&["--wait", "30"]), "wait", 0..=300).unwrap(),
-            Some(30)
+            number(&parse(&["--wait", "900"]), "wait", waits).unwrap(),
+            Some(900)
         );
+        let plain = json!({});
+        let waiting = json!({"queueWaitSeconds":120});
+        assert_eq!(queue_wait(None, &plain), 0);
+        assert_eq!(queue_wait(None, &waiting), 120);
+        assert_eq!(queue_wait(Some(0), &waiting), 0);
+        assert_eq!(queue_wait(Some(30), &waiting), 30);
         assert!(permissions(&parse(&["--live-grid"])).is_err());
         assert!(permissions(&parse(&["--share-verified-flows", "--share-live"])).is_err());
         assert_eq!(point("10, 20.5").unwrap(), (10.0, 20.5));

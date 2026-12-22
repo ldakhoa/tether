@@ -56,6 +56,8 @@ public struct DaemonOptions: Sendable {
     public private(set) var fleetHoldExtras: HubLink.HoldExtras = []
     /// `--screen-previews`: answer the hub with small stills of devices no person holds.
     public private(set) var screenPreviews = false
+    /// `--hub-updates`: the hub's administrators may update Tether on this Mac.
+    public private(set) var hubUpdates = false
     public private(set) var fleetAVDIdleExit = false
     public private(set) var fleetAgentsOnly = false
     /// `--lab-devices`: offer the phones enrolled with `tether lab enroll` to the hub's agents.
@@ -82,6 +84,8 @@ public struct DaemonOptions: Sendable {
     /// local socket and kept when the daemon ends.
     public private(set) var fleetPrepare = false
     public private(set) var fleetSimulator: (template: String, runtime: String)?
+    /// Whether this daemon serves the one device it makes itself.
+    var makesItsDevice: Bool { fleetSimulator != nil || fleetEmulator != nil }
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
     /// Whether the real iPhones, iPads and Android devices connected to this Mac are served, to
@@ -183,6 +187,7 @@ public struct DaemonOptions: Sendable {
           --fleet-agent-ports  With --fleet-agent-access, let an agent connect ports of the virtual device it holds.
           --screen-previews    With --hub, let the hub's members see small stills of running simulators
                                and emulators that no person holds. Cannot be combined with --fleet-agents-only.
+          --hub-updates        With --hub, let the hub's administrators update Tether on this Mac
           --fleet-avd-idle-exit  Set a 120s SDK gRPC idle timer on new AVD launches.
                                  Requires --fleet-agents-only --android-only. Exit may take longer.
           --fleet-agents-only  With --fleet-agent-access, disable pairing and the local MCP socket.
@@ -526,6 +531,7 @@ public struct DaemonOptions: Sendable {
             case "--fleet-agent-files": options.fleetHoldExtras.insert(.files)
             case "--fleet-agent-ports": options.fleetHoldExtras.insert(.ports)
             case "--screen-previews": options.screenPreviews = true
+            case "--hub-updates": options.hubUpdates = true
             case "--fleet-avd-idle-exit": options.fleetAVDIdleExit = true
             case "--fleet-agents-only": options.fleetAgentsOnly = true
             case "--lab-devices": options.labDevices = true
@@ -671,6 +677,9 @@ public struct DaemonOptions: Sendable {
         }
         if options.screenPreviews, options.hub == nil || options.fleetAgentsOnly {
             throw DaemonOptionError(message: "--screen-previews needs --hub and cannot be combined with --fleet-agents-only.")
+        }
+        if options.hubUpdates, options.hub == nil || options.makesItsDevice {
+            throw DaemonOptionError(message: "--hub-updates needs --hub and is not for a disposable worker.")
         }
         if options.screenPreviews, !options.statement.allowsWatching {
             throw DaemonOptionError(message: "--screen-previews cannot be combined with --watching off.")

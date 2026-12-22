@@ -25,7 +25,7 @@ fn standalone_help_and_version_need_no_host_or_profile_and_bad_paths_do_not_pani
     );
     for name in [
         "flow", "mcp", "runs", "builds", "apps", "devices", "login", "logout", "doctor", "setup",
-        "migrate",
+        "migrate", "admin",
     ] {
         let help = invoke(cli(home.path()).args([name, "--help"]), 0);
         assert!(help.contains("Usage: tether-fleet"));
@@ -179,7 +179,7 @@ fn doctor_says_which_argument_is_wrong_and_what_to_type_without_repeating_values
     for (args, says, usage) in [
         (
             &["doctor", "private-response"][..],
-            "doctor takes one check: ios, android, hub, net-filter or worker.",
+            "doctor takes one check: ios, android, hub, net-filter, worker or workers.",
             "doctor [ios|android|hub]",
         ),
         (
@@ -274,6 +274,26 @@ fn doctor_says_which_argument_is_wrong_and_what_to_type_without_repeating_values
             "doctor worker takes only --state-dir, --pool-slot and --json.",
             "doctor worker --state-dir",
         ),
+        (
+            &["doctor", "workers"],
+            "doctor workers takes one workers file and --json.",
+            "doctor workers <workers-file>",
+        ),
+        (
+            &["doctor", "workers", "/tmp/a.json", "private-response"],
+            "doctor workers takes one workers file and --json.",
+            "doctor workers <workers-file>",
+        ),
+        (
+            &["doctor", "workers", "--private-response"],
+            "doctor workers takes one workers file and --json.",
+            "doctor workers <workers-file>",
+        ),
+        (
+            &["doctor", "workers", "/tmp/a.json", "--listen", "0"],
+            "leave out --hub and --listen",
+            "doctor workers <workers-file>",
+        ),
     ] {
         let output = invoke(cli(home.path()).args(args), 2);
         assert!(output.contains(says), "{args:?}: {output}");
@@ -286,6 +306,8 @@ fn doctor_says_which_argument_is_wrong_and_what_to_type_without_repeating_values
     }
     let help = invoke(cli(home.path()).args(["doctor", "worker", "--help"]), 0);
     assert!(help.contains("Usage: tether-fleet doctor"));
+    let help = invoke(cli(home.path()).args(["doctor", "workers", "--help"]), 0);
+    assert!(help.contains("doctor workers <workers-file>"));
 }
 
 #[test]
@@ -1367,7 +1389,24 @@ fn flow_constraints_cannot_redirect_session_pins_or_select_unreported_features()
             "manage_devices",
         ],
     ] {
-        let (origin, server) = hub("200 OK", &devices.to_string());
+        // The run asks first whether the hub adds variables to the app, then for the devices.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let listed = devices.to_string();
+        let server = thread::spawn(move || {
+            for (path, status, body) in [
+                ("/api/v1/launch-defaults", "404 Not Found", "{}"),
+                ("/api/v1/devices", "200 OK", listed.as_str()),
+            ] {
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let headers = exchange(&listener, &reply).headers;
+                assert!(headers.starts_with(&format!("GET {path} ")), "{headers}");
+            }
+        });
         let output = invoke(
             cli(root.path())
                 .args(["flow", "run", "smoke.yml", "--hub", &origin, "--no-record"])
@@ -1375,13 +1414,7 @@ fn flow_constraints_cannot_redirect_session_pins_or_select_unreported_features()
             2,
         );
         assert!(output.contains("no matching fleet device"), "{output}");
-        assert!(
-            server
-                .join()
-                .unwrap()
-                .headers
-                .starts_with("GET /api/v1/devices ")
-        );
+        server.join().unwrap();
     }
 }
 
@@ -1474,6 +1507,10 @@ fn worker_doctor_reports_both_fences_without_opening_device_files() {
     assert_eq!(result["common"][2]["status"], "fail");
     fs::remove_dir(&pending).unwrap();
     fs::remove_dir(&android).unwrap();
+    let world = state.join("FleetWorld");
+    fs::create_dir(&world).unwrap();
+    assert_eq!(check(1)["common"][1]["status"], "fail");
+    fs::remove_dir(&world).unwrap();
     let uuid = ios.join("00112233-4455-6677-8899-aabbccddeeff");
     symlink("missing", &uuid).unwrap();
     assert_eq!(check(1)["common"][2]["status"], "fail");
@@ -1654,7 +1691,11 @@ fn doctor_correlates_only_a_complete_record_on_the_original_directories() {
     let set = |bytes: &[u8]| {
         fsetxattr(
             fs::File::open(&marker).unwrap(),
-            "dev.tether.fleet.worker.v1",
+            if cfg!(target_os = "linux") {
+                "user.dev.tether.fleet.worker.v1"
+            } else {
+                "dev.tether.fleet.worker.v1"
+            },
             bytes,
             XattrFlags::empty(),
         )
@@ -2496,6 +2537,11 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
         ),
         (
             "flow",
+            "minutes",
+            format!("(default {})", used::FINISH_MINUTES),
+        ),
+        (
+            "flow",
             "within",
             format!("deadline, {} seconds", used::WITHIN_SECONDS),
         ),
@@ -2519,7 +2565,10 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
         (
             "device",
             "wait",
-            format!("(default {})", used::BUSY_WAIT_SECONDS),
+            format!(
+                "(default: the hub's queue-wait, else {})",
+                used::BUSY_WAIT_SECONDS
+            ),
         ),
         (
             "device",
@@ -2532,6 +2581,11 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
             "bookings",
             "lease-seconds",
             "leave it out for the hub's default.".into(),
+        ),
+        (
+            "bookings",
+            "wait-seconds",
+            "(default: the hub's queue-wait, else 0)".into(),
         ),
     ];
     let home = tempdir().unwrap();
@@ -2568,4 +2622,108 @@ fn every_default_the_fleet_help_states_is_the_one_the_code_uses() {
         }
     }
     assert_eq!(seen, stated.len(), "a row names an option no help shows");
+}
+
+/// `tether-fleet admin` with the administrator token, which must never be the API token.
+fn admin(root: &Path, origin: &str) -> Command {
+    let mut command = cli(root);
+    command
+        .env("TETHER_HUB_API_TOKEN", WRITER)
+        .env("TETHER_HUB_ADMIN_TOKEN", TOKEN)
+        .args(["admin", "--hub", origin]);
+    command
+}
+
+#[test]
+fn admin_prints_what_the_hub_writes_and_sends_only_the_administrator_token() {
+    let home = tempdir().unwrap();
+    let reply = r#"{"holds":[],"text":"Nobody holds a device or waits for one.\n"}"#;
+    let (origin, server) = hub("200 OK", reply);
+    let printed = invoke(admin(home.path(), &origin).arg("holds"), 0);
+    assert_eq!(printed, "Nobody holds a device or waits for one.\n");
+    let asked = server.join().unwrap().headers;
+    assert!(
+        asked.starts_with("GET /api/v1/admin/holds?format=text HTTP/1.1\r\n"),
+        "{asked}"
+    );
+
+    let (origin, server) = hub("200 OK", r#"{"holds":[]}"#);
+    let printed = invoke(admin(home.path(), &origin).args(["holds", "--json"]), 0);
+    let json: Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(json, serde_json::json!({"holds": []}));
+    let asked = server.join().unwrap().headers;
+    assert!(
+        asked.starts_with("GET /api/v1/admin/holds HTTP/1.1\r\n"),
+        "{asked}"
+    );
+
+    // From a file only its owner can read.
+    let file = home.path().join("admin-token");
+    fs::write(&file, format!("{TOKEN}\n")).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+    let (origin, server) = hub("200 OK", r#"{"text":"Drained.\n"}"#);
+    let printed = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_ADMIN_TOKEN_FILE", &file)
+            .args(["admin", "--hub", &origin, "drain", "Studio Mac"]),
+        0,
+    );
+    assert_eq!(printed, "Drained.\n");
+    let asked = server.join().unwrap();
+    let path = "POST /api/v1/admin/hosts/Studio%20Mac/drain?format=text HTTP/1.1\r\n";
+    assert!(asked.headers.starts_with(path), "{}", asked.headers);
+    assert_eq!(asked.body, b"{}");
+
+    // A device is one part of the path, and its tags are put, not posted.
+    let (origin, server) = hub("200 OK", r#"{"text":"Tagged.\n"}"#);
+    let mut command = admin(home.path(), &origin);
+    let words = ["device", "tag", "Studio Mac/Test iPhone", "--set", "gpu,ci"];
+    assert_eq!(invoke(command.args(words), 0), "Tagged.\n");
+    let asked = server.join().unwrap();
+    let path =
+        "PUT /api/v1/admin/devices/Studio%20Mac%2FTest%20iPhone/tags?format=text HTTP/1.1\r\n";
+    assert!(asked.headers.starts_with(path), "{}", asked.headers);
+    let body: Value = serde_json::from_slice(&asked.body).unwrap();
+    assert_eq!(body, serde_json::json!({"tags": ["gpu", "ci"]}));
+}
+
+#[test]
+fn admin_says_which_holds_match_and_how_a_release_came_out() {
+    let home = tempdir().unwrap();
+    let refusal = r#"{"error":"2 holds match. Nothing was released; confirm with yes to end them all.","code":"confirmation_needed","matches":["h1  Test iPhone on Studio Mac, held by Night build"],"more":1}"#;
+    let (origin, server) = hub("409 Conflict", refusal);
+    let said = invoke(admin(home.path(), &origin).args(["release", "--all"]), 2);
+    for part in ["2 holds match", "held by Night build", "and 1 more"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    let body: Value = serde_json::from_slice(&server.join().unwrap().body).unwrap();
+    assert_eq!(body, serde_json::json!({"all": true, "yes": false}));
+
+    let away = r#"{"id":"r1","settled":true,"items":[{"result":"unreachable"}],"text":"Test iPhone on Studio Mac: unreachable.\n"}"#;
+    let (origin, server) = hub("202 Accepted", away);
+    let mut command = admin(home.path(), &origin);
+    let (printed, warned) = invoke_streams(command.args(["release", "h1"]), 1);
+    assert_eq!(printed, "Test iPhone on Studio Mac: unreachable.\n");
+    assert!(
+        warned.contains("Not every device is known to be free."),
+        "{warned}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn admin_needs_its_own_token_and_never_sends_it_in_the_clear() {
+    let home = tempdir().unwrap();
+    // The API token does not stand in for it, and nothing is asked without one.
+    let mut without = cli(home.path());
+    let said = invoke(
+        without.args(["admin", "--hub", "http://127.0.0.1:9", "holds"]),
+        2,
+    );
+    assert!(said.contains("TETHER_HUB_ADMIN_TOKEN"), "{said}");
+    let mut plain = admin(home.path(), "http://hub.example.com");
+    assert!(!plain.arg("holds").output().unwrap().status.success());
+    invoke(&mut plain, 2);
+    let mut unknown = admin(home.path(), "http://127.0.0.1:9");
+    assert!(invoke(unknown.arg("people"), 2).contains("admin takes"));
 }

@@ -252,6 +252,8 @@ extension AndroidSession: NetworkRoutingSession {
         isPhysicalDevice ? "127.0.0.1" : AndroidNetworkRouting.hostAlias
     }
 
+    public var networkProxyPort: UInt16? { isolation.map { UInt16($0.proxyPort) } }
+
     public var networkCertificateStep: String? { certificateStep.withLock { $0 } }
 
     /// Emulators route through 10.0.2.2; physical Android devices set up `adb reverse tcp:<port>

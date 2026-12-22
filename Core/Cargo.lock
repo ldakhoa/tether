@@ -2861,6 +2861,7 @@ dependencies = [
  "tether-hub-link",
  "tether-mcp",
  "tether-service",
+ "tether-update",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
@@ -2903,15 +2904,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "tether-ffi"
+name = "tether-device-agent"
 version = "0.7.0"
 dependencies = [
  "async-trait",
  "base64",
  "serde_json",
  "tempfile",
+ "tether-core",
+ "tether-hub-link",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "tether-ffi"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "serde_json",
+ "tempfile",
  "tether-components",
  "tether-core",
+ "tether-device-agent",
  "tether-hub-link",
  "tether-net",
  "thiserror",
@@ -2933,6 +2948,8 @@ dependencies = [
  "tempfile",
  "tether-android-host",
  "tether-components",
+ "tether-core",
+ "tether-device-agent",
  "tether-fleet-client",
  "tether-hub",
  "tether-hub-link",
@@ -2940,6 +2957,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -3026,6 +3044,7 @@ dependencies = [
  "tether-hub-link",
  "tether-reach",
  "tether-service",
+ "tether-update",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -3057,6 +3076,8 @@ dependencies = [
  "tar",
  "tempfile",
  "tether-components",
+ "tether-service",
+ "tether-update",
  "thiserror",
  "time",
  "tokio",
@@ -3162,6 +3183,19 @@ dependencies = [
  "plist",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "tether-update"
+version = "0.7.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tether-components",
+ "tether-service",
 ]
 
 [[package]]

@@ -7,8 +7,9 @@
 //! in memory and writes a minute when it is over (and whatever it holds when it stops), as one
 //! row: the average and the highest processor and memory use of the reports in it. A row written
 //! for a minute that already has one (the hub stopped and started again within the minute) is
-//! merged with it, weighted by the reports in each. Rows older than [`KEEP`] are removed once an
-//! hour.
+//! merged with it, weighted by the reports in each. Rows older than the `load-history` setting
+//! are removed once an hour. SQLite reuses the freed pages, so shortening the history does not
+//! shrink the file.
 //!
 //! The schema's version is SQLite's `user_version`; [`MIGRATIONS`] takes a database of any
 //! earlier version to the current one, in order, each step in one transaction.
@@ -18,6 +19,7 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -28,8 +30,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The database's file name in the state folder.
 pub const DATABASE_FILE: &str = "hub.sqlite3";
-/// How long samples are kept.
-pub const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long samples are kept when nothing sets `load-history`, in days.
+pub const KEEP_DAYS: u64 = 30;
 /// How often old samples are removed.
 const PRUNE_EVERY: i64 = 60 * 60;
 
@@ -106,6 +108,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
      ALTER TABLE usage_grants ADD COLUMN device_id TEXT;
      ALTER TABLE usage_grants ADD COLUMN device_label TEXT;
      CREATE INDEX usage_grants_by_member ON usage_grants (member_id, id);",
+    // When each token was used last, by its id. The row without an id says since when the hub
+    // keeps this: before that, nothing is known of a token's use.
+    "CREATE TABLE token_uses (
+        token TEXT PRIMARY KEY,
+        used INTEGER NOT NULL
+     ) WITHOUT ROWID;
+     INSERT INTO token_uses VALUES ('', CAST(strftime('%s', 'now') AS INTEGER));",
 ];
 
 /// One report, as the hub records it.
@@ -228,6 +237,8 @@ pub struct History {
     connection: Mutex<Connection>,
     pending: Mutex<Pending>,
     last_prune: Mutex<i64>,
+    /// The days of samples pruning keeps: the `load-history` setting in force.
+    keep_days: AtomicU64,
     /// Whether changes wait in a write-ahead file this reader could not read (see
     /// [`Self::open_to_read`]).
     unread_changes: bool,
@@ -301,8 +312,14 @@ impl History {
     }
 
     /// Opens (or creates) the database in `folder`, brings its schema up to date and removes
-    /// samples older than [`KEEP`].
+    /// samples older than [`KEEP_DAYS`].
     pub fn open(folder: &Path, now: i64) -> rusqlite::Result<Self> {
+        Self::open_keeping(folder, now, KEEP_DAYS)
+    }
+
+    /// [`Self::open`] for a hub that keeps `keep_days` of samples: opening removes what is older,
+    /// so a longer history has to be named before the first look.
+    pub fn open_keeping(folder: &Path, now: i64, keep_days: u64) -> rusqlite::Result<Self> {
         let path = folder.join(DATABASE_FILE);
         let mut connection = Connection::open(&path)?;
         // Only the owner may read the hub's records, like the rest of the state folder.
@@ -322,6 +339,7 @@ impl History {
             connection: Mutex::new(connection),
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MIN),
+            keep_days: AtomicU64::new(keep_days),
             unread_changes: false,
             reader: Mutex::new(None),
             turns: Arc::new(Semaphore::new(1)),
@@ -376,6 +394,7 @@ impl History {
             connection: Mutex::new(connection),
             pending: Mutex::new(Pending::new(last_seen)),
             last_prune: Mutex::new(i64::MAX),
+            keep_days: AtomicU64::new(KEEP_DAYS),
             unread_changes,
             reader: Mutex::new(None),
             turns: Arc::new(Semaphore::new(1)),
@@ -528,9 +547,19 @@ impl History {
         result
     }
 
-    /// Removes samples older than [`KEEP`] at `now`.
+    /// Sets how many days of samples the next pruning keeps.
+    pub fn set_keep_days(&self, days: u64) {
+        self.keep_days.store(days, Ordering::Relaxed);
+    }
+
+    /// How long samples are kept, in seconds.
+    pub fn keep_seconds(&self) -> i64 {
+        self.keep_days.load(Ordering::Relaxed) as i64 * 86_400
+    }
+
+    /// Removes samples older than the history kept at `now`.
     pub fn prune(&self, now: i64) -> rusqlite::Result<()> {
-        let oldest = (now - KEEP.as_secs() as i64).div_euclid(60);
+        let oldest = (now - self.keep_seconds()).div_euclid(60);
         lock(&self.connection).execute(
             "DELETE FROM load_samples WHERE minute < ?1",
             params![oldest],
@@ -1027,6 +1056,40 @@ mod tests {
         // Opening removes what is too old as well.
         let history = History::open(&folder, T0 + 40 * 86_400).unwrap();
         assert_eq!(all(&history), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn keeps_as_many_days_as_set_and_pruning_keeps_up_with_what_arrives() {
+        let folder = scratch("kept-days");
+        let history = History::open_keeping(&folder, T0, 2).unwrap();
+        assert_eq!(history.keep_seconds(), 2 * 86_400);
+        let rows = |history: &History| {
+            history
+                .database()
+                .query_row("SELECT count(*) FROM load_samples", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        // Three days of one report a minute, written as the hub writes them. After the second
+        // day every hour's pruning removes what arrived in the hour before.
+        for minute in 0..3 * 1440 {
+            let at = T0 + i64::from(minute) * 60;
+            history.record("studio", reading(1.0, 1.0, false), at);
+            history.flush(at + 59).unwrap();
+            assert!(rows(&history) <= 2 * 1440 + 61, "minute {minute}");
+        }
+        assert!(rows(&history) >= 2 * 1440);
+        // A shorter history counts from the next pruning, and opening again with it removes
+        // nothing more.
+        history.set_keep_days(1);
+        history.flush(T0 + 3 * 86_400 + 3600).unwrap();
+        let kept = rows(&history);
+        assert!(kept <= 1440, "{kept}");
+        drop(history);
+        let history = History::open_keeping(&folder, T0 + 3 * 86_400 + 3600, 365).unwrap();
+        assert_eq!(rows(&history), kept);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

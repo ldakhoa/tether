@@ -19,6 +19,7 @@ fn hub() -> (tempfile::TempDir, Shared) {
 
 fn connect(shared: &Shared, id: &str, features: HostFeatures) -> u64 {
     let record = HostRecord {
+        device_tags: Default::default(),
         drain_agents: false,
         id: id.into(),
         name: id.to_uppercase(),

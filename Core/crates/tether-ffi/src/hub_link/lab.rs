@@ -20,6 +20,7 @@ use tether_core::lab::{
     LabHost, LabPlatform, LabStore, Offered, PhoneProbe, SessionsGate, fixture, probe,
 };
 use tether_hub_link::DeviceSummary;
+use tether_hub_link::device_traits::{DeviceTraits, ModelSource, RETENTION_KEPT, model_key};
 use tether_hub_link::lab::LabSummary;
 use tokio_util::sync::CancellationToken;
 
@@ -58,6 +59,7 @@ impl Lab {
         state_dir: &str,
         auto_enroll: bool,
         sessions: Arc<dyn FfiHubLinkHost>,
+        reports: Arc<super::reports::Reports>,
     ) -> Result<Arc<Self>, String> {
         let lock = host_lock(std::path::Path::new(state_dir)).map_err(|error| error.to_string())?;
         let probe: Arc<dyn PhoneProbe> = match fixture::from_environment() {
@@ -77,9 +79,10 @@ impl Lab {
         let host = LabHost::new(store, probe, LabOptions { auto_enroll })
             .with_claims(Claims::default_location(&identity))
             .with_gate(Arc::new(SwiftSessions(sessions)))
-            .with_events(|event| {
+            .with_events(move |event| {
                 // Typed names, aliases and counts only (LabEvent never carries an ID or app).
                 eprintln!("tether: lab: {} {event:?}", event.name());
+                reports.lab(event);
             });
         let mut lab = Self::run(Arc::new(host), CHECK_INTERVAL);
         if let Some(lab) = Arc::get_mut(&mut lab) {
@@ -227,6 +230,15 @@ pub(super) fn row(phone: &Offered, listed: Option<&DeviceSummary>) -> DeviceSumm
             form: Some(phone.form.as_str().into()),
         }),
         tags: listed.map(|listed| listed.tags.clone()).unwrap_or_default(),
+        traits: DeviceTraits {
+            form: Some(phone.form.as_str().into()),
+            model_key: model_key(match phone.platform {
+                LabPlatform::Ios => ModelSource::AppleName(&phone.model),
+                LabPlatform::Android => ModelSource::AndroidLabel(&phone.model),
+            }),
+            retention: Some(RETENTION_KEPT.into()),
+            ..Default::default()
+        },
     }
 }
 
@@ -289,6 +301,7 @@ mod tests {
             unavailable_reason: None,
             lab: None,
             tags: Vec::new(),
+            traits: Default::default(),
         }
     }
 
@@ -346,6 +359,9 @@ mod tests {
         assert_eq!(row.session.as_ref().unwrap().holder, "agent");
         // Whatever the Swift host lists for it, a lab phone promises no capability.
         assert_eq!(row.capabilities, Default::default());
+        assert_eq!(row.traits.model_key.as_deref(), Some("apple/iphone-18"));
+        assert_eq!(row.traits.form.as_deref(), Some("phone"));
+        assert!(row.traits.abi.is_empty() && row.traits.gpu.is_none());
         // A ready phone Tether's tools do not list cannot be granted.
         let unlisted = lab.rows(&[]);
         assert_eq!(unlisted[0].state, "unavailable");

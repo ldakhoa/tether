@@ -303,11 +303,14 @@ What it does not protect:
 - **The server behind a `reverse` rule.** Every app on the held device can reach it, not only the
   one under test. Reverse a port only to a server meant for that.
 - **What an app can reach anyway.** An app in a simulator can connect to anything that listens on
-  the Mac's own `localhost`, and an app in an emulator reaches the same at `10.0.2.2`. Rules neither
-  open nor close this, and the [offline filter](simulator-network.md) lets loopback traffic through.
-  Keep nothing on that Mac's `localhost` that a leased app must not reach. The adb ports of the
-  Mac's other emulators are among what `10.0.2.2` reaches.
+  the Mac's own `localhost`, and an app in an emulator that a person started reaches the same at
+  `10.0.2.2`, the adb ports of the Mac's other emulators included. Rules neither open nor close
+  this, and the [offline filter](simulator-network.md) lets loopback traffic through. Keep nothing
+  on that Mac's `localhost` that a leased app must not reach. From a disposable emulator only ports
+  53 and 8081 can be reached there; see
+  [What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
 - **adb on an emulator that asks for no key.** An emulator image can let in anyone who reaches its
   adb daemon. A rule does not lead there, but an app the agent installed can listen on a port of its
   own and pass the connection on to the daemon. On such an emulator, allowing `ports` is no boundary
-  against adb and the shell it gives on that device.
+  against adb and the shell it gives on that device. A disposable emulator's daemon is closed to the
+  apps on it.

@@ -1,0 +1,86 @@
+import Foundation
+import Testing
+import TetherCore
+
+@testable import TetherAndroid
+
+struct AndroidGuestFactsTests {
+    private static let phone = [
+        "tag.id": "google_apis", "abi.type": "arm64-v8a", "hw.device.name": "pixel_9", "hw.lcd.width": "1080",
+        "hw.lcd.height": "2424", "hw.lcd.density": "420",
+    ]
+
+    private static func avd(_ config: [String: String]) -> AVD {
+        let folder = URL(filePath: "/Users/someone/TetherTest-Phone.avd", directoryHint: .isDirectory)
+        return AVD(
+            name: "TetherTest-Phone", iniURL: folder.appendingPathExtension("ini"), folderURL: folder, config: config,
+            systemImageURL: folder)
+    }
+
+    @Test func readsWhatTheGuestSays() throws {
+        let guest = try #require(AndroidGuestFacts(output: """
+            abi=arm64-v8a,armeabi-v7a
+            char=emulator,nosdcard
+            GLES: Google (Apple), Android Emulator OpenGL ES Translator (Apple M4), OpenGL ES 3.0\r
+            """))
+        #expect(guest.architectures == ["arm64-v8a", "armeabi-v7a"])
+        #expect(guest.characteristics == ["emulator", "nosdcard"])
+        #expect(guest.renderer?.hasPrefix("Google (Apple)") == true)
+        // A guest that says nothing of its graphics leaves them out.
+        #expect(try #require(AndroidGuestFacts(output: "abi=x86_64\nchar=\nGLES:")).renderer == nil)
+    }
+
+    @Test(arguments: ["", "abi=\nchar=emulator", "error: device offline"])
+    func aFailedReadIsNoAnswer(output: String) {
+        #expect(AndroidGuestFacts(output: output) == nil)
+    }
+
+    @Test func aGuestAnswersOnlyWhileItRuns() throws {
+        let avd = Self.avd(Self.phone)
+        let guest = try #require(AndroidGuestFacts(output: "abi=arm64-v8a,armeabi-v7a\nGLES: Mesa, llvmpipe, OpenGL ES 3.2"))
+        let off = try #require(
+            AndroidBackend.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false, guest: guest).facts)
+        #expect(off.architectures == ["arm64-v8a"])
+        #expect(off.renderer == nil && !off.metal)
+        #expect(off.deviceType == "pixel_9" && off.maker == nil && off.form == .phone)
+        let emulator = try #require(RunningEmulator(fileName: "pid_42.ini", contents: """
+            avd.id=TetherTest-Phone
+            port.serial=5582
+            """))
+        let on = try #require(
+            AndroidBackend.descriptor(for: avd, emulator: emulator, isBooted: true, isStarting: false, guest: guest).facts)
+        #expect(on.architectures == ["arm64-v8a", "armeabi-v7a"])
+        #expect(on.renderer == "Mesa, llvmpipe, OpenGL ES 3.2")
+        // Still starting: an answer from before does not count.
+        let starting = AndroidBackend.descriptor(for: avd, emulator: emulator, isBooted: false, isStarting: false, guest: guest)
+        #expect(starting.facts?.renderer == nil)
+    }
+
+    @Test func theFormIsReadAndNeverGuessedFromAName() {
+        func form(
+            _ change: [String: String] = [:], hinge: Bool = false, characteristics: [String] = []
+        ) -> DeviceFacts.Form? {
+            DeviceFacts.androidForm(
+                config: Self.phone.merging(change) { $1 }, hinge: hinge, characteristics: characteristics)
+        }
+        #expect(form() == .phone)
+        #expect(form(characteristics: ["emulator"]) == .phone)
+        #expect(form(hinge: true) == .foldable)
+        #expect(form(["hw.device.name": "pixel_9_pro_fold"]) == .phone, "a name is no hinge")
+        #expect(form(characteristics: ["tablet"]) == .tablet)
+        #expect(form(["hw.lcd.width": "2560", "hw.lcd.height": "1600", "hw.lcd.density": "320"]) == .tablet)
+        #expect(form(["hw.lcd.width": "1199", "hw.lcd.height": "1920", "hw.lcd.density": "320"]) == .phone)
+        #expect(form(["tag.id": "google_apis_ps16k"]) == .phone)
+        #expect(form(["tag.id": "android-wear"]) == .watch)
+        #expect(form(characteristics: ["emulator", "watch"]) == .watch)
+        #expect(form(["tag.id": "google-tv"]) == .tv)
+        #expect(form(["tag.id": "google-xr"]) == .headset)
+        for unknown in [
+            ["tag.id": "android-automotive"], ["tag.id": ""], ["hw.device.name": "resizable"], ["hw.lcd.density": ""],
+            ["hw.lcd.width": "0"],
+        ] {
+            #expect(form(unknown) == nil, "\(unknown)")
+        }
+        #expect(form(characteristics: ["automotive"]) == nil)
+    }
+}

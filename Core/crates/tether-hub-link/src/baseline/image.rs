@@ -4,8 +4,9 @@
 //! (`image.json`), the list of its files (`files.json`) and the files themselves (`data`). It is
 //! written under a temporary name on the same volume and published with one exclusive rename, so a
 //! version is either complete or not there. After that nothing here opens anything in it for
-//! writing. A copy is made file by file with `clonefile`, which gives the copy blocks of its own
-//! on the first write; never with a hard link. Where the volume cannot clone, the bytes are copied.
+//! writing. A copy is made file by file with `clonefile`, or on Linux with a reflink (`FICLONE`,
+//! which Btrfs and XFS offer and ext4 does not). Both give the copy blocks of its own on the first
+//! write; never a hard link. Where the volume cannot clone, the bytes are copied.
 //!
 //! The record names the digest of the list, and the pin (`name@version#digest`) covers the record,
 //! so a copy is checked against what was sealed while it is made: every name, kind, size, mode
@@ -451,7 +452,7 @@ impl Copier<'_> {
             return Err(BACKING);
         }
         if self.clone {
-            match clone_file(&source, to, name) {
+            match clone_file(&source, to, name, info) {
                 Ok(()) => {}
                 Err(Errno::EXIST) => return Err(TAKEN),
                 Err(Errno::NOTSUP | Errno::XDEV | Errno::NOTTY | Errno::NOSYS) => {
@@ -504,42 +505,66 @@ fn open_dir(parent: impl AsFd, name: &str) -> Result<OwnedFd, Errno> {
 }
 
 #[cfg(target_os = "macos")]
-fn clone_file(source: &OwnedFd, to: &OwnedFd, name: &str) -> Result<(), Errno> {
+fn clone_file(source: &OwnedFd, to: &OwnedFd, name: &str, _: &Stat) -> Result<(), Errno> {
     rustix::fs::fclonefileat(source, to, name, rustix::fs::CloneFlags::NOOWNERCOPY)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn clone_file(_: &OwnedFd, _: &OwnedFd, _: &str) -> Result<(), Errno> {
+/// A reflink. It fills a file that exists, so an empty one is made first and taken away again
+/// when the volume cannot do it, which leaves the name free for a full copy.
+#[cfg(target_os = "linux")]
+fn clone_file(source: &OwnedFd, to: &OwnedFd, name: &str, info: &Stat) -> Result<(), Errno> {
+    let copy = new_file(to, name)?;
+    let made = rustix::fs::ioctl_ficlone(&copy, source).and_then(|()| same_mode(&copy, info));
+    made.map_err(|error| {
+        let _ = rustix::fs::unlinkat(to, name, AtFlags::empty());
+        // What a volume that has no reflinks, or not for this file, may say.
+        if error == Errno::INVAL || error == Errno::PERM {
+            Errno::NOTSUP
+        } else {
+            error
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn clone_file(_: &OwnedFd, _: &OwnedFd, _: &str, _: &Stat) -> Result<(), Errno> {
     Err(Errno::NOTSUP)
 }
 
-fn copy_file(source: &OwnedFd, to: &OwnedFd, name: &str, info: &Stat) -> Result<(), &'static str> {
-    let copy = openat(
+fn new_file(to: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    openat(
         to,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )
-    .map_err(taken)?;
+}
+
+/// Gives a copy the permissions and the time of the file it was made from.
+fn same_mode(copy: &OwnedFd, info: &Stat) -> Result<(), Errno> {
+    fchmod(copy, Mode::from_raw_mode(info.st_mode))?;
+    let time = Timespec {
+        tv_sec: info.st_mtime as _,
+        tv_nsec: info.st_mtime_nsec as _,
+    };
+    futimens(
+        copy,
+        &Timestamps {
+            last_access: time,
+            last_modification: time,
+        },
+    )
+}
+
+fn copy_file(source: &OwnedFd, to: &OwnedFd, name: &str, info: &Stat) -> Result<(), &'static str> {
+    let copy = new_file(to, name).map_err(taken)?;
     let mut reader = File::from(source.try_clone().map_err(|_| READ)?);
     let mut writer = File::from(copy);
     reader.seek(SeekFrom::Start(0)).map_err(|_| READ)?;
     std::io::copy(&mut reader, &mut writer).map_err(|_| WRITE)?;
     let copy = OwnedFd::from(writer);
     copy_attributes(source, &copy)?;
-    fchmod(&copy, Mode::from_raw_mode(info.st_mode)).map_err(|_| WRITE)?;
-    let time = Timespec {
-        tv_sec: info.st_mtime as _,
-        tv_nsec: info.st_mtime_nsec as _,
-    };
-    futimens(
-        &copy,
-        &Timestamps {
-            last_access: time,
-            last_modification: time,
-        },
-    )
-    .map_err(|_| WRITE)
+    same_mode(&copy, info).map_err(|_| WRITE)
 }
 
 /// Copies extended attributes, which `clonefile` takes along for files but a new folder lacks.

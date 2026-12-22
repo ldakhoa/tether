@@ -95,6 +95,8 @@ codes! {
         "The Mac did not answer in time.";
     StorageFull "storage_full" [507] false
         "The hub's disk is full, or a limit on what it keeps is reached.";
+    DiskReserve "disk_reserve" [507] false
+        "The upload would leave less free space on the hub's disk than the hub keeps free.";
 
     // The token and the versions.
     TokenRevoked "token_revoked" [403] false
@@ -135,6 +137,8 @@ codes! {
         "The Mac did not report something the requirements ask about.";
     AgentDrain "agent_drain" [] true
         "The operator paused the Mac for new holds.";
+    Updating "updating" [] true
+        "Tether on the Mac is being updated. The Mac gives out devices again afterwards.";
     HostPressure "host_pressure" [409] true
         "The Mac is over its load limit.";
     IosLimit "ios_limit" [] true
@@ -175,6 +179,8 @@ codes! {
         "The booking gives no length and the hub has no default. Send `leaseSeconds`.";
     LeaseTooLong "lease_too_long" [400, 409] false
         "The length is over the hub's limit, or over what this booking may be renewed to.";
+    WaitTooLong "wait_too_long" [400] false
+        "The wait asked for is longer than the hub lets a request wait.";
     InvalidLength "invalid_length" [400, 409] false
         "The length is zero, over `maxLeaseSeconds`, or shorter than what the booking has already.";
     HolderLimit "holder_limit" [429] true
@@ -197,6 +203,8 @@ codes! {
         "Nobody attached in time, so the hub let the device go. Make a new booking.";
     Cancelled "cancelled" [409] false
         "The booking was cancelled.";
+    EndedByOperator "ended_by_operator" [409] false
+        "An administrator ended the hold or the wait. The receipt's `reason` says why, if they did.";
     HoldEnded "hold_ended" [409, 410] false
         "The hold is over, or never began. The receipt says why.";
     DeviceReleasing "device_releasing" [503] true
@@ -209,6 +217,8 @@ codes! {
         "The request reached the Mac and its answer did not come back. It may have been done: look at the device first.";
     InputUnavailable "input_unavailable" [] true
         "The way to send input to the device is missing. Nothing was sent.";
+    DeviceStopped "device_stopped" [] false
+        "The device stopped by itself during the hold, and the hold has ended. The step did not run or did not finish. Take a device again.";
     Declined "declined" [] false
         "A person declined the step. Nothing was done.";
     NobodyHere "nobody_here" [] false
@@ -267,6 +277,8 @@ codes! {
         "This machine holds no such device session.";
     SessionBusy "session_busy" [] true
         "Another action runs on the held device. Nothing was sent.";
+    ConfirmationNeeded "confirmation_needed" [409] false
+        "The request fits more than one hold or token, which the answer lists. Nothing was done. Send `yes` to do it.";
 
     // Why a request from the sign-in proxy is not signed in.
     ProxyExpired "expired" [403] false
@@ -342,6 +354,7 @@ impl Code {
                 | Self::HubStopping
                 | Self::HolderLimit
                 | Self::MacNotForAgents
+                | Self::WaitTooLong
         )
     }
 
@@ -420,6 +433,7 @@ impl Code {
             | agent::RESTART_NEEDS_APPROVAL
             | agent::RESTART_UNANSWERED => Self::NobodyHere,
             agent::APP_CONTROL_HOLD_ENDED => Self::HoldEnded,
+            agent::DEVICE_STOPPED => Self::DeviceStopped,
             // The Mac had no room and restarted nothing.
             agent::RESTART_NO_TURN => Self::HostPressure,
             agent::build::TOO_MANY_BUILDS => Self::TooManyBuilds,

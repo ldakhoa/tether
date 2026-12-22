@@ -1,0 +1,24 @@
+[package]
+name = "tether-device-agent"
+description = "The device side of a hub's hold, run through Tether's tools: one copy for the Mac and for a machine without the app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+serde_json.workspace = true
+tether-core.workspace = true
+tether-hub-link = { path = "../tether-hub-link" }
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+tether-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

@@ -313,11 +313,12 @@ fleet.example.com {
 ```
 
 The hub tells its visitors apart by `X-Forwarded-For`, so the proxy must set it, or append the
-address it was connected from. Without it every visitor shares one sign-in limit. Caddy and
-most proxies set it by default. With a CDN in front of the server's proxy, the proxy must pass on
-the visitor's address rather than the CDN's: in Caddy, list the CDN's address ranges under the
-global `servers { trusted_proxies static … }` option and send `header_up X-Forwarded-For
-{client_ip}`. If the CDN uses a small fixed set of addresses, listing those exact addresses in
+address it was connected from. Without it every visitor shares one sign-in limit. An
+[administrator token](fleet-hub.md#from-another-computer) also needs `X-Forwarded-Proto: https`
+from the proxy. Caddy sets both by default. With a CDN in front of the server's proxy, the proxy
+must pass on the visitor's address rather than the CDN's: in Caddy, list the CDN's address ranges
+under the global `servers { trusted_proxies static … }` option and send
+`header_up X-Forwarded-For {client_ip}`. If the CDN uses a small fixed set of addresses, listing those exact addresses in
 the hub's `--trusted-proxies` also works: the hub skips them in the chain.
 
 Let the firewall open only HTTPS and SSH (and port 80 only if your certificate needs it). The
@@ -398,7 +399,8 @@ hub's connection limit.
 Another tunnel program can do the same job: run it yourself, point it at the hub's loopback
 `--listen` address, and start the hub with `--public-origin https://<its name>` and
 `--trusted-proxies 127.0.0.1` when the program connects from loopback. Check in its own
-documentation that it sets `X-Forwarded-For`.
+documentation that it sets `X-Forwarded-For`, and `X-Forwarded-Proto` if you use
+[administrator tokens](fleet-hub.md#from-another-computer).
 
 On a private overlay network (a VPN or mesh network your team shares), no tunnel is needed:
 [serve HTTPS on the overlay address](#serve-https-on-a-private-network) with an

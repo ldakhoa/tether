@@ -11,71 +11,36 @@
 //! emulator gets the arguments, and one line names the variables it did not get.
 
 use super::Flow;
-use super::format::{Action, validate_name};
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use super::format::Action;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tether_core::flow::format::validate_launch;
 use tether_core::tools::Tool;
-use tether_core::tools::call::exact_app_id;
+use tether_hub_link::launch_defaults::{self as shared, App, MAX_FILE};
 
 /// The file looked for beside the flows when `--launch-defaults` is not given.
 pub(super) const FILE_NAME: &str = "launch-defaults.yaml";
 
-const MAX_FILE: u64 = 64 * 1024;
-const MAX_APPS: usize = 64;
-const MAX_VARIABLES: usize = 32;
-const RESERVED_RUNNER_NAMES: [&str; 4] = [
+const RESERVED_RUNNER_NAMES: [&str; 6] = [
     "TETHER_HUB_API_TOKEN",
     "TETHER_HUB_API_TOKEN_FILE",
     "TETHER_HUB_RUN_TOKEN",
     "TETHER_HUB_TOKEN",
+    tether_hub_link::administration::TOKEN_VARIABLE,
+    tether_hub_link::administration::TOKEN_FILE_VARIABLE,
 ];
+
+/// How a refusal of the file's shape shows the format.
+const EXAMPLE: &str = "com.example.Notes: {arguments: {}, environment_from: [APP_TOKEN]}";
 
 /// Whether `path` names the defaults file, which `flow run` never takes for a flow.
 pub(super) fn is_defaults_file(path: &str) -> bool {
     Path::new(path)
         .file_name()
         .is_some_and(|name| name == FILE_NAME)
-}
-
-/// `environment_from` as a file writes it: a list of names the app and the run share, or a
-/// mapping from the app's name to the run's name.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Sources {
-    Same(Vec<String>),
-    Renamed(BTreeMap<String, String>),
-}
-
-impl Default for Sources {
-    fn default() -> Self {
-        Self::Same(Vec::new())
-    }
-}
-
-#[derive(Default)]
-struct Raw {
-    arguments: Map<String, Value>,
-    environment: Map<String, Value>,
-    environment_from: Sources,
-}
-
-fn object(value: Value) -> Option<Map<String, Value>> {
-    match value {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
-}
-
-struct App {
-    arguments: Map<String, Value>,
-    environment: Map<String, Value>,
-    /// The app's variable name and the name of the variable of the run it is read from.
-    environment_from: Vec<(String, String)>,
 }
 
 /// Settings for apps, by bundle or package identifier.
@@ -200,94 +165,12 @@ impl LaunchDefaults {
         if yaml.is_null() {
             return Ok(Self::default());
         }
-        // Read app by app and field by field: a parser's own message about a wrong shape repeats
-        // the value it found, which may be a secret.
-        let shape = |at: &str| {
-            format!(
-                "{at}. The file maps an app identifier to arguments, environment and \
-                 environment_from, for example: com.example.Notes: {{arguments: {{}}, \
-                 environment_from: [APP_TOKEN]}}"
-            )
-        };
-        let Value::Object(listed) =
-            serde_json::to_value(yaml).map_err(|_| shape("not a mapping"))?
-        else {
-            return Err(shape("not a mapping"));
-        };
-        let mut raw = BTreeMap::new();
-        for (id, fields) in listed {
-            let Value::Object(fields) = fields else {
-                return Err(shape(&format!("{id} needs a mapping")));
-            };
-            let mut app = Raw::default();
-            for (field, value) in fields {
-                let wrong = || shape(&format!("{id}: {field} has the wrong shape"));
-                match field.as_str() {
-                    "arguments" => app.arguments = object(value).ok_or_else(wrong)?,
-                    "environment" => app.environment = object(value).ok_or_else(wrong)?,
-                    "environment_from" => {
-                        app.environment_from =
-                            serde_json::from_value(value).map_err(|_| wrong())?;
-                    }
-                    _ => return Err(shape(&format!("{id}: unknown setting {field}"))),
-                }
-            }
-            raw.insert(id, app);
-        }
-        if raw.len() > MAX_APPS {
-            return Err(format!("the file lists more than {MAX_APPS} apps"));
-        }
-        let mut apps = BTreeMap::new();
-        for (id, app) in raw {
-            let environment_from: Vec<(String, String)> = match app.environment_from {
-                Sources::Same(names) => {
-                    names.into_iter().map(|name| (name.clone(), name)).collect()
-                }
-                Sources::Renamed(map) => map.into_iter().collect(),
-            };
-            if app.environment.len() + environment_from.len() > MAX_VARIABLES {
-                return Err(format!(
-                    "{id}: at most {MAX_VARIABLES} environment variables"
-                ));
-            }
-            for (name, runner) in &environment_from {
-                if app.environment.contains_key(name) {
-                    return Err(format!(
-                        "{id}: give {name} in environment or in environment_from, not both"
-                    ));
-                }
-                validate_name(runner).map_err(|error| format!("{id}: {error}"))?;
-                if RESERVED_RUNNER_NAMES.contains(&runner.as_str()) {
-                    return Err(format!("{id}: {runner} is reserved for fleet access"));
-                }
-            }
-            // Names and values meet the rules of a flow's own launch, which are checked here
-            // once with a stand-in for each value read later.
-            let mut environment = app.environment.clone();
-            for (name, _) in &environment_from {
-                environment.insert(name.clone(), Value::String("x".into()));
-            }
-            let mut launch = json!({"bundle_id": id});
-            if !app.arguments.is_empty() {
-                launch["arguments"] = Value::Object(app.arguments.clone());
-            }
-            if !environment.is_empty() {
-                launch["environment"] = Value::Object(environment);
-                launch["terminate_running"] = json!(true);
-            }
-            if !exact_app_id(&id) {
-                return Err("each key needs an exact bundle ID or package name".into());
-            }
-            validate_launch(&launch).map_err(|error| format!("{id}: {error}"))?;
-            apps.insert(
-                id,
-                App {
-                    arguments: app.arguments,
-                    environment: app.environment,
-                    environment_from,
-                },
-            );
-        }
+        let listed =
+            serde_json::to_value(yaml).map_err(|_| shared::shape("not a mapping", EXAMPLE))?;
+        // The rules are the hub's too, for its own launch-defaults.json.
+        let apps = shared::parse(listed, EXAMPLE, |runner| {
+            (RESERVED_RUNNER_NAMES.contains(&runner)).then_some("is reserved for fleet access")
+        })?;
         Ok(Self {
             origin: String::new(),
             apps,
@@ -392,6 +275,7 @@ mod tests {
     use super::*;
     use crate::flow::Bindings;
     use serde_json::json;
+    use tether_hub_link::launch_defaults::MAX_VARIABLES;
 
     fn flow(source: &str) -> Flow {
         Flow::parse("test", source, &Bindings::new()).unwrap()
@@ -615,6 +499,54 @@ mod tests {
                 .err()
                 .unwrap();
         assert!(error.contains("at most 32"));
+    }
+
+    #[test]
+    fn the_rules_shared_with_the_hub_are_the_launch_rules_of_the_mac() {
+        let long = "x".repeat(65_000);
+        for launch in [
+            json!({"environment": {"APP_A": "x", "EDITOR": 2, "_B": true}}),
+            json!({"environment": {"HOME": "x"}}),
+            json!({"environment": {"PATH": "x"}}),
+            json!({"environment": {"TMPDIR": "x"}}),
+            json!({"environment": {"CFFIXED_USER_HOME": "x"}}),
+            json!({"environment": {"DYLD_X": "x"}}),
+            json!({"environment": {"LD_X": "x"}}),
+            json!({"environment": {"TETHER_X": "x"}}),
+            json!({"environment": {"SIMULATOR_X": "x"}}),
+            json!({"environment": {"1A": "x"}}),
+            json!({"environment": {"A-B": "x"}}),
+            json!({"environment": {"APP_A": null}}),
+            json!({"environment": {"APP_A": {}}}),
+            json!({"environment": {"APP_A": "a\u{0}"}}),
+            json!({"arguments": {"mode": "demo", "a.b-c_d": 5, "on": false}}),
+            json!({"arguments": {"list": ["a", "b c", "d,e"]}}),
+            json!({"arguments": {"list": ["a\\"]}}),
+            json!({"arguments": {"list": [""]}}),
+            json!({"arguments": {"list": [1]}}),
+            json!({"arguments": {"list": []}}),
+            json!({"arguments": {"-a": 1}}),
+            json!({"arguments": {"a b": 1}}),
+            json!({"arguments": {"": 1}}),
+            json!({"arguments": {"a": 1.5}}),
+            json!({"arguments": {"a": null}}),
+            json!({"arguments": {"a": u64::MAX}}),
+            json!({"arguments": {"a": long}}),
+            json!({"arguments": {"a": long, "b": long}}),
+        ] {
+            let read = shared::parse(json!({"com.example.Notes": launch}), EXAMPLE, |_| None);
+            let mut call = launch.clone();
+            call["bundle_id"] = json!("com.example.Notes");
+            if call.get("environment").is_some() {
+                call["terminate_running"] = json!(true);
+            }
+            assert_eq!(
+                read.is_ok(),
+                validate_launch(&call).is_ok(),
+                "{launch}: {:?}",
+                read.err()
+            );
+        }
     }
 
     #[test]

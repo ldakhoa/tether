@@ -7,7 +7,7 @@ use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{
-    MAX_REPLY, MAX_REQUEST, Reply, Request, receive, screenshot_mime, send,
+    MAX_REPLY, MAX_REQUEST, Reply, Request, UNSUPPORTED, receive, screenshot_mime, send,
 };
 use tether_reach::{Answer, Outcome, Query, Target as TouchTarget};
 use tokio::sync::OwnedSemaphorePermit;
@@ -227,9 +227,7 @@ impl Read {
 
 fn reach_results(reply: Reply, count: usize) -> Result<Option<Vec<Outcome>>, Failure> {
     match reply {
-        Reply::Failed { message } if message == "Unsupported device operation or arguments." => {
-            Ok(None)
-        }
+        Reply::Failed { message } if message == UNSUPPORTED => Ok(None),
         Reply::Done { text } if text.len() <= tether_reach::BODY_LIMIT => {
             let answer: Answer = serde_json::from_str(&text).map_err(|_| INVALID)?;
             if answer.results.len() != count {

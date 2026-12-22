@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tether_hub_link::agent::DEVICE_STOPPED;
 use tether_hub_link::refusal::{Code, Refusal};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
@@ -85,6 +86,19 @@ pub(super) struct Config {
     pub device: Option<String>,
     pub platform: Option<String>,
     pub host: Option<String>,
+    /// What the machine runs, when it is not a Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_system: Option<String>,
+}
+
+impl Config {
+    /// `sentence`, written about a Mac, for the machine that has the device.
+    fn says(&self, sentence: String) -> String {
+        match self.host_system {
+            None => sentence,
+            Some(_) => tether_hub_link::system::about_a_machine(&sentence),
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -365,6 +379,16 @@ impl Hub {
     }
 }
 
+/// What an administrator's end of the hold says, from the booking's receipt. None when something
+/// else ended it.
+fn operator_ended(receipt: &Value) -> Option<String> {
+    (receipt["code"] == Code::EndedByOperator.word()).then(|| {
+        let reason = (receipt["reason"].as_str())
+            .and_then(|text| tether_hub_link::administration::reason(text).ok().flatten());
+        tether_hub_link::administration::ended_message(reason.as_deref())
+    })
+}
+
 /// Why a booking that is not attached any more ended, in a sentence.
 pub(super) fn booking_ended(status: &str) -> String {
     match status {
@@ -615,6 +639,11 @@ impl Holder {
                 "Another command is still running. Try again when it finishes.",
             );
         }
+        if error && text.as_deref() == Some(DEVICE_STOPPED) {
+            // The Mac says why, which is more than that the connection is gone.
+            self.end(DEVICE_STOPPED);
+            return Answer::failed("failed", &Problem::new(Code::DeviceStopped, DEVICE_STOPPED));
+        }
         if !self.connected().await {
             self.end(format!(
                 "The connection to the device ended during {}. Its outcome is unknown.",
@@ -819,6 +848,7 @@ async fn hold(
         device: config.device.clone(),
         platform: config.platform.clone(),
         host: config.host.clone(),
+        host_system: config.host_system.clone(),
         keep: config.keep,
         idle_seconds: config.idle_seconds,
         idle_limit_seconds: config.idle_limit_seconds,
@@ -1033,7 +1063,9 @@ async fn reserve(config: &Config, id: &str, hub: &Hub) -> Result<(Value, bool), 
             }
             Some(status) => {
                 let code = ended_code(&receipt);
-                return Err(Problem::new(code, not_reserved(status, code)));
+                let message = operator_ended(&receipt)
+                    .unwrap_or_else(|| config.says(not_reserved(status, code)));
+                return Err(Problem::new(code, message));
             }
             None => {
                 return Err(Problem::new(
@@ -1223,11 +1255,8 @@ async fn watch(holder: Arc<Holder>) {
             .last_command
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        holder.end(hold_ended(
-            status,
-            last.elapsed(),
-            idle_limit(&holder.config),
-        ));
+        let why = hold_ended(status, last.elapsed(), idle_limit(&holder.config));
+        holder.end(holder.config.says(why));
     };
     loop {
         tokio::select! {
@@ -1260,7 +1289,10 @@ async fn watch(holder: Arc<Holder>) {
                     }
                 }
                 Some(status) => {
-                    ended(status);
+                    match operator_ended(&receipt) {
+                        Some(message) => holder.end(message),
+                        None => ended(status),
+                    }
                     return;
                 }
                 None => {}

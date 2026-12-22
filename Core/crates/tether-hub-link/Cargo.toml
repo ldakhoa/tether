@@ -24,6 +24,8 @@ serde_json.workspace = true
 tar = { version = "=0.4.46", default-features = false }
 tempfile = "=3.27.0"
 tether-components = { path = "../tether-components" }
+tether-service = { path = "../tether-service" }
+tether-update = { path = "../tether-update" }
 thiserror.workspace = true
 tokio = { workspace = true }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }

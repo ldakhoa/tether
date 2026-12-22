@@ -30,7 +30,8 @@
 //! ```
 //!
 //! The same socket takes the owner's requests about iOS runtimes and Android images
-//! (`/v1/components`, see `crate::components`), the only ones that change anything.
+//! (`/v1/components`, see `crate::components`), and what an administrator does without the fleet
+//! page (`/v1/admin/…`, see [`crate::administration`]). Nothing else there changes anything.
 //!
 //! `sessions` says whether the Mac keeps one person per device. On such a Mac a device without
 //! `session` is free; a session's `state` is `held` or `waiting` (with `until`), and its
@@ -49,8 +50,10 @@ use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use tether_update::{Stage, Version};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::administration::{self, Action, By};
 use crate::fleet::{Shared, now};
 use crate::history::History;
 use crate::store::StateDir;
@@ -63,8 +66,8 @@ pub const SOCKET_FILE: &str = "hub.sock";
 const MAX_SOCKET_PATH: usize = 103;
 /// How long `status` waits for the hub.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
-/// The largest request about components, mostly names of Macs.
-const MAX_ASK: usize = 64 * 1024;
+/// The largest request, mostly names of Macs, holds or tokens.
+const MAX_ASK: usize = administration::MAX_BODY;
 
 /// The socket's path for a state folder.
 pub fn socket_path(state: &Path) -> PathBuf {
@@ -144,35 +147,65 @@ pub async fn serve(shared: Arc<Shared>, listener: UnixListener, info: HubInfo) {
 }
 
 async fn answer(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     info: &HubInfo,
     request: Request<hyper::body::Incoming>,
 ) -> Response<Full<Bytes>> {
     let path = request.uri().path().to_owned();
-    let (status, mut body) = match (request.method(), path.as_str()) {
-        (&Method::GET, "/v1/status") => (StatusCode::OK, live(shared, info)),
-        (&Method::GET, "/v1/logs") if request.uri().query().is_none() => {
-            (StatusCode::OK, shared.notices.events.snapshot())
-        }
-        (&Method::GET, "/v1/components") => {
-            shared.refresh();
-            (StatusCode::OK, crate::components::overview(shared))
-        }
-        (&Method::POST, "/v1/components") => ask_components(shared, request.into_body()).await,
-        (&Method::GET, path) if path.starts_with("/v1/components/") => {
-            match shared.components.view(&path["/v1/components/".len()..]) {
-                Some(view) => (StatusCode::OK, view),
-                None => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+    let action = path
+        .strip_prefix("/v1/admin/")
+        .and_then(|rest| Action::parse(request.method(), rest));
+    let (status, mut body) = if let Some(action) = action {
+        administer(shared, action, request).await
+    } else {
+        match (request.method(), path.as_str()) {
+            (&Method::GET, "/v1/status") => {
+                // It reads the database, which a slow query may hold for a while.
+                let (shared, info) = (shared.clone(), info.clone());
+                match tokio::task::spawn_blocking(move || live(&shared, &info)).await {
+                    Ok(status) => (StatusCode::OK, status),
+                    Err(_) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "error": "The status could not be read." }),
+                    ),
+                }
             }
-        }
-        (&Method::GET, "/v1/admission") => (
-            StatusCode::OK,
-            match shared.admission_runs.said() {
-                Some(said) => json!({"at": said.at, "reason": said.reason, "text": said.text}),
-                None => json!({}),
+            (&Method::GET, "/v1/logs") if request.uri().query().is_none() => {
+                (StatusCode::OK, shared.notices.events.snapshot())
+            }
+            (&Method::GET, "/v1/components") => {
+                shared.refresh();
+                (StatusCode::OK, crate::components::overview(shared))
+            }
+            (&Method::POST, "/v1/components") => match read_ask(request.into_body()).await {
+                Ok(ask) => begun(crate::components::begin(shared, &ask, None)),
+                Err(refused) => refused,
             },
-        ),
-        _ => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+            (&Method::GET, path) if path.starts_with("/v1/components/") => {
+                match shared.components.view(&path["/v1/components/".len()..]) {
+                    Some(view) => (StatusCode::OK, view),
+                    None => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+                }
+            }
+            (&Method::POST, "/v1/updates") => match read_ask(request.into_body()).await {
+                Ok(ask) => begun(crate::updates::begin(shared, &ask)),
+                Err(refused) => refused,
+            },
+            (&Method::GET, path) if path.starts_with("/v1/updates/") => {
+                match shared.updates.view(&path["/v1/updates/".len()..]) {
+                    Some(view) => (StatusCode::OK, view),
+                    None => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+                }
+            }
+            (&Method::GET, "/v1/admission") => (
+                StatusCode::OK,
+                match shared.admission_runs.said() {
+                    Some(said) => json!({"at": said.at, "reason": said.reason, "text": said.text}),
+                    None => json!({}),
+                },
+            ),
+            _ => (StatusCode::NOT_FOUND, json!({ "error": "Nothing here." })),
+        }
     };
     crate::http::describe(status, &mut body);
     let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
@@ -184,31 +217,57 @@ async fn answer(
     response
 }
 
-/// Starts what the owner of the state folder asks of the Macs, who may do at least as much as an
-/// administrator.
-async fn ask_components(
-    shared: &Shared,
-    body: hyper::body::Incoming,
-) -> (StatusCode, serde_json::Value) {
-    let ask = http_body_util::Limited::new(body, MAX_ASK)
-        .collect()
-        .await
-        .ok()
-        .and_then(|body| serde_json::from_slice(&body.to_bytes()).ok());
-    let Some(ask) = ask else {
-        let error = json!({ "error": "The hub cannot read the request." });
-        return (StatusCode::BAD_REQUEST, error);
+/// Does what the owner of the state folder asks with `tether hub holds`, `release`, `settings`,
+/// `token` and `device`.
+async fn administer(
+    shared: &Arc<Shared>,
+    action: Action,
+    request: Request<hyper::body::Incoming>,
+) -> administration::Answer {
+    let text = match administration::in_words(request.uri().query()) {
+        Ok(text) => text,
+        Err(refused) => return refused,
     };
-    match crate::components::begin(shared, &ask, None) {
+    let body = if action.takes_body() {
+        read(request.into_body()).await
+    } else {
+        None
+    };
+    administration::run(shared, &By::Local, action, text, body).await
+}
+
+/// The JSON of a small request; None when it cannot be read.
+async fn read(body: hyper::body::Incoming) -> Option<Value> {
+    let body = http_body_util::Limited::new(body, MAX_ASK).collect().await;
+    serde_json::from_slice(&body.ok()?.to_bytes()).ok()
+}
+
+/// Reads what the owner of the state folder asks of the Macs, who may do at least as much as an
+/// administrator.
+async fn read_ask<T: serde::de::DeserializeOwned>(
+    body: hyper::body::Incoming,
+) -> Result<T, (StatusCode, Value)> {
+    read(body)
+        .await
+        .and_then(|ask| serde_json::from_value(ask).ok())
+        .ok_or_else(|| {
+            let error = json!({ "error": "The hub cannot read the request." });
+            (StatusCode::BAD_REQUEST, error)
+        })
+}
+
+/// The answer to a request the hub took, or did not.
+fn begun(view: Result<Value, crate::components::NotTaken>) -> (StatusCode, Value) {
+    match view {
         Ok(view) => (StatusCode::ACCEPTED, view),
         Err(refused) => (refused.status, refused.body()),
     }
 }
 
 /// The running hub's answer.
-fn live(shared: &Shared, info: &HubInfo) -> Value {
+pub(crate) fn live(shared: &Shared, info: &HubInfo) -> Value {
     let grace = *shared.disconnect_grace.borrow();
-    json!({
+    let mut status = json!({
         "hub": {
             "running": true,
             "version": env!("CARGO_PKG_VERSION"),
@@ -237,7 +296,9 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
         "bookings": crate::operations::bookings::overview(shared),
         // Whether the event history cannot be written now: `logs` then shows only what was saved.
         "eventHistory": {"failing": shared.operations.failing()},
-    })
+    });
+    administration::status::add_work(shared, &mut status);
+    status
 }
 
 /// What the state folder knows when no hub runs.
@@ -397,21 +458,29 @@ pub async fn run(state: &StateDir, json_output: bool, out: &mut impl Write) -> R
             serde_json::to_string_pretty(&status).unwrap_or_default()
         )
     } else {
-        write_table(&status, state.path(), why_offline.as_deref(), now(), out)
-            .and_then(|()| crate::operations::bookings::write_overview(&status, out))
-            .and_then(|()| match crate::operations::history_warning(&status) {
-                Some(warning) => writeln!(out, "\n{warning}"),
-                None => Ok(()),
-            })
+        write_table(
+            &status,
+            Some(state.path()),
+            why_offline.as_deref(),
+            now(),
+            out,
+        )
+        .and_then(|()| administration::status::write_work(&status, now(), out))
+        .and_then(|()| crate::operations::bookings::write_overview(&status, out))
+        .and_then(|()| match crate::operations::history_warning(&status) {
+            Some(warning) => writeln!(out, "\n{warning}"),
+            None => Ok(()),
+        })
     };
     written.map_err(|error| error.to_string())
 }
 
 /// The status as text: a line about the hub, a table of the Macs, and each connected Mac's
-/// devices.
+/// devices. `state` is the state folder; None for a reader on another computer, who is told no
+/// paths.
 pub fn write_table(
     status: &Value,
-    state: &Path,
+    state: Option<&Path>,
     why_offline: Option<&str>,
     now: i64,
     out: &mut impl Write,
@@ -422,6 +491,7 @@ pub fn write_table(
         hub["database"]["bytes"].as_u64(),
     ) {
         (Some(path), Some(bytes)) => format!("Load history: {} in {path}.", size(bytes)),
+        (None, Some(bytes)) => format!("Load history: {}.", size(bytes)),
         _ => "No load history yet.".to_owned(),
     };
     let database = if hub["database"]["unread_changes"] == true {
@@ -443,7 +513,7 @@ pub fn write_table(
         writeln!(
             out,
             "No hub is running with the state folder {} ({}). What the folder knows:",
-            state.display(),
+            state.unwrap_or(Path::new("?")).display(),
             why_offline.unwrap_or("no answer"),
         )?;
         writeln!(out, "{database}")?;
@@ -527,6 +597,9 @@ pub fn write_table(
             plain(host["id"].as_str().unwrap_or_default())
         )?;
     }
+    for host in &hosts {
+        write_update(host, out)?;
+    }
     if from_history {
         writeln!(
             out,
@@ -538,9 +611,13 @@ pub fn write_table(
         writeln!(out)?;
         writeln!(
             out,
-            "{} ({}):",
+            "{} ({}{}):",
             plain(host["name"].as_str().unwrap_or_default()),
-            plain(host["id"].as_str().unwrap_or_default())
+            plain(host["id"].as_str().unwrap_or_default()),
+            host["system"]
+                .as_str()
+                .map(|system| format!(", {}", plain(system)))
+                .unwrap_or_default()
         )?;
         if devices.is_empty() {
             writeln!(out, "  No devices.")?;
@@ -577,6 +654,40 @@ pub fn write_table(
     Ok(())
 }
 
+/// Which version a Mac runs, which it could, and how far its update is or why it failed.
+fn write_update(host: &Value, out: &mut impl Write) -> io::Result<()> {
+    let id = plain(host["id"].as_str().unwrap_or_default());
+    let version = |value: &Value| value.as_str().map_or_else(|| "?".to_owned(), plain);
+    let runs = version(&host["tether_version"]);
+    let newest = host["newest_version"].as_str().and_then(Version::parse);
+    if let Some(newest) = newest.filter(|new| Version::parse(&runs).is_some_and(|own| own < *new)) {
+        writeln!(out, "{id} runs Tether {runs}; {newest} is out")?;
+    }
+    let stage = |update: &Value| {
+        serde_json::from_value::<Stage>(update["stage"].clone()).unwrap_or_default()
+    };
+    let update = &host["updating"];
+    if update.is_object() {
+        writeln!(
+            out,
+            "{id} updating Tether from {runs} to {}: {}",
+            version(&update["version"]),
+            stage(update).spoken()
+        )?;
+    }
+    let failed = &host["update_failed"];
+    if failed.is_object() {
+        writeln!(
+            out,
+            "{id} update of Tether to {} failed ({}). {}",
+            version(&failed["version"]),
+            stage(failed).word(),
+            plain(failed["message"].as_str().unwrap_or_default())
+        )?;
+    }
+    Ok(())
+}
+
 /// Who holds a device, for the status table: `free`, `Test team, for 12 min`, `an agent, for
 /// 3 min`, `someone at that Mac, for 1 h 5 min`, or `waiting for Test team, 4 min left`.
 pub fn session_text(session: &Value, now: i64) -> String {
@@ -604,7 +715,7 @@ pub fn session_text(session: &Value, now: i64) -> String {
 }
 
 /// A span of seconds as people read it: `under a minute`, `12 min`, `1 h 5 min`.
-fn span(seconds: i64) -> String {
+pub(crate) fn span(seconds: i64) -> String {
     let minutes = seconds.max(0) / 60;
     match minutes {
         0 => "under a minute".to_owned(),
@@ -617,7 +728,7 @@ fn span(seconds: i64) -> String {
 /// `text` as it is safe to print: a Mac names its devices, and a name may hold characters that
 /// move the cursor, clear the screen or otherwise drive the terminal of whoever reads `status`.
 /// Each such character is printed as `?`.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .map(|character| {
             if character.is_control() {
@@ -629,7 +740,7 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
-fn write_rows<const N: usize>(
+pub(crate) fn write_rows<const N: usize>(
     rows: &[[String; N]],
     indent: &str,
     out: &mut impl Write,
@@ -668,7 +779,7 @@ fn percent(value: &Value) -> String {
 }
 
 /// A size in bytes as people read it: `4.2 MB`, `32 GB`.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -694,7 +805,7 @@ fn clock(at: Option<i64>) -> String {
 
 /// How long ago `at` was, with the time itself past an hour: `5 min ago`,
 /// `2026-12-13 08:12 UTC (3 h ago)`.
-fn ago(at: Option<i64>, now: i64) -> String {
+pub(crate) fn ago(at: Option<i64>, now: i64) -> String {
     let Some(at) = at else {
         return "never".to_owned();
     };
@@ -768,7 +879,8 @@ No Macs. Add one with: host add <name>
 
     fn table(status: &Value, why: Option<&str>) -> String {
         let mut out = Vec::new();
-        write_table(status, Path::new("/Users/someone/hub"), why, NOW, &mut out).unwrap();
+        let folder = Path::new("/Users/someone/hub");
+        write_table(status, Some(folder), why, NOW, &mut out).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -920,6 +1032,22 @@ Lab Mac (lab-mac):
             text.contains("in /Users/someone/copy/hub.sqlite3. Its latest changes are not shown: they wait in the file beside it whose name ends in -wal"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_machine_that_is_not_a_mac_says_what_it_runs() {
+        let host = |system: Value| {
+            let mut row = json!({ "id": "rack", "name": "Rack", "connected": true,
+                "level": "unknown", "load": null, "free": 0, "total": 0, "devices": [] });
+            if !system.is_null() {
+                row["system"] = system;
+            }
+            let hub = json!({ "running": true, "listen": "127.0.0.1:48640", "started_at": NOW });
+            table(&json!({ "hub": hub, "hosts": [row] }), None)
+        };
+        let linux = host(json!("linux-x86_64"));
+        assert!(linux.contains("\nRack (rack, linux-x86_64):\n"), "{linux}");
+        assert!(host(Value::Null).contains("\nRack (rack):\n"));
     }
 
     #[test]

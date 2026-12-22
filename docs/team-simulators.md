@@ -140,5 +140,7 @@ Administrators, developers, and QA members can upload builds. Use a build from a
 connect, sign-in, devices and CI.
 
 To keep the hub running after you close the terminal, [start it at login](fleet-operations.md#start-at-login).
+For the next hub, `tether hub init` does the first administrator, the address and the service
+[in one go](fleet-operations.md#set-up-a-hub).
 To expand the fleet, [connect another Mac](fleet-macs.md#adding-macs) or
 [connect agents and CI](fleet-agents.md).

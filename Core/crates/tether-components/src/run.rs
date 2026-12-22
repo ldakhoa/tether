@@ -1,5 +1,6 @@
-//! Running one of the commands of `tools.rs`: bounded in time and output, with the whole process
-//! group ended when it is stopped.
+//! Running one command: bounded in time and output, with the whole process group ended when it
+//! is stopped. The commands of `tools.rs` run here, and those `tether update` gives a package
+//! manager.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ const ANSWERS: usize = 16;
 
 /// How long an operation goes on after somebody stopped it: `grace`, counted from the first look
 /// that saw the stop, over everything the operation still does.
-pub(crate) struct Patience<'a> {
+pub struct Patience<'a> {
     cancel: &'a Cancel,
     grace: Duration,
     since: Cell<Option<Instant>>,
@@ -52,11 +53,7 @@ impl<'a> Patience<'a> {
 
 /// The output of a short query, or `None` when it failed, took too long, said too much or was
 /// stopped.
-pub(crate) fn query(
-    command: Option<Command>,
-    limit: usize,
-    patience: &Patience<'_>,
-) -> Option<Vec<u8>> {
+pub fn query(command: Option<Command>, limit: usize, patience: &Patience<'_>) -> Option<Vec<u8>> {
     if patience.is_over() {
         return None;
     }
@@ -109,7 +106,7 @@ pub(crate) fn query(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Ended {
+pub enum Ended {
     /// The tool ended by itself; whether it reported success.
     Exited(bool),
     TimedOut,
@@ -121,7 +118,7 @@ pub(crate) enum Ended {
     NotStarted,
 }
 
-pub(crate) struct Limits<'a> {
+pub struct Limits<'a> {
     pub deadline: Instant,
     pub patience: &'a Patience<'a>,
     /// What to do with a tool that still runs when the patience is over: leave it alone, because
@@ -133,7 +130,7 @@ pub(crate) struct Limits<'a> {
 
 /// Runs an installer or a removal to its end. `accept` answers yes to its questions, a bounded
 /// number of times; otherwise it reads an end of input. `output` gets each piece of text.
-pub(crate) fn work(
+pub fn work(
     command: Option<Command>,
     lock: BorrowedFd<'_>,
     accept: bool,

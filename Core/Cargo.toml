@@ -5,6 +5,7 @@ members = [
     "crates/tether-cli",
     "crates/tether-components",
     "crates/tether-core",
+    "crates/tether-device-agent",
     "crates/tether-fleet",
     "crates/tether-fleet-client",
     "crates/tether-ffi",
@@ -18,6 +19,7 @@ members = [
     "crates/tether-remote-ffi",
     "crates/tether-remote-wasm",
     "crates/tether-service",
+    "crates/tether-update",
     "crates/uniffi-bindgen-swift",
 ]
 

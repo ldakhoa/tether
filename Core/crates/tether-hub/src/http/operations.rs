@@ -3,17 +3,38 @@
 //! (`"operations": true`, which only an administrator can create). Members, build tokens and
 //! device tokens are refused. Access is checked again on every request, so a revoked token or a
 //! former administrator is refused at once.
+//!
+//! An administrator token reads the events and the usage as well. With `format=text` both also
+//! come as the hub's own commands print them, for `tether-fleet admin`.
 
 use std::collections::HashMap;
 
 use super::*;
+use crate::accounts::administrator;
 use crate::journal::Options;
 use crate::operations::usage::{self, GroupBy};
 
 const REFUSED: &str =
     "Only administrators and tokens made to read the operational history can read this.";
 
-fn authorized(shared: &Shared, headers: &HeaderMap) -> Result<(), Response<Body>> {
+fn authorized(
+    shared: &Shared,
+    request: &Request<Incoming>,
+    protected: Result<(), &'static str>,
+) -> Result<(), Response<Body>> {
+    let headers = request.headers();
+    if bearer(headers).is_some_and(|token| administrator::hash_of(token).is_some())
+        && let Some(by) = admin::by_token(shared, headers, protected)
+    {
+        let by = by?;
+        let read = match request.uri().path() {
+            "/api/operations/events" => "events",
+            "/api/operations/usage" => "usage",
+            _ => return Err(error(shared, StatusCode::FORBIDDEN, REFUSED)),
+        };
+        crate::administration::used(shared, &by, read);
+        return Ok(());
+    }
     if headers.contains_key(header::AUTHORIZATION) {
         shared.refresh();
         let token = bearer(headers)
@@ -64,11 +85,37 @@ pub(super) fn query(
     Some(pairs)
 }
 
-pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
+/// How an answer is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Json,
+    Csv,
+    /// The JSON, and in `text` what a command prints.
+    Text,
+}
+
+fn format(shared: &Shared, wanted: Option<&str>) -> Result<Format, Response<Body>> {
+    match wanted {
+        None | Some("json") => Ok(Format::Json),
+        Some("csv") => Ok(Format::Csv),
+        Some("text") => Ok(Format::Text),
+        Some(_) => Err(error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "Ask for format json, csv or text.",
+        )),
+    }
+}
+
+pub(super) async fn handle(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    protected: Result<(), &'static str>,
+) -> Response<Body> {
     if request.method() != Method::GET {
         return error(&shared, StatusCode::METHOD_NOT_ALLOWED, "Use GET.");
     }
-    if let Err(refused) = authorized(&shared, request.headers()) {
+    if let Err(refused) = authorized(&shared, &request, protected) {
         return refused;
     }
     match request.uri().path() {
@@ -96,17 +143,11 @@ async fn events(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Bo
         return error(&shared, StatusCode::BAD_REQUEST, "Check the query.");
     };
     let get = |name: &str| pairs.get(name).map(String::as_str);
-    let csv = match get("format") {
-        None | Some("json") => false,
-        Some("csv") => true,
-        Some(_) => {
-            return error(
-                &shared,
-                StatusCode::BAD_REQUEST,
-                "Ask for format json or csv.",
-            );
-        }
+    let format = match format(&shared, get("format")) {
+        Ok(format) => format,
+        Err(refused) => return refused,
     };
+    let csv = format == Format::Csv;
     let options = match Options::parse(get("lines"), get("since"), get("after"), false)
         .and_then(|options| options.filters(get("event"), get("host"), csv))
     {
@@ -136,16 +177,22 @@ async fn events(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Bo
             );
         }
     };
-    if csv {
+    if format != Format::Json {
         let mut body = Vec::new();
-        if crate::journal::write_page(&mut body, &page, false, true, true).is_err() {
+        if crate::journal::write_page(&mut body, &page, false, csv, true).is_err() {
             return error(
                 &shared,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Could not write.",
             );
         }
-        return csv_response(&shared, String::from_utf8_lossy(&body).into_owned());
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if csv {
+            return csv_response(&shared, body);
+        }
+        let mut reply = json!(page);
+        reply["text"] = body.into();
+        return json_response(&shared, StatusCode::OK, reply);
     }
     json_response(&shared, StatusCode::OK, json!(page))
 }
@@ -164,16 +211,9 @@ async fn usage(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Bod
         Some(Ok(by)) => by,
         Some(Err(message)) => return error(&shared, StatusCode::BAD_REQUEST, &message),
     };
-    let csv = match pairs.get("format").map(String::as_str) {
-        None | Some("json") => false,
-        Some("csv") => true,
-        Some(_) => {
-            return error(
-                &shared,
-                StatusCode::BAD_REQUEST,
-                "Ask for format json or csv.",
-            );
-        }
+    let format = match format(&shared, pairs.get("format").map(String::as_str)) {
+        Ok(format) => format,
+        Err(refused) => return refused,
     };
     let reader = shared.clone();
     let from = crate::fleet::now() - since;
@@ -200,8 +240,15 @@ async fn usage(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Bod
             group["name"] = json!(name);
         }
     }
-    if csv {
-        return csv_response(&shared, usage::csv(&summary, by));
+    match format {
+        Format::Csv => return csv_response(&shared, usage::csv(&summary, by)),
+        Format::Text => {
+            let mut body = Vec::new();
+            // Writing to memory does not fail.
+            let _ = usage::write_table(&summary, by, &mut body);
+            summary["text"] = String::from_utf8_lossy(&body).into();
+        }
+        Format::Json => {}
     }
     json_response(&shared, StatusCode::OK, summary)
 }

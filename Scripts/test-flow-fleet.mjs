@@ -2888,12 +2888,17 @@ test('parallel flow queue respects model, competing claims and pinned targets', 
     assert.notEqual(pinned.exitCode, 0)
     assert.match(pinned.output + pinned.errors, /queue-seconds requires --parallel/)
     const args = ['smoke.yml', '--parallel', '1', '--platform', 'ios', '--model', left.model, '--queue-seconds']
-    for (const flags of [['0'], ['301'], ['1.5'], ['2', '--admission-timeout', '1'], ['2', '--queue-seconds', '2']]) {
+    for (const flags of [['0'], ['3601'], ['1.5'], ['2', '--admission-timeout', '1'], ['2', '--queue-seconds', '2']]) {
         const invalid = run(...args, ...flags)
         await invalid.done
         assert.notEqual(invalid.exitCode, 0)
         assert.match(invalid.output + invalid.errors, /queue-seconds/)
     }
+    // The command allows an hour. This hub allows what its settings say.
+    const long = run(...args, '301')
+    await long.done
+    assert.equal(long.exitCode, 2, long.errors)
+    assert.match(long.errors, /This hub lets a request wait 5m at most/)
     const expired = run(...args, '1')
     await expired.done
     assert.equal(expired.exitCode, 2, expired.errors)

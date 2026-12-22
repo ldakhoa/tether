@@ -6,6 +6,7 @@
 //! to a temporary file that is then renamed over the old one, so a reader never sees half a
 //! file, and writers of `hub.json` take an exclusive lock on `hub.lock` first.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use crate::device_tags::HubTags;
 
 const FLEET_FILE: &str = "hub.json";
 const SESSIONS_FILE: &str = "sessions.json";
@@ -60,6 +63,9 @@ pub struct HostRecord {
     pub token_hash: String,
     /// Seconds since 1970.
     pub created_at: i64,
+    /// The tags an administrator gave its devices, by the id the Mac uses for each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_tags: BTreeMap<String, HubTags>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +371,7 @@ mod tests {
         state
             .update(|fleet| {
                 fleet.hosts.push(HostRecord {
+                    device_tags: Default::default(),
                     drain_agents: false,
                     id: "studio".into(),
                     name: "Studio".into(),

@@ -75,12 +75,12 @@ For anything else, such as a tunnel, run the hub with `tether hub serve` and joi
 On one Mac with Xcode and an iOS simulator, with the `tether` command installed:
 
 ```sh
-tether hub admin init
-tether service install hub --join --detached
+tether hub init --join --service
 tether hub health
 ```
 
-Open `http://localhost:48640/`, sign in as that administrator, open **Devices** and choose
+[`init`](fleet-operations.md#set-up-a-hub) asks for the address people open (press Return for this
+computer only) and for the first administrator, then installs the service. Open `http://localhost:48640/`, sign in as that administrator, open **Devices** and choose
 **Open**. Members who are elsewhere need the hub on an `https://` address
 ([Over HTTPS](#over-https)) and an invitation ([Adding people](fleet-people.md)).
 [Share simulators with your team](team-simulators.md#set-up-a-fleet) walks through each step, and
@@ -130,16 +130,19 @@ tether-hub logs --lines 512 --csv > events.csv
 The hub keeps its operational events in `hub.sqlite3`, so they outlive a restart and `logs`
 works whether or not the hub runs. It keeps 30 days (`--event-days`, 1 to 365) and never more
 than 100,000 events, dropping the oldest first. The default view shows the last 100; set
-`--lines` from 1 to 512, `--since` for an inclusive lower bound in whole Unix seconds,
+`--lines` from 1 to 512, `--since` for an inclusive lower bound, either how long ago (`10m`,
+`2h`, `3d`, up to `400d`) or a time in whole Unix seconds,
 `--event` for one kind of event and `--host` for one Mac, by name or ID. `--csv` prints the
 same rows as comma-separated values, with a cell that starts like a spreadsheet formula
 prefixed with `'`.
 
 An event holds its time, its typed name, and only what exists to identify things: the Mac's ID
 and name, a booking ID, a device ID, a token ID, a reason code and one number. It never holds
-request text, addresses, paths, member names, email addresses or credentials. The same event
+request text, addresses, paths, member names, email addresses or credentials. One text is written
+as it was typed: the `--reason` an administrator gives for ending a hold. The same event
 about the same thing within a minute is written once, followed by a row that says how many more
-times it happened (`repeated`). Recording an event never waits for the database and never fails
+times it happened (`repeated`). What an administrator token only reads is joined for an hour in the
+same way, so that a script that asks every few seconds does not push out the rest. Recording an event never waits for the database and never fails
 a request: events wait in a queue of 4,096 and are written once a second. When the queue is
 full, `events.dropped` says how many were lost; when the database cannot be written, the events
 stay in memory, the hub's log says so once, `status` says so, and `logs` warns on standard
@@ -156,7 +159,7 @@ error that it shows only what was saved.
 | `booking.requested`, `booking.queued`, `booking.granted`, `booking.renewed` | A booking was made, waited (`number` is its place, and `reason` is `priority=<n>` when an [admission program](fleet-admission.md) gave it one), got its device (`number` is the wait in milliseconds), or was extended |
 | `booking.released`, `booking.expired`, `booking.declined`, `booking.rejected` | A booking ended, ran out (`queue-expired`, `lease-expired`), found no device (`busy`, `unavailable`), or was refused before it queued (`not-allowed`, `limit-reached`, `stale-id`, `host-offline`, `platform-unavailable`, `admission-denied`, `holder-limit`, `mac-not-for-agents`, `requirements`, `unreported`, ...) |
 | `admission.failed` | The [admission program](fleet-admission.md#when-the-program-fails) gave no decision; `reason` says why (`timed-out`, `exit-status`, `not-trusted`, ...) |
-| `config.reloaded`, `config.failed` | A settings file was applied or refused; `reason` names it: `hub-json`, `alerts-json` or [`settings-json`](fleet-configuration.md#the-settings-file) |
+| `config.reloaded`, `config.failed` | A settings file was applied or refused; `reason` names it: `hub-json`, `alerts-json`, [`settings-json`](fleet-configuration.md#the-settings-file) or [`launch-defaults-json`](fleet-configuration.md#launch-defaults) |
 | `tunnel.connected`, `tunnel.lost` | The [SSH tunnel](fleet-access.md#reach-the-hub-through-an-ssh-tunnel) connected, or no longer reaches the hub |
 | `events.dropped`, `events.failed`, `events.recovered` | Events were lost to a full queue, or the history could not be written, or can again |
 | `history.failed`, `history.recovered` | Samples for the charts could not be written, or can again |
@@ -174,9 +177,18 @@ error that it shows only what was saved.
 | `capacity.empty`, `capacity.back` | A Mac's last free device was taken or became unavailable (`number` is how many devices it has), and one is free again (`number` is how many are). The hub sees this in the Mac's list, so it works with every Mac that says who holds its devices. Disposable workers are left out: their one device is taken as a rule |
 | `baseline.saved`, `baseline.removed`, `baseline.stale` | In a pool of [disposable workers](fleet-disposable-workers.md), a baseline was added or removed, or no longer fits its Mac. `reason` is its name and version |
 | `seed.settle_started`, `seed.settle_ended` | A warm device waits until its own processes are quiet, and stopped waiting (`number` is the seconds). `reason` is the baseline it was made from |
-| `device.absence-detected` | A device someone held left its Mac's list while it was held. The hub notices this itself, so it works with every Mac except a disposable worker, whose list empties after its one hold as a rule |
+| `device.absence-detected` | A device someone held was lost. The Mac says so with a `reason`: `process_ended` (it stopped by itself), `outside` (something other than Tether shut it down) or `disconnected` (a real device went away). The hub also notices a held device that leaves the Mac's list, without a reason, so this works with older Macs; a disposable worker's list empties after its one hold as a rule and does not count. One loss is one event. `number` is how many times it happened when the same device keeps stopping |
+| `device.stopped` | A device a Mac offers stopped. `reason` is `person` (in the Tether app or the browser page), `tool` (an agent's call), `hold` (Tether turned it off after the hold in `booking`), `restart` (it ran again at once), `start_failed`, `simulator_service` (the simulator service ended, which has events of its own) or `outside` (something other than Tether, or by itself while nobody held it) |
+| `device.added`, `device.removed` | A Mac offers a device it did not offer before, or no longer offers one; `reason` is its kind. Not for the devices a Mac offers as it connects, nor for a disposable worker's one device |
+| `device.tier` | A simulator started with another [service tier](fleet-sessions.md#service-tiers-of-a-mac) than the last time; `reason` is the tier, such as `slim`, or `slim-refused` when the simulator did not take it |
+| `cleanup.retried`, `cleanup.recovered`, `cleanup.abandoned` | A device could not be cleaned after its hold: another attempt failed (`number` is how many so far; at most one event an hour for each device), it worked after all, or no more attempts are made and a person has to look. `reason` says how long the device has waited, such as `waiting-90m` or `waiting-5h` |
 | `component.requested`, `component.install-started`, `component.installed`, `component.install-failed`, `component.removed` | An administrator asked for an [iOS runtime or Android image](fleet-macs.md#from-the-hub) (`number` is how many Macs), and what became of it on each Mac. `device` names it, such as `ios-26.0`; `reason` says why it failed |
-| `worker.events-dropped`, `worker.events-limited` | A Mac's own queue of 256 unsent events overflowed, or the hub took no more than 120 events a minute from it; `number` says how many |
+| `update.requested`, `update.started`, `update.finished`, `update.failed` | An administrator asked Macs to [update Tether](fleet-operations.md#update-tether) (`number` is how many), and what became of it on each Mac. `device` is the version, such as `tether-0.8.0`. For a start, `reason` is `hub` or `mac`, where it was asked for; for an end it is `current` when the Mac ran the version already, or why it [failed](fleet-troubleshooting.md#an-update-does-not-go-through) |
+| `admin.token-used` | An [administrator token](#from-another-computer) was used: `actor` is its ID and `reason` what it asked for (`status`, `holds`, `release`, `tokens-revoke`, ...). The same read by the same token is joined for an hour |
+| `admin.hold-released` | An administrator [ended a hold](#end-a-hold). `actor` is the person's or the administrator token's ID, and is left out for the hub's own user; `reason` is the text they gave |
+| `admin.token-created`, `admin.token-revoked` | An administrator made an administrator token, or revoked a token of anyone, outside Settings, or a new password ended its owner's administrator tokens. `label` is that token's ID, `actor` who did it, as above |
+| `admin.device-tagged` | An administrator gave a device [tags from the hub](fleet-macs.md#tags-from-the-hub) or cleared them; `number` is how many it has from there now, and `actor` who did it, as above. Never the tags |
+| `worker.events-dropped`, `worker.events-limited` | A Mac's own queue of 256 unsent events overflowed, or the hub took no more than 120 events a minute from it; `number` says how many. An update's events count too, but the first start and the first end in a minute, and those of an update an administrator asked for, are recorded however many came before |
 
 `--json` gives a `cursor` and the `entries`, each with these fields. A field that does not apply is
 left out. `--csv` has the same as columns, all of them every time, and calls `at` `time`, written as
@@ -194,7 +206,7 @@ a date in UTC.
 | `actor` | The ID of the token or member the event concerns |
 | `reason` | A short code |
 | `number` | A count or duration, as the event's row says |
-| `repeated` | How many more times the same event happened within a minute |
+| `repeated` | How many more times the same event happened within a minute, or within an hour for what an administrator token reads |
 | `connection` | A number that tells one connection of a Mac from the next |
 
 With `--json`, save the returned `cursor` after processing `entries`. Use it with
@@ -205,7 +217,7 @@ cursor from another hub, or from a hub from before the event history, is refused
 message; so is one whose events have expired. Start again without a cursor.
 
 A Mac running this version reports its own events (the rows from `device.provisioned` to
-`seed.settle_ended`, and what became of a component) when the hub takes them; the hub stamps each
+`cleanup.abandoned` except `capacity.empty` and `capacity.back`, and what became of a component) when the hub takes them; the hub stamps each
 with the Mac of the connection it came over, keeps only a device ID, a short code or a baseline's
 name and version, and a number from it, and ignores kinds it does not know. A report keeps the
 Mac's own time, but never earlier than the end of its
@@ -233,6 +245,112 @@ launchd with `StandardErrorPath`, run this from a job of its own, once a day for
 ```sh
 cd ~/Library/Logs && cp tether-hub.log tether-hub.log.1 && : > tether-hub.log
 ```
+
+## End a hold
+
+A job that hangs, or a person who left a device open, keeps it from everyone else. On the hub's
+computer, as the account that runs the hub:
+
+```sh
+tether hub holds
+tether hub release h1f3a5c7e9b2d4f6 --reason "Needed for the release"
+tether hub release --run nightly-481 --yes
+tether hub release --host "Studio Mac" --yes
+```
+
+`holds` lists who holds a device and who waits for one: the hold's ID, the device and its Mac, the
+name of the person or the token, since when, until when and the run. The kind is `booking`,
+`token` for a direct connection, `flow` for one that a run opened, or `person` for someone in the
+browser. It shows nothing of the screen. Someone who paired with a Mac without the hub is known to
+that Mac only and is not listed.
+
+`release` takes hold IDs, or one of `--token <id>`, `--run <run>`, `--host <mac>` and `--all`. When
+more than one hold matches, it ends nothing, says how many and which, and exits with status 2;
+`--yes` ends them. `--all` means everything `holds` lists: someone who paired at the Mac itself is not
+listed and not ended. `--host` leaves out a request that waits for a device on any of several Macs,
+because it has no Mac yet. `--reason` is up to 200 characters. The holder of a booking or a direct
+connection reads it, and the hub keeps it in its [events](#recent-hub-events), so write nothing
+private there. A person in the browser is told that an administrator ended the session, without the
+reason.
+
+The device takes the usual way back: the Mac stops what runs and cleans up before anyone else gets
+the device. A waiting request ends with a definite answer too. The command waits up to a minute and
+says for each device:
+
+| Result | Meaning |
+| --- | --- |
+| `released` | The Mac confirmed that the device is clean, or no Mac had been asked for a device yet. |
+| `cleaning` | The hold is over. The Mac has not confirmed the cleanup yet; the device stays closed until it does. |
+| `unreachable` | The Mac is away. It keeps the device closed by its own rules, and the hub cannot say when it is free. |
+| `refused` | The Mac did not end a person's session. The line says why. |
+
+The exit status is 0 only when every device is `released`, and otherwise 1.
+
+## Tokens nobody uses
+
+```sh
+tether hub token list
+tether hub token revoke tok-1
+tether hub token revoke --unused-for 90d --yes
+```
+
+`token list` shows every token of the workspace: its ID, name, kind, owner, when it was made, when
+it was last used and when it ends. Never the token itself. The hub notes uses since the update that
+added this list, so a token is unused for 90 days at the earliest 90 days after that. The hub
+writes uses down about once a minute.
+
+`token revoke` takes IDs, `--unused-for <time>` or `--person <id>`, and more than one needs `--yes`.
+It ends what the tokens hold and their connections. The token of a Mac is revoked by its ID only,
+and the Mac leaves the fleet with it. The token of a Mac that was added with `host add` belongs to
+nobody and is not in this list; [`host remove`](fleet-macs.md#adding-macs) ends it.
+
+## From another computer
+
+An administrator token runs the hub from a laptop or a script without signing in on the hub's
+computer. The hub takes none until its operator says so:
+
+```sh
+tether hub config set admin-tokens on
+tether hub token create --admin --name "Night shift" --days 30
+```
+
+The token is shown once and works for at most 90 days. With several administrators, add `--person`
+with an ID or an address. Put the token in a file that only you can read (`chmod 600`), then on the
+other computer:
+
+```sh
+export TETHER_HUB_URL=https://fleet.example.com
+export TETHER_HUB_ADMIN_TOKEN_FILE=~/.config/tether/admin-token
+tether-fleet admin status
+tether-fleet admin holds
+tether-fleet admin release h1f3a5c7e9b2d4f6
+tether-fleet admin drain studio-mac
+tether-fleet admin device tag "studio-mac/Pixel 9" --set nightly
+tether-fleet admin tokens revoke --unused-for 90d --yes
+```
+
+`tether-fleet admin` has `status`, `settings`, `holds`, `release`, `hosts`, `drain`, `resume`,
+`pools`, `device list`, `device tag`, `tokens`, `tokens revoke`, `events` and `usage`, and prints what
+`tether hub` prints on the hub's computer. The hub's address is the one every `tether-fleet` command
+uses, or `--hub`. It has to be HTTPS, except on loopback, and a proxy in front of the hub has to
+[say so](fleet-proxy.md#what-to-send) with `X-Forwarded-Proto: https`. `TETHER_HUB_ADMIN_TOKEN` can
+hold the token itself; it is never accepted as an argument. `events` and `usage` have no `--csv` and no `--follow` here.
+
+An administrator token reaches nothing else: no people, invitations or passwords, no new tokens, no
+Mac to add or remove and no Mac's token, no webhooks or their secrets, no builds or recordings, and
+no screen or device. It stops working at once when it is revoked, when its owner is no longer an
+administrator, and while `admin-tokens` is off. A password reset of its owner revokes it like their
+other tokens. A password change ends it too, although the owner's other tokens go on. The
+[events](#recent-hub-events) have every use with the token's ID; the same read is joined for an hour,
+with the count, and every change has its own row.
+
+With `device tag` it can change which devices a pool with `tags` in `device-pools.json` covers. It cannot
+change the pools themselves, or open a real device to a token.
+
+When the owner loses the role while a release runs, the holds that were already told to end go on to
+their end, since the devices have to be cleaned. Nothing further is ended or changed.
+
+The routes are in [the HTTP reference](fleet-api.md#hub-administration).
 
 ## Over HTTPS
 

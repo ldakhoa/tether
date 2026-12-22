@@ -406,6 +406,23 @@ struct AgentCleanupTests {
         #expect(capture.count == 3)
     }
 
+    /// A fleet hub hears of each attempt that failed, with its number, and once when it worked.
+    @Test func everyFailedCleanupIsReportedAndItsSuccessOnce() async throws {
+        let f = DeviceSessionsTests.Fixture()
+        await f.devices()
+        let told = Shared<[DeviceReport]>([])
+        let stream = await f.sessions.deviceReports()
+        let reading = Task { for await report in stream { told.withLock { $0.append(report) } } }
+        defer { reading.cancel() }
+        try await Self.failedCleanup(f, FailingCleanup(failures: 2))
+        try await eventually("the first report") { told.withLock { $0 } == [.cleanupFailed(Self.phone, attempts: 1)] }
+        await f.advance(DeviceSessions.firstRetry)
+        try await eventually("the second report") { told.withLock { $0.count } == 2 }
+        await f.advance(2 * DeviceSessions.firstRetry)
+        try await eventually("the success") { told.withLock { $0.count } == 3 }
+        #expect(told.withLock { $0 }.suffix(2) == [.cleanupFailed(Self.phone, attempts: 2), .cleanupRecovered(Self.phone)])
+    }
+
     /// A cleanup that failed while the device was off (a simulator's proxy reset, an emulator's)
     /// is tried again as soon as the device changes, without waiting for the next try.
     @Test func aFailedCleanupIsTriedAgainWhenTheDeviceChanges() async throws {

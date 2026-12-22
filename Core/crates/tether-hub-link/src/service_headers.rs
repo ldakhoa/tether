@@ -309,9 +309,9 @@ struct FileState {
     problem: Option<String>,
 }
 
-/// What changes when a file is replaced, rewritten or made private: on Unix the change time,
-/// which `chmod` moves as well.
-type Fingerprint = (u64, i64, i64, u64);
+/// What changes when a file is replaced, rewritten or made private. The mode stands beside the
+/// change time, which on Linux moves in steps of some milliseconds.
+type Fingerprint = (u64, i64, i64, u64, u32);
 
 fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
     let metadata = std::fs::symlink_metadata(path)?;
@@ -323,6 +323,7 @@ fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
             metadata.ctime(),
             metadata.ctime_nsec(),
             metadata.len(),
+            metadata.mode(),
         ))
     }
     #[cfg(not(unix))]
@@ -336,6 +337,7 @@ fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
             modified.as_secs() as i64,
             modified.subsec_nanos() as i64,
             metadata.len(),
+            0,
         ))
     }
 }

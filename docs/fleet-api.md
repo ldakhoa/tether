@@ -38,6 +38,7 @@ refused; see [Replies and errors](#replies-and-errors).
 | device token | A token made with **devices**. It controls devices. |
 | host token | A token made with **host**: the one a Mac connects with. |
 | operations token | A token made with **operations**. It reads the [operational history](#operational-history), and to every other route it is an unknown token. |
+| administrator token | A token made with [`POST /api/v1/admin/tokens`](#post-apiv1admintokens). It reaches the [hub administration](#hub-administration), the events and the usage, and nothing else. |
 | members | Shorthand for admin, developer, qa and viewer. |
 | unknown token | A token the hub does not know or has revoked. |
 | anyone | Shorthand for every row above. |
@@ -82,13 +83,14 @@ These statuses can come from any route, and a section lists a status only when i
 
 Which of `401` and `403` a caller who is not on a route's `**Callers:**` line gets:
 
-| Caller not listed | Library, runs, webhooks and settings | Account changes, join, leave, watching, changes to a Mac and requests to Macs about components | Devices, bookings, sessions, token and status | Fleet status, account and component reads | Publishing a live view | Operational history |
-| --- | --- | --- | --- | --- | --- | --- |
-| no sign-in | `401` | `401` | `401` | `401` | `403` | `401` |
-| signed-in member | `403` | `403` | `401` | `401` | `403` | `403` |
-| view, write or device token | `403` | `403` | `403` | `401` | `403` | `403` |
-| host token | `401` | `403` | `401` | `401` | `401` | `401` |
-| unknown or revoked token | `401` | `403` | `403` | `401` | `401` | `403` |
+| Caller not listed | Library, runs, webhooks and settings | Account changes, your picture, join, leave, watching, changes to a Mac and requests to Macs about components | Devices, bookings, sessions, token and status | Fleet status, account, picture and component reads | Publishing a live view | Operational history | Hub administration |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| no sign-in | `401` | `401` | `401` | `401` | `403` | `401` | `401` |
+| signed-in member | `403` | `403` | `401` | `401` | `403` | `403` | `403` |
+| view, write or device token | `403` | `403` | `403` | `401` | `403` | `403` | `401` |
+| host token | `401` | `403` | `401` | `401` | `401` | `401` | `401` |
+| administrator token | `401` | `403` | `401` | `401` | `401` | `403` | `403` |
+| unknown or revoked token | `401` | `403` | `403` | `401` | `401` | `403` | `401` |
 
 Two exceptions: a viewer who asks for [readiness](#get-apiaccountreadiness) gets `403`, and so does
 every member but an administrator who asks for [components](#components).
@@ -133,6 +135,7 @@ those other places. "Again" is `retryable`.
 | `unavailable` | 503 | no | The hub or a Mac cannot do this now, and the hub cannot say when it can. |
 | `gateway_timeout` | 504 | no | The Mac did not answer in time. |
 | `storage_full` | 507 | no | The hub's disk is full, or a limit on what it keeps is reached. |
+| `disk_reserve` | 507 | no | The upload would leave less free space on the hub's disk than the hub keeps free. |
 | `token_revoked` | 403 | no | The hub does not know the token: it was revoked, has expired or was never made here. |
 | `wrong_scope` | 403 | no | The hub knows the token, but it was made for something else. |
 | `pool_refused` | 403 | no | No device pool gives this token what it asked for. |
@@ -151,6 +154,7 @@ those other places. "Again" is `retryable`.
 | `requirements` | 409 | no | The device does not meet the requirements. |
 | `unreported` | 409 | no | The Mac did not report something the requirements ask about. |
 | `agent_drain` | none | yes | The operator paused the Mac for new holds. |
+| `updating` | none | yes | Tether on the Mac is being updated. The Mac gives out devices again afterwards. |
 | `host_pressure` | 409 | yes | The Mac is over its load limit. |
 | `ios_limit` | none | yes | The Mac runs as many simulators as it allows. |
 | `android_limit` | none | yes | The Mac runs as many Android emulators as it allows. |
@@ -170,6 +174,7 @@ those other places. "Again" is `retryable`.
 | `run_closed` | 409 | no | The run was closed to new bookings. |
 | `no_default_length` | 400 | no | The booking gives no length and the hub has no default. Send `leaseSeconds`. |
 | `lease_too_long` | 400, 409 | no | The length is over the hub's limit, or over what this booking may be renewed to. |
+| `wait_too_long` | 400 | no | The wait asked for is longer than the hub lets a request wait. |
 | `invalid_length` | 400, 409 | no | The length is zero, over `maxLeaseSeconds`, or shorter than what the booking has already. |
 | `holder_limit` | 429 | yes | The token holds and waits for as many devices as its `max_held` allows. The answer lists them. |
 | `limit_reached` | 429 | yes | The account or the hub made as many bookings in the last hour as it may. |
@@ -181,11 +186,13 @@ those other places. "Again" is `retryable`.
 | `queue_expired` | none | yes | No device was free before the wait ended. |
 | `attach_expired` | 409 | no | Nobody attached in time, so the hub let the device go. Make a new booking. |
 | `cancelled` | 409 | no | The booking was cancelled. |
+| `ended_by_operator` | 409 | no | An administrator ended the hold or the wait. The receipt's `reason` says why, if they did. |
 | `hold_ended` | 409, 410 | no | The hold is over, or never began. The receipt says why. |
 | `device_releasing` | 503 | yes | The device is being let go. It is free shortly. |
 | `not_booted` | 409 | no | The device is not running, so there is nothing to read. |
 | `outcome_unknown` | 502, 504 | no | The request reached the Mac and its answer did not come back. It may have been done: look at the device first. |
 | `input_unavailable` | none | yes | The way to send input to the device is missing. Nothing was sent. |
+| `device_stopped` | none | no | The device stopped by itself during the hold, and the hold has ended. The step did not run or did not finish. Take a device again. |
 | `declined` | none | no | A person declined the step. Nothing was done. |
 | `nobody_here` | none | no | The step needs a person's approval and nobody could give it. Nothing was done. |
 | `action_failed` | none | no | The device or the client could not do it. The message says what is known. |
@@ -213,6 +220,7 @@ those other places. "Again" is `retryable`.
 | `connection_lost` | none | no | The connection to the hub broke before its answer arrived. Look before you repeat a change. |
 | `no_session` | none | no | This machine holds no such device session. |
 | `session_busy` | none | yes | Another action runs on the held device. Nothing was sent. |
+| `confirmation_needed` | 409 | no | The request fits more than one hold or token, which the answer lists. Nothing was done. Send `yes` to do it. |
 | `expired` | 403 | no | The sign-in proxy's token has expired. |
 | `not_yet_valid` | 403 | no | The sign-in proxy's token is not valid yet. |
 | `wrong_issuer` | 403 | no | The sign-in proxy's token has another issuer. |
@@ -1513,6 +1521,7 @@ carries back.
 | tokens[].write | boolean | Whether it may upload and manage reviews. |
 | tokens[].devices | boolean | Whether it controls devices. |
 | tokens[].operations | boolean | Whether it reads the operational history. |
+| tokens[].admin | boolean | Whether it is an administrator token. |
 | tokens[].expires | integer\|null | When it stops working, or `null` for never. |
 | tokens[].expired | boolean | Whether it has stopped working. |
 | members | [Person]? | Administrators: everyone on the team. |
@@ -1585,7 +1594,9 @@ seven days, and an account keeps its 20 newest.
 ### `POST /api/account` action `password`
 
 Changes your password. Every session of yours ends, unused reset links stop working, and this
-browser is signed in again with a new cookie. Your tokens keep working.
+browser is signed in again with a new cookie. Your administrator tokens end, each with an
+`admin.token-revoked` event, because whoever knew the old password could have made one. Your other
+tokens keep working.
 
 **Callers:** members.
 
@@ -1593,7 +1604,7 @@ browser is signed in again with a new cookie. Your tokens keep working.
 
 | Status | Meaning |
 | --- | --- |
-| 200 | Done; the reply is `{}`. |
+| 200 | Done. |
 | 400 | The new password is too short or too long. |
 | 401 | The current password is wrong. |
 
@@ -1604,6 +1615,12 @@ browser is signed in again with a new cookie. Your tokens keep working.
 | action | string | `password`. |
 | current | string | Your password now. |
 | password | string | The new one. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| admin_tokens_ended | integer | How many administrator tokens of yours ended. |
 
 ### `POST /api/account` action `sign_out_others`
 
@@ -2250,6 +2267,85 @@ changes with the picture.
 
 **Reply `200` (`image/png`)**
 
+### `PUT /api/v1/profile/picture`
+
+Sets your own picture; there is no way to set someone else's. The body is the picture itself, with
+`content-type` `image/png` or `image/jpeg`: at most 2 MiB and 4096 pixels on a side. The hub stores
+it as a PNG without anything else the file held.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The picture is in use. |
+| 400 | Not a PNG or JPEG picture. |
+| 413 | Larger than 2 MiB. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| picture | string | Where the picture is now. |
+
+### `DELETE /api/v1/profile/picture`
+
+Removes your own picture. Without one it does nothing. A person who is removed from the team loses
+theirs with the account.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | You have no picture now. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| picture | null | Always `null`. |
+
+### `GET /api/v1/people/pictures`
+
+Everyone on the team who has a picture. Names and roles stay with administrators, so this gives the
+ids that other replies name people by.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The pictures. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| pictures | [object] | One entry for each person with a picture. |
+| pictures[].id | string | The person's id. |
+| pictures[].member_id | string | The id Macs and device listings know them by. It changes with their password. |
+| pictures[].picture | string | Where their picture is. |
+
+### `GET /api/v1/people/:id/picture/:version`
+
+A person's picture. The path comes from `picture` in the two replies above or in a
+[`Person`](#shape-person) and changes with the picture, so a browser may keep what it has.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The picture. |
+| 404 | This person has no picture with this version. |
+
+**Reply `200` (`image/png`)**
+
 ## Fleet status
 
 [The fleet](fleet.md) explains Macs, their load and their devices.
@@ -2574,11 +2670,11 @@ is cleaning, is `busy`.
 | --- | --- | --- |
 | platform | "ios"\|"android"? | `ios` (iOS and iPadOS) or `android`. |
 | kind | "simulator"\|"emulator"? | `simulator` or `emulator`. |
-| model | string? | The model, exactly. |
+| model | string? | The model, exactly, or its key, such as `apple/iphone-17-pro`. |
 | minOs | string? | The lowest system version, such as `17.4`. |
 | maxOs | string? | The highest system version. |
 | capabilities | string? | Names separated by commas; a device needs all of them. [Device control](fleet-device-control.md) lists them. |
-| tag | string? | Tags separated by commas; a device needs all of them. A tag comes from the Mac's settings or from a lab phone. |
+| tag | string? | Tags separated by commas; a device needs all of them. A tag comes from the Mac's settings, from the hub or from a lab phone. |
 | serviceTier | "stock"\|"lean"\|"slim"? | Only devices whose Mac takes a start with this tier. An Android emulator has one tier and always matches. |
 
 **Reply `200`**
@@ -2590,6 +2686,30 @@ is cleaning, is `busy`.
 While the operator gives agents only Macs that serve agents alone (`agents-only-macs`), the reply
 also has `excluded`: the devices of the other Macs, as rows with the `reason` `mac_not_for_agents`.
 They cannot be claimed.
+### `GET /api/v1/launch-defaults`
+
+Lists the apps the hub has [launch defaults](fleet-configuration.md#launch-defaults) for, with the
+names of what a launch of each gets on a held device. No value is answered to anyone. A runner of
+flows asks before a run, so that what it records of an app that gets variables is kept private.
+
+**Callers:** device token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The apps. Empty without a `launch-defaults.json`. |
+| 401 | No device token, or a request with a cookie or an `origin` header. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| items | [object] | The apps by ID, at most 64. |
+| items[].app | string | The app ID: a bundle identifier or an Android package name. |
+| items[].arguments | [string] | The names of the launch arguments. |
+| items[].environment | [string] | The names of the launch variables, which an iOS simulator takes. |
+
 ### `GET /api/v1/baselines`
 
 Lists the [baselines](fleet-disposable-workers.md) of the disposable workers the token may use: the
@@ -2622,10 +2742,20 @@ that is not connected is not counted. Nothing here names a Mac, or what a saved 
 
 Says whether a claim would work now, and why not. It claims nothing. It also takes every filter
 of the list, which then count as requirements. `require` names labels as `key=value`, separated by
-commas: `form`, `abi`, `image`, `gpu`, `network` (any text), `metro`, `adb`, `play_services`
-(`yes` or `no`) and `isolation` (`single_use` or `host`). `tag=<name>` asks for a tag and may be
+commas: `form`, `abi`, `image`, `gpu`, `modelKey`, `network` (any text), `retention` (`discarded`
+or `kept`), `metro`, `adb`, `play_services` (`yes` or `no`) and `isolation` (`single_use`, `host` or
+`vm`, which no device meets). `tag=<name>` asks for a tag and may be
 given up to 16 times, for example `tag=ci,tag=nightly`; the device needs all of them. The tags of
-an ordinary device are what its Mac says of it, not something the hub's operator vouches for.
+an ordinary device are what its Mac says of it, not something the hub's operator vouches for, unless
+an administrator gave them [from the hub](fleet-macs.md#tags-from-the-hub). The `tag` entry in
+`requirements` then also has `sources`, as `tagSources` below, and its `source` is `operator` when a
+tag asked for comes from the hub alone.
+
+What the Mac [measured](fleet-device-control.md#what-the-mac-measures) of `form`, `abi`, `gpu`,
+`modelKey` and `retention` comes before a declaration. Where the operator's profile says something
+else, the device meets neither value, and the label's `requirements` entry also has `declared` (the
+operator's value) and `conflict` (`true`). A label nobody reported gives `unreported`, as with a Mac
+from before these traits.
 
 A device whose Mac left, or whose Mac lost the platform, less than a day ago is still explained to
 a caller that names its `sessionId`: `host_offline` or `platform_unavailable`. After a restart the
@@ -2649,7 +2779,7 @@ hub no longer remembers it.
 | require | string? | Labels the device must have. |
 | platform | "ios"\|"android"? | As for the list, and so are the rows below. |
 | kind | "simulator"\|"emulator"? | `simulator` or `emulator`. |
-| model | string? | The model, exactly. |
+| model | string? | The model, exactly, or its key, such as `apple/iphone-17-pro`. |
 | minOs | string? | The lowest system version. |
 | maxOs | string? | The highest system version. |
 | capabilities | string? | Names separated by commas; a device needs all of them. |
@@ -2776,9 +2906,11 @@ filters and `require` of `explain`. `tokenId` is the token's `id` from
 ### `GET /api/v1/devices/:sessionId`
 
 Claims one device. A WebSocket. After the upgrade the connection speaks
-[the device protocol](fleet-device-protocol.md). Closing it lets the device go. Without `wait` the
-hub refuses a busy device at once; with it the claim queues for that many seconds, in the order
-claims arrive.
+[the device protocol](fleet-device-protocol.md). Closing it lets the device go. With `wait` the
+claim queues for that many seconds, in the order claims arrive. Without it the hub refuses a busy
+device at once, unless the operator set [`queue-wait`](fleet-configuration.md#how-long-a-request-waits):
+then the claim queues for that long. A client that means not to wait on such a hub sends the header
+`tether-no-wait: 1`.
 
 **Callers:** device token.
 
@@ -2787,16 +2919,16 @@ claims arrive.
 | Status | Meaning |
 | --- | --- |
 | 101 | The connection is open. |
-| 400 | Not a WebSocket request. |
+| 400 | Not a WebSocket request, or `wait` is longer than [`queue-wait-max`](fleet-configuration.md#how-long-a-request-waits) (`wait_too_long`). |
 | 404 | No such device. |
-| 409 | `revision` is missing or old, or `wait` is not 1 to 300. |
+| 409 | `revision` is missing or old, or `wait` is not 1 to 3600. |
 
 **Query**
 
 | Name | Type | Meaning |
 | --- | --- | --- |
 | revision | string | The device's revision. |
-| wait | integer? | Seconds to queue, 1 to 300. |
+| wait | integer? | Seconds to queue, 1 to the hub's `queue-wait-max` (300 unless the operator changed it). |
 
 ### `GET /api/v1/devices/any`
 
@@ -2805,6 +2937,13 @@ the upgrade the connection speaks [the device protocol](fleet-device-protocol.md
 the device go.
 Repeat `candidate` for up to four devices, after `wait`.
 
+A request without `routing=warm` gets the order the hub's
+[`routing`](fleet-configuration.md#how-long-a-request-waits) setting says: yours, unless the
+operator set `warm`. Send the header `tether-routing: list` to keep your order whatever the
+setting, or `tether-routing: ask` to have it kept or not as the setting says. With either, the
+[reply that names the device](fleet-device-protocol.md#messages) also says which rule was
+used.
+
 **Callers:** device token.
 
 **Status**
@@ -2812,14 +2951,14 @@ Repeat `candidate` for up to four devices, after `wait`.
 | Status | Meaning |
 | --- | --- |
 | 101 | The connection is open. |
-| 400 | Not a WebSocket request. |
-| 409 | `wait` is missing or not 1 to 300, or a candidate is repeated, old or unknown. |
+| 400 | Not a WebSocket request, or `wait` is longer than `queue-wait-max` (`wait_too_long`). |
+| 409 | `wait` is missing or not 1 to 3600, or a candidate is repeated, old or unknown. |
 
 **Query**
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| wait | integer | Seconds to queue, 1 to 300. It comes first. |
+| wait | integer | Seconds to queue, 1 to the hub's `queue-wait-max`. It comes first. |
 | candidate | string | `sessionId.revision`, repeated. |
 
 ### `GET /api/v1/devices/pool`
@@ -2834,14 +2973,14 @@ candidates) the hub tries booted and lightly loaded Macs first.
 | Status | Meaning |
 | --- | --- |
 | 101 | The connection is open. |
-| 400 | Not a WebSocket request. |
+| 400 | As for `any`. |
 | 409 | As for `any`, or `routing=warm` with one candidate. |
 
 **Query**
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| wait | integer | Seconds to queue, 1 to 300. It comes first. |
+| wait | integer | Seconds to queue, 1 to the hub's `queue-wait-max`. It comes first. |
 | routing | "warm"? | Prefer the quickest candidates. |
 | candidate | string | `sessionId.revision`, repeated. |
 
@@ -3006,11 +3145,11 @@ the device is reserved: read the booking until `status` is `reserved`.
 | Status | Meaning |
 | --- | --- |
 | 200 | The receipt. |
-| 400 | A bad id or body, no length and no `lease-default` (`no_default_length`), or longer than the hub books a device for (`lease_too_long`). |
+| 400 | A bad id or body, no length and no `lease-default` (`no_default_length`), longer than the hub books a device for (`lease_too_long`), or a `waitSeconds` longer than [`queue-wait-max`](fleet-configuration.md#how-long-a-request-waits) (`wait_too_long`). |
 | 403 | [The operator's program refused](#refused-claims). |
 | 404 | No device with that revision. |
 | 409 | Another body for this id (`changed`), its run was closed (`run_closed`), the device does not meet `require` (`requirements`), or its Mac did not report something `require` asks for (`unreported`). |
-| 503 | [The operator's program gave no decision](#refused-claims), and the id can be used again. Or `waitSeconds` is 0 and the device's Mac is not connected (`host_offline`) or lost the platform (`platform_unavailable`). |
+| 503 | [The operator's program gave no decision](#refused-claims), and the id can be used again. Or the booking queues for nothing and the device's Mac is not connected (`host_offline`) or lost the platform (`platform_unavailable`). |
 
 **Body**
 
@@ -3021,7 +3160,7 @@ the device is reserved: read the booking until `status` is `reserved`.
 | leaseSeconds | integer? | How long to hold it once attached, from 1 to the hub's [`lease-max`](fleet-device-control.md#limits-the-hub-sets), an hour unless the operator changed it. Left out, the hub's `lease-default`; a hub without one refuses. |
 | maxLeaseSeconds | integer? | The longest `renew` may reach; at least `leaseSeconds`, at most `lease-max`. |
 | runId | string? | Groups bookings of one run, in the same form as the id, at most an hour old. |
-| waitSeconds | integer? | How long to queue for a busy device, or to wait for one whose Mac is away, 0 (default) to 300. A device that comes back unchanged is taken under its new revision; the receipt keeps the one you sent. |
+| waitSeconds | integer? | How long to queue for a busy device, or to wait for one whose Mac is away, from 0 to the hub's [`queue-wait-max`](fleet-configuration.md#how-long-a-request-waits), 300 unless the operator changed it. Left out, the hub's `queue-wait`, and 0 without one. A device that comes back unchanged is taken under its new revision; the receipt keeps the one you sent. |
 | require | string? | What the device must be, written as `require` of `explain`. Checked once, when the booking is made; for a device whose Mac is away, when it is back. |
 | metadata | map? | Up to 16 texts for the [operator's program](fleet-admission.md#tell-the-program-more), and for nothing else. A repeated call may change it. |
 
@@ -3178,6 +3317,7 @@ The token's bookings that have not ended.
 | items[].runId | string\|null | Its run. |
 | items[].status | string | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
+| items[].reason | string\|null | As in a receipt. |
 | items[].release | object\|null | As in a receipt; `null` before the end. |
 | items[].sessionId | string | The device. |
 | items[].revision | string | Its revision. |
@@ -3189,6 +3329,7 @@ The token's bookings that have not ended.
 | items[].bootReplyMs | integer\|null | As in a receipt. |
 | items[].queuePosition | integer\|null | As in a receipt. |
 | items[].priority | integer | As in a receipt. |
+| items[].waitSeconds | integer? | As in a receipt. |
 | items[].queueMs | integer\|null | As in a receipt. |
 | items[].attachMs | integer\|null | As in a receipt. |
 | items[].maxLeaseSeconds | integer | As in a receipt. |
@@ -3257,15 +3398,16 @@ restart. Percentiles appear from five samples.
 
 What the hub keeps about its Macs and bookings, for whoever runs it
 ([running the hub](fleet-operations.md#operational-history-over-https)). An administrator reads it
-from a signed-in browser, any other program with an operations token. All four routes are reads;
-a hub that cannot read its history answers `503`.
+from a signed-in browser, any other program with an operations token. An administrator token reads
+the events and the usage. All four routes are reads; a hub that cannot read its history answers
+`503`.
 
 ### `GET /api/operations/events`
 
 The events `tether-hub logs` prints, oldest first. Without `after`, the latest ones; with it,
 those since an earlier reply.
 
-**Callers:** admin, operations token.
+**Callers:** admin, operations token, administrator token.
 
 **Status**
 
@@ -3280,11 +3422,11 @@ those since an earlier reply.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | lines | integer? | How many, 1 to 512. |
-| since | integer? | Only events from this time on, in seconds since 1970. |
+| since | string? | Only events from this time on, in seconds since 1970, or from this long ago, such as `10m`, `2h` or `3d` (up to `400d`). |
 | after | string? | The `cursor` of an earlier reply. |
 | event | string? | Only events of this name, such as `booking.released`. |
 | host | string? | Only events about this Mac, by name or id. |
-| format | "json"\|"csv"? | `json` (default) or comma-separated values. |
+| format | "json"\|"csv"\|"text"? | `json` (default), comma-separated values, or JSON with `text`. |
 
 **Reply `200`**
 
@@ -3294,6 +3436,7 @@ those since an earlier reply.
 | cursor | string | What `after` takes to read on. |
 | truncated | boolean | Whether older events were left out. |
 | more | boolean | Whether more events wait after this reply. |
+| text | string? | With `format=text`: the events as `tether-hub logs` prints them. |
 
 **Reply `200` (`text/csv`)**
 
@@ -3398,7 +3541,7 @@ on the paused Mac), `device.unavailable` and `alert.failed` (`label` is the dest
 What finished bookings used, as `tether hub usage` counts it. Refusals are counted per token, so
 the groups hold them only with `by=token`.
 
-**Callers:** admin, operations token.
+**Callers:** admin, operations token, administrator token.
 
 **Status**
 
@@ -3413,7 +3556,7 @@ the groups hold them only with `by=token`.
 | --- | --- | --- |
 | since | string? | How far back, such as `90m`, `24h` or `7d` (default), up to `400d`. |
 | by | "mac"\|"member"\|"token"\|"model"? | What to group by; `mac` by default. |
-| format | "json"\|"csv"? | `json` (default) or comma-separated values. |
+| format | "json"\|"csv"\|"text"? | `json` (default), comma-separated values, or JSON with `text`. |
 
 **Reply `200`**
 
@@ -3438,8 +3581,624 @@ the groups hold them only with `by=token`.
 | groups[].refusals | integer | Refused bookings. |
 | groups[].queue_ms | Percentiles | Time in the queue. |
 | groups[].connect_ms | Percentiles | Time until the device was ready. |
+| text | string? | With `format=text`: the figures as `tether-hub usage` prints them. |
 
 **Reply `200` (`text/csv`)**
+
+## Hub administration
+
+What an administrator does without the fleet page. `tether-fleet admin`
+([from another computer](fleet-hub.md#from-another-computer)) calls these routes with an
+administrator token, and `tether hub` offers the same on the hub's own computer.
+
+An administrator token works only while the setting `admin-tokens` is on, and stops at once when it
+expires or is revoked, or when its owner is no longer an administrator. It is taken over HTTPS or
+from the hub's own computer; anywhere else the answer is `403`. A proxy in front of the hub has to
+send one `X-Forwarded-Proto: https`. When a request carries a token, a
+cookie beside it counts for nothing. The events have every use, by the token's id, with
+equal reads joined for an hour. A signed-in
+administrator uses the same routes with the cookie, and with an `origin` header where something
+changes.
+
+### `GET /api/v1/admin/status`
+
+What `tether-hub status --json` prints, without the path of the database: the hub, its Macs, the
+bookings, the storage. [What the hub is doing](fleet-operations.md#what-the-hub-is-doing) names the
+fields.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The status now. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| . | map | The status; with `format=text` also `text`. |
+
+### `GET /api/v1/admin/settings`
+
+Every setting of the running hub with the value in force. A secret, a path or a program is only
+`set` or `not set`; its value, its length and its parts are in no reply.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The settings. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| settings | [object] | One entry for each setting, variable and settings file. |
+| settings[].key | string | Its name: a [setting](fleet-configuration.md), a variable or a file. |
+| settings[].value | string | The value in force, or `set` or `not set`. |
+| settings[].source | "default"\|"file"\|"variable"\|"option" | Where the value comes from. |
+| settings[].applies | "live"\|"restart" | Whether a change applies at once or after a restart. |
+| settings[].restart_needed | boolean | Whether the settings file has another value that waits for a restart. |
+| file_refused | boolean | Whether the hub refuses the settings file as it is now, and keeps the values above. |
+| text | string? | With `format=text`. |
+
+### `GET /api/v1/admin/holds`
+
+Who holds a device and who waits for one, oldest first. Nothing in it is about the screen. Someone
+who paired with a Mac directly is known to that Mac only and is not listed.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The holds now. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| holds | [object] | The holds and the requests that wait. |
+| holds[].id | string | The hold's id, which a release takes. It stays the same until the hold ends. |
+| holds[].kind | "booking"\|"token"\|"flow"\|"person" | A booking, a direct connection with a token, one that a run opened for a flow, or a person in the browser. |
+| holds[].state | "held"\|"waiting"\|"ending" | Whether it has the device, waits for one, or is over while the Mac cleans up. |
+| holds[].host | string\|null | The Mac's id; `null` for a request that takes a device on any of several. |
+| holds[].host_name | string\|null | Its name. |
+| holds[].device | string\|null | The device's id on its Mac. |
+| holds[].device_name | string\|null | Its name. |
+| holds[].holder | string\|null | The name of the token, or of the person. |
+| holds[].token | string\|null | The token's id. |
+| holds[].person | string\|null | The id of the person, or of the token's owner. |
+| holds[].run | string\|null | The run the booking named. |
+| holds[].booking | string\|null | The booking's id. |
+| holds[].since | integer | Since when, in seconds since 1970. |
+| holds[].until | integer\|null | When it ends unless it is renewed. |
+| text | string? | With `format=text`. |
+
+### `POST /api/v1/admin/holds/release`
+
+Ends holds and waiting requests, the way each ends otherwise: the Mac stops what runs and cleans
+the device before anyone else gets it. The body names them in exactly one way: `holds`, `token`,
+`run`, `host` or `all`. A waiting request that takes a device on any of several Macs has no Mac
+yet, so `host` does not match it. The answer comes at once; read how each device came out with the
+reply's `id`.
+
+The holder hears that an administrator ended it, with the reason: a booking's
+[receipt](#shape-booking) has the code `ended_by_operator` and `reason`. A person in the browser is
+told that an administrator ended the session, without the reason.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 202 | The holds are being ended. `items` is empty when none matches. |
+| 400 | Not one way to name the holds, an unknown field, or a reason that is too long. |
+| 404 | The fleet has no such Mac, or a hold in `holds` is unknown or over. Nothing was released. |
+| 409 | More than one hold matches and `yes` is missing. Nothing was released. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| holds | [string]? | The ids of holds. |
+| token | string? | Everything held or waited for with this token, by its id. |
+| run | string? | Everything of this run. |
+| host | string? | Everything on this Mac, by its id or name. |
+| all | boolean? | `true` for everything that is [listed](#get-apiv1adminholds). Someone who paired at the Mac itself is not. |
+| yes | boolean? | `true` to end more than one. |
+| reason | string? | Why, for the holders and the events, up to 200 characters. |
+
+**Reply `202`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| id | string | What `GET /api/v1/admin/releases/:id` takes. |
+| settled | boolean | Whether every `result` is final. |
+| items | [object] | The holds that are being ended, as [listed](#get-apiv1adminholds) when you asked. |
+| items[].id | string | The hold's id, which a release takes. It stays the same until the hold ends. |
+| items[].kind | "booking"\|"token"\|"flow"\|"person" | A booking, a direct connection with a token, one that a run opened for a flow, or a person in the browser. |
+| items[].state | "held"\|"waiting"\|"ending" | Whether it has the device, waits for one, or is over while the Mac cleans up. |
+| items[].host | string\|null | The Mac's id; `null` for a request that takes a device on any of several. |
+| items[].host_name | string\|null | Its name. |
+| items[].device | string\|null | The device's id on its Mac. |
+| items[].device_name | string\|null | Its name. |
+| items[].holder | string\|null | The name of the token, or of the person. |
+| items[].token | string\|null | The token's id. |
+| items[].person | string\|null | The id of the person, or of the token's owner. |
+| items[].run | string\|null | The run the booking named. |
+| items[].booking | string\|null | The booking's id. |
+| items[].since | integer | Since when, in seconds since 1970. |
+| items[].until | integer\|null | When it ends unless it is renewed. |
+| items[].result | "released"\|"cleaning"\|"unreachable"\|"refused" | What became of it. |
+| items[].message | string\|null | With `refused`: why. |
+| text | string? | With `format=text`. |
+
+**Reply `409`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| error | string | How many match. |
+| matches | [string] | A line for each of the first 20. |
+| more | integer | How many more there are. |
+
+### `GET /api/v1/admin/releases/:id`
+
+How far a release is. `cleaning` means that the hold is over and the Mac has not yet said that the
+device is clean; `released` that it has. `unreachable` means that the Mac is away: it keeps the
+device closed by its own rules, and the hub cannot say when it is free. `refused` means that the
+session was not ended. After a minute the hub stops waiting for a Mac, and `cleaning` stays. The
+hub forgets a release after ten minutes and when it restarts.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The release. |
+| 404 | The hub does not know this release, or no longer. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| id | string | What `GET /api/v1/admin/releases/:id` takes. |
+| settled | boolean | Whether every `result` is final. |
+| items | [object] | The holds that are being ended, as [listed](#get-apiv1adminholds) when you asked. |
+| items[].id | string | The hold's id, which a release takes. It stays the same until the hold ends. |
+| items[].kind | "booking"\|"token"\|"flow"\|"person" | A booking, a direct connection with a token, one that a run opened for a flow, or a person in the browser. |
+| items[].state | "held"\|"waiting"\|"ending" | Whether it has the device, waits for one, or is over while the Mac cleans up. |
+| items[].host | string\|null | The Mac's id; `null` for a request that takes a device on any of several. |
+| items[].host_name | string\|null | Its name. |
+| items[].device | string\|null | The device's id on its Mac. |
+| items[].device_name | string\|null | Its name. |
+| items[].holder | string\|null | The name of the token, or of the person. |
+| items[].token | string\|null | The token's id. |
+| items[].person | string\|null | The id of the person, or of the token's owner. |
+| items[].run | string\|null | The run the booking named. |
+| items[].booking | string\|null | The booking's id. |
+| items[].since | integer | Since when, in seconds since 1970. |
+| items[].until | integer\|null | When it ends unless it is renewed. |
+| items[].result | "released"\|"cleaning"\|"unreachable"\|"refused" | What became of it. |
+| items[].message | string\|null | With `refused`: why. |
+| text | string? | With `format=text`. |
+
+### `GET /api/v1/admin/hosts`
+
+The Macs, without their devices.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The Macs. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| hosts | [object] | One entry for each Mac. |
+| hosts[].id | string | The Mac's id. |
+| hosts[].name | string | Its name. |
+| hosts[].connected | boolean | Whether it is connected. |
+| hosts[].agent_draining | boolean | Whether it is paused for agents. |
+| hosts[].agent_slots | integer\|null | How many devices agents hold, reserve or are giving back there; `null` while it is away. |
+| hosts[].tether_version | string\|null | The Tether version on it, while connected. |
+| hosts[].last_seen | integer\|null | When it was last connected, in seconds since 1970. |
+| hosts[].level | string | Its load, such as `calm`; `unknown` without a recent report. |
+| hosts[].free | integer\|null | Devices free now. |
+| hosts[].total | integer\|null | Devices it lists. |
+| text | string? | With `format=text`. |
+
+### `POST /api/v1/admin/hosts/:host/drain`
+
+Pauses the Mac for agents: nobody gets a new hold there, and those that run go on to their end.
+A Mac has exactly one pool, so this also pauses its pool.
+`:host` is the Mac's id or its name. It needs no body.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Done. |
+| 404 | The fleet has no such Mac. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| host | string | The Mac's id. |
+| host_name | string | Its name. |
+| draining | boolean | `true`: the Mac is paused. |
+| text | string? | With `format=text`. |
+
+### `POST /api/v1/admin/hosts/:host/resume`
+
+Lets agents use the Mac again. `:host` is the Mac's id or its name. It needs no body.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Done. |
+| 404 | The fleet has no such Mac. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| host | string | The Mac's id. |
+| host_name | string | Its name. |
+| draining | boolean | `false`: the Mac is not paused. |
+| text | string? | With `format=text`. |
+
+### `GET /api/v1/admin/pools`
+
+The pool of each Mac: what waits there and what is free. A Mac that keeps devices ready also has
+`warm`, with `ready`, `preparing` and `target`.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The pools. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| pools | [object] | One entry for each Mac. |
+| pools[].host | string | The Mac's id. |
+| pools[].host_name | string | Its name. |
+| pools[].connected | boolean | Whether it is connected. |
+| pools[].draining | boolean | Whether it is paused for agents. |
+| pools[].queue | object | The requests that wait. |
+| pools[].queue.waiting | integer | How many. |
+| pools[].queue.oldest_seconds | integer\|null | How long the oldest has waited. |
+| pools[].mode | string? | While connected: `shared`, `agents_only` or `single_use`. |
+| pools[].agents | boolean? | While connected: whether the Mac allows agents. |
+| pools[].free | integer? | While connected: devices free now. |
+| pools[].total | integer? | While connected: devices it lists. |
+| text | string? | With `format=text`. |
+
+### `GET /api/v1/admin/devices`
+
+Every device the hub knows, with its tags from its Mac and [from the hub](fleet-macs.md#tags-from-the-hub).
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The devices, Mac by Mac. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| devices | [object] | One entry for each device. |
+| devices[].host | string | The Mac's id. |
+| devices[].host_name | string | Its name. |
+| devices[].device | string | The device's id on its Mac. |
+| devices[].session | string | Its id in the device API, the `sessionId` there. |
+| devices[].name | string\|null | Its name; `null` while the hub knows only its id. |
+| devices[].kind | string\|null | `simulator`, `emulator` or `physical`. |
+| devices[].platform | string\|null | `iOS`, `Android` and so on. |
+| devices[].state | "listed"\|"away"\|"unseen" | `listed` by its Mac now; `away` when it or its Mac left less than a day ago; `unseen` when the hub knows only the tags it was given. |
+| devices[].mac_tags | [string]\|null | The tags from its Mac; `null` with `unseen`. |
+| devices[].hub_tags | [string] | The tags from the hub. |
+| devices[].applies | boolean | `false` when another device has this id now, so that the hub's tags do not count. |
+| text | string? | With `format=text`. |
+
+### `GET /api/v1/admin/devices/:device/tags`
+
+One device's tags. `:device` is its `session`, or `<mac>/<device>` with the id or name of each and
+the slash as `%2F`; the device's id or name alone will do while only one device has it. When several
+have it the answer is `409`, with a line for each of the first 20 in `matches`.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The tags. |
+| 404 | The hub knows no such device. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| host | string | The Mac's id. |
+| host_name | string | Its name. |
+| device | string | The device's id on its Mac. |
+| session | string | Its id in the device API, the `sessionId` there. |
+| name | string\|null | Its name; `null` while the hub knows only its id. |
+| kind | string\|null | `simulator`, `emulator` or `physical`. |
+| platform | string\|null | `iOS`, `Android` and so on. |
+| state | "listed"\|"away"\|"unseen" | `listed` by its Mac now; `away` when it or its Mac left less than a day ago; `unseen` when the hub knows only the tags it was given. |
+| mac_tags | [string]\|null | The tags from its Mac; `null` with `unseen`. |
+| hub_tags | [string] | The tags from the hub. |
+| applies | boolean | `false` when another device has this id now, so that the hub's tags do not count. |
+| text | string? | With `format=text`. |
+
+### `PUT /api/v1/admin/devices/:device/tags`
+
+Gives the device exactly these tags from the hub, in place of those it had from there. An empty list
+takes them off. The tags of its Mac stay. Holds go on; a booking that waits is decided by the new
+tags at once, and may end with `requirements` or `pool_refused`.
+
+A device the hub has not seen is named `<mac>/<device id>`, and the tags count once its Mac lists it.
+The answer is `409` for a single-use device, for a name that several devices have, and when 256
+devices of the Mac have tags from the hub.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Done. |
+| 400 | No list, an unknown field, a word that is no tag, one tag twice, or more than 16. |
+| 404 | The hub knows no such device or Mac. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tags | [string] | Up to 16 tags: a lowercase letter or digit, then letters, digits, dots, underscores or hyphens, 32 characters at most. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| host | string | The Mac's id. |
+| host_name | string | Its name. |
+| device | string | The device's id on its Mac. |
+| session | string | Its id in the device API, the `sessionId` there. |
+| name | string\|null | Its name; `null` while the hub knows only its id. |
+| kind | string\|null | `simulator`, `emulator` or `physical`. |
+| platform | string\|null | `iOS`, `Android` and so on. |
+| state | "listed"\|"away"\|"unseen" | `listed` by its Mac now; `away` when it or its Mac left less than a day ago; `unseen` when the hub knows only the tags it was given. |
+| mac_tags | [string]\|null | The tags from its Mac; `null` with `unseen`. |
+| hub_tags | [string] | The tags from the hub. |
+| applies | boolean | `false` when another device has this id now, so that the hub's tags do not count. |
+| text | string? | With `format=text`. |
+
+### `GET /api/v1/admin/tokens`
+
+Every token of the workspace. A token itself is never shown. The token of a Mac that was added with
+`tether-hub host add` belongs to nobody and is not listed.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The tokens. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokens | [object] | The tokens. |
+| tokens[].id | string | The token's id, which a revocation takes. |
+| tokens[].label | string | The name its owner gave it. |
+| tokens[].kind | string | `administrator`, `mac`, `operations`, `devices`, `builds` or `read`. |
+| tokens[].person | string | Its owner's id. |
+| tokens[].person_name | string | Its owner's name. |
+| tokens[].host | string\|null | For a Mac's token, the Mac's id. |
+| tokens[].created | integer\|null | When it was made, in seconds since 1970; `null` for a token from an old hub. |
+| tokens[].last_used | integer\|null | When it was used last, or `null` when the hub has seen no use. |
+| tokens[].expires | integer\|null | When it stops working, or `null` for never. |
+| text | string? | With `format=text`. |
+
+### `POST /api/v1/admin/tokens`
+
+Makes an administrator token for the signed-in administrator. A token cannot make another. While
+the setting `admin-tokens` is off the answer is `409`.
+
+**Callers:** admin.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The token. It is in this reply and is never shown again. |
+| 400 | No name, or a lifetime that is not 1 to 90 days. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| name | string | What to call it. |
+| days | integer | How long it works, 1 to 90. |
+| person | string? | Your own id. Only the hub's own computer can name someone else. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| id | string | The token's id. |
+| token | string | The token. |
+| person | string | Whose it is. |
+| expires | integer | When it stops working, in seconds since 1970. |
+| text | string? | With `format=text`. |
+
+### `POST /api/v1/admin/tokens/revoke`
+
+Revokes tokens and ends what they hold and their connections. The body names them in exactly one
+way: `tokens`, `unused_for` or `person`. The token of a Mac goes only by its id, and only for a
+signed-in administrator, because the Mac leaves the fleet with it.
+
+**Callers:** admin, administrator token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Revoked. `revoked` is empty when none matches. |
+| 400 | Not one way to name the tokens, or an unknown field. |
+| 403 | An administrator token named the token of a Mac. Nothing was revoked. |
+| 404 | A token is unknown, or nobody has the id in `person`. Nothing was revoked. |
+| 409 | More than one token matches and `yes` is missing. Nothing was revoked. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| format | "text"? | Adds `text`: the reply as the commands print it. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| tokens | [string]? | The ids of tokens. |
+| unused_for | string? | Every token without a use for this long, such as `90d`. |
+| person | string? | Every token of this person, by their id. |
+| yes | boolean? | `true` to revoke more than one. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| revoked | [object] | The tokens that no longer work. |
+| revoked[].id | string | The token's id, which a revocation takes. |
+| revoked[].label | string | The name its owner gave it. |
+| revoked[].kind | string | `administrator`, `mac`, `operations`, `devices`, `builds` or `read`. |
+| revoked[].person | string | Its owner's id. |
+| revoked[].person_name | string | Its owner's name. |
+| revoked[].host | string\|null | For a Mac's token, the Mac's id. |
+| text | string? | With `format=text`. |
+
+**Reply `409`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| error | string | How many match. |
+| matches | [string] | A line for each of the first 20. |
+| more | integer | How many more there are. |
 
 ## Live views
 
@@ -3690,7 +4449,7 @@ later, for as long as the hub [keeps usage](fleet-operations.md#usage).
 | items[].run_id | string\|null | The run the booking named. |
 | items[].ends_in_seconds | integer? | For a session under way that has an end: how long it lasts unless it is renewed. |
 | items[].ended | integer? | When it ended, in seconds since 1970. |
-| items[].reason | string? | Why it ended, as a code: `ended`, `cancelled`, `lease-expired`, `revoked`, `unavailable`, `unconfirmed`, `device-absent` (the Mac no longer has the device) or `mac-lost`. |
+| items[].reason | string? | Why it ended, as a code: `ended`, `cancelled`, `lease-expired`, `revoked`, `unavailable`, `unconfirmed`, `device-absent` (the Mac no longer has the device), `mac-lost` or `ended-by-administrator`. |
 | items[].owner | string\|null? | For administrators: the member; `null` when they have left the team. |
 | next_cursor | string\|null | Where the next page starts; `null` on the last. |
 
@@ -3915,6 +4674,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | email | string | Their email address. |
 | role | "admin"\|"developer"\|"qa"\|"viewer" | Their role. |
 | joined | integer | When they joined, in seconds since 1970. |
+| picture | string\|null | The path of [their picture](#get-apiv1peopleidpictureversion), if they have one. |
 
 ### Shape `PendingLink`
 
@@ -3962,6 +4722,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | restart_with_build | boolean | Whether it restarts a device together with the build under test. |
 | service_tiers | [string]? | The service tiers it starts a simulator with. Left out when it takes all of them. |
 | watching | boolean? | `false` when nobody may open a live view of its devices; otherwise left out. |
+| system | "linux-x86_64"\|"linux-arm64"? | What it runs when it is not a Mac: [a Linux machine](fleet-configuration.md#an-android-worker-without-a-mac) that serves Android emulators to agents. Left out for a Mac. |
 | capacity | object? | How much runs on it, as the Mac last said, with [its own limits](fleet-sessions.md#limits-of-a-mac). Left out for an older Mac. |
 | capacity.ios | PlatformCapacity | Its simulators. |
 | capacity.android | PlatformCapacity | Its Android emulators. |
@@ -4047,7 +4808,8 @@ sentence. `by` says whether the `hub` or the `mac` refused, and `missing_bytes`,
 | os_version | string? | The system version. |
 | service_tier | string? | The service tier its Mac gives it. |
 | capabilities | [string]? | What it can do. |
-| tags | [string]? | The tags its Mac gives it, up to 32. Left out when it has none. |
+| tags | [string]? | Its tags: up to 32 from its Mac and up to 16 from the hub. Left out when it has none. |
+| tag_sources | map? | For each tag who gives it: `mac`, `hub` or both, in a list. Left out when the hub gives none. |
 | state | string | `booted`, `shutdown`, `unavailable` and so on. |
 | model | string? | Its model. |
 | unavailable_reason | string? | Why it cannot be used. |
@@ -4067,6 +4829,12 @@ sentence. `by` says whether the `hub` or the `mac` refused, and `missing_bytes`,
 | favorite | boolean? | Whether it is your favorite (signed-in listings only). |
 | hidden | boolean? | Whether the team hid it (signed-in listings, when it has team settings). |
 | form_factor | string? | The kind of device the team chose (signed-in listings). |
+| traits | object? | What its Mac [measured](fleet-device-control.md#what-the-mac-measures) of it. Left out when it measured nothing. |
+| traits.abi | [string]? | The architectures it runs, its own first. |
+| traits.gpu | string? | `hardware` or `software`. |
+| traits.form | string? | `phone`, `tablet`, `foldable`, `watch`, `tv` or `headset`. |
+| traits.model_key | string? | Its model's one name on every Mac, such as `google/pixel-9`. |
+| traits.retention | string? | `discarded` when it is deleted after one lease, otherwise `kept`. |
 | lab | object? | Only an enrolled [lab phone](fleet-lab-phones.md). |
 | lab.tags | [string] | The operator's tags. |
 | lab.state | string | `ready`, `held`, `cleaning`, `absent` or `blocked`. |
@@ -4078,10 +4846,12 @@ For a signed-in member, a session in which a build from the library was installe
 
 ### Shape `DeviceRow`
 
-A device as `GET /api/v1/devices` lists it. A draining agent, disposable workers and device
-profiles add: `agentDraining` and `agentHeld` (booleans), `workerImage` (string), `baseline` (what
+A device as `GET /api/v1/devices` lists it. A Mac that is paused for agents, disposable workers and
+device profiles add: `agentDraining` (an administrator paused it) or `updating` (Tether on the Mac
+is being updated), each with `agentHeld` (booleans), `workerImage` (string), `baseline` (what
 a disposable worker's device was made from, as [`GET /api/v1/baselines`](#get-apiv1baselines) lists
-it, without `workers`) and `declared` (the operator's labels). A device that others wait for has
+it, without `workers`) and `declared` (the operator's labels). `conflicts` (array of strings) names
+the labels where the operator declared something else than the Mac measured. A device that others wait for has
 `queue`: how many are `waiting` and the highest `priority` among them (integers).
 
 **Fields**
@@ -4104,9 +4874,17 @@ it, without `workers`) and `declared` (the operator's labels). A device that oth
 | serviceTier | string\|null | The service tier its Mac gives it. |
 | model | string\|null | Its model. |
 | capabilities | [string] | What it can do. `files`, `ports` and `adb` (Android) say what a hold's [lease channel](fleet-files-and-ports.md) can do. |
-| tags | [string]? | The tags its Mac gives it. Left out when it has none. |
+| tags | [string]? | Its tags, from its Mac and from the hub. Left out when it has none. |
+| tagSources | map? | For each tag who gives it: `mac`, `hub` or both, in a list. Left out when the hub gives none. |
+| traits | object? | What its Mac [measured](fleet-device-control.md#what-the-mac-measures) of it. A field it did not measure is left out, and so is `traits` when it measured nothing. |
+| traits.abi | [string]? | The architectures it runs, its own first: `arm64-v8a` on Android, `arm64` on a simulator. |
+| traits.gpu | string? | `hardware` or `software`. |
+| traits.form | string? | `phone`, `tablet`, `foldable`, `watch`, `tv` or `headset`. |
+| traits.modelKey | string? | Its model's one name on every Mac, such as `google/pixel-9`. `model` takes it too. |
+| traits.retention | string? | `discarded` when it is deleted after one lease, otherwise `kept`. |
 | serviceTiers | [string]? | A simulator's: the service tiers its Mac starts it with. Left out when the Mac takes all of them. |
 | watching | boolean? | `false` when nobody may open a live view of it; otherwise left out. |
+| hostSystem | "linux-x86_64"\|"linux-arm64"? | What the machine that has it runs when that is not a Mac. |
 | startSeconds | integer? | The longest a start of it may take, when its Mac allows more than the usual 360 seconds. |
 | hidden | boolean | Whether the team hid it. |
 | favorite | boolean | Whether the token's owner marked it. |
@@ -4121,6 +4899,7 @@ it, without `workers`) and `declared` (the operator's labels). A device that oth
 | missing | [string]? | Likewise: what was asked and is not met. |
 | restartWithBuild | boolean? | Whether its Mac restarts it together with the build under test; left out when it cannot. |
 | idleTimeoutSeconds | integer? | How long an agent's hold lasts without a request; left out at five minutes. |
+| queueWaitSeconds | integer? | What a claim or booking that names no wait queues for, from the hub's [`queue-wait`](fleet-configuration.md#how-long-a-request-waits); left out when the hub has none. |
 | maxLeaseSeconds | integer? | The longest a booking of this device can last; left out at the usual hour. |
 | lab | map? | Only a lab phone: its `tags`, `state` and `form`, and the `reason` when it is absent. |
 | connectMs | object\|null? | How long finished bookings of this model on this Mac took to be ready. |
@@ -4141,7 +4920,7 @@ it, without `workers`) and `declared` (the operator's labels). A device that oth
 | Field | Type | Meaning |
 | --- | --- | --- |
 | status | string | `pending`, `reserved` (attach within 15 seconds), `attaching`, `attached`, `cancelling`, then `cancelled`, `ended`, `expired`, `busy`, `unavailable`, `revoked` or `unconfirmed`. |
-| code | string\|null | While `pending`, what it waits for, such as `held` or `host_pressure`; once over, why it ended, such as `queue_expired`, `attach_expired` or `hold_ended`. See the [codes](#codes). |
+| code | string\|null | While `pending`, what it waits for, such as `held` or `host_pressure`; once over, why it ended, such as `queue_expired`, `attach_expired`, `hold_ended` or `ended_by_operator`. See the [codes](#codes). |
 | sessionId | string | The device. |
 | revision | string | Its revision. |
 | grant | string\|null | How the Mac answered the claim; `ready` when it granted it. |
@@ -4151,6 +4930,7 @@ it, without `workers`) and `declared` (the operator's labels). A device that oth
 | firstReplyMs | integer\|null | Milliseconds to the first reply. |
 | bootReplyMs | integer\|null | Milliseconds to the first boot reply. |
 | queuePosition | integer\|null | Your place while `pending`. |
+| waitSeconds | integer? | Only when the booking named no wait and the hub's [`queue-wait`](fleet-configuration.md#how-long-a-request-waits) gave it one: the seconds it queues. |
 | priority | integer | What the [operator's program](fleet-admission.md) gave the booking; 0 without one. |
 | metadata | "used"\|"ignored"? | Only when you sent metadata: whether the hub has a program that read it. |
 | queueMs | integer\|null | Milliseconds in the queue. |
@@ -4159,6 +4939,7 @@ it, without `workers`) and `declared` (the operator's labels). A device that oth
 | leaseSeconds | integer\|null | How long it lasts, once attached. |
 | expiresAt | integer\|null | When it ends, in seconds since 1970. |
 | attachBy | integer\|null | When the reservation lapses. |
+| reason | string\|null | With `ended_by_operator`: what the administrator said about it, or `null`. |
 | release | object\|null | Once a booking that had the device is over: whether its Mac let the device go. |
 | release.state | "pending"\|"done"\|"unconfirmed" | `done` when the Mac confirmed it or no longer lists the hold. `unconfirmed` when the hub cannot say, 30 seconds after the end or once the Mac is gone. |
 | release.at | integer | Since when, in seconds since 1970. |
@@ -4189,9 +4970,10 @@ A Mac that serves agents.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | host | string | The Mac's name. |
-| state | "online"\|"paused"\|"offline" | `paused` when the operator paused it for new holds. |
+| state | "online"\|"paused"\|"offline" | `paused` when the operator paused it for new holds, or while Tether on it is updated. |
 | seenAt | integer\|null | When the hub last heard from it, in seconds since 1970. |
 | capacity | "free"\|"busy"\|"full"\|"unknown" | `free` when a device can be taken now, `busy` when every device is taken, `full` when the Mac itself takes no more. |
+| system | "linux-x86_64"\|"linux-arm64"? | What it runs when it is not a Mac; left out while it is away. |
 | platforms | [object] | What it can run. Empty for a Mac that was away when the hub started. |
 | platforms[].platform | "ios"\|"android" | The platform. |
 | platforms[].available | boolean\|null | Whether it can run it now; `null` when the Mac does not say. |

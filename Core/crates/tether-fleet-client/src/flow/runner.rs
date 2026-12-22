@@ -15,14 +15,16 @@ use super::Bindings;
 use super::format::{Flow, Step};
 use super::live::FrameResult;
 use super::record::Recording;
-use super::report::{Case, Evidence, Problem};
+use super::report::{Case, Evidence, HUB_VARIABLES, Problem};
 use tether_core::flow;
 use tether_core::flow::selector::Snapshot;
+use tether_hub_link::launch_defaults;
 
 mod fleet;
 pub use fleet::external;
 pub(super) use fleet::run_fleet;
 pub(super) use fleet::supervise_at_interval;
+pub(super) use fleet::{Held, Waited, refused_as, with_device};
 
 #[cfg(test)]
 mod motion_tests;
@@ -53,6 +55,15 @@ trait Driver {
     fn activity(&mut self, _: usize, _: &Step, _: Option<bool>) -> Result<(), Problem> {
         Ok(())
     }
+
+    /// What the hub said it added to the launch that just failed. The app may have started with
+    /// it all the same.
+    fn refused_launch_note(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Ends everything this device shares with others. No step follows.
+    fn withhold(&mut self) {}
 }
 
 struct Runner<'a, Control = Local> {
@@ -66,11 +77,17 @@ struct Runner<'a, Control = Local> {
     launches: Launches,
 }
 
-/// The launch defaults of the flow being run, and the apps whose variables a device went without.
+/// The launch defaults of the flow being run, the apps whose variables a device went without,
+/// and what the hub last said it added to a launch.
 #[derive(Default)]
 struct Launches {
     defaults: Option<std::sync::Arc<super::launch_defaults::Applied>>,
     noted: Vec<String>,
+    hub: Option<String>,
+    /// Cancelled when an app got variables of the hub in a run that did not begin private. All
+    /// devices of the run and its [`Recording`] share it: none of them sends anything of the
+    /// run after that but its outcome.
+    exposed: CancellationToken,
 }
 
 #[derive(Clone, Copy)]
@@ -280,11 +297,19 @@ impl<Control: Driver> Runner<'_, Control> {
     }
 
     fn run_steps(&mut self, index: usize, flow: &Flow, case: &mut Case) {
+        if self.launches.exposed.is_cancelled() {
+            self.withhold();
+        }
         self.share_frame(true);
         self.launches.defaults.clone_from(&flow.launch_defaults);
         let start = Instant::now();
         case.status = "passed";
         for (number, step) in flow.steps.iter().enumerate() {
+            if self.launches.exposed.is_cancelled() {
+                self.withhold();
+                case.fail(Problem::environment(HUB_VARIABLES));
+                break;
+            }
             if let Err(problem) = self.driver.activity(number, step, None) {
                 case.fail(problem);
                 break;
@@ -301,7 +326,14 @@ impl<Control: Driver> Runner<'_, Control> {
             }
             .perform(step, step.viewport.or(flow.viewport), &mut evidence);
             if outcome.is_err() && evidence.message.is_none() {
-                evidence.message = self.driver.connection_loss();
+                evidence.message = if outcome
+                    .as_ref()
+                    .is_err_and(|problem| problem.message.ends_with(HUB_VARIABLES))
+                {
+                    Some(HUB_VARIABLES)
+                } else {
+                    self.driver.connection_loss()
+                };
             }
             if outcome.is_err()
                 && let Some(lines) = flow.expect_lines.get(number)
@@ -309,6 +341,12 @@ impl<Control: Driver> Runner<'_, Control> {
                 super::report::locate_failed_checks(&mut evidence, lines);
             }
             case.record(&step.name, step_start.elapsed(), outcome.is_ok(), evidence);
+            if let Some(note) = self.launches.hub.take() {
+                case.note_step(note);
+            }
+            if self.launches.exposed.is_cancelled() {
+                self.withhold();
+            }
             let reported = self.driver.activity(number, step, Some(outcome.is_ok()));
             if let Some(watch) = &mut self.watch {
                 watch.finish(step, outcome.is_ok());
@@ -346,6 +384,7 @@ impl<Control: Driver> Runner<'_, Control> {
         let first = self.attempt(index, flow, case, options.artifacts, share);
         for number in 1..=options.retries {
             if case.last_outcome() != "product"
+                || self.launches.exposed.is_cancelled()
                 || self.driver.connection_loss().is_some()
                 || self.cancelled.is_some_and(CancellationToken::is_cancelled)
             {
@@ -373,7 +412,7 @@ impl<Control: Driver> Runner<'_, Control> {
             Some(problem) => problem.kind == "product",
             None => share,
         };
-        let screenshot = if capture && !self.private {
+        let screenshot = if capture && !self.private && !self.launches.exposed.is_cancelled() {
             match self.call(Tool::Screenshot, json!({"format":"png"})) {
                 Ok(image) => Some(image),
                 Err(_) => {
@@ -579,7 +618,35 @@ impl<Control: Driver> Runner<'_, Control> {
                 self.launches.noted.push(app.to_owned());
             }
         }
-        self.driver.perform(tool, args, self.private)
+        let result = self.driver.perform(tool, args, self.private);
+        if tool == Tool::LaunchApp {
+            // The names a hub added from its own launch defaults belong in the run's record.
+            self.launches.hub = match &result {
+                Ok(result) => render::texts(result)
+                    .iter()
+                    .find_map(|text| launch_defaults::note_in(text))
+                    .map(str::to_owned),
+                Err(_) => self.driver.refused_launch_note(),
+            };
+            let variables =
+                (self.launches.hub.as_deref()).is_some_and(launch_defaults::names_variables);
+            if variables && !self.private {
+                self.withhold();
+                return Err(Problem::environment(match result {
+                    Ok(_) => HUB_VARIABLES.to_owned(),
+                    Err(problem) => format!("{} {HUB_VARIABLES}", problem.message),
+                }));
+            }
+        }
+        result
+    }
+
+    /// Ends what the run shares, on this device now and on the others before their next step.
+    fn withhold(&mut self) {
+        self.launches.exposed.cancel();
+        self.private = true;
+        self.watch = None;
+        self.driver.withhold();
     }
 }
 

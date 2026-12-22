@@ -19,7 +19,7 @@ mod ios;
 mod manager;
 mod places;
 mod reason;
-mod run;
+pub mod run;
 mod service;
 mod store;
 #[cfg(feature = "testing")]

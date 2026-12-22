@@ -501,10 +501,11 @@ fn supervisor_fills_within_limits_and_drains_without_tokens_in_arguments_files_o
 
     // A loose workers file stops filling; making it private again resumes.
     fs::set_permissions(&world.file, fs::Permissions::from_mode(0o644)).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
+    let log = world.root.join("supervisor-0.log");
+    world.wait_until("the loose file reported", || {
+        fs::read_to_string(&log).unwrap().contains("file_invalid")
+    });
     fs::set_permissions(&world.file, fs::Permissions::from_mode(0o600)).unwrap();
-    let log = fs::read_to_string(world.root.join("supervisor-0.log")).unwrap();
-    assert!(log.contains("file_invalid"), "{log}");
 
     world.signal(0, "-TERM");
     assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
@@ -621,12 +622,16 @@ fn a_request_that_empty_left_behind_is_never_carried_out_later() {
     world.wait("old request read", |_| !request.exists());
     write("not json".into());
     world.wait("bad request read", |_| !request.exists());
+    let log = || fs::read_to_string(world.root.join("supervisor-1.log")).unwrap();
+    world.wait_until("both requests reported", || {
+        ["empty_request_ignored", "empty_request_unreadable"]
+            .iter()
+            .all(|event| log().contains(event))
+    });
     std::thread::sleep(Duration::from_millis(1500));
     let status = world.status();
     assert_eq!(W::states(&status), ["held"], "the lease goes on");
-    let log = fs::read_to_string(world.root.join("supervisor-1.log")).unwrap();
-    assert!(log.contains("empty_request_ignored"), "{log}");
-    assert!(log.contains("empty_request_unreadable"), "{log}");
+    let log = log();
     assert!(!log.contains("\"emptying\""), "{log}");
 }
 
@@ -677,6 +682,79 @@ fn a_worker_that_exits_without_retiring_parks_its_slot_until_recover_frees_it() 
     assert_eq!(W::states(&world.status()), ["free"]);
     let again = world.cli(&["recover", "1", "--apply"]).output().unwrap();
     assert!(String::from_utf8_lossy(&again.stderr).contains("not parked"));
+}
+
+/// `doctor workers --json`: the exit status and each check's name and message.
+fn doctor(world: &World) -> (Option<i32>, Vec<(String, String, String)>) {
+    let out = Command::new(env!("CARGO_BIN_EXE_tether-fleet"))
+        .env_clear()
+        .args(["doctor", "workers", "--json"])
+        .arg(&world.file)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!("{}", String::from_utf8_lossy(&out.stderr));
+    });
+    assert_eq!(report["ok"], out.status.success(), "{report:#}");
+    let text = |check: &Value, key: &str| check[key].as_str().unwrap().to_owned();
+    let checks = report["common"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| {
+            (
+                text(check, "id"),
+                text(check, "status"),
+                text(check, "message"),
+            )
+        })
+        .collect();
+    (out.status.code(), checks)
+}
+
+#[test]
+fn doctor_workers_names_the_command_that_recovers_a_parked_slot_beside_the_supervisor() {
+    let mut world = World::new(2, json!({}), json!([{"baseline": "phone@1", "ready": 2}]));
+    let (code, checks) = doctor(&world);
+    assert_eq!(code, Some(0), "a pool that was only set up: {checks:?}");
+    world.behave(2, "exit_early");
+    world.start();
+    world.wait("one ready and one parked", |s| {
+        W::states(s) == ["ready", "parked"]
+    });
+    // The fake makes no simulator, so its record names a device that is not there.
+    let (code, checks) = doctor(&world);
+    assert_eq!(code, Some(1));
+    let of = |checks: &[(String, String, String)], id: &str| {
+        checks
+            .iter()
+            .filter(|check| check.0 == id)
+            .map(|check| check.2.clone())
+            .collect::<Vec<_>>()
+    };
+    let missing = of(&checks, "slot_without_device");
+    assert!(
+        missing.len() == 1 && missing[0].contains("Slot 1 is ready"),
+        "{checks:?}"
+    );
+    let parked = of(&checks, "slot_parked");
+    let command = format!("worker recover {} 2", world.file.display());
+    assert!(
+        parked.len() == 1
+            && parked[0].contains("(occupancy_record_left)")
+            && parked[0].ends_with(&command),
+        "{checks:?}"
+    );
+    assert_eq!(world.markers(), 2, "a check changes nothing");
+
+    // With the device where its worker makes it, the busy slot fits its record.
+    let device = record(&world, 1)["device"].as_str().unwrap().to_owned();
+    let set = world.root.join("state/slots/1/daemon/FleetDevices");
+    private(&set);
+    private(&set.join(device));
+    let (_, checks) = doctor(&world);
+    assert!(of(&checks, "slot_without_device").is_empty(), "{checks:?}");
+    assert_eq!(of(&checks, "slot_parked").len(), 1);
 }
 
 #[test]

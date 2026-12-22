@@ -244,7 +244,10 @@ export interface WorkerOptions extends DeviceFilter {
   leaseSeconds?: number;
   /** Renew up to this total from attachment. Without it, nothing is renewed. */
   maxLeaseSeconds?: number;
-  /** Queue up to this many seconds for a busy device, 0 to 300. */
+  /**
+   * Queue up to this many seconds for a busy device, 0 to 3600 as the hub allows. Without it,
+   * the hub's `queue-wait`, which is none unless its operator set one.
+   */
   waitSeconds?: number;
   /** For the hub's admission program, sent with every booking. */
   metadata?: Record<string, string>;
@@ -279,7 +282,7 @@ export async function withWorkerDevices<T>(
   options: WorkerOptions,
   work: (device: AttachedDevice, index: number) => Promise<T>,
 ): Promise<WorkerResult<T>[]> {
-  const { workers, leaseSeconds, maxLeaseSeconds, waitSeconds = 0, metadata, setup, headers, signal, ...filter } = options;
+  const { workers, leaseSeconds, maxLeaseSeconds, waitSeconds, metadata, setup, headers, signal, ...filter } = options;
   check(Number.isInteger(workers) && workers >= 1 && workers <= 64, 'Use 1 to 64 workers.');
   signal?.throwIfAborted();
   const fleet = fleetClient(origin, token, { headers });
@@ -307,7 +310,7 @@ export async function withWorkerDevices<T>(
       let receipt: Receipt = await fleet.create(id, {
         sessionId: pin.sessionId, revision: pin.revision, runId, leaseSeconds, maxLeaseSeconds, waitSeconds, metadata,
       }, stop.signal);
-      const deadline = Date.now() + (waitSeconds + 30) * 1000;
+      const deadline = Date.now() + ((waitSeconds ?? receipt.waitSeconds ?? 0) + 30) * 1000;
       while (receipt.status === 'pending' && Date.now() < deadline) {
         receipt = await fleet.waitForBooking(id, 5, stop.signal);
       }

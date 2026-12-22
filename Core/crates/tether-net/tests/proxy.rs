@@ -861,6 +861,30 @@ async fn subscriptions_start_with_a_snapshot_and_clear_resends_it() {
 }
 
 #[tokio::test]
+async fn a_guests_proxy_does_not_lead_to_this_macs_loopback() {
+    let pki = pki("guest");
+    let h = harness("guest", &pki, |_| {}).await;
+    let origin = http_origin().await;
+    let port = h
+        .engine
+        .start_with_port(&h.device, Bind::Guest, Some(0))
+        .await
+        .unwrap();
+    let mut client = proxy_client(port).await;
+    let req = HttpRequest::get(format!("http://{origin}/"))
+        .header("host", origin.to_string())
+        .body(full(""))
+        .unwrap();
+    let response = client.send_request(req).await.unwrap();
+    assert_eq!(response.status(), 502);
+    let text = body_bytes(response).await;
+    assert!(
+        String::from_utf8_lossy(&text).contains("own loopback address"),
+        "{text:?}"
+    );
+}
+
+#[tokio::test]
 async fn ports_are_reused_after_stop_and_start() {
     let pki = pki("ports");
     let h = harness("ports", &pki, |_| {}).await;

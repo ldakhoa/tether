@@ -43,6 +43,8 @@ struct Sessions {
     /// Every request, in order, with whether the lab marker was in the file at that moment.
     log: Mutex<Vec<(String, bool)>>,
     refuse_claims: AtomicBool,
+    /// The phone went away while it was held.
+    stopped: AtomicBool,
     /// Refuse claims with this sentence.
     refusal: Mutex<Option<String>>,
     held: AtomicBool,
@@ -109,6 +111,11 @@ impl FfiHubLinkHost for Sessions {
             FfiAgentRequest::Claim => {
                 self.held.store(true, Ordering::SeqCst);
                 FfiAgentAccess::Granted
+            }
+            FfiAgentRequest::Renew if self.stopped.load(Ordering::SeqCst) => {
+                FfiAgentAccess::Refused {
+                    message: tether_hub_link::agent::DEVICE_STOPPED.into(),
+                }
             }
             FfiAgentRequest::Renew if self.held.load(Ordering::SeqCst) => FfiAgentAccess::Granted,
             _ => FfiAgentAccess::Refused {
@@ -256,17 +263,20 @@ async fn path() -> Path {
 
 impl Path {
     fn open(&self) -> Arc<dyn DeviceAgent> {
-        agent::open(
-            self.sessions.clone(),
-            self.tools.clone(),
-            self.alias.clone(),
-            FrameSize::negotiated(None),
-            Some(self.lab.clone()),
-            true,
-            None,
-            360,
-        )
-        .expect("the alias opens an agent")
+        self.open_as(&self.alias).expect("the alias opens an agent")
+    }
+
+    fn open_as(&self, device: &str) -> Option<Arc<dyn DeviceAgent>> {
+        tether_device_agent::open(tether_device_agent::Opening {
+            host: Arc::new(swift::Sessions(self.sessions.clone())),
+            tools: self.tools.clone(),
+            device: device.into(),
+            watch_size: FrameSize::negotiated(None),
+            lab: Some(self.lab.clone()),
+            watching: true,
+            ports: None,
+            start_seconds: 360,
+        })
     }
 
     fn phase(&self) -> Option<Phase> {
@@ -429,23 +439,31 @@ async fn a_phone_that_is_not_ready_never_reaches_the_device_sessions() {
     assert_eq!(path.phase(), Some(Phase::Cleaning));
 }
 
+#[tokio::test]
+async fn a_phone_that_goes_during_a_hold_keeps_it_until_the_holder_has_heard() {
+    let path = path().await;
+    let agent = path.open();
+    agent.claim().await.unwrap();
+    assert!(agent.renew().await && !agent.stopped());
+    path.sessions.stopped.store(true, Ordering::SeqCst);
+    // Only the device sessions know it, so it is learnt by asking them.
+    assert!(!agent.stopped());
+    assert!(agent.renew().await && agent.stopped());
+    // The phone is back, and it is still another one than this hold worked on.
+    path.sessions.stopped.store(false, Ordering::SeqCst);
+    assert!(agent.renew().await && agent.stopped());
+    // Whoever else ends the hold ends it at once.
+    path.sessions.held.store(false, Ordering::SeqCst);
+    assert!(!agent.renew().await);
+}
+
 #[test]
 fn a_real_device_id_or_a_name_opens_no_agent() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let path = path().await;
         for guess in [PHONE, "HW-A", "Test iPhone", "lab-ios-ffffffff"] {
-            let agent = agent::open(
-                path.sessions.clone(),
-                path.tools.clone(),
-                guess.into(),
-                FrameSize::negotiated(None),
-                Some(path.lab.clone()),
-                true,
-                None,
-                360,
-            );
-            if let Some(agent) = agent {
+            if let Some(agent) = path.open_as(guess) {
                 assert!(agent.claim().await.is_err(), "{guess} was granted");
             }
         }

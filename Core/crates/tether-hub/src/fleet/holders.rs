@@ -6,9 +6,10 @@
 //! last place. The lock is a leaf: nothing else is locked while it is held.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 /// The most claims a refusal lists.
 const LISTED: usize = 16;
@@ -23,6 +24,84 @@ struct Claim {
     booking: bool,
     held: bool,
     principal: String,
+    /// When the claim was counted, and once it has its device, when it got it.
+    since: i64,
+    /// Whether a direct connection said that it runs a flow.
+    flow: bool,
+    operator: Arc<OperatorEnd>,
+}
+
+/// How an administrator ends a direct connection: whoever serves it waits for `asked`.
+#[derive(Debug, Default)]
+pub(crate) struct OperatorEnd {
+    asked: CancellationToken,
+    /// The administrator's words for the holder, if they gave any.
+    reason: OnceLock<String>,
+    /// The device whose Mac was asked for the connection. It stays readable after the connection
+    /// ended, when only the Mac can still say whether the device is free.
+    place: OnceLock<Place>,
+}
+
+impl OperatorEnd {
+    /// Ends the connection. The words of the first administrator who asks stay.
+    pub(crate) fn ask(&self, reason: Option<&str>) {
+        if let Some(reason) = reason
+            && !self.asked.is_cancelled()
+        {
+            let _ = self.reason.set(reason.to_owned());
+        }
+        self.asked.cancel();
+    }
+
+    pub(crate) fn is_asked(&self) -> bool {
+        self.asked.is_cancelled()
+    }
+
+    /// The device the connection has, or had, from the moment its Mac was asked. None says that
+    /// no Mac knows of the connection.
+    pub(crate) fn place(&self) -> Option<&Place> {
+        self.place.get()
+    }
+
+    pub(crate) async fn asked(&self) {
+        self.asked.cancelled().await;
+    }
+
+    /// What the client is told.
+    pub(crate) fn message(&self) -> String {
+        tether_hub_link::administration::ended_message(self.reason.get().map(String::as_str))
+    }
+}
+
+/// The device a direct connection holds or is about to get, and what is known of the end of that
+/// hold.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub host: String,
+    pub device: String,
+    pub until: Option<tokio::time::Instant>,
+    pub release: Arc<super::Release>,
+}
+
+impl std::fmt::Debug for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Place")
+            .field("host", &self.host)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A direct connection that holds a device or waits for one, as an administrator sees it.
+#[derive(Clone, Debug)]
+pub(crate) struct Connection {
+    pub token: String,
+    pub id: String,
+    /// What the device is called, if the claim is for one device.
+    pub name: Option<String>,
+    pub since: i64,
+    pub flow: bool,
+    pub operator: Arc<OperatorEnd>,
 }
 
 /// The claims of every token, by the token's id and the order they were made in.
@@ -44,6 +123,8 @@ pub(crate) struct NewClaim {
     pub device: Option<String>,
     pub run: Option<String>,
     pub booking: bool,
+    /// Whether a direct connection said that it runs a flow.
+    pub flow: bool,
 }
 
 /// A token holds and waits for as many devices as it may.
@@ -60,6 +141,7 @@ pub(crate) struct Holding {
     claims: Arc<Mutex<Claims>>,
     token: String,
     number: u64,
+    operator: Arc<OperatorEnd>,
 }
 
 fn lock(claims: &Mutex<Claims>) -> std::sync::MutexGuard<'_, Claims> {
@@ -78,6 +160,7 @@ impl Holders {
         room(&claims, &new.token, limit)?;
         claims.next += 1;
         let number = claims.next;
+        let operator = Arc::<OperatorEnd>::default();
         claims.tokens.entry(new.token.clone()).or_default().push((
             number,
             Claim {
@@ -87,12 +170,41 @@ impl Holders {
                 booking: new.booking,
                 held: false,
                 principal: new.principal,
+                since: super::now(),
+                flow: new.flow,
+                operator: operator.clone(),
             },
         ));
         Ok(Holding {
             claims: self.0.clone(),
             token: new.token,
             number,
+            operator,
+        })
+    }
+
+    /// The direct connections, without the bookings, which the booking table lists.
+    pub(crate) fn connections(&self) -> Vec<Connection> {
+        let claims = lock(&self.0);
+        let all = (claims.tokens.iter())
+            .flat_map(|(token, list)| list.iter().map(move |(_, claim)| (token, claim)));
+        all.filter(|(_, claim)| !claim.booking)
+            .map(|(token, claim)| Connection {
+                token: token.clone(),
+                id: claim.id.clone(),
+                name: claim.device.clone(),
+                since: claim.since,
+                flow: claim.flow,
+                operator: claim.operator.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether the direct connection `id` of `token` still holds or waits.
+    pub(crate) fn connected(&self, token: &str, id: &str) -> bool {
+        (lock(&self.0).tokens.get(token)).is_some_and(|list| {
+            list.iter()
+                .any(|(_, claim)| !claim.booking && claim.id == id)
         })
     }
 
@@ -138,6 +250,25 @@ fn room(claims: &Claims, token: &str, limit: Option<usize>) -> Result<(), Full> 
 }
 
 impl Holding {
+    /// How an administrator ends this claim.
+    pub(crate) fn operator(&self) -> Arc<OperatorEnd> {
+        self.operator.clone()
+    }
+
+    /// The Mac was asked for the device at `place`, for this direct connection.
+    pub(crate) fn placed(&self, place: Place) {
+        let mut claims = lock(&self.claims);
+        if let Some((_, claim)) = claims
+            .tokens
+            .get_mut(&self.token)
+            .and_then(|list| list.iter_mut().find(|(number, _)| *number == self.number))
+        {
+            claim.since = super::now();
+        }
+        drop(claims);
+        let _ = self.operator.place.set(place);
+    }
+
     /// The claim got its device, called `device`.
     pub(crate) fn granted(&self, device: Option<&str>) {
         let mut claims = lock(&self.claims);
@@ -178,6 +309,7 @@ mod tests {
             device: Some("Test iPhone".into()),
             run: None,
             booking: true,
+            flow: false,
         }
     }
 
@@ -203,6 +335,50 @@ mod tests {
         drop(results);
         assert!(holders.claim(new("a", "next"), Some(1)).is_ok());
         assert!(lock(&holders.0).tokens.is_empty());
+    }
+
+    #[test]
+    fn an_administrator_sees_direct_connections_and_ends_one_with_the_first_reason() {
+        let holders = Holders::default();
+        let booking = holders.claim(new("a", "b_1"), None).unwrap();
+        let direct = holders
+            .claim(
+                NewClaim {
+                    booking: false,
+                    ..new("a", "c_1")
+                },
+                None,
+            )
+            .unwrap();
+        let listed = holders.connections();
+        assert_eq!(listed.len(), 1, "the booking table lists the bookings");
+        assert_eq!(
+            (listed[0].token.as_str(), listed[0].id.as_str()),
+            ("a", "c_1")
+        );
+        assert!(listed[0].operator.place().is_none());
+        direct.placed(Place {
+            host: "studio-mac".into(),
+            device: "d1".into(),
+            until: None,
+            release: Default::default(),
+        });
+        let place = listed[0].operator.place().unwrap();
+        assert_eq!(
+            (place.host.as_str(), place.device.as_str()),
+            ("studio-mac", "d1")
+        );
+
+        assert!(!direct.operator().is_asked());
+        listed[0].operator.ask(Some("Needed for a release"));
+        listed[0].operator.ask(Some("Another reason"));
+        assert!(direct.operator().is_asked());
+        assert!(direct.operator().message().contains("Needed for a release"));
+        assert!(!booking.operator().is_asked());
+        assert!(holders.connected("a", "c_1"));
+        drop(direct);
+        assert!(!holders.connected("a", "c_1"));
+        assert!(!holders.connected("a", "b_1"), "a booking is no connection");
     }
 
     #[test]

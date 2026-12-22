@@ -38,6 +38,11 @@ HTTP 400. The idle extension also requires the refresh header. Stripping
 only the idle header limits automatic selection to four submissions.
 The hub checks device access independently of these headers.
 
+On every WebSocket upgrade under `/api/v1/devices/`, also forward `Tether-No-Wait` and
+`Tether-Routing`. Without the first, a claim that wants no wait queues on a hub with a
+[`queue-wait`](fleet-configuration.md#how-long-a-request-waits); without the second, a caller
+that wants its devices tried in order may get the hub's own rule.
+
 ## Browser video transport
 
 Keep WebSocket upgrades enabled even if your public proxy offers HTTP/3. Fleet carries
@@ -108,10 +113,14 @@ same session and revision, a release acknowledgement and an idle device.
 3. Preserve the public `Host` if possible. If the proxy replaces it with a backend name such as
    `hub:48640`, set one `X-Forwarded-Host: fleet.example.com` from the validated public host.
    Include the public port when it is not 443. Send no scheme, path or list of hosts.
+4. Set one `X-Forwarded-Proto` to the scheme the client used, `https`. The hub takes an
+   [administrator token](fleet-hub.md#from-another-computer) only with it, so that a proxy which
+   also passes plain HTTP on never lets one through. This holds for a proxy on the hub's own
+   machine that is not listed as well. Nothing else needs the header. Caddy sends it by itself.
 
 With several proxies, the edge starts a fresh list. Each internal proxy accepts it only from the
 preceding trusted proxy, appends that peer's IP to the same `X-Forwarded-For` field and keeps a
-single validated public host. For example, if the edge is `192.0.2.4` and the last proxy connects
+single validated public host and the edge's `X-Forwarded-Proto`. For example, if the edge is `192.0.2.4` and the last proxy connects
 to the hub from `2001:db8::1`, list both. For `X-Forwarded-For: 198.51.100.7, 192.0.2.4`, the
 hub skips the trusted hop on the right and counts attempts against `198.51.100.7`.
 

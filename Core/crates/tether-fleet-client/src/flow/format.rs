@@ -119,6 +119,18 @@ impl Flow {
         found
     }
 
+    /// The apps the launch steps name.
+    pub fn launched_apps(&self) -> impl Iterator<Item = &str> {
+        self.steps.iter().filter_map(|step| match &step.action {
+            Action::Call {
+                tool: Tool::LaunchApp,
+                args,
+                ..
+            } => args["bundle_id"].as_str(),
+            _ => None,
+        })
+    }
+
     pub fn clear_targets(&self) -> impl Iterator<Item = &str> {
         self.steps.iter().filter_map(|step| match &step.action {
             Action::Call {

@@ -244,7 +244,7 @@ pub(super) fn fleet_request(tool: LocalTool, args: Value) -> Option<Request> {
 pub(crate) fn known_refusal(tool: &str, message: &str) -> Option<&'static str> {
     use tether_hub_link::agent::{
         APP_CONTROL_DECLINED, APP_CONTROL_FILE_URL, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY,
-        APP_CONTROL_NOT_INSTALLED, TYPING_CHOICE_TOO_OLD,
+        APP_CONTROL_NOT_INSTALLED, DEVICE_STOPPED, LAUNCH_NOT_INSTALLED, TYPING_CHOICE_TOO_OLD,
     };
     use tether_hub_link::protocol::{APP_CONTROL_FLOW_REFUSED, APP_CONTROL_STEP_REFUSED};
     tether_core::tools::reach::refusal(message)
@@ -258,7 +258,9 @@ pub(crate) fn known_refusal(tool: &str, message: &str) -> Option<&'static str> {
                 APP_CONTROL_HOLD_ENDED,
                 APP_CONTROL_FILE_URL,
                 APP_CONTROL_NOT_INSTALLED,
+                LAUNCH_NOT_INSTALLED,
                 TYPING_CHOICE_TOO_OLD,
+                DEVICE_STOPPED,
             ]
             .into_iter()
             .find(|sentence| message == *sentence)

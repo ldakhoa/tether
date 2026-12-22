@@ -40,6 +40,14 @@ impl Disk {
         })
     }
 
+    /// The reserve with `min_free` (the `min-free-disk` setting) where that is more.
+    pub fn keeping(mut self, min_free: u64) -> Self {
+        self.reserve = self
+            .reserve
+            .max(i64::try_from(min_free).unwrap_or(i64::MAX));
+        self
+    }
+
     pub fn room(self) -> i64 {
         self.available - self.reserve
     }

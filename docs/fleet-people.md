@@ -2,8 +2,10 @@
 
 Invite people to the hub of a [fleet](fleet.md), with an account each or with a shared invitation.
 
-For a team, set up individual accounts before sharing the address. Run `tether-hub admin init`
-in a terminal on the hub machine, using the same state folder as `serve`. It asks for an email
+For a team, set up individual accounts before sharing the address. A hub set up with
+[`tether hub init`](fleet-operations.md#set-up-a-hub) has its first administrator already. For any
+other, run `tether-hub admin init` in a terminal on the hub machine, using the same state folder as
+`serve`. It asks for an email
 and password without echoing the password. When running locally without a public origin or a
 proxy, you can instead open `/setup` directly on the hub machine. For a new container, supply
 `TETHER_HUB_ADMIN_EMAIL` and `TETHER_HUB_ADMIN_PASSWORD` from a secret store for the first start,
@@ -58,6 +60,9 @@ wait for all of them.
   issue a token for a Mac. A device control token has no other access. A refused token says
   which kinds your role may create. Save a token when it appears; it won't be shown a second
   time. Revoking a Mac's token disconnects that Mac.
+- A person's picture is a PNG or JPEG up to 2 MB. The hub keeps one small copy without the original
+  metadata and deletes it with the account. Members of the workspace see it, and only its owner can
+  change it ([the routes](fleet-api.md#put-apiv1profilepicture)).
 - In **Devices**, use the star to add a personal favorite. Choose **Select** to update
   multiple devices across Macs. Shift-click a second checkbox to select a range of visible
   rows. The checkbox in the action bar selects all matching devices, including collapsed groups.

@@ -109,6 +109,8 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     let foldableSpec: AndroidFoldableSpec?
     /// True when `cmd device_state state <id>` can switch postures on a foldable.
     private let supportsDeviceStateOverride: Bool
+    /// What an emulator that is leased out is kept from; nil for every other device.
+    let isolation: EmulatorIsolation?
     let emulatorVersion: String
     /// The Android API level (`ro.build.version.sdk`); 0 when it could not be read.
     let apiLevel: Int
@@ -129,6 +131,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         console: EmulatorConsole?,
         agent: AndroidAgentClient?,
         injectedKeys: AndroidInjectedKeys? = nil,
+        isolation: EmulatorIsolation? = nil,
         androidDisplay: AndroidDisplay?,
         pollingDisplay: AdbPollingDisplay?,
         pixelSize: CGSize,
@@ -153,6 +156,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         self.console = console
         self.agent = agent
         self.injectedKeys = injectedKeys
+        self.isolation = isolation
         self.pollingDisplay = pollingDisplay
         self.foldableSpec = foldableSpec
         self.supportsDeviceStateOverride = supportsDeviceStateOverride
@@ -418,6 +422,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             console: console,
             agent: agent,
             injectedKeys: injectedKeys,
+            isolation: owner?.isolation,
             androidDisplay: androidDisplay,
             pollingDisplay: polling,
             pixelSize: pixelSize,

@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import TetherCore
 
 public enum SessionDeviceScope: Sendable {
     case full
@@ -128,6 +129,12 @@ public actor DeviceSessions {
         var bootMarker: SessionShutdownStore.Marker?
         /// An agent's latest tool call on the device.
         var lastCall: Date?
+        /// A fleet agent's: its hub asks for every step.
+        var leased = false
+        /// The device of a fleet agent's hold stopped by itself: see `lose(_:)`.
+        var deviceStopped = false
+        /// A real device that went out of reach a moment ago.
+        var missing: DeviceStop?
         /// The calls under way and what to stop when the session ends: see `DeviceSessions+Work.swift`.
         var work = SessionWork()
 
@@ -216,7 +223,12 @@ public actor DeviceSessions {
     private var timerDeadline: Date?
     private var shutdowns: [String: Task<Void, Never>] = [:]
     private let shutdownStore: SessionShutdownStore?
-    private var failedShutdowns: Set<String> = []
+    var failedShutdowns: Set<String> = []
+    /// What `DeviceSessions+Reports.swift` told about cleanups: the devices that are not clean
+    /// yet, and those that wait for a person.
+    var failingCleanups: Set<String> = []
+    var abandonedCleanups: Set<String> = []
+    var reportObservers: [UUID: AsyncStream<DeviceReport>.Continuation] = [:]
     // Whether this session took the device cold. A restart of a developer's
     // already-running simulator must leave it powered on.
     private var releasedStarts: [String: (cold: Bool, marker: SessionShutdownStore.Marker?)] = [:]
@@ -431,6 +443,7 @@ public actor DeviceSessions {
         for device in list where acceptsDevice(device.id) {
             if devices[device.id] == nil, !device.isReal, shutdownStore?.pending(device.id) == true {
                 failedShutdowns.insert(device.id)
+                reportCleanups()
             }
             if var hold = holds[device.id], hold.offWhenTaken, device.isRunning, devices[device.id]?.isRunning == false {
                 // A joined Mac records every admitted boot before it starts. An
@@ -456,8 +469,10 @@ public actor DeviceSessions {
 
     // Registry snapshots are complete. A coalesced update can skip the empty
     // interval between two registrations, so compare tokens even for equal IDs.
-    func updateRegistry(_ targets: [RegistryTarget]) {
+    // `news` is what happened to the devices up to this snapshot.
+    func updateRegistry(_ targets: [RegistryTarget], news: [DeviceNews] = []) {
         let next = Dictionary(uniqueKeysWithValues: targets.map { ($0.device.id, $0) })
+        for item in news { take(item) { next[$0] != nil } }
         var revoked = false
         for (id, previous) in registryTargets ?? [:] where next[id]?.token != previous.token {
             let hold = holds[id]
@@ -465,6 +480,17 @@ public actor DeviceSessions {
                 || (hold?.offWhenTaken == true && (hold?.startedDevice == true || hold?.bootMarker != nil)) {
                 // A replacement must never inherit shutdown work from a lost target.
                 expireFleetStart(id)
+            }
+            // It went out of reach first, and now it is off the list.
+            if let missing = holds[id]?.missing { lose(missing) }
+            if holds[id]?.deviceStopped == true, next[id] == nil || devices[id]?.isReal == true {
+                // Its agent has yet to read that the device stopped. The hold ends after that.
+                dropFormerWatchers(of: id)
+                if let device = devices[id] {
+                    devices[id] = SessionDevice(
+                        id: id, name: device.name, isRunning: false, isReal: device.isReal, isEmulator: device.isEmulator)
+                }
+                continue
             }
             if hold != nil {
                 end(id, reason: .revoked)
@@ -804,6 +830,7 @@ public actor DeviceSessions {
         if expireDueAgent(deviceID) == agent { return .notHeld }
         // An abandoned callback can reach this actor after waiting behind cleanup.
         guard !Task.isCancelled else { return .notHeld }
+        if current(), let refusal = stoppedRefusal(deviceID, agent: agent) { return refusal }
         if afterSingleUse != nil, !holds.isEmpty, holds[deviceID] == nil { return .notHeld }
         if fleetAgentsOnly {
             guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID] else {
@@ -1122,6 +1149,8 @@ public actor DeviceSessions {
     /// (`SessionAccessGrant.revoke(reason:)`), so the two never disagree.
     func end(_ deviceID: String, reason: SessionNotice.Reason?, watchersStay: Bool = false, telling sentence: String? = nil) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
+        // Kept for this hold only: see `updateRegistry`.
+        defer { if hold.deviceStopped, let registryTargets, registryTargets[deviceID] == nil { devices[deviceID] = nil } }
         // Seal admission before signalling teardown. A stale inventory or a second
         // call from the same owner cannot acquire another lease on this host.
         if let afterSingleUse {
@@ -1207,6 +1236,7 @@ public actor DeviceSessions {
     }
 
     func publishCleanup() {
+        reportCleanups()
         let snapshot = states()
         for observer in observers.values { observer.yield(snapshot) }
     }
@@ -1308,7 +1338,7 @@ public actor DeviceSessions {
         for connection in connections.values { connection.listener.changed(states) }
     }
 
-    private func schedule() {
+    func schedule() {
         let next = unusedDeadline ?? holds.values.lazy.compactMap { hold -> Date? in
             guard let pending = hold.confirmationDeadline else { return hold.waitingUntil ?? hold.agentDeadline }
             return min(pending, hold.waitingUntil ?? pending)

@@ -311,7 +311,7 @@ restrict tokens. Reusable guests can retain state across jobs.
 4. **Execute.** `tether-hub-link/src/agent.rs` frames JSON requests and replies with
    a bounded four-byte big-endian length prefix. `Request::operation` maps permitted
    operations. The hub's `ask_device` and the Mac adapter in
-   `tether-ffi/src/hub_link/agent.rs` mediate calls. Follow `RemoteTools` in
+   `tether-device-agent/src/agent.rs` mediate calls. Follow `RemoteTools` in
    `tether-core/src/tools/remote.rs` into the host and platform backend. Preserve
    the selected target, current owner, cancellation and local approval checks.
 5. **Renew and release.** The connector waits three seconds between ownership
@@ -464,7 +464,7 @@ database and an upgrade with existing records. Consider interruption between a
 filesystem write and a database commit. Verify that failed uploads leave no visible
 partial object and deletion makes old download references unusable.
 
-Load reports accumulate into minute averages and peaks. History lasts 30 days.
+Load reports accumulate into minute averages and peaks. History lasts 30 days unless `load-history` says otherwise.
 Recordings last 72 hours. Build deletion can be scheduled. Run artifacts follow
 their own rules. Consult [configuration][config] before changing retention.
 Use the [backup and restore guide][ops] to rehearse an upgrade in isolated state.
@@ -505,7 +505,7 @@ read, a gesture and a recording require different cleanup.
    `tether-core/src/tools/{catalog,call,exec,remote}.rs`. Extend the UniFFI adapter
    if the Swift boundary changes. Regenerate bindings through `make bindings`.
 3. Expose only intended Fleet operations in `tether-hub-link/src/agent.rs`, the hub
-   relay and `tether-ffi/src/hub_link/agent.rs`. Bound arguments, result size and
+   relay and `tether-device-agent/src/agent.rs`. Bound arguments, result size and
    time. Verify the hold on the selected device at dispatch, including after waits.
 4. Add the client schema and opt-in in `tether-fleet-client/src/fleet_mcp/devices.rs`
    where applicable. Check both CLI parsers. A new MCP tool does not automatically

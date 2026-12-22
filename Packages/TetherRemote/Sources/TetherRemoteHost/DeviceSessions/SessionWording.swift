@@ -27,10 +27,16 @@ public enum SessionWording {
                 + "It waits for active stops and retries failed ones. Try again later or ask the operator to check the device."
         case .notHeld:
             return "You have no session on \(deviceName)."
+        case .deviceStopped:
+            return deviceStopped
         case .macBusy(let overload):
             return busy(overload)
         }
     }
+
+    /// As the core says it to a fleet agent: see `deviceStoppedSentence()` there.
+    public static let deviceStopped = "The device stopped by itself during the hold, so this step did not run or did not finish. "
+        + "The hold has ended. Take a device again before you go on."
 
     /// Why the Mac hands out no free device now: "This Mac is too busy to take another device
     /// now: its processor is over 80% in use. Try again later, or pick another Mac."

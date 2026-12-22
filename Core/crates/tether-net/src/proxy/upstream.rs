@@ -73,11 +73,11 @@ pub(crate) async fn connect_tcp(conn: &Conn, host: &str, port: u16) -> Result<Tc
     }
     let allowed: Vec<SocketAddr> = addrs
         .into_iter()
-        .filter(|a| policy::is_allowed_target(conn.client, a.ip()))
+        .filter(|a| conn.reaches_loopback || !policy::is_loopback(a.ip()))
         .collect();
     if allowed.is_empty() {
         return Err(format!(
-            "Tether doesn't let devices on the network reach {host}, which is this Mac's own loopback address."
+            "Tether doesn't let this device reach {host}, which is this Mac's own loopback address."
         ));
     }
     let mut last = None;

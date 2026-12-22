@@ -29,23 +29,28 @@ use tokio::task::JoinHandle;
 mod access;
 mod accounts;
 pub mod admin;
+pub mod administration;
 mod admission_command;
 mod alerts;
 mod archive;
 pub mod command;
 mod components;
 mod control;
+pub mod device_tags;
 mod fleet;
 pub mod history;
 mod http;
+pub mod init;
 mod inspections;
 mod journal;
+mod launch_defaults;
 mod library;
 mod mail;
 mod notices;
 pub mod operations;
 pub mod origin;
 mod page;
+mod prompt;
 mod public_https;
 mod runs;
 pub mod secrets;
@@ -56,6 +61,7 @@ mod shares;
 mod sign_in_proxy;
 pub mod status;
 pub mod store;
+mod updates;
 mod uploads;
 mod webhooks;
 pub mod webpage;
@@ -362,7 +368,12 @@ impl Hub {
                 "started without the browser page, so members cannot open a Mac: build it with `make standalone-web` in a Tether checkout and start the hub with --web-root build/standalone/web",
             ),
         }
-        let history = history::History::open(state.path(), fleet::now()).map_err(|error| {
+        let history = history::History::open_keeping(
+            state.path(),
+            fleet::now(),
+            config.settings.limits.load_history,
+        )
+        .map_err(|error| {
             StartError::Config(history::unopenable(
                 &state.path().join(history::DATABASE_FILE),
                 &error,
@@ -385,6 +396,7 @@ impl Hub {
         )?;
         shared.mailer = mailer;
         shared.apply_settings(config.settings.clone());
+        shared.start_launch_defaults().map_err(StartError::Config)?;
         shared.operations = operations::Operations::new(config.operations.clone());
         let shared = Arc::new(shared);
         shared.notices.events.record(journal::Event::Started, None);
@@ -394,6 +406,15 @@ impl Hub {
         // Both listeners use the same slots, including pending TLS handshakes.
         let https_status = https.as_ref().map(access::listener::Listener::status);
         let tunnel_status = tunnel.as_ref().map(access::tunnel::Bound::status);
+        let info = status::HubInfo {
+            listen: local,
+            public_origin: config.public_origin.clone(),
+            https: https_status.clone(),
+            tunnel: tunnel_status,
+            started_at: fleet::now(),
+        };
+        // Before the first connection is taken, which may ask for the status.
+        let _ = shared.hub_info.set(info.clone());
         let accept = tokio::spawn({
             let shared = shared.clone();
             async move {
@@ -419,27 +440,12 @@ impl Hub {
         // Alerts run on their own: no request, booking, cleanup or shutdown waits for them.
         match alerts::delivery::Internet::new() {
             Ok(network) => {
-                tokio::spawn(alerts::run(
-                    shared.clone(),
-                    https_status.clone(),
-                    Arc::new(network),
-                ));
+                tokio::spawn(alerts::run(shared.clone(), https_status, Arc::new(network)));
             }
             Err(_) => log_error("alerts are off: could not set up TLS for them"),
         }
-        let status = status_listener.map(|listener| {
-            tokio::spawn(status::serve(
-                shared.clone(),
-                listener,
-                status::HubInfo {
-                    listen: local,
-                    public_origin: config.public_origin.clone(),
-                    https: https_status,
-                    tunnel: tunnel_status,
-                    started_at: fleet::now(),
-                },
-            ))
-        });
+        let status = status_listener
+            .map(|listener| tokio::spawn(status::serve(shared.clone(), listener, info)));
         let maintenance = tokio::spawn({
             let shared = shared.clone();
             async move {
@@ -455,12 +461,14 @@ impl Hub {
                             }
                             shared.refresh();
                             shared.follow_settings();
+                            shared.follow_launch_defaults();
                             shared.sweep();
                             sign_in_proxy::tick(&shared);
                             ticks += 1;
                             if ticks.is_multiple_of(60) {
                                 shared.mark_connected_seen();
                             }
+                            shared.history.set_keep_days(shared.limits().load_history);
                             let writer = shared.clone();
                             let written = tokio::task::spawn_blocking(move || {
                                 let now = fleet::now();
@@ -468,6 +476,9 @@ impl Hub {
                                     let database = writer.history.database();
                                     runs::expire_reports(&database, now)?;
                                     writer.watches.reconcile_runs(&database)?;
+                                }
+                                if ticks.is_multiple_of(60) {
+                                    writer.save_token_uses()?;
                                 }
                                 writer.history.flush(now)
                             })
@@ -568,6 +579,7 @@ impl Hub {
         let shared = self.shared.clone();
         if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
             operations::write(&shared, None, false);
+            shared.save_token_uses()?;
             shared.history.flush_all()
         })
         .await

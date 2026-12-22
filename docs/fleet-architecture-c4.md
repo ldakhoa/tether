@@ -70,7 +70,7 @@ to the hub. The hub never needs to dial an office Mac's private address.
 | --- | --- | --- |
 | Dashboard → hub | Member requests, inventory, builds, reports | Hub `web/`, `src/http.rs` and `src/http/library.rs` |
 | Web Remote → Mac via hub | Hub-served assets, sanitized configuration, then paired encrypted input and media | Hub `http.rs`, link `connector.rs::splice`, Mac page server |
-| Runner → hub → Mac | Authorized device requests, results and optional live frames | Hub `http/devices.rs`, link `agent.rs`, Mac `hub_link/agent.rs` |
+| Runner → hub → Mac | Authorized device requests, results and optional live frames | Hub `http/devices.rs`, link `agent.rs`, `tether-device-agent` |
 | Mac → hub control | Hello, inventory, load, pairing replies, session changes and circuit requests in the reverse direction | Link `protocol.rs` and hub `control.rs` |
 | Runner → hub → Watch viewer | Published frames and activity, separate from the paired Web Remote stream | Client `flow/live.rs` and hub `http/watch.rs` |
 | Hub → receiver | Review transition delivery with bounded retries | Hub `webhooks/delivery.rs` |
@@ -143,7 +143,7 @@ break mutual exclusion with agents.
 
 ## Level 4 — Code behind a device claim
 
-Zoom into [the Mac agent adapter](https://github.com/ldakhoa/tether/blob/main/Core/crates/tether-ffi/src/hub_link/agent.rs).
+Zoom into [the Mac agent adapter](https://github.com/ldakhoa/tether/blob/main/Core/crates/tether-device-agent/src/agent.rs).
 This view shows responsibilities and object relationships, including trait
 implementations. It omits unrelated methods and Rust ownership wrappers.
 

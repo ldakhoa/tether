@@ -133,6 +133,7 @@ pub(crate) fn row(id: &str, kind: &str, lab: Option<Vec<&str>>) -> DeviceSummary
             form: Some("phone".into()),
         }),
         tags: Vec::new(),
+        traits: Default::default(),
     }
 }
 

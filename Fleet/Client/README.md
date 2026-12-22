@@ -54,7 +54,9 @@ another host, the client throws a `FleetError` that says so and does not follow 
 Single-use guests can include a public catalog ID in `workerImage`. To require
 one, pass `require: 'image=android-35.google_apis.arm64-v8a'` to `fleet.explain`.
 Check for a ready item with `requirements.image.source === 'connector'`
-and use its session and revision together.
+and use its session and revision together. `item.traits` holds what the Mac
+[measured](../../docs/fleet-device-control.md#what-the-mac-measures), and
+`item.conflicts` the traits the operator declared otherwise.
 
 A successful create can still be pending. Use `fleet.status(id)` after a lost
 reply and while queued. To display queue position, observe the same request

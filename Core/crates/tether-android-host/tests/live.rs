@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use tether_android_host::{AndroidHost, HostOptions, LeaseRequest};
+use tether_android_host::{AndroidHost, HostOptions, LeaseRequest, isolation};
 use tether_core::device::{DeviceBackend, DeviceRegistry};
 use tether_core::host::{AgentClient, ApprovalDecision, FixedApprovals, NoObserver};
 use tether_core::tools::{Content, HostPaths, ToolHost, ToolSession};
@@ -401,8 +401,23 @@ async fn shell(host: &AndroidHost, command: &str) -> String {
         .unwrap_or_else(|error| error.to_string())
 }
 
+/// Whether something that listens on `port` of this machine's loopback hears the guest's
+/// connection to `alias`. `None` when the port is taken.
+async fn arrives(host: &AndroidHost, loopback: &str, alias: &str, port: u16) -> Option<bool> {
+    let listener = tokio::net::TcpListener::bind((loopback, port)).await.ok()?;
+    let port = listener.local_addr().unwrap().port();
+    let accepted = tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .is_ok_and(|result| result.is_ok())
+    });
+    let _ = shell(host, &format!("echo hello | nc -w 3 {alias} {port}")).await;
+    Some(accepted.await.unwrap_or(false))
+}
+
 /// What the guest reaches, over Wi-Fi and over the emulated cellular link. `10.0.2.2` and
-/// `fec0::2` stand for this machine's loopback, where a listener counts what arrives.
+/// `fec0::2` stand for this machine's loopback: Metro's port has to answer there and no other,
+/// and the guest's own adb daemon must not answer an app.
 async fn network(host: &AndroidHost, blocked: bool) -> Result<(), String> {
     let mut wrong = Vec::new();
     for (state, change) in [
@@ -412,32 +427,46 @@ async fn network(host: &AndroidHost, blocked: bool) -> Result<(), String> {
         ("mobile data off", "svc data disable"),
     ] {
         shell(host, change).await;
-        tokio::time::sleep(Duration::from_secs(8)).await;
+        // The next network takes a while; a blocked guest has none to wait for.
+        let mut metro = None;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(if blocked { 1 } else { 40 }) {
+            metro = arrives(host, "127.0.0.1", "10.0.2.2", isolation::METRO_PORT).await;
+            if metro != Some(false) {
+                break;
+            }
+        }
         let addresses = shell(host, "ip -o addr | awk '{print $2, $4}' | tr '\\n' ';'").await;
-        log(format!("network, {state}: addresses {addresses}"));
-        let mut reached = Vec::new();
+        log(format!(
+            "network, {state}: Metro's port after {:.0}s: {metro:?}; addresses {addresses}",
+            started.elapsed().as_secs_f64()
+        ));
+        // The emulated cellular link may take longer than this to come up.
+        if metro == Some(blocked) && (blocked || state == "as booted") {
+            wrong.push(format!(
+                "{state}: Metro's port, blocked {blocked}: {metro:?}"
+            ));
+        }
         for (loopback, alias) in [("127.0.0.1", "10.0.2.2"), ("::1", "fec0::2")] {
-            let Ok(listener) = tokio::net::TcpListener::bind((loopback, 0)).await else {
-                log(format!("no {loopback} on this machine"));
-                continue;
-            };
-            let port = listener.local_addr().unwrap().port();
-            let accepted = tokio::spawn(async move {
-                tokio::time::timeout(Duration::from_secs(6), listener.accept())
-                    .await
-                    .is_ok_and(|result| result.is_ok())
-            });
+            let arrived = arrives(host, loopback, alias, 0).await;
+            log(format!(
+                "network, {state}: another port, {alias} -> {loopback}: {arrived:?}"
+            ));
+            if arrived == Some(true) {
+                wrong.push(format!("{state}: the guest reached a port of {loopback}"));
+            }
+        }
+        for own in ["127.0.0.1", "::1"] {
             let reply = shell(
                 host,
-                &format!("echo hello | nc -w 3 {alias} {port}; echo status $?"),
+                &format!("nc -w 2 {own} 5555 </dev/null; echo status $?"),
             )
             .await;
-            let arrived = accepted.await.unwrap_or(false);
             log(format!(
-                "network, {state}: {alias} -> {loopback}: arrived {arrived}, guest says {reply:?}"
+                "network, {state}: its own adb daemon, {own}: {reply:?}"
             ));
-            if arrived {
-                reached.push(alias.to_owned());
+            if reply.ends_with("status 0") {
+                wrong.push(format!("{state}: adbd answers on {own}"));
             }
         }
         if let Ok(outside) = std::env::var("TETHER_LIVE_OUTSIDE") {
@@ -448,20 +477,11 @@ async fn network(host: &AndroidHost, blocked: bool) -> Result<(), String> {
             )
             .await;
             log(format!("network, {state}: outside address: {reply:?}"));
-            if reply.ends_with("status 0") {
-                reached.push("outside".into());
+            let lookup = shell(host, "ping -c 1 -W 4 example.com 2>&1 | head -n 1").await;
+            log(format!("network, {state}: name lookup: {lookup:?}"));
+            if blocked && (reply.ends_with("status 0") || lookup.starts_with("PING")) {
+                wrong.push(format!("{state}: a blocked guest reached the outside"));
             }
-            let reply = shell(host, "ping -c 1 -W 4 example.com 2>&1 | head -n 1").await;
-            log(format!("network, {state}: name lookup: {reply:?}"));
-            if reply.starts_with("PING") {
-                reached.push("name lookup".into());
-            }
-        }
-        if blocked && !reached.is_empty() {
-            wrong.push(format!("{state}: a blocked guest reached {reached:?}"));
-        }
-        if !blocked && state == "as booted" && !reached.iter().any(|name| name == "10.0.2.2") {
-            wrong.push(format!("{state}: 10.0.2.2 was not reached"));
         }
     }
     shell(host, "svc data enable").await;
@@ -520,7 +540,45 @@ async fn ports(host: &AndroidHost) -> Result<(), String> {
         "adb still works for the host: {:?}",
         shell(host, "echo yes").await
     ));
-    Ok(())
+    reversed(host).await
+}
+
+/// A rule the holder opens for the guest's own `localhost` leads to this machine all the same: it
+/// goes through adb and not over the guest's network.
+async fn reversed(host: &AndroidHost) -> Result<(), String> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let adb = PathBuf::from(env("ANDROID_HOME")).join("platform-tools/adb");
+    let socket = PathBuf::from(env("TETHER_LIVE_WORLD")).join("adb.sock");
+    let output = tokio::process::Command::new(adb)
+        .arg("-L")
+        .arg(format!("localfilesystem:{}", socket.display()))
+        .args([
+            "-s",
+            &format!("emulator-{}", env("TETHER_EMULATOR_CONSOLE_PORT")),
+        ])
+        .args(["reverse", "tcp:9000", &format!("tcp:{port}")])
+        .output()
+        .await
+        .map_err(|error| error.to_string())?;
+    let accepted = tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .is_ok_and(|result| result.is_ok())
+    });
+    let _ = shell(host, "echo hello | nc -w 3 127.0.0.1 9000").await;
+    let arrived = accepted.await.unwrap_or(false);
+    log(format!(
+        "a reverse rule: {:?}, arrived {arrived}",
+        output.status
+    ));
+    if arrived {
+        Ok(())
+    } else {
+        Err("a reverse rule does not reach this machine".into())
+    }
 }
 
 /// The processes that belong to this run or are of the kinds an emulator starts.
