@@ -436,6 +436,7 @@ struct MirrorSurface: NSViewRepresentable {
             // Not during the layout pass that reported it.
             DispatchQueue.main.async { window?.setEffectiveScale(scale) }
         }
+        view.onPixelExactScaleChange = { [weak window] scale in window?.pixelExactScale = scale }
         view.onZoomBeyondFitChange = { [weak window] beyondFit in
             DispatchQueue.main.async { window?.isZoomedBeyondFit = beyondFit }
         }

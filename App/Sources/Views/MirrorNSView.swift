@@ -67,6 +67,8 @@ final class MirrorNSView: NSView {
     /// Edit ▸ Copy on a device that takes no keys: copies the screen instead.
     var onCopy: (() -> Void)?
     var onScaleChange: ((CGFloat) -> Void)?
+    /// The scale at which the picture is shown pixel for pixel changed; nil without a picture.
+    var onPixelExactScaleChange: ((CGFloat?) -> Void)?
     var onZoomBeyondFitChange: ((Bool) -> Void)?
     var claimInitialDeviceSizing: (() -> Bool)?
     /// Escape was held, or focus moved elsewhere: the keyboard is no longer captured.
@@ -192,6 +194,7 @@ final class MirrorNSView: NSView {
     private var geometry: MirrorGeometry?
     private var pan = CGPoint.zero
     private var reportedScale: CGFloat?
+    private var reportedPixelExactScale: CGFloat?
     private var reportedZoomBeyondFit = false
     private var modifierMonitor: Any?
     private var zoomAnimation: (scale: CGFloat, pan: CGPoint, start: CFTimeInterval)?
@@ -452,6 +455,17 @@ final class MirrorNSView: NSView {
 
     // MARK: Layout
 
+    private func reportPixelExactScale() {
+        let scale = display.map {
+            ZoomLevels.pixelExactScale(
+                deviceScale: $0.info.pixelSize.width / $0.info.pointSize.width, backingScale: window?.backingScaleFactor ?? 2
+            )
+        }
+        guard scale != reportedPixelExactScale else { return }
+        reportedPixelExactScale = scale
+        onPixelExactScaleChange?(scale)
+    }
+
     /// The screen size the device is drawn at: the display's, or the placeholder's.
     private var displaySize: CGSize? {
         openingPreview?.screenSize ?? display?.info.pointSize ?? configuration.placeholderDisplaySize
@@ -540,6 +554,7 @@ final class MirrorNSView: NSView {
 
     override func layout() {
         super.layout()
+        reportPixelExactScale()
         guard let size = displaySize else {
             stopZoomAnimation()
             geometry = nil

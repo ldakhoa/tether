@@ -103,6 +103,34 @@ struct ZoomTests {
         #expect(ZoomLevels.zoomOut(from: 0.1) == nil)
     }
 
+    @Test func zoomStopsWhereThePictureIsShownPixelForPixel() {
+        // Three pixels to a point on the device and two on the Mac's display, two on each, and one.
+        #expect(ZoomLevels.pixelExactScale(deviceScale: 3, backingScale: 2) == 1.5)
+        #expect(ZoomLevels.pixelExactScale(deviceScale: 2, backingScale: 2) == 1)
+        #expect(ZoomLevels.pixelExactScale(deviceScale: 3, backingScale: 1) == 3)
+
+        #expect(ZoomLevels.zoomIn(from: 1.4, stoppingAt: 1.5) == 1.5)
+        #expect(ZoomLevels.zoomIn(from: 1.5, stoppingAt: 1.5) == 1.875)
+        #expect(ZoomLevels.zoomOut(from: 1.6, stoppingAt: 1.5) == 1.5)
+        #expect(ZoomLevels.zoomOut(from: 1.5, stoppingAt: 1.5) == 1.2)
+        // Not when it is no step at all, or further away than one.
+        #expect(ZoomLevels.zoomIn(from: 1.4921875, stoppingAt: 1.5) == 1.865234375)
+        #expect(ZoomLevels.zoomIn(from: 1, stoppingAt: 1.5) == 1.25)
+        #expect(ZoomLevels.zoomOut(from: 1, stoppingAt: 1.5) == 0.8)
+    }
+
+    @MainActor @Test func theWindowKnowsWhereItsPictureIsShownPixelForPixel() {
+        let window = WindowState(isDeviceWindow: true, showsInspector: false)
+        window.setEffectiveScale(1.3)
+        window.pixelExactScale = 1.5
+        window.zoomIn()
+        #expect(window.zoom == .scale(1.5))
+        window.zoomIn()
+        #expect(window.zoom == .scale(1.875))
+        window.zoomOut()
+        #expect(window.zoom == .scale(1.5))
+    }
+
     @MainActor @Test func canvasZoomStartsAtFitAndSuccessiveClicksAccumulate() {
         let window = WindowState(isDeviceWindow: true, showsInspector: false)
         window.setEffectiveScale(0.6)

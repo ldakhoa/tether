@@ -133,7 +133,7 @@ struct DeviceFidelityTests {
         #expect(custom.metalRGB == 0x336699)
     }
 
-    // MARK: - Scaling filter & ZoomLevels
+    // MARK: - Scaling filter
 
     @Test func scalingFilterMatchesMeasuredPolicy() {
         let display = CGSize(width: 440, height: 956)
@@ -160,12 +160,6 @@ struct DeviceFidelityTests {
         // Within half a pixel of 1:1 still counts as 1:1; a pixel off does not.
         #expect(MirrorScalingFilter.choose(scale: 1.5 + 0.4 / 2868, displaySize: display, framebufferPixels: pixels, backingScale: 2).isPixelExact)
         #expect(!MirrorScalingFilter.choose(scale: 1.5 + 2 / 2868, displaySize: display, framebufferPixels: pixels, backingScale: 2).isPixelExact)
-
-        #expect(ZoomLevels.pixelExactScale(deviceScale: 3, backingScale: 2) == 1.5)
-        #expect(ZoomLevels.pixelExactScale(deviceScale: 2, backingScale: 2) == 1.0)
-        #expect(ZoomLevels.pixelExactScale(deviceScale: 3, backingScale: 1) == 3.0)
-        #expect(ZoomLevels.isPixelExact(scale: 1.5, deviceScale: 3, backingScale: 2))
-        #expect(!ZoomLevels.isPixelExact(scale: 1.0, deviceScale: 3, backingScale: 2))
     }
 
     @MainActor @Test func applyingTheFilterSetsOnlyWhatChanged() {
@@ -257,7 +251,7 @@ struct DeviceFidelityTests {
             #expect(snapped.screenBackingPixels.width >= prevW)
             prevW = snapped.screenBackingPixels.width
             // Exact 1:1 locks to exact framebuffer pixel size
-            if ZoomLevels.isPixelExact(scale: z, deviceScale: 3, backingScale: backingScale) {
+            if z == ZoomLevels.pixelExactScale(deviceScale: 3, backingScale: backingScale) {
                 #expect(snapped.screenBackingPixels == sourcePixels)
             }
         }

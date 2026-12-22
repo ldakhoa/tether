@@ -152,6 +152,22 @@ struct MirrorPictureTests {
         #expect(filters() == [.trilinear])
     }
 
+    @Test func theViewSaysAtWhichScaleThePictureIsShownPixelForPixel() {
+        let view = mirror()
+        defer { view.stop() }
+        var scales: [CGFloat?] = []
+        view.onPixelExactScaleChange = { scales.append($0) }
+        // Without a window there are two pixels to a point, and the display has one to each of its own.
+        view.show(TestDisplay(width: 120, height: 240))
+        view.layout()
+        view.configure(.init(zoom: .scale(0.7)))
+        view.layout()
+        #expect(scales == [0.5])
+        view.show(nil)
+        view.layout()
+        #expect(scales == [0.5, nil])
+    }
+
     /// A tool that shows the screen's pixels, and counts how often it was drawn.
     private final class PixelTool: CanvasPointerTool {
         let redrawsWithEachFrame: Bool
