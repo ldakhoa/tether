@@ -319,14 +319,13 @@ enum DeviceShapeCatalog {
     static func shape(
         for device: DeviceDescriptor,
         screenSize: CGSize,
-        isCover: Bool? = nil,
-        enclosureColorCode: String? = nil
+        isCover: Bool? = nil
     ) -> DeviceShape {
         if isCover == nil, let entry = catalogEntry(for: device) {
             return DeviceShape.fromCatalog(
                 entry,
                 screenSize: screenSize,
-                metalRGB: metalRGB(for: entry, enclosureColorCode: enclosureColorCode)
+                metalRGB: metalRGB(for: entry, enclosureColorCode: device.enclosureColor)
             )
         }
         let family = family(for: device, screenSize: screenSize, isCover: isCover)

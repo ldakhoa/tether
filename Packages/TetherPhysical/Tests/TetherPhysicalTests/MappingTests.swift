@@ -45,6 +45,25 @@ struct DeviceMappingTests {
         #expect(simulator.descriptor.serialNumber == nil)
     }
 
+    @Test func theHousingsFinishIsReadInBothItsForms() throws {
+        func color(_ json: String, of id: String = Fixture.phoneID) throws -> String? {
+            var device = try device(id)
+            var hardware = try #require(device.hardware)
+            hardware.enclosureColor = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+            device.hardwareProperties = hardware
+            device.properties?.hardware = hardware
+            return try #require(PhysicalMapping.record(for: device, includeSimulators: true)).descriptor.enclosureColor
+        }
+        #expect(try color(#"{"index": 8}"#) == "8")
+        #expect(try color(#"{"rgb": [51, 102, 9]}"#) == "#336609")
+        // Whatever else a later version may say draws the model's own finish.
+        for json in ["{}", "8", "null", #""8""#, #"{"index": 8.5}"#, #"{"rgb": [1, 2]}"#, #"{"rgb": [1, 2, 256]}"#, #"{"rgb": [1, 2, "3"]}"#] {
+            #expect(try color(json) == nil, "\(json)")
+        }
+        #expect(try color(#"{"index": 8}"#, of: Fixture.simulatorID) == nil)
+        #expect(try PhysicalMapping.record(for: device(Fixture.phoneID))?.descriptor.enclosureColor == nil)
+    }
+
     @Test func unreachableWatchSaysWhatToDo() throws {
         let record = try #require(PhysicalMapping.record(for: device(Fixture.watchID)))
         #expect(record.descriptor.platform == .watchOS)

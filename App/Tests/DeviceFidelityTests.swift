@@ -119,18 +119,18 @@ struct DeviceFidelityTests {
         #expect(shapeXR.screenCornerRadius == 41.5)
         #expect(shapeXR.insets.left > 30)
 
-        let dev17PM = Self.makeDevice("iPhone 17 Pro Max", "iPhone18,2", kind: .physical)
-        let orange = DeviceShapeCatalog.shape(for: dev17PM, screenSize: CGSize(width: 440, height: 956), enclosureColorCode: "8")
-        let blue = DeviceShapeCatalog.shape(for: dev17PM, screenSize: CGSize(width: 440, height: 956), enclosureColorCode: "9")
-        let silver = DeviceShapeCatalog.shape(for: dev17PM, screenSize: CGSize(width: 440, height: 956), enclosureColorCode: "2")
-        let unknown = DeviceShapeCatalog.shape(for: dev17PM, screenSize: CGSize(width: 440, height: 956), enclosureColorCode: "999")
-        let simDefault = DeviceShapeCatalog.shape(for: dev17PM, screenSize: CGSize(width: 440, height: 956), enclosureColorCode: nil)
-        #expect(orange.metalRGB != blue.metalRGB)
-        #expect(blue.metalRGB != silver.metalRGB)
-        #expect(unknown.metalRGB == simDefault.metalRGB)
-        // Explicit hex colour override also works.
-        let custom = DeviceShapeCatalog.shape(for: dev17PM, screenSize: CGSize(width: 440, height: 956), enclosureColorCode: "#336699")
-        #expect(custom.metalRGB == 0x336699)
+        func metal(_ color: String?) -> UInt32? {
+            var device = Self.makeDevice("iPhone 17 Pro Max", "iPhone18,2", kind: .physical)
+            device.enclosureColor = color
+            return DeviceShapeCatalog.shape(for: device, screenSize: CGSize(width: 440, height: 956)).metalRGB
+        }
+        #expect(metal("8") != metal("9"))
+        #expect(metal("9") != metal("2"))
+        // A finish the catalogue does not know, and a device that reports none, get the model's own.
+        #expect(metal("999") == metal(nil))
+        #expect(metal(nil) != nil)
+        // Some devices report the colour itself.
+        #expect(metal("#336699") == 0x336699)
     }
 
     // MARK: - Scaling filter
@@ -500,9 +500,10 @@ struct DeviceFidelityTests {
     }
 
     @Test func framedScreenshotCornerHasNoTransparentSeam() throws {
-        let device = Self.makeDevice("iPhone 17 Pro Max", "iPhone18,2")
+        var device = Self.makeDevice("iPhone 17 Pro Max", "iPhone18,2")
+        device.enclosureColor = "8"
         let ptSize = CGSize(width: 440, height: 956)
-        let shape = DeviceShapeCatalog.shape(for: device, screenSize: ptSize, enclosureColorCode: "8")
+        let shape = DeviceShapeCatalog.shape(for: device, screenSize: ptSize)
         let pxW = 1320, pxH = 2868
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let ctx = try #require(CGContext(
