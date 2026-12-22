@@ -11,6 +11,13 @@ use std::time::{Duration, Instant};
 
 use crate::Tools;
 
+/// The processor whose images this machine runs, as the programs under test find it themselves.
+pub const ABI: &str = if cfg!(target_arch = "x86_64") {
+    "x86_64"
+} else {
+    "arm64-v8a"
+};
+
 /// Before each script: a wait that also ends when the test has removed its folder.
 const COMMON: &str =
     r#"wait_for_go() { while [ -d "$S" ] && [ ! -f "$S/go" ]; do sleep 0.05; done; }"#;
@@ -153,7 +160,7 @@ impl StandIns {
             java_home: file("java"),
             avd_folders: vec![self.folder.join("avd")],
             simulator_sets: Vec::new(),
-            abi: Some("arm64-v8a"),
+            abi: Some(ABI),
             ios_disk: self.folder.clone(),
             free: Arc::new(move |_| Some(free.load(Ordering::SeqCst))),
         }
@@ -249,7 +256,7 @@ impl StandIns {
             .map_or_else(|| self.folder.join("avd"), Path::to_owned)
             .join(format!("{name}.avd"));
         fs::create_dir_all(&device).unwrap();
-        let text = format!("image.sysdir.1=system-images/android-{level}/google_apis/arm64-v8a/\n");
+        let text = format!("image.sysdir.1=system-images/android-{level}/google_apis/{ABI}/\n");
         fs::write(device.join("config.ini"), text).unwrap();
     }
 }

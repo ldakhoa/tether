@@ -210,10 +210,10 @@ async fn drive(host: Arc<AndroidHost>, id: &str, block_network: bool) -> Result<
         json!({"device": device, "text": "someone@example.com"}),
     )
     .await?;
-    let ui = call(&session, "describe_ui", json!({"device": device})).await?;
-    if !ui.contains("someone@example.com") {
-        return Err("the typed text is not in the tree".into());
-    }
+    tree_with(&session, &device, "the typed text", |ui| {
+        ui.contains("someone@example.com")
+    })
+    .await?;
     call(&session, "hide_keyboard", json!({"device": device}))
         .await
         .ok();
@@ -286,6 +286,25 @@ async fn drive(host: Arc<AndroidHost>, id: &str, block_network: bool) -> Result<
     ports(&host).await
 }
 
+/// Reads the screen until it shows `what`, for at most five seconds: the emulator plays keys one
+/// after the other, so the last ones may still be on their way when typing has returned.
+async fn tree_with(
+    session: &ToolSession,
+    device: &Value,
+    what: &str,
+    shows: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let mut ui = String::new();
+    for _ in 0..10 {
+        ui = call(session, "describe_ui", json!({"device": device})).await?;
+        if shows(&ui) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(format!("the screen does not show {what}:\n{ui}"))
+}
+
 /// The other operations a hub sends, once each.
 async fn more_tools(session: &ToolSession, device: &Value) -> Result<(), String> {
     let with = |mut arguments: Value| {
@@ -312,15 +331,15 @@ async fn more_tools(session: &ToolSession, device: &Value) -> Result<(), String>
         with(json!({"text": "second", "clear": true})),
     )
     .await?;
-    let ui = call(session, "describe_ui", with(json!({}))).await?;
-    if !ui.contains("second") || ui.contains("first") {
-        return Err("type_text with clear did not replace the text".into());
-    }
+    tree_with(session, device, "the text that replaced the first", |ui| {
+        ui.contains("second") && !ui.contains("first")
+    })
+    .await?;
     call(session, "press_key", with(json!({"key": "a"}))).await?;
-    let ui = call(session, "describe_ui", with(json!({}))).await?;
-    if !ui.contains("seconda") {
-        return Err("press_key did not type".into());
-    }
+    tree_with(session, device, "the key that was pressed", |ui| {
+        ui.contains("seconda")
+    })
+    .await?;
     call(session, "toggle_keyboard", with(json!({}))).await.ok();
     call(session, "hide_keyboard", with(json!({}))).await.ok();
     call(session, "settle", with(json!({"timeout_ms": 5000}))).await?;

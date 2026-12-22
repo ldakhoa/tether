@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tether_components::testing::StandIns;
+use tether_components::testing::{ABI, StandIns};
 use tether_components::{
     Cancel, Component, Done, Install, LicenceBy, Manager, Outcome, Phase, Platform, Reason,
     Refusal, Row, RowState, note_place,
@@ -115,11 +115,11 @@ fn a_component_is_installed_listed_as_tethers_and_removed() {
             "xcodebuild -downloadPlatform iOS -buildVersion 26.0".to_owned(),
             "xcrun simctl runtime delete 00000000-0000-4000-9000-000000000001".into(),
             format!(
-                "sdkmanager --sdk_root={}/sdk --install system-images;android-35;google_apis;arm64-v8a",
+                "sdkmanager --sdk_root={}/sdk --install system-images;android-35;google_apis;{ABI}",
                 mac.tools.folder().display()
             ),
             format!(
-                "sdkmanager --sdk_root={}/sdk --uninstall system-images;android-35;google_apis;arm64-v8a",
+                "sdkmanager --sdk_root={}/sdk --uninstall system-images;android-35;google_apis;{ABI}",
                 mac.tools.folder().display()
             ),
         ]
@@ -399,10 +399,9 @@ fn a_component_that_appears_while_waiting_is_not_tethers() {
 fn a_component_somebody_replaced_is_no_longer_tethers() {
     let mac = Mac::new();
     mac.install(&android("35")).unwrap();
-    let package = mac
-        .tools
-        .folder()
-        .join("sdk/system-images/android-35/google_apis/arm64-v8a/package.xml");
+    let package = mac.tools.folder().join(format!(
+        "sdk/system-images/android-35/google_apis/{ABI}/package.xml"
+    ));
     fs::remove_file(&package).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     fs::write(&package, "<new/>").unwrap();

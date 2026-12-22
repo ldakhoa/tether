@@ -188,7 +188,9 @@ pub async fn listen(family: Family, port: u16) -> io::Result<TcpListener> {
         socket.bind(family.address(port))?;
         socket.listen(BACKLOG)
     };
-    match bind(false) {
+    // On Linux the option never lets two servers share a port. There it has to be set from the
+    // start: a connection that just closed frees the port only if its own listener had it too.
+    match bind(cfg!(target_os = "linux")) {
         // Connections of an earlier rule that just closed also hold the port for a while. Only
         // they do when nothing answers on it.
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
