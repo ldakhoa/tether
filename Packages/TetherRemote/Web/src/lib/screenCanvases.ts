@@ -7,6 +7,8 @@
 // comes and the screen shows more than sRGB. Whichever canvas shows the picture takes over the
 // other's place on the page and whether it is hidden.
 
+import { WIDE_GAMUT } from './displayChanges.ts';
+
 /** The canvas that shows the picture now, by the canvas the page gave. */
 const shownCanvases = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
 
@@ -48,7 +50,7 @@ export class ScreenCanvases {
    * sRGB, and on the page's canvas otherwise. Returns the canvas to draw on.
    */
   show(wide: boolean): ScreenSurface {
-    const wanted = wide && globalThis.matchMedia?.('(color-gamut: p3)').matches ? this.#makeWide() : null;
+    const wanted = wide && globalThis.matchMedia?.(WIDE_GAMUT).matches ? this.#makeWide() : null;
     const next = wanted ?? this.base;
     if (next === this.#shown) return next;
     const previous = this.#shown.canvas;

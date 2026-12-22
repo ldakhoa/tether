@@ -197,3 +197,23 @@ test('the software decoder gets no more than 60 pictures a second, also when a p
     stop();
   }
 });
+
+test('a still Display P3 picture comes again when the display begins to show Display P3', async (t) => {
+  for (const [primaries, asks] of [['smpte432', 1], ['bt709', 0]] as const) {
+    const page = new Page(t);
+    const mirror = await page.live(primaries);
+    try {
+      page.sent = [];
+      page.wideGamut = true;
+      page.mediaChanged('(color-gamut: p3)');
+      assert.equal(page.sent.filter(({ type }) => type === 'requestKeyframe').length, asks, primaries);
+    } finally {
+      mirror.destroy();
+      t.mock.reset();
+      t.mock.timers.reset();
+    }
+    page.sent = [];
+    page.mediaChanged('(color-gamut: p3)');
+    assert.deepEqual(page.sent, []);
+  }
+});

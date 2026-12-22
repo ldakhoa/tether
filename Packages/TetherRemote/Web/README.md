@@ -430,6 +430,7 @@ browsers draw that transfer function as sRGB's. The page draws sRGB pictures on 
 canvas, an sRGB one. Pictures in Display P3 go to a Display P3 canvas beside it, made when the
 first one arrives and the screen shows more than sRGB (`(color-gamut: p3)`); on an sRGB screen,
 or in a browser without Display P3 canvases, the browser maps them to sRGB on the page's canvas.
+When the window moves between two such screens, the page asks for a Display P3 picture again.
 The page's canvas never becomes Display P3, because such a canvas changes some sRGB colours on
 the way back out by a few levels, which would change screenshots and the Magnifier's hex code.
 

@@ -3,6 +3,7 @@
 // the Mac window shows it. Decoded frames wait in a small queue and an animation-frame loop shows
 // them on the display's refresh; `Presenter` (presenter.ts) decides which frame each refresh shows.
 
+import { onGamutChange } from './displayChanges.ts';
 import { displayFps, onDisplayFps } from './displayRate.ts';
 import {
   catalogEntry,
@@ -387,6 +388,8 @@ export class Mirror {
   /** A paint between refreshes. Keep only the receipt, never the decoded picture. */
   #pendingPresentation?: { streamId: number; captureUs: number; size: number };
   #countingPresented = false;
+  /** Whether the last picture drawn was Display P3. */
+  #wideGamut = false;
   #cleanups: Array<() => void> = [];
   #destroyed = false;
   #onEnded: ((deviceId: string, reason: string | null) => void) | undefined;
@@ -470,6 +473,11 @@ export class Mirror {
     }
     window.addEventListener('resize', onResize);
     this.#cleanups.push(() => window.removeEventListener('resize', onResize));
+    this.#cleanups.push(onGamutChange(() => {
+      // Which canvas shows a Display P3 picture depends on the display, and the picture itself is
+      // gone once drawn: a still one has to come again.
+      if (this.#wideGamut) this.#requestKeyframe();
+    }));
     if (typeof globalThis.matchMedia === 'function') {
       const scheme = globalThis.matchMedia('(prefers-color-scheme: light)');
       const onScheme = () => this.#syncFoldableModel();
@@ -490,12 +498,17 @@ export class Mirror {
       } else if (this.#streamId !== null) {
         // The decoder stays live during a short absence. Keep accepting its deltas
         // while the refresh request is in flight. A decoder reset still requires a key.
-        bench?.keyframeRequested();
-        this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
+        this.#requestKeyframe();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     this.#cleanups.push(() => document.removeEventListener('visibilitychange', onVisibility));
+  }
+
+  #requestKeyframe(): void {
+    if (this.#streamId === null) return;
+    bench?.keyframeRequested();
+    this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
   }
 
   destroy(): void {
@@ -1799,7 +1812,8 @@ export class Mirror {
       if (this.#foldable3D && !this.#model3dUnavailable && (using3D || this.#lastModelConfig !== null)) {
         this.#foldable3D.presentVideo(source, timestamp);
       }
-      if (!using3D) ({ canvas: this.#canvas, context: this.#context } = this.#screens.show(picture.colorSpace === 'display-p3'));
+      this.#wideGamut = picture.colorSpace === 'display-p3';
+      if (!using3D) ({ canvas: this.#canvas, context: this.#context } = this.#screens.show(this.#wideGamut));
       const canvas = this.#canvas;
       if (!using3D && this.#context) {
         const uprightWidth = turns % 2 ? height : width;
