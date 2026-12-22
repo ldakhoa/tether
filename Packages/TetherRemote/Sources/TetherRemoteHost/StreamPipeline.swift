@@ -105,6 +105,8 @@ actor StreamPipeline {
     private var forceKeyframe = true
     private var clientBacklog: UInt64 = 0
     private var clientDropped: UInt32 = 0
+    /// The latency the client last reported, until the bitrate has been adapted to it.
+    private var clientLatencyMs: Float = 0
     private var tasks: [Task<Void, Never>] = []
     private var stopped = false
 
@@ -492,6 +494,7 @@ actor StreamPipeline {
         guard !stopped else { return }
         clientBacklog = UInt64(feedback.backlogBytes)
         clientDropped = feedback.framesDropped
+        clientLatencyMs = feedback.latencyMs
         statistics.update { counts in
             counts.feedback = "client received \(feedback.framesReceived) dropped \(feedback.framesDropped) "
                 + "backlog \(feedback.backlogBytes / 1024) KB latency \(Int(feedback.latencyMs.rounded())) ms"
@@ -866,7 +869,7 @@ actor StreamPipeline {
     }
 
     private var congestionLimit: Int {
-        max(256 * 1024, Int(bitrate.bitrateBps()) / 8 / maxFPS * 4)
+        Int(bitrate.queueLimitBytes())
     }
 
     /// A new picture from the display.
@@ -995,9 +998,11 @@ actor StreamPipeline {
         let observation = LinkObservation(
             sendQueueBytes: UInt64(link.channel.queuedBytes),
             clientBacklogBytes: clientBacklog,
-            clientDroppedFrames: clientDropped
+            clientDroppedFrames: clientDropped,
+            clientLatencyMs: clientLatencyMs
         )
         clientDropped = 0
+        clientLatencyMs = 0
         let previous = bitrate.bitrateBps()
         if let target = bitrate.observe(nowUs: RemoteClock.nowMicros(), observation: observation) {
             encoder?.setBitrate(Int(target))

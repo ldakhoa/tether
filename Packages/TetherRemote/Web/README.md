@@ -456,6 +456,15 @@ Colour has half the picture's resolution in each direction (4:2:0), as in most v
 text on a coloured ground is therefore softer than on the device, at any bitrate; black, white and
 grey text is not.
 
+### Slow and stalling links
+
+The host lowers its target bitrate by a quarter when more than a tenth of a second of the stream
+(at least 48 KB) waits in its send queue, when the page reports a backlog or dropped frames, and
+when the page's frames come over 100 ms later than the quickest of the last minute's reports. The
+last shows what waits in the network's own buffers, which the host cannot see. It then raises the
+target quickly to 85% of the rate that filled the link, and by 4% a second from there, until it is
+a tenth past that rate (`tether-remote/src/bitrate.rs`).
+
 ## Android Fold
 
 With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The

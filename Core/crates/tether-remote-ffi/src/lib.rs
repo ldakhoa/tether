@@ -819,6 +819,7 @@ pub struct LinkObservation {
     pub send_queue_bytes: u64,
     pub client_backlog_bytes: u64,
     pub client_dropped_frames: u32,
+    pub client_latency_ms: f32,
 }
 
 // MARK: - Errors
@@ -1075,6 +1076,11 @@ impl RemoteBitrateController {
     /// stream over the same link got to.
     pub fn start_at(&self, bitrate_bps: u32) {
         locked(&self.inner).start_at(bitrate_bps);
+    }
+
+    /// The most bytes the host should let wait in its send queue; more counts as congestion.
+    pub fn queue_limit_bytes(&self) -> u64 {
+        locked(&self.inner).queue_limit_bytes()
     }
 
     /// The new target when it changed.
