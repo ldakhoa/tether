@@ -82,13 +82,15 @@ final class SwitchingSession: DeviceSession {
 /// A display the test controls completely: a flat colour, an optional first picture, a stream
 /// that can end, and a pixel format that can be wrong.
 final class ScriptedDisplay: DeviceDisplay {
-    let info: DisplayInfo
+    private let declared: Mutex<DisplayInfo>
     private let surface: IOSurface
     private let sequence = Mutex<UInt64>(0)
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
     init(width: Int, height: Int, pixelFormat: UInt32 = 0x4247_5241, showsPictureAtStart: Bool = true, colorSpaceName: String? = nil) {
-        info = DisplayInfo(pixelSize: CGSize(width: width, height: height), scale: 1, colorSpaceName: colorSpaceName)
+        declared = Mutex(
+            DisplayInfo(pixelSize: CGSize(width: width, height: height), scale: 1, colorSpaceName: colorSpaceName)
+        )
         guard
             let surface = IOSurface(properties: [
                 .width: width,
@@ -103,6 +105,11 @@ final class ScriptedDisplay: DeviceDisplay {
         self.surface = surface
         if showsPictureAtStart { show(blue: 0x80) }
     }
+
+    var info: DisplayInfo { declared.withLock { $0 } }
+
+    /// Says what its pixels are encoded in from now on.
+    func setColorSpace(named name: String?) { declared.withLock { $0.colorSpaceName = name } }
 
     var latestFrame: DisplayFrame? { broadcaster.latest }
 
@@ -140,6 +147,10 @@ final class ScriptedDisplay: DeviceDisplay {
             return value
         }
         broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+    }
+
+    func show(_ colour: Pixel) {
+        show(blue: UInt8(colour.blue), green: UInt8(colour.green), red: UInt8(colour.red))
     }
 
     /// Delivers a frame as is.

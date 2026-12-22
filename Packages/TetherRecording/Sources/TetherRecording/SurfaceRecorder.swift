@@ -204,10 +204,11 @@ public final class SurfaceRecorder: RecordingService {
         }
 
         let pixelSize = display.pictureSize
+        let isWideGamut = display.info.colorSpaceName == CGColorSpace.displayP3 as String
         var size = RecordingEngine.encodedSize(forPixelWidth: Int(pixelSize.width), height: Int(pixelSize.height))
         var compositor: FrameCompositor?
         if let frame, options.includesDeviceFrame {
-            let colorSpace = display.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+            let colorSpace = CGColorSpace(name: PictureColors.colorSpaceName(wideGamut: isWideGamut) as CFString)!
             compositor = FrameCompositor(
                 frame: frame, screenSize: (Int(pixelSize.width), Int(pixelSize.height)),
                 background: options.frameBackground, colorSpace: colorSpace
@@ -222,7 +223,7 @@ public final class SurfaceRecorder: RecordingService {
             height: size.height,
             maximumFramesPerSecond: options.maximumFramesPerSecond,
             quarterTurnsToUpright: orientation.quarterTurnsToUpright,
-            isWideGamut: display.info.colorSpaceName == CGColorSpace.displayP3 as String
+            isWideGamut: isWideGamut
         )
         configuration.frame = compositor
         configuration.writeIndex = options.writeIndex

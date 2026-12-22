@@ -18,7 +18,7 @@ import VideoToolbox
 /// The display of a real device is another object each time its picture comes from another source (the
 /// cable goes in or out). With `Following` the movie goes on with the display the session shows now, as
 /// long as that has the size the movie was started with. The last picture stands until the new display
-/// has one.
+/// has one. Its pixels may be encoded in other colours than the movie's: `PictureColors` converts them.
 actor RecordingEngine {
     struct Configuration: Sendable {
         var outputURL: URL
@@ -29,7 +29,7 @@ actor RecordingEngine {
         var height: Int
         var maximumFramesPerSecond: Int
         var quarterTurnsToUpright: Int
-        /// True when the display's pixels are Display P3 rather than sRGB.
+        /// True for a movie in Display P3 rather than sRGB: when the display it starts with is.
         var isWideGamut = false
         /// Draws the device around each picture; `width` and `height` are then the frame's.
         var frame: FrameCompositor?
@@ -79,9 +79,15 @@ actor RecordingEngine {
         var lastSequence: UInt64?
     }
 
-    private struct Waiting {
+    private struct Picture {
         /// Nobody draws over a frame's picture while someone has the frame.
-        var frame: DisplayFrame
+        let frame: DisplayFrame
+        /// What the display it came from said its pixels are encoded in (`DisplayInfo.colorSpaceName`).
+        let colorSpaceName: String?
+    }
+
+    private struct Waiting {
+        var picture: Picture
         /// When it was drawn, measured from `origin`.
         var time: Duration
         /// It is written then if nothing took its place.
@@ -110,6 +116,7 @@ actor RecordingEngine {
     private var indexTimebase: RecordingTimebase?
     private var lastIndexedStamp: SurfaceCopy.Stamp?
     private var indexFailure: String?
+    private var colors: PictureColors
 
     private var phase = Phase.recording
     private var origin: ContinuousClock.Instant
@@ -164,6 +171,7 @@ actor RecordingEngine {
         self.interval = .seconds(1) / Double(max(1, configuration.maximumFramesPerSecond))
         self.shortestInterval = interval * 0.997
         self.usualSpacing = interval
+        self.colors = PictureColors(wideGamut: configuration.isWideGamut)
         self.origin = clock.now
 
         let url = configuration.outputURL
@@ -223,10 +231,11 @@ actor RecordingEngine {
 
     // MARK: Video settings
 
-    /// The output is tagged with the display's own colour space, so no colour is converted:
-    /// Rec. 709 primaries (which are sRGB's) or P3 D65 primaries for a Display P3 screen, the
-    /// sRGB transfer function both share, and the Rec. 709 matrix. The same tags go on every
-    /// buffer so the converter from RGB to YCbCr uses the matrix the file declares.
+    /// The output is tagged with the colour space of the display it starts with, so no colour is
+    /// converted unless a display says something else later: Rec. 709 primaries (which are sRGB's) or
+    /// P3 D65 primaries for a Display P3 screen, the sRGB transfer function both share, and the
+    /// Rec. 709 matrix. The same tags go on every buffer so the converter from RGB to YCbCr uses
+    /// the matrix the file declares.
     private static func colorProperties(wideGamut: Bool) -> [String: String] {
         [
             AVVideoColorPrimariesKey: wideGamut ? AVVideoColorPrimaries_P3_D65 : AVVideoColorPrimaries_ITU_R_709_2,
@@ -333,7 +342,12 @@ actor RecordingEngine {
         source.since = origin
         beginIndex()
         newest = .zero
-        write(frame, at: .zero)
+        write(picture(in: frame), at: .zero)
+    }
+
+    /// `frame` of the display the movie takes its pictures from now.
+    private func picture(in frame: DisplayFrame) -> Picture {
+        Picture(frame: frame, colorSpaceName: source.display.info.colorSpaceName)
     }
 
     /// Takes one picture from the display `id`.
@@ -349,7 +363,7 @@ actor RecordingEngine {
         }
         source.lastSequence = frame.sequence
         let drawn = time(of: frame)
-        submit(frame, at: newest.map { drawn > $0 } == true ? drawn : max(source.since - origin, drawn))
+        submit(picture(in: frame), at: newest.map { drawn > $0 } == true ? drawn : max(source.since - origin, drawn))
     }
 
     /// When the display drew `frame`, measured from `origin`. Only the frame's age is taken from its own
@@ -512,21 +526,21 @@ actor RecordingEngine {
     /// A picture that comes sooner after the last one than the highest frame rate allows gets the earliest
     /// time it may have. When the display is faster than that rate, the picture to show from then on is the
     /// last one drawn before it.
-    private func submit(_ frame: DisplayFrame, at time: Duration) {
+    private func submit(_ picture: Picture, at time: Duration) {
         if let newest { usualSpacing += (min(max(.zero, time - newest), interval) - usualSpacing) / 8 }
         newest = time
         if let waiting {
             self.waiting = nil
             // This one was drawn too late to take its place. (A simulator draws every picture into the
             // same surface: there, the one that waited is gone.)
-            if time > nextTurn, waiting.frame.surface !== frame.surface {
-                write(waiting.frame, at: waiting.time)
+            if time > nextTurn, waiting.picture.frame.surface !== picture.frame.surface {
+                write(waiting.picture, at: waiting.time)
             }
         }
         if time + usualSpacing < nextTurn {
-            wait(frame, drawnAt: time)
+            wait(picture, drawnAt: time)
         } else {
-            write(frame, at: time)
+            write(picture, at: time)
         }
     }
 
@@ -537,8 +551,8 @@ actor RecordingEngine {
     /// give any are never exact.
     private var nextTurn: Duration { earliestTime + interval / 10 }
 
-    private func wait(_ frame: DisplayFrame, drawnAt time: Duration) {
-        waiting = Waiting(frame: frame, time: time, deadline: clock.now + interval * 2)
+    private func wait(_ picture: Picture, drawnAt time: Duration) {
+        waiting = Waiting(picture: picture, time: time, deadline: clock.now + interval * 2)
         scheduleFlush()
     }
 
@@ -558,32 +572,36 @@ actor RecordingEngine {
             return
         }
         self.waiting = nil
-        write(waiting.frame, at: waiting.time)
+        write(waiting.picture, at: waiting.time)
     }
 
     /// Copies the picture drawn at `time` into a buffer and appends it. Holds the picture back when the
     /// encoder is not ready and fails the recording when something is broken.
-    private func write(_ frame: DisplayFrame, at time: Duration) {
+    private func write(_ picture: Picture, at time: Duration) {
         guard phase == .recording || phase == .finishing else { return }
         guard writer.status == .writing else {
             fail(writer.error)
             return
         }
         guard input.isReadyForMoreMediaData else {
-            wait(frame, drawnAt: time)
+            wait(picture, drawnAt: time)
             return
         }
         do {
+            let drawn = picture.frame.surface
+            let surface = try colors.matched(drawn, from: picture.colorSpaceName)
             let buffer = try makeBuffer()
-            let stamp: SurfaceCopy.Stamp?
+            var stamp: SurfaceCopy.Stamp?
             if let compositor = configuration.frame {
-                stamp = try compositor.composite(frame.surface, into: buffer, captureStamp: index != nil)
+                stamp = try compositor.composite(surface, into: buffer, captureStamp: index != nil)
             } else {
                 stamp = try SurfaceCopy.copy(
-                    frame.surface, into: buffer, width: configuration.width, height: configuration.height,
+                    surface, into: buffer, width: configuration.width, height: configuration.height,
                     captureStamp: index != nil
                 )
             }
+            // Whether the screen changed shows in the picture it drew, not in the converted one.
+            if stamp != nil, surface !== drawn { stamp = SurfaceCopy.Stamp(drawn) }
             try append(buffer, at: max(time, earliestTime), stamp: stamp)
         } catch {
             fail(error)
@@ -711,7 +729,7 @@ actor RecordingEngine {
             self.waiting = nil
             await waitForEncoder()
             if input.isReadyForMoreMediaData {
-                write(waiting.frame, at: waiting.time)
+                write(waiting.picture, at: waiting.time)
                 end = max(end, lastWritten ?? .zero)
             }
         }

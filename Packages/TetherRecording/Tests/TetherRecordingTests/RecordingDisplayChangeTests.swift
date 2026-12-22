@@ -131,6 +131,49 @@ struct RecordingDisplayChangeTests {
         }
     }
 
+    // MARK: Colours
+
+    /// One red, as sRGB and as Display P3 numbers.
+    private static let red = (sRGB: Pixel(red: 255, green: 0, blue: 0), p3: Pixel(red: 234, green: 51, blue: 35))
+
+    @Test("the pictures of a display in other colours are converted to the movie's", arguments: [false, true])
+    func otherColours(movieIsWideGamut: Bool) async throws {
+        try await withTemporaryDirectory { directory in
+            let (p3, red) = (CGColorSpace.displayP3 as String, Self.red)
+            let cable = display(colorSpaceName: movieIsWideGamut ? p3 : nil)
+            let air = display(colorSpaceName: movieIsWideGamut ? nil : p3)
+            let take = try await Take(of: cable, in: directory, isWideGamut: movieIsWideGamut)
+            try await take.change(to: air)
+            air.show(movieIsWideGamut ? red.sRGB : red.p3)
+            try #require(await waitUntil(timeout: .seconds(60)) { await take.engine.framesWritten == 3 })
+            try await take.stop()
+            #expect(try await take.movie().prefix(2).map(\.number) == [0, 1])
+            let last = try await decodeLastFrame(of: take.url).pixel(x: 32, y: 48)
+            #expect(last.isClose(to: movieIsWideGamut ? red.p3 : red.sRGB, tolerance: 4), "\(last)")
+        }
+    }
+
+    @Test("a display that says something else about its colours is recorded on in the movie's")
+    func otherColoursOnTheSameDisplay() async throws {
+        try await withTemporaryDirectory { directory in
+            // As a device's screen capture, which reads them from its first picture.
+            let capture = display()
+            let take = try await Take(of: capture, in: directory, follows: false, writeIndex: true)
+            capture.setColorSpace(named: CGColorSpace.displayP3 as String)
+            capture.show(Self.red.p3)
+            try #require(await waitUntil(timeout: .seconds(60)) { await take.engine.framesWritten == 3 })
+            let shown = try #require(capture.latestFrame)
+            capture.sendExtra(DisplayFrame(surface: shown.surface, sequence: 500))
+            try #require(await waitUntil(timeout: .seconds(60)) { await take.engine.framesWritten == 4 })
+            try await take.stop()
+            let last = try await decodeLastFrame(of: take.url).pixel(x: 32, y: 48)
+            #expect(last.isClose(to: Self.red.sRGB, tolerance: 4), "\(last)")
+            // The picture that came twice changed once, although it was converted twice.
+            let index = try RecordingIndexReader.read(from: RecordingIndex.sidecarURL(for: take.url))
+            #expect(index.frames.map(\.changed) == [true, true, true, false])
+        }
+    }
+
     // MARK: The end
 
     @Test("without another display in time the movie ends where its display ended")
@@ -336,8 +379,8 @@ struct RecordingDisplayChangeTests {
 
     // MARK: Made-up displays
 
-    private func display(width: Int = 64, height: Int = 96) -> ScriptedDisplay {
-        ScriptedDisplay(width: width, height: height, showsPictureAtStart: false)
+    private func display(width: Int = 64, height: Int = 96, colorSpaceName: String? = nil) -> ScriptedDisplay {
+        ScriptedDisplay(width: width, height: height, showsPictureAtStart: false, colorSpaceName: colorSpaceName)
     }
 
     /// Picture 9 of a screen that is wider than high.
@@ -363,7 +406,8 @@ private final class Take {
 
     /// Starts recording `display`, with its picture 0.
     init(
-        of display: ScriptedDisplay, in directory: URL, gracePeriod: Duration = .seconds(600), follows: Bool = true
+        of display: ScriptedDisplay, in directory: URL, gracePeriod: Duration = .seconds(600), follows: Bool = true,
+        isWideGamut: Bool = false, writeIndex: Bool = false
     ) async throws {
         session = SwitchingSession(display: display)
         url = directory.appending(path: "Take.mp4")
@@ -373,7 +417,7 @@ private final class Take {
             display: display,
             configuration: .init(
                 outputURL: url, container: .mp4, codec: .h264, width: 64, height: 96, maximumFramesPerSecond: 60,
-                quarterTurnsToUpright: 0
+                quarterTurnsToUpright: 0, isWideGamut: isWideGamut, writeIndex: writeIndex
             ),
             following: follows
                 ? .init(session: session, pixelSize: CGSize(width: 64, height: 96), gracePeriod: gracePeriod) : nil,
