@@ -465,6 +465,12 @@ last shows what waits in the network's own buffers, which the host cannot see. I
 target quickly to 85% of the rate that filled the link, and by 4% a second from there, until it is
 a tenth past that rate (`tether-remote/src/bitrate.rs`).
 
+A link that stopped for a moment delivers what it held all at once. The browser's own decoder may
+work through such a burst until its oldest frame has waited 100 ms; the presenter shows only the
+newest. Past that, or with the software decoder past two waiting frames, the page drops frames and
+asks for a keyframe, which resets the decoder. A decoder that has just started has a second for its
+first picture: a busy computer may need a good part of that, and a reset would start it over.
+
 ## Android Fold
 
 With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The

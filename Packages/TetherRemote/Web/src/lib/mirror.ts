@@ -67,6 +67,19 @@ import type {
 import { errorMessage } from '../types.ts';
 
 const MAX_DECODE_QUEUE = 2;
+/**
+ * A longer queue is no reason to drop a frame until the oldest in it has waited this long, in ms.
+ * A link that stopped for a moment delivers what it held all at once, and a hardware decoder is
+ * through that sooner than a new keyframe could come: the presenter then shows only the newest.
+ */
+const MAX_DECODE_WAIT_MS = 100;
+/**
+ * The same for a decoder that has given no picture since it was started. Starting one can take a
+ * busy computer longer than decoding a burst does, and starting it again would take as long again.
+ */
+const MAX_DECODER_START_MS = 1000;
+/** The most frames given to the decoder whose sizes are kept until they come out. */
+const MAX_DECODING = 64;
 const MAX_DECODER_FAILURES = 3;
 
 export { screenCanvas } from './screenCanvases.ts';
@@ -327,6 +340,8 @@ export class Mirror {
   #failures = 0;
   #drawnTurns = 0;
   #sizes = new Map<number, { size: number; receivedUs: number }>();
+  /** Whether the decoder has given a picture since it was last started. */
+  #decoderStarted = false;
   #counters: MirrorCounters = newCounters();
   #drawnSinceFrame = false;
   #presenter = new Presenter<PendingPicture>();
@@ -1324,7 +1339,7 @@ export class Mirror {
         return;
       }
       counters.mostQueued = Math.max(counters.mostQueued, decoder.decodeQueueSize);
-      if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+      if (decoder.decodeQueueSize > MAX_DECODE_QUEUE && !this.#catchingUp(decoder)) {
         if (!frame.keyframe) {
           counters.droppedQueue += 1;
           this.#quality?.missed();
@@ -1336,6 +1351,7 @@ export class Mirror {
         bench?.decoderReset();
         decoder.reset();
         this.#discardDecoding();
+        this.#decoderStarted = false;
         if (this.#config) decoder.configure(this.#decoderOptions(this.#config));
       }
       if (decoder instanceof SoftwareVideoDecoder) {
@@ -1355,7 +1371,7 @@ export class Mirror {
     this.#awaitingKeyframe = false;
     counters.decoding += 1;
     this.#sizes.set(frame.captureTimeUs, { size, receivedUs: performance.now() * 1000 });
-    if (this.#sizes.size > 64) {
+    if (this.#sizes.size > MAX_DECODING) {
       const first = this.#sizes.entries().next().value;
       if (first) {
         const [oldest, entry] = first;
@@ -1404,6 +1420,14 @@ export class Mirror {
     this.#sizes.clear();
   }
 
+  /** Whether the decoder is starting or getting through a burst of frames, rather than falling behind. */
+  #catchingUp(decoder: VideoDecoder | SoftwareVideoDecoder): boolean {
+    if (decoder instanceof SoftwareVideoDecoder || decoder.decodeQueueSize >= MAX_DECODING) return false;
+    const oldest = this.#sizes.values().next().value;
+    return oldest !== undefined
+      && performance.now() - oldest.receivedUs / 1000 < (this.#decoderStarted ? MAX_DECODE_WAIT_MS : MAX_DECODER_START_MS);
+  }
+
   #drop(size: number): void {
     this.#awaitingKeyframe = true;
     if (this.#streamId !== null) this.#connection.frameDropped(this.#streamId, size);
@@ -1442,6 +1466,7 @@ export class Mirror {
       const decoder = new VideoDecoder({
         output: (picture) => {
           if (this.#decoder === decoder) {
+            this.#decoderStarted = true;
             this.#decoded(picture.timestamp, {
               source: picture,
               width: picture.displayWidth,
@@ -1460,6 +1485,7 @@ export class Mirror {
       });
       this.#decoder = decoder;
     }
+    this.#decoderStarted = false;
     this.#decoder.configure(this.#decoderOptions(config));
     this.#config = config;
   }
