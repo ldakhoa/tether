@@ -1,0 +1,3 @@
+/* Let vertical swipes scroll the page around the demo frame. */
+.stage, .canvas-surface { touch-action: pan-y pinch-zoom !important; }
+html, body { overscroll-behavior: auto; }

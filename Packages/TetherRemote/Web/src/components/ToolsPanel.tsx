@@ -791,7 +791,7 @@ export function ToolsPanel({
           aria-labelledby="tab-logs"
           hidden={activeTab !== 'logs'}
         >
-          {hasLogs && hasReports && (
+          {shown && activeTab === 'logs' && hasLogs && hasReports && (
             <MacSegmentedControl
               value={readingReports ? 'diagnostics' : 'logs'}
               options={REPORT_SECTIONS}

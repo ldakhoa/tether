@@ -1,5 +1,6 @@
-// macOS-style slider with optional discrete tick marks built on Base UI Slider.
+// Use the scene’s refracting thumb, preserving the same commit boundary as Base UI.
 
+import { GlassSlider, useHasGlassScene } from '@moerat/liquid-glass/react';
 import { Slider } from '@base-ui/react/slider';
 
 interface MacSliderProps {
@@ -33,6 +34,25 @@ export function MacSlider({
   onValueChange,
   onValueCommitted,
 }: MacSliderProps) {
+  if (useHasGlassScene()) {
+    return (
+      <GlassSlider
+        id={id}
+        className={className}
+        aria-label={ariaLabel}
+        getValueText={ariaValueText ? () => ariaValueText : undefined}
+        title={title}
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        ticks={ticks > 1}
+        disabled={disabled}
+        onValueChange={onValueChange}
+        onValueCommit={onValueCommitted}
+      />
+    );
+  }
   const tickIndices = ticks > 1 ? Array.from({ length: ticks }, (_, index) => index) : null;
 
   return (

@@ -42,9 +42,9 @@ npm run build
 ```
 
 The built page holds `index.html` and, under `assets/`, the page's script, the script of the
-workers that decode iPhone Duo shells and H.264 video, one style sheet, the icon sprite and the
-WebAssembly modules, each with a hash of its contents in its name. The host lets
-browsers keep those for a year and checks `index.html` on every load. There are no inline scripts
+workers that decode iPhone Duo shells and H.264 video, the optional glass renderer, the style sheets,
+the icon sprite and the WebAssembly modules. Each file has a hash of its contents in its name.
+The host lets browsers keep those for a year and checks `index.html` on every load. There are no inline scripts
 or styles and no `data:` URLs, so the host's Content-Security-Policy (`script-src 'self'
 'wasm-unsafe-eval'; style-src 'self'`) holds. No source maps are shipped.
 
@@ -56,6 +56,21 @@ at the root, where Tether serves it, and under a prefix: `/.tether/` where
 serves its own copy of the page for every Mac and takes only `config.json`, `ws` and
 `downloads/` from the Mac. Pairings are kept per Mac (by `hostId` from `config.json`), so two
 Macs under one origin keep apart.
+
+## Liquid Glass
+
+In **Settings → Appearance**, turn on **Liquid Glass** to try glass controls in the current
+browser tab. Paired browsers start with the usual controls. This setting leaves the device's
+appearance alone. The browser respects Reduce Motion and uses the usual controls for reduced
+transparency, increased contrast, forced colours or an unavailable graphics worker.
+
+The toolbars use the window background. The sliders, switches and segmented controls in
+Display and Accessibility use the React components from [Liquid Glass](https://github.com/unzoid/liquid-glass).
+They sample the controls in their own group so the lifted thumb shows the track beneath it.
+The mirrored screen, text fields and logs stay outside the capture area.
+
+Vite bundles the worker and style sheet from `@moerat/liquid-glass` as local files. When
+updating the dependency, check the extraction and WebKit scroll handling in `scripts/glassAssets.ts`.
 
 ## Running standalone without Tether.app
 
@@ -210,6 +225,7 @@ works as usual afterwards:
 
 | Parameter | Starts with |
 | --- | --- |
+| `?glass=off` | Start with the usual browser controls. The demo otherwise tries Liquid Glass. |
 | `?theme=light`, `?theme=dark` | The page's own look. Without it the page follows `prefers-color-scheme`. |
 | `?appearance=light`, `?appearance=dark` | The devices' appearance, apart from the page's. Without it they take `?theme`, and without either they follow the visitor's preference as it changes. |
 | `?tab=<id>` | The inspector open on that tab, by its id in `src/components/ToolsPanel.tsx` (`settings`, `info`, `apps`, `logs`, `actions`, `accessibility`, `webviews`, `network`, `agent`). A tab the selected device does not offer falls back to the page's usual first tab. |

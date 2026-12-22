@@ -4,7 +4,7 @@
 // `get_tether_settings` and `set_tether_setting` when the host offers them to a paired browser.
 
 import { Bot, Camera, Palette, Settings, Smartphone } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { appearanceNote, onlyScheme, themeById } from '../lib/pageTheme.ts';
 import type { ThemeMode } from '../lib/pageTheme.ts';
@@ -23,6 +23,7 @@ import { replyText } from '../lib/tools.ts';
 import type { RemoteResult } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
+import { GlassControls, type GlassControl } from '../ui/WindowGlass.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { ThemeGrid } from './ThemeGrid.tsx';
 import { JevSettings, type JevProps } from './JevSettings.tsx';
@@ -44,7 +45,7 @@ type PaneId = typeof PANES[number]['id'];
 const THIS_BROWSER = 'This Browser';
 
 const THEME_OPTIONS: readonly { value: ThemeMode; label: string }[] = [
-  { value: 'system', label: 'Match System' },
+  { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
 ];
@@ -67,6 +68,7 @@ interface SettingsDialogProps {
   onShowTouchesChange: (shows: boolean) => void;
   streamCodec: StreamCodecPreference;
   onStreamCodecChange: (preference: StreamCodecPreference) => void;
+  glass: GlassControl;
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
   /** The chosen colour theme (`pageTheme.ts`). */
@@ -112,6 +114,7 @@ export function SettingsDialog({
   onShowTouchesChange,
   streamCodec,
   onStreamCodecChange,
+  glass,
   themeMode,
   onThemeModeChange,
   themeId,
@@ -129,7 +132,15 @@ export function SettingsDialog({
   const baseId = useId();
   const tabId = (id: PaneId) => `${baseId}-tab-${id}`;
   const panelId = `${baseId}-panel`;
-  const appearanceHeadingId = `${baseId}-appearance`;
+  const glassSwitch = useRef<HTMLElement | null>(null);
+  const restoreGlassFocus = useRef(false);
+
+  // Changing material swaps the switch implementation. Keep keyboard focus on it.
+  useLayoutEffect(() => {
+    if (!restoreGlassFocus.current) return;
+    restoreGlassFocus.current = false;
+    glassSwitch.current?.focus({ preventScroll: true });
+  }, [glass.enabled]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -243,8 +254,9 @@ export function SettingsDialog({
           >
             <h2 className="text-[15px] font-semibold text-primary">{shownPane}</h2>
 
-            {shownPane === 'General' && (
-              <SettingCard title={THIS_BROWSER}>
+            {open && shownPane === 'General' && (
+              <GlassControls className="contents">
+                <SettingCard title={THIS_BROWSER}>
                   <SettingRow title="Show Device Frame" detail="Draws the device around its screen.">
                     <MacSwitch
                       checked={showsFrame}
@@ -275,41 +287,59 @@ export function SettingsDialog({
                       />
                     </div>
                   </SettingRow>
-              </SettingCard>
+                </SettingCard>
+              </GlassControls>
             )}
 
-            {shownPane === 'Appearance' && (
+            {open && shownPane === 'Appearance' && (
               <div className="appearance-pane">
-                <section className="appearance-section" aria-labelledby={appearanceHeadingId}>
-                  <h3 id={appearanceHeadingId} className="settings-heading">Appearance</h3>
-                  <div className="appearance-choice">
-                    <MacSegmentedControl
-                      value={themeMode}
-                      options={THEME_OPTIONS}
-                      ariaLabel="Appearance"
-                      disabled={onlyScheme(selectedTheme) !== null && !selectedTheme.isDefault}
-                      onChange={onThemeModeChange}
-                    />
+                <GlassControls className="contents">
+                  <div className="appearance-section">
+                    <div className="appearance-choice">
+                      <MacSegmentedControl
+                        value={themeMode}
+                        options={THEME_OPTIONS}
+                        ariaLabel="Appearance"
+                        disabled={onlyScheme(selectedTheme) !== null && !selectedTheme.isDefault}
+                        onChange={onThemeModeChange}
+                      />
+                    </div>
+                    <p className="settings-caption">{appearanceNote(selectedTheme)}</p>
                   </div>
-                  <p className="settings-caption">{appearanceNote(selectedTheme)}</p>
-                </section>
+                  <div className="mac-card px-3">
+                    <SettingRow title="Liquid Glass" detail={glass.detail}>
+                      <MacSwitch
+                        ref={control => { glassSwitch.current = control; }}
+                        checked={glass.enabled}
+                        disabled={glass.disabled}
+                        ariaLabel="Liquid Glass"
+                        onCheckedChange={next => {
+                          restoreGlassFocus.current = document.activeElement === glassSwitch.current;
+                          glass.onChange(next);
+                        }}
+                      />
+                    </SettingRow>
+                  </div>
+                </GlassControls>
                 <ThemeGrid themeId={themeId} themeMode={themeMode} onChange={onThemeIdChange} />
               </div>
             )}
 
-            {shownPane === 'Capture' && (
-              <SettingCard title={THIS_BROWSER}>
-                <SettingRow
-                  title="Draw the Device Around Screenshots"
-                  detail="Screenshots include the phone or tablet around the screen, for devices Tether has a frame for."
-                >
-                  <MacSwitch
-                    checked={screenshotFrame}
-                    ariaLabel="Draw the Device Around Screenshots"
-                    onCheckedChange={onScreenshotFrameChange}
-                  />
-                </SettingRow>
-              </SettingCard>
+            {open && shownPane === 'Capture' && (
+              <GlassControls className="contents">
+                <SettingCard title={THIS_BROWSER}>
+                  <SettingRow
+                    title="Draw the Device Around Screenshots"
+                    detail="Screenshots include the phone or tablet around the screen, for devices Tether has a frame for."
+                  >
+                    <MacSwitch
+                      checked={screenshotFrame}
+                      ariaLabel="Draw the Device Around Screenshots"
+                      onCheckedChange={onScreenshotFrameChange}
+                    />
+                  </SettingRow>
+                </SettingCard>
+              </GlassControls>
             )}
 
             {open && shownPane === 'Agents' && runGoal && (
@@ -322,7 +352,7 @@ export function SettingsDialog({
                 <JevSettings {...jev} />
               </SettingCard>
             )}
-            {hostRows.length > 0 && (
+            {open && hostRows.length > 0 && (
               <SettingCard title={hostName}>
                 {hostRows.map((setting) => (
                   <SettingRow key={setting.key} title={setting.title} detail={setting.line}>

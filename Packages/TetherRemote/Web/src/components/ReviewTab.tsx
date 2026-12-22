@@ -56,6 +56,7 @@ import type {
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
+import { GlassControls } from '../ui/WindowGlass.tsx';
 
 export interface ReviewTabProps {
   device: Device;
@@ -587,7 +588,7 @@ export function ReviewTab({
           )}
           <fieldset className="min-w-0">
             <legend className="mb-1.5 text-[11px] font-medium text-secondary">Send with each note</legend>
-            <div className="divide-y divide-separator rounded-xl border border-card-border bg-card px-2.5">
+            <GlassControls className="divide-y divide-separator overflow-clip rounded-xl border border-card-border bg-card px-2.5">
               {([
                 ['includeScreenshot', 'Screenshot'],
                 ['includeCrops', 'Crops'],
@@ -605,7 +606,7 @@ export function ReviewTab({
                   />
                 </label>
               ))}
-            </div>
+            </GlassControls>
           </fieldset>
 
           {submitError && (

@@ -867,6 +867,9 @@
     background: var(--canvas-background);
   }
 
+  /* The optional material loads its own CSS asynchronously. */
+  .window-light { display: none; }
+
   .window[data-sidebar="hidden"] .sidebar {
     display: none;
   }
@@ -2006,8 +2009,8 @@
   }
 
   .appearance-choice {
-    width: 280px;
-    max-width: 100%;
+    width: min(280px, 100%);
+    white-space: nowrap;
   }
 
   .settings-heading {

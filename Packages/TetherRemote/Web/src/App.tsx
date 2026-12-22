@@ -82,6 +82,7 @@ import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
+import { GlassAppearance, useWindowGlass } from './ui/WindowGlass.tsx';
 import { offersJev } from './lib/jev.ts';
 import { offersRunGoal } from './lib/runGoal.ts';
 import { canChangeHostSettings } from './lib/tetherSettings.ts';
@@ -490,6 +491,7 @@ function RemoteApp() {
   });
   const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
   const [theme, setTheme] = useState(readThemeSettings);
+  const glass = useWindowGlass(theme);
   const [streamCodec, setStreamCodec] = useState(readStreamCodec);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [screenshotFrame, setScreenshotFrame] = useState(readScreenshotFrame);
@@ -3225,6 +3227,7 @@ function RemoteApp() {
   );
 
   return (
+    <GlassAppearance.Provider value={glass.appearance}>
     <MacTooltipProvider>
       <DeviceGlyphLight className="visually-hidden" />
       {speaker.control && <span className="visually-hidden" role="status">{speaker.announcement}</span>}
@@ -3239,6 +3242,7 @@ function RemoteApp() {
           '--inspector-width': `${inspectorWidth}px`,
         } as CSSProperties}
       >
+        {glass.layer}
         <Sidebar
           hostName={hostName}
           fleet={fleet}
@@ -3681,6 +3685,7 @@ function RemoteApp() {
         onShowTouchesChange={toggleShowTouches}
         streamCodec={streamCodec}
         onStreamCodecChange={handleStreamCodecChange}
+        glass={glass.control}
         themeMode={theme.mode}
         onThemeModeChange={handleThemeModeChange}
         themeId={theme.themeId}
@@ -3785,5 +3790,6 @@ function RemoteApp() {
         onCopy={(text) => writeClipboard(browserClipboard(), text)}
       />
     </MacTooltipProvider>
+    </GlassAppearance.Provider>
   );
 }
