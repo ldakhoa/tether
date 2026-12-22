@@ -45,6 +45,22 @@ extension EncoderHookTests {
             _ = try await watched.frames(2 * expected)
         }
 
+        @Test func aKeyframeAskedForOnAStillScreenIsSharpenedAgain() async throws {
+            let loop = try await Loopback()
+            defer { loop.server.stop() }
+            let (client, stream) = try await start(loop)
+            defer { client.close(.closedByClient) }
+            let watched = EncoderLossTests.Watched(stream)
+            let expected = 1 + StreamPipeline.sharpenTimes
+            _ = try await watched.frames(expected)
+            try await Task.sleep(for: .milliseconds(300))
+            stream.requestKeyframe()
+            let frames = try await watched.frames(2 * expected)
+            #expect(frames.indices.filter { frames[$0].keyframe } == [0, expected])
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(watched.frames.count == 2 * expected)
+        }
+
         @Test func aMovingScreenIsEncodedOncePerPicture() async throws {
             let loop = try await Loopback()
             defer { loop.server.stop() }

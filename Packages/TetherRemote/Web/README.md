@@ -460,7 +460,8 @@ screen that then stays still would keep the last one, blurred. So the host encod
 stays for 150 ms again, up to eight times a tenth of a second apart, until something changes; each
 time the encoder adds detail to what the viewer has. A picture that is sharp already costs next to
 nothing this way. While the encoder is dropping pictures or the link is behind, the host waits with
-it, for up to five seconds (`sharpenWhenStill` in `StreamPipeline.swift`).
+it, for up to five seconds. A keyframe is less sharp than what these made of the picture, so one sent
+on a still screen begins them again (`sharpenWhenStill` in `StreamPipeline.swift`).
 
 Colour has half the picture's resolution in each direction (4:2:0), as in most video. Coloured
 text on a coloured ground is therefore softer than on the device, at any bitrate; black, white and

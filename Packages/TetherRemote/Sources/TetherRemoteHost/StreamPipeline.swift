@@ -855,6 +855,12 @@ actor StreamPipeline {
         return sharpenAt
     }
 
+    /// Allows all the tries again: for a new picture, and for a keyframe, which is less sharp than
+    /// what the tries before it had made of the picture.
+    private func refillSharpenings() {
+        sharpeningsLeft = Self.sharpensStillPictures.withLock { $0 } ? Self.sharpenTimes : 0
+    }
+
     private func stopSharpening() {
         sharpening?.cancel()
         sharpening = nil
@@ -914,7 +920,7 @@ actor StreamPipeline {
             pacer.simulatorUpdate(at: .now)
         }
         lastArrivalMicros = arrivedMicros
-        sharpeningsLeft = Self.sharpensStillPictures.withLock { $0 } ? Self.sharpenTimes : 0
+        refillSharpenings()
         statistics.update { counts in
             counts.source += 1
             if let gap { counts.arrivalGaps.append(gap) }
@@ -996,6 +1002,8 @@ actor StreamPipeline {
             }
             force = forceKeyframe
             forceKeyframe = false
+            if force { refillSharpenings() }
+            let sharpening = sharpening && !force
             // The next change of the screen does not wait for a picture that shows nothing new.
             if !sharpening { pacer.encoded(at: .now) }
             statistics.update { $0.encoded += 1 }
