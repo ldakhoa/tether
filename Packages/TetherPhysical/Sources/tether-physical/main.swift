@@ -17,9 +17,13 @@ let usage = """
       info <device>                             Model, OS, display, lock state, settings.
       screenshot <device> [-o file.png]         Native-resolution screenshot.
       mirror-stats <device> [--source automatic|capture|screenshots]
-             [--seconds N] [--count N] [--request-access]
+             [--seconds N] [--timings FILE.csv] [--count N] [--request-access]
                                                 Live screen-capture sources and frame rate,
                                                 or the screenshot rate when there is no stream.
+                                                With --source or --timings, the mirror as the
+                                                app opens it. --timings writes when the device
+                                                drew each frame and when that was here, in
+                                                seconds, for Tools/MirrorBench --recording.
       apps <device> [--all]                     Installed apps (developer apps unless --all).
       crashes <device>                          Crash reports on the device (names only).
       settings <device>                         Appearance and accessibility settings.
@@ -228,15 +232,17 @@ func screenshot(_ arguments: Arguments) async throws {
 }
 
 func mirrorStats(_ arguments: Arguments) async throws {
-    let backend = backend()
-    let device = try await resolve(try arguments.positional(0, "device"), in: backend)
     let source = arguments.value("--source")
     let policies: [String: PhysicalBackendOptions.MirrorPolicy] = ["automatic": .automatic, "capture": .capture, "screenshots": .screenshots]
     guard let policy = policies[source ?? "automatic"] else {
         throw UsageError(description: "--source is automatic, capture or screenshots, not \(source ?? "").")
     }
+    let backend = backend()
+    let device = try await resolve(try arguments.positional(0, "device"), in: backend)
+    let timings = try createOutput(arguments.value("--timings"))
+    defer { try? timings?.close() }
     // With a source named, measures the mirror a session shows, as the app opens it.
-    if device.kind == .physical, source != nil || device.modelIdentifier == "iPhone19,4" {
+    if device.kind == .physical, source != nil || timings != nil || device.modelIdentifier == "iPhone19,4" {
         let live = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never, mirror: policy,
             asksForCameraAccess: arguments.flags.contains("--request-access")))
         let duration = Double(arguments.value("--seconds") ?? "15") ?? 15
@@ -248,8 +254,17 @@ func mirrorStats(_ arguments: Arguments) async throws {
             for await panel in session.activeDisplayUpdates() {
                 guard let display = session.display else { break }
                 consumer?.cancel()
+                await consumer?.value
                 print("Active display: \(panel.name)")
-                consumer = Task { for await _ in display.frames() {} }
+                // Every display has a clock of its own, so the file only holds the frames of the last one.
+                try? timings?.truncate(atOffset: 0)
+                consumer = Task {
+                    for await frame in display.frames(keeping: 8) {
+                        // A source that does not say when it drew a frame has only the time it was here.
+                        let line = String(format: "%.6f,%.6f\n", frame.sourceTime ?? frame.arrivalTime, frame.arrivalTime)
+                        try? timings?.write(contentsOf: Data(line.utf8))
+                    }
+                }
             }
         }
         defer { monitor.cancel() }
@@ -769,7 +784,7 @@ do {
     case "list": try await list(try Arguments(rest))
     case "info": try await info(try Arguments(rest))
     case "screenshot": try await screenshot(try Arguments(rest))
-    case "mirror-stats": try await mirrorStats(try Arguments(rest))
+    case "mirror-stats": try await mirrorStats(try Arguments(rest, valued: ["--source", "--seconds", "--timings", "--count"]))
     case "stream": try await stream(try Arguments(rest, valued: ["--profile", "--seconds", "--timings", "--record"]))
     case "stream-simulate": try await streamSimulate(rest)
     case "apps": try await apps(try Arguments(rest))

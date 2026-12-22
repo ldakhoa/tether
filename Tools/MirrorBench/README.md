@@ -5,8 +5,10 @@ plays the same frame times through several ways of showing them, so that a chang
 judged by its numbers and not by an impression.
 
 The frames are made up. Their times come from a profile with a fixed seed, or from a recording of a
-real device's frame times. What it says about a mirror's pacing holds for a device whose frames arrive
-like that; it says nothing about how long a device takes to capture, encode or send them.
+real device's frame times (`--recording`), which `tether-physical mirror-stats <device> --timings
+run.csv` in [`Packages/TetherPhysical`](../../Packages/TetherPhysical) writes while something moves on
+the device. What the tool says about a mirror's pacing holds for a device whose frames arrive like
+that; it says nothing about how long a device takes to capture, encode or send them.
 
 ```sh
 cd Tools/MirrorBench
