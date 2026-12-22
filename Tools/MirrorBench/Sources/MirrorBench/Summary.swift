@@ -15,14 +15,15 @@ enum Summary {
             run.cost.median, run.cost.p99, run.cost.worst, run.lateness.median, run.lateness.p99,
             run.resources.cpuPercent, run.resources.milliwatts, run.resources.windowServerPercent, run.resources.gpuPercent ?? .nan, run.load
         )
-        if let glass = run.glass {
-            line += String(format: " | glass: dropped %.2f repeated %.2f, jitter %.2f/%.2f, step %.3f/%.2f, latency %.2f/%.2f",
-                           glass.dropped, glass.repeated, glass.jitter.median, glass.jitter.p95, glass.stepJitter.median, glass.stepJitter.p99,
-                           glass.latency.median, glass.latency.p95)
+        for (name, seen) in [("display", run.display), ("glass", run.glass)] {
+            guard let seen else { continue }
+            line += String(format: " | %@: dropped %.2f repeated %.2f, jitter %.2f/%.2f, step %.3f/%.2f, latency %.2f/%.2f",
+                           name, seen.dropped, seen.repeated, seen.jitter.median, seen.jitter.p95, seen.stepJitter.median, seen.stepJitter.p99,
+                           seen.latency.median, seen.latency.p95)
         }
         if let answers = run.answerLatency {
             line += String(format: " | first after a pause: %.2f/%.2f", answers.median, answers.p95)
-            if let glass = run.glass?.answerLatency { line += String(format: ", on glass %.2f/%.2f", glass.median, glass.p95) }
+            if let seen = (run.display ?? run.glass)?.answerLatency { line += String(format: ", on the display %.2f/%.2f", seen.median, seen.p95) }
         }
         if let note = run.note { line += " | " + note }
         return line
@@ -36,8 +37,9 @@ enum Summary {
                 minute + 1, part.resources.footprintMegabytes, part.resources.cpuPercent, part.jitter.median, part.jitter.p95, part.jitter.p99,
                 part.latency.median, part.latency.p95, part.lateness.median, part.lateness.p99, part.modelledMisses, part.skipped
             )
-            if let glass = part.glass {
-                line += String(format: " | glass: dropped %.2f repeated %.2f, latency %.2f/%.2f", glass.dropped, glass.repeated, glass.latency.median, glass.latency.p95)
+            for (name, seen) in [("display", part.display), ("glass", part.glass)] {
+                guard let seen else { continue }
+                line += String(format: " | %@: dropped %.2f repeated %.2f, latency %.2f/%.2f", name, seen.dropped, seen.repeated, seen.latency.median, seen.latency.p95)
             }
             return line
         }
@@ -54,6 +56,18 @@ enum Summary {
         }
         var order: [String] = []
         for run in runs where !order.contains(run.path) { order.append(run.path) }
+        func onDisplay(_ name: String, _ seen: @escaping (Measurements) -> Measurements.OnDisplay?) -> [(String, (Measurements) -> Double?)] {
+            [
+                ("\(name): dropped per 1,200", { seen($0)?.dropped }),
+                ("\(name): repeated per 1,200", { seen($0)?.repeated }),
+                ("\(name): step jitter, median (ms)", { seen($0)?.stepJitter.median }),
+                ("\(name): step jitter, p99", { seen($0)?.stepJitter.p99 }),
+                ("\(name): from arrival, mean (ms)", { seen($0)?.latency.mean }),
+                ("\(name): from arrival, p95", { seen($0)?.latency.p95 }),
+                ("  first after a pause, mean (ms)", { seen($0)?.answerLatency?.mean }),
+                ("  first after a pause, p95", { seen($0)?.answerLatency?.p95 }),
+            ]
+        }
         let rows: [(String, (Measurements) -> Double?)] = [
             ("missed per 1,200 at 60 Hz (modelled)", { $0.modelledMisses }),
             ("  at the worst place", { $0.modelledMissesWorst }),
@@ -75,14 +89,7 @@ enum Summary {
             ("hand-over call, median (ms)", { $0.cost.median }),
             ("hand-over call, p99", { $0.cost.p99 }),
             ("hand-over call, worst", { $0.cost.worst }),
-            ("on glass: dropped per 1,200", { $0.glass?.dropped }),
-            ("on glass: repeated per 1,200", { $0.glass?.repeated }),
-            ("on glass: step jitter, median (ms)", { $0.glass?.stepJitter.median }),
-            ("on glass: step jitter, p99", { $0.glass?.stepJitter.p99 }),
-            ("on glass: arrival to glass, mean (ms)", { $0.glass?.latency.mean }),
-            ("on glass: arrival to glass, p95", { $0.glass?.latency.p95 }),
-            ("  first after a pause, mean (ms)", { $0.glass?.answerLatency?.mean }),
-            ("  first after a pause, p95", { $0.glass?.answerLatency?.p95 }),
+        ] + onDisplay("display", \.display) + onDisplay("captured", \.glass) + [
             ("own CPU (% of a core)", { $0.resources.cpuPercent }),
             ("own energy (mW)", { $0.resources.milliwatts }),
             ("footprint (MB)", { $0.resources.footprintMegabytes }),

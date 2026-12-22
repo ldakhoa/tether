@@ -25,6 +25,9 @@ struct Records<Element> {
 
 /// When each frame was given to the system.
 final class HandOvers: Sendable {
+    /// A frame, and the refresh from which on the display showed it.
+    typealias Shown = (frame: Int, time: TimeInterval)
+
     struct Entry: Sendable, Codable {
         var frame: Int
         var due: TimeInterval
@@ -33,9 +36,11 @@ final class HandOvers: Sendable {
     }
 
     private let entries: Mutex<Records<Entry>>
+    private let shownFrames: Mutex<Records<Shown>>
 
     init(frames: Int) {
         entries = Mutex(Records(room: frames, filledWith: Entry(frame: 0, due: 0, start: 0, end: 0)))
+        shownFrames = Mutex(Records(room: frames, filledWith: (0, 0)))
     }
 
     func add(_ frame: UInt64, due: TimeInterval, start: TimeInterval, end: TimeInterval = HostClock.now) {
@@ -43,6 +48,14 @@ final class HandOvers: Sendable {
     }
 
     var all: [Entry] { entries.withLock { Array($0.all) } }
+
+    /// Takes in that the display showed a frame, on a path that is told so.
+    func wasShown(_ frame: UInt64, at time: TimeInterval) {
+        shownFrames.withLock { $0.append((Int(frame), time)) }
+    }
+
+    /// The frames that were shown, by when. Empty on a path that is not told.
+    var shown: [Shown] { shownFrames.withLock { $0.all.sorted { $0.time < $1.time } } }
 }
 
 /// One way to get frames on screen.
@@ -50,6 +63,9 @@ final class HandOvers: Sendable {
 protocol Path: AnyObject {
     /// Takes a frame the moment it arrives, on the source's thread.
     var deliver: @Sendable (DisplayFrame) -> Void { get }
+    /// Whether the frames' own surfaces are what the window server draws, so that a `DisplayWatch` can see
+    /// what became of them.
+    var showsSurfaces: Bool { get }
     /// Something to say about the run that is not a measurement of it.
     var note: String? { get }
     /// Someone touched the device.
@@ -58,6 +74,7 @@ protocol Path: AnyObject {
 }
 
 extension Path {
+    var showsSurfaces: Bool { true }
     var note: String? { nil }
     func touched() {}
 }
@@ -215,7 +232,7 @@ private final class SurfaceRenderer: @unchecked Sendable {
         return layer
     }
 
-    func draw(_ frame: DisplayFrame, into drawable: any CAMetalDrawable) {
+    func draw(_ frame: DisplayFrame, into drawable: any CAMetalDrawable, handOvers: HandOvers) {
         let surface = frame.surface
         let texture = textures[ObjectIdentifier(surface)] ?? {
             let description = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: surface.width, height: surface.height, mipmapped: false)
@@ -235,6 +252,11 @@ private final class SurfaceRenderer: @unchecked Sendable {
         encoder.endEncoding()
         // Until the GPU has drawn it, nothing else may be drawn into the frame's surface.
         buffer.addCompletedHandler { _ in withExtendedLifetime(frame) {} }
+        let sequence = frame.sequence
+        drawable.addPresentedHandler { drawable in
+            // Zero when it was never shown.
+            if drawable.presentedTime > 0 { handOvers.wasShown(sequence, at: drawable.presentedTime) }
+        }
         buffer.present(drawable)
         buffer.commit()
     }
@@ -263,6 +285,7 @@ private final class Newest: Sendable {
 
 private final class MetalPath: Path {
     let deliver: @Sendable (DisplayFrame) -> Void
+    let showsSurfaces = false
     private let isStopped = Atomic(false)
     private let newest = Newest()
 
@@ -280,7 +303,7 @@ private final class MetalPath: Path {
                 autoreleasepool {
                     guard let drawable = layer.nextDrawable(), let frame = newest.take() else { return }
                     let start = HostClock.now
-                    renderer.draw(frame, into: drawable)
+                    renderer.draw(frame, into: drawable, handOvers: handOvers)
                     handOvers.add(frame.sequence, due: start, start: start)
                 }
             }
@@ -310,12 +333,13 @@ private final class MetalLinkPath: Path {
         func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
             guard let frame = newest.take() else { return }
             let start = HostClock.now
-            renderer.draw(frame, into: update.drawable)
+            renderer.draw(frame, into: update.drawable, handOvers: handOvers)
             handOvers.add(frame.sequence, due: start, start: start)
         }
     }
 
     let deliver: @Sendable (DisplayFrame) -> Void
+    let showsSurfaces = false
     private let drawing: Drawing
     private let link: CAMetalDisplayLink
     private let thread: Thread
@@ -348,6 +372,7 @@ private final class MetalLinkPath: Path {
 
 private final class SampleBufferPath: Path {
     let deliver: @Sendable (DisplayFrame) -> Void
+    let showsSurfaces = false
 
     init(host: CALayer, handOvers: HandOvers) {
         let layer = AVSampleBufferDisplayLayer()

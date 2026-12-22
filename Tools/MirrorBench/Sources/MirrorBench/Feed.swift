@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOSurface
 import Synchronization
 import TetherCore
 
@@ -9,11 +10,14 @@ final class Feed: Sendable {
     private let pictures: NumberedPictures
     let start: TimeInterval
     private let arrivals: Mutex<[TimeInterval]>
+    private let watch: @Sendable (IOSurface, Int) -> Void
 
-    init(trace: Trace, pictures: NumberedPictures, start: TimeInterval) {
+    /// - Parameter watch: Called with each picture and its number just before it is delivered.
+    init(trace: Trace, pictures: NumberedPictures, start: TimeInterval, watch: @escaping @Sendable (IOSurface, Int) -> Void) {
         self.trace = trace
         self.pictures = pictures
         self.start = start
+        self.watch = watch
         arrivals = Mutex(Array(repeating: .nan, count: trace.frames.count))
     }
 
@@ -29,7 +33,9 @@ final class Feed: Sendable {
                     sleep(until: start + frame.arrival)
                     let now = HostClock.now
                     arrivals.withLock { $0[number] = now }
-                    deliver(DisplayFrame(surface: picture, sequence: UInt64(number), sourceTime: frame.source, arrivalTime: now))
+                    let frame = DisplayFrame(surface: picture, sequence: UInt64(number), sourceTime: frame.source, arrivalTime: now)
+                    watch(picture, number)
+                    deliver(frame)
                 }
                 done.resume()
             }

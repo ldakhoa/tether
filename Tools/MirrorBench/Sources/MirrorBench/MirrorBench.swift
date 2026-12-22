@@ -3,6 +3,11 @@ import QuartzCore
 import TetherCore
 import TetherPresentation
 
+/// A window that stays where it is put, also with its top edge under the menu bar.
+private final class FreeWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
 /// How evenly, how soon and at what cost the frames of a mirror reach the display, for each way of
 /// getting them there. See the README next to this package.
 @main
@@ -23,6 +28,7 @@ enum MirrorBench {
         var origin = CGPoint(x: 300, y: 300)
         var size = CGSize(width: 440, height: 956)
         var pixels = CGSize(width: 1320, height: 2868)
+        var watchesDisplay = false
         var readsGlass = false
         var isTouched = false
         var mainThreadLoad = MainThreadLoad.Kind.none
@@ -67,7 +73,8 @@ enum MirrorBench {
           --mirrors n       show so many devices next to each other, each with frames of its own (1)
           --seed n          the first round's seed (1)
           --phase n         when in the display's refresh frames arrive, 0 to 1 (evenly over the rounds)
-          --glass           read from a capture of the window which refresh showed each frame
+          --display         find out which refresh first showed each frame, without a capture
+          --glass           read it from a capture of the display too, as a check
           --touched         tell the presenter all the time that someone touches the device
           --main-load kind  keep the main thread busy: none, commits, stalls (none)
           --built-in        use the Mac's own display instead of the main one
@@ -106,6 +113,7 @@ enum MirrorBench {
             case "--mirrors": options.mirrors = try max(1, Int(number(argument)))
             case "--seed": options.firstSeed = try UInt64(number(argument))
             case "--phase": options.phase = try number(argument)
+            case "--display": options.watchesDisplay = true
             case "--glass": options.readsGlass = true
             case "--touched": options.isTouched = true
             case "--built-in": options.usesBuiltInDisplay = true
@@ -175,7 +183,7 @@ enum MirrorBench {
         let origin = CGPoint(x: screen.frame.minX + options.origin.x, y: screen.frame.minY + options.origin.y)
         let places = traces.indices.map { CGRect(origin: CGPoint(x: CGFloat($0) * (options.size.width + 20), y: 0), size: options.size) }
         let size = CGSize(width: places[places.count - 1].maxX, height: options.size.height)
-        let window = NSWindow(contentRect: CGRect(origin: origin, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        let window = FreeWindow(contentRect: CGRect(origin: origin, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.ignoresMouseEvents = true
         window.hasShadow = false
@@ -207,22 +215,26 @@ enum MirrorBench {
         defer { touches?.cancel() }
         try await Task.sleep(for: .milliseconds(500))
 
+        let watch = options.watchesDisplay && paths.allSatisfy(\.showsSurfaces) ? DisplayWatch(frames: traces.map(\.frames.count)) : nil
+        let refreshes = RefreshLog(of: screen)
         let soon = HostClock.now + 0.1
-        let feeds = traces.indices.map { mirror in
+        let feeds = traces.indices.map { mirror -> Feed in
             // Devices do not draw in step with each other.
             let start = screen.time(after: soon, phase: phase + Double(mirror) / Double(traces.count)) - Trace.travel
-            return Feed(trace: traces[mirror], pictures: pictures[mirror], start: start)
+            return Feed(trace: traces[mirror], pictures: pictures[mirror], start: start) { watch?.add($0, frame: $1, mirror: mirror) }
         }
-        let watch = UsageWatch(after: options.warmUp)
+        let usage = UsageWatch(after: options.warmUp)
         await withTaskGroup(of: Void.self) { group in
             for (feed, path) in zip(feeds, paths) {
                 let deliver = path.deliver
                 group.addTask { await feed.play(to: deliver) }
             }
         }
-        let resources = await watch.end()
+        let resources = await usage.end()
         try await Task.sleep(for: .milliseconds(200))
         for path in paths { path.stop() }
+        refreshes.stop()
+        watch?.stop()
         load.stop()
         await glass?.stop()
         if let error = glass?.error { throw Failure("The capture stopped: \(error)") }
@@ -232,12 +244,17 @@ enum MirrorBench {
         return try traces.indices.map { mirror in
             let trace = traces[mirror]
             let delivered = feeds[mirror].delivered
+            let shown = options.watchesDisplay
+                ? watch?.shown(handOvers[mirror].all, mirror: mirror, refreshes: refreshes.all) ?? handOvers[mirror].shown : nil
+            if watch != nil, shown?.isEmpty ?? true {
+                throw Failure("The window server did not draw this tool's window: others cover it. Find a free place for it with --at.")
+            }
             let handOvers = handOvers[mirror].all
             let seen = glass?.seen[mirror]
             func measured(_ times: Range<TimeInterval>, _ resources: Measurements.Resources) -> Measurements {
                 Metrics.measure(
-                    path: name, trace: trace, seed: seed, phase: phase, delivered: delivered, handOvers: handOvers, glass: seen,
-                    times: times, refresh: screen.minimumRefreshInterval, resources: resources
+                    path: name, trace: trace, seed: seed, phase: phase, delivered: delivered, handOvers: handOvers, display: shown,
+                    glass: seen, times: times, refresh: screen.minimumRefreshInterval, resources: resources
                 )
             }
             var measurements = measured(options.warmUp..<TimeInterval.infinity, resources.all)
@@ -252,7 +269,7 @@ enum MirrorBench {
             if traces.count > 1 { (measurements.mirror, measurements.mirrors) = (mirror + 1, traces.count) }
             if let output = options.output {
                 let run = "\(name)-\(seed)" + (traces.count > 1 ? "-\(mirror + 1)" : "")
-                try frameTimes(trace: trace, delivered: delivered, handOvers: handOvers, glass: seen)
+                try frameTimes(trace: trace, delivered: delivered, handOvers: handOvers, display: shown, glass: seen)
                     .write(to: output.deletingPathExtension().appendingPathExtension("\(run).csv"), atomically: true, encoding: .utf8)
             }
             return measurements
@@ -261,16 +278,18 @@ enum MirrorBench {
 
     /// One line for each frame, for looking at a run in detail.
     private static func frameTimes(
-        trace: Trace, delivered: [TimeInterval], handOvers: [HandOvers.Entry], glass: [(number: Int, time: TimeInterval)]?
+        trace: Trace, delivered: [TimeInterval], handOvers: [HandOvers.Entry], display: [HandOvers.Shown]?,
+        glass: [(number: Int, time: TimeInterval)]?
     ) -> String {
         let shown = Dictionary(handOvers.map { ($0.frame, $0) }) { first, _ in first }
+        let displayed = Dictionary((display ?? []).map { ($0.frame, $0.time) }) { first, _ in first }
         let seen = Dictionary((glass ?? []).map { ($0.number, $0.time) }) { first, _ in first }
         func text(_ time: TimeInterval?) -> String { time.map { String(format: "%.6f", $0) } ?? "" }
-        var lines = ["frame,source,arrival,due,start,end,glass"]
+        var lines = ["frame,source,arrival,due,start,end,display,glass"]
         for (number, frame) in trace.frames.enumerated() {
             let entry = shown[number]
             lines.append([String(number), text(frame.source), text(delivered[number]), text(entry?.due), text(entry?.start), text(entry?.end),
-                          text(seen[number & 0xFFFF])].joined(separator: ","))
+                          text(displayed[number]), text(seen[number & 0xFFFF])].joined(separator: ","))
         }
         return lines.joined(separator: "\n") + "\n"
     }

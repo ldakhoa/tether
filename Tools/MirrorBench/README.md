@@ -47,16 +47,27 @@ Medians, 95th and 99th percentiles and the worst case are over the frames of a r
 median run of each path, and the lowest and highest in brackets. `--out` also writes a CSV with every
 frame's times.
 
-## On the glass
+## On the display
 
-`--glass` captures the tool's own window, and nothing else, to read from the number in each picture
-which refresh showed it (Screen Recording permission is needed). It counts pictures that no refresh
-showed (*dropped*) and refreshes that showed one again (*repeated*), and times each picture from its
-arrival to the refresh.
+`--display` finds out which refresh first showed each frame, without a capture. When another picture
+takes the place of one, the window server lets go of the old one's surface as soon as it has made a
+picture of the display without it, or at once if it never drew it. The tool looks ten times in a
+millisecond which surfaces are still in use. Of a frame drawn with Metal the system says when it was
+shown; the AVFoundation path has no such numbers.
 
-The capture is work for the window server and moves the moment at which it collects the next refresh.
-So compare paths by these numbers, and do not read them as what someone sees without a capture. On a
-display with a variable refresh rate the capture itself misses frames; use a display with a fixed one.
+It counts frames that no refresh showed (*dropped*), and refreshes for which a frame stayed longer than
+it should have at the rates of the frames and of the display (*repeated*). It times each frame from its
+arrival to the first refresh that showed it.
+
+- The window server draws only what can be seen, so no other window may cover this one. Find it a free
+  place with `--at`. A single point of its top edge is enough, for example under a transparent menu bar.
+- The looking takes processor time. Measure CPU and energy in runs without `--display`.
+
+`--glass` checks these numbers with a capture of the part of the display where the window is, by the
+number in each picture (Screen Recording permission is needed). It refuses to while a window of another
+app lies over this one. The display is captured and not the window: for a capture of one window the
+window server makes a picture of its own, later in the refresh, with newer frames in it than anyone
+sees. A display with a variable refresh rate runs at its highest for as long as it is captured.
 
 ## Long runs
 

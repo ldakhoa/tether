@@ -45,7 +45,9 @@ struct Measurements: Codable {
     /// The hand-over call itself, and how late it came after the time it was due.
     var cost: Spread
     var lateness: Spread
-    var glass: OnGlass?
+    /// What the display showed, as the window server's use of the pictures tells it, and as a capture does.
+    var display: OnDisplay?
+    var glass: OnDisplay?
     var resources: Resources
     var load: Double
     var note: String?
@@ -55,8 +57,9 @@ struct Measurements: Codable {
     /// The same for each minute, of a run of several.
     var minutes: [Measurements]?
 
-    struct OnGlass: Codable {
-        /// Per 1,200 frames: never shown at any refresh, and refreshes that showed one again.
+    struct OnDisplay: Codable {
+        /// Per 1,200 frames: those that no refresh showed, and refreshes for which one stayed longer than it
+        /// should have, at the rate of the frames and of the display.
         var dropped: Double
         var repeated: Double
         var jitter: Spread
@@ -120,10 +123,15 @@ enum Metrics {
         }
     }
 
-    /// - Parameter times: The frames that count: those that arrived in this part of the trace.
+    /// - Parameters:
+    ///   - display: The frames that the display showed and the first refresh that did, by what is told
+    ///     without a capture. Nil when that was not asked for.
+    ///   - glass: The same from a capture, with the frames' numbers modulo 65,536.
+    ///   - times: The frames that count: those that arrived in this part of the trace.
     static func measure(
         path: String, trace: Trace, seed: UInt64, phase: Double, delivered: [TimeInterval], handOvers: [HandOvers.Entry],
-        glass: [(number: Int, time: TimeInterval)]?, times: Range<TimeInterval>, refresh: TimeInterval, resources: Measurements.Resources
+        display: [HandOvers.Shown]?, glass: [(number: Int, time: TimeInterval)]?,
+        times: Range<TimeInterval>, refresh: TimeInterval, resources: Measurements.Resources
     ) -> Measurements {
         let first = trace.frames.firstIndex { $0.arrival >= times.lowerBound } ?? 0
         let end = trace.frames.firstIndex { $0.arrival >= times.upperBound } ?? trace.frames.count
@@ -145,35 +153,50 @@ enum Metrics {
             latency: Spread(seconds: shown.map { $0.end - delivered[$0.frame] }),
             cost: Spread(seconds: shown.map { $0.end - $0.start }),
             lateness: Spread(seconds: shown.map { $0.start - $0.due }),
-            glass: nil, resources: resources, load: 0
+            resources: resources, load: 0
         )
         let answers = shown.filter { trace.answersTap($0.frame) }
         if !answers.isEmpty { result.answerLatency = Spread(seconds: answers.map { $0.end - delivered[$0.frame] }) }
-        guard let glass else { return result }
-        // The number wraps round; the frame meant is the last one delivered before that refresh.
-        var seen: [(frame: Int, time: TimeInterval)] = []
-        for (number, time) in glass {
+        func onDisplay(_ seen: [HandOvers.Shown]) -> Measurements.OnDisplay? {
+            self.onDisplay(seen.filter { counted.contains($0.frame) }, trace: trace, delivered: delivered, refresh: refresh, per1200: per1200)
+        }
+        result.display = display.flatMap(onDisplay)
+        result.glass = glass.flatMap { onDisplay(numbered($0, delivered: delivered)) }
+        return result
+    }
+
+    /// The frames meant by numbers modulo 65,536: each is the last one delivered before that refresh.
+    private static func numbered(_ numbers: [(number: Int, time: TimeInterval)], delivered: [TimeInterval]) -> [HandOvers.Shown] {
+        var seen: [HandOvers.Shown] = []
+        for (number, time) in numbers {
             let from = seen.last.map { $0.frame - 40 } ?? 0
-            guard let frame = (0...(trace.frames.count / 65_536)).map({ number + $0 * 65_536 }).first(where: { $0 >= from }),
+            guard let frame = (0...(delivered.count / 65_536)).map({ number + $0 * 65_536 }).first(where: { $0 >= from }),
                   delivered.indices.contains(frame), delivered[frame] < time
             else { continue }
             seen.append((frame, time))
         }
-        let visible = seen.filter { counted.contains($0.frame) }
-        guard let start = visible.first, let end = visible.last else { return result }
-        let numbers = Set(visible.map(\.frame))
-        let refreshes = ((end.time - start.time) / refresh).rounded() + 1
-        let glassSource = visible.map { trace.frames[$0.frame].source }
-        let glassTimes = visible.map(\.time)
-        result.glass = Measurements.OnGlass(
-            dropped: Double((start.frame...end.frame).filter { !numbers.contains($0) }.count) * per1200,
-            repeated: max(0, refreshes - Double(visible.count)) * per1200,
-            jitter: Spread(seconds: deviations(glassTimes, from: glassSource)),
-            stepJitter: Spread(seconds: stepDeviations(glassTimes, from: glassSource)),
-            latency: Spread(seconds: visible.map { $0.time - delivered[$0.frame] })
+        return seen
+    }
+
+    private static func onDisplay(
+        _ seen: [HandOvers.Shown], trace: Trace, delivered: [TimeInterval], refresh: TimeInterval, per1200: Double
+    ) -> Measurements.OnDisplay? {
+        guard let first = seen.first, let last = seen.last, seen.count > 2 else { return nil }
+        let source = seen.map { trace.frames[$0.frame].source }
+        let times = seen.map(\.time)
+        let frames = Set(seen.map(\.frame))
+        /// How many refreshes one frame should stay for.
+        let usual = max(1, (Spread(seconds: zip(source, source.dropFirst()).map { $1 - $0 }).median / 1000 / refresh).rounded())
+        let stays = zip(times, times.dropFirst()).map { (($1 - $0) / refresh).rounded() }
+        var result = Measurements.OnDisplay(
+            dropped: Double((first.frame...last.frame).filter { !frames.contains($0) }.count) * per1200,
+            repeated: stays.reduce(0) { $0 + max(0, $1 - usual) } * per1200,
+            jitter: Spread(seconds: deviations(times, from: source)),
+            stepJitter: Spread(seconds: stepDeviations(times, from: source)),
+            latency: Spread(seconds: seen.map { $0.time - delivered[$0.frame] })
         )
-        let seenAnswers = visible.filter { trace.answersTap($0.frame) }
-        if !seenAnswers.isEmpty { result.glass?.answerLatency = Spread(seconds: seenAnswers.map { $0.time - delivered[$0.frame] }) }
+        let answers = seen.filter { trace.answersTap($0.frame) }
+        if !answers.isEmpty { result.answerLatency = Spread(seconds: answers.map { $0.time - delivered[$0.frame] }) }
         return result
     }
 }
