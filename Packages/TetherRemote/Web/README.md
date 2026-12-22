@@ -509,7 +509,7 @@ the characters of a US keyboard, as in the Mac app, because anything else would 
 its pasteboard, which Xcode syncs to the Mac's clipboard; the page names the characters and types
 nothing. Android devices and real iPhones and iPads take any text.
 
-The link button or ⌃⌘U opens **Open URL** with an empty field. Return opens what was typed
+Choose **More Actions ▸ Open URL** or press ⌃⌘U for an empty field. Return opens what was typed
 on the device with the `open_url` tool. The device chooses the app. The
 page can say only that the device accepted the URL, or show what the device said instead. A browser
 is not asked about at the Mac, because its own person typed the address, and `file:` addresses are
@@ -708,7 +708,7 @@ The toolbar's airplane button is **Take Offline** or **Bring Online**, for a hos
 
 ## The device's sound
 
-The speaker button (`components/Speaker.tsx`, rules and words in `lib/sound.ts`,
+The sound command in **More Actions** (`components/Speaker.tsx`, rules and words in `lib/sound.ts`,
 playback in `lib/soundPlayer.ts`) plays the selected device's sound on a host of protocol version
 11 or later that has sound on ([Sound](../../../docs/remote.md#sound)).
 
@@ -725,8 +725,8 @@ playback in `lib/soundPlayer.ts`) plays the selected device's sound on a host of
   drops packets while more than `MOST_LEAD_MS` (160 ms) waits.
 - In a hidden tab nothing is decoded or played, and the page keeps listening, so a simulator does
   not start playing on the Mac when the tab changes.
-- The button keeps the focus while unavailable (`aria-disabled`), with the reason in its tooltip
-  and description; a click says it too. A change of state is announced in a status region.
+- Choose **Sound Unavailable** for the reason, also available in the menu item's description.
+  A status region announces changes even while the menu is closed.
 - A test can set `globalThis.__tetherSoundProbe` before the page loads to receive each decoded
   packet's samples, its age and the buffer's length; nothing else reads it.
 
@@ -756,10 +756,12 @@ details about the current stream. A new stream starts with fresh measurements.
   **H.264 SW** (**Standard** in Fleet) uses the software decoder. The info button by
   the decoder explains the selected format, including any **JPEG** fallback.
 
-In a wide single-device view, **Open URL**, sound, microphone and review sit to the
-right of the device. They move below the picture in Canvas, with the inspector open or
-when space is tight. Zoom and **Take Offline** move into **More Actions** when the
-title bar is narrower than 560 px. Below 374 px, **Device Frame** moves there too.
+The title bar's **More Actions** (…) menu starts with the selected device's **Open URL**,
+browser sound, microphone sharing and **Review Screen** commands when available. The same menu
+works with the inspector open or closed and in Canvas. A microphone button beside the recording
+controls cancels a pending request or stops sharing. Zoom and **Take Offline** move into
+**More Actions** when the title bar is narrower than 560 px. Below 374 px, **Device Frame**
+moves there too.
 
 ## Editing and duplicating an emulator
 

@@ -1,17 +1,54 @@
-// Use the single-device pane after the sidebar and inspector have taken their
-// space. The stage starts below any session or build banners and ends exactly
-// at the top of the toolbar, which is the containing block for the capsule.
-export function deviceToolPosition(
-  room: { width: number; height: number; stageHeight: number },
-  screenWidth: number | undefined,
-  showsFrame: boolean,
-  bodyWidth?: number,
-): { bottom: string; left: string } | null {
-  if (room.width < 740 || room.height < 480 || room.stageHeight < 180) return null;
-  // Leave space for the bezel and hardware buttons. When zoomed, stop
-  // inside the 64px gutter so the tools never scroll out of the pane.
-  const limit = room.width - 52;
-  const bezel = showsFrame && screenWidth ? (bodyWidth ? (bodyWidth - screenWidth) / 2 : 22) : 0;
-  const beside = screenWidth ? (room.width + screenWidth) / 2 + bezel + 18 : limit;
-  return { bottom: `calc(100% + ${room.stageHeight / 2}px)`, left: `${Math.min(limit, beside)}px` };
+import { SHORTCUTS } from './shortcuts.ts';
+import type { SpeakerControl } from './sound.ts';
+
+/** Commands for the selected device in More Actions, regardless of the inspector's position. */
+export interface DeviceTool {
+  id: 'url' | 'sound' | 'microphone' | 'review';
+  icon: string;
+  label: string;
+  shortcut?: string;
+  keyShortcuts?: string;
+  disabled?: boolean;
+  reason?: string;
+  onClick: () => void;
+}
+
+interface DeviceTools {
+  connected: boolean;
+  live: boolean;
+  held: string | null;
+  openURL?: () => void;
+  speaker: { control: SpeakerControl | null; onClick: () => void };
+  shareMicrophone?: () => void;
+  review?: () => void;
+  reviewing: boolean;
+}
+
+export function deviceTools({
+  connected, live, held, openURL, speaker, shareMicrophone, review, reviewing,
+}: DeviceTools): DeviceTool[] {
+  const items: DeviceTool[] = [];
+  const blocked = !connected || Boolean(held);
+  if (openURL) {
+    items.push({
+      id: 'url', icon: 'link', label: 'Open URL…', shortcut: SHORTCUTS.openURL.symbols, keyShortcuts: 'Meta+Control+U',
+      disabled: blocked, reason: held ?? undefined, onClick: openURL,
+    });
+  }
+  // Playback is local to this browser. An unavailable speaker explains why when chosen.
+  if (speaker.control) {
+    const { icon, label, description } = speaker.control;
+    items.push({ id: 'sound', icon, label, reason: description, onClick: speaker.onClick });
+  }
+  if (shareMicrophone && !blocked) {
+    items.push({ id: 'microphone', icon: 'microphone', label: 'Share Microphone with Device', onClick: shareMicrophone });
+  }
+  if (review) {
+    items.push({
+      id: 'review', icon: 'review', label: reviewing ? 'Exit Review' : 'Review Screen',
+      disabled: !reviewing && (blocked || !live), reason: reviewing ? undefined : held ?? undefined,
+      onClick: review,
+    });
+  }
+  return items;
 }
