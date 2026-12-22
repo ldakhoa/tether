@@ -57,8 +57,13 @@ export const DEMO_SCENARIOS = ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 
  * link rather than the picture, so they run only when named in `--scenarios`.
  */
 export const LINK_SCENARIOS = ['thin-link', 'stalling-link', 'dropped-link'] as const;
+/**
+ * A source that withholds a few frames twice a second and then delivers them together, as a device
+ * over Wi-Fi does. Only when named: `jitter-stamped` and `bursts` cover the page's side of it.
+ */
+export const SOURCE_SCENARIOS = ['source-bursts'] as const;
 /** The demo scenarios that need a host of their own. */
-const UNEVEN_SCENARIOS = ['jitter', 'jitter-stamped', 'bursts', ...LINK_SCENARIOS] as const;
+const UNEVEN_SCENARIOS = ['jitter', 'jitter-stamped', 'bursts', ...LINK_SCENARIOS, ...SOURCE_SCENARIOS] as const;
 /** The scenarios against a real simulator (`--simulator`). */
 export const SIMULATOR_SCENARIOS = ['sim-animation', 'sim-scroll', 'sim-pause', 'sim-detail', 'sim-detail-text', 'sim-duo-fold'] as const;
 /**
@@ -74,7 +79,7 @@ const LINK_STALL_MS = 600;
 const LINK_STALL_EVERY_MS = 5_000;
 /** The scenarios against the standalone daemon (`--standalone`). */
 export const STANDALONE_SCENARIOS = ['standalone-drag'] as const;
-const SCENARIOS = [...DEMO_SCENARIOS, ...LINK_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS, ...SWITCHING_SCENARIOS] as const;
+const SCENARIOS = [...DEMO_SCENARIOS, ...LINK_SCENARIOS, ...SOURCE_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS, ...SWITCHING_SCENARIOS] as const;
 type ScenarioName = (typeof SCENARIOS)[number];
 
 /** Only simulators with this name prefix are ever driven (see Scripts/with-simulator.sh). */
@@ -96,6 +101,9 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --burst-ms <ms>      how long the bursts scenario's link holds back what the host sends, twice
                        a second, before delivering it at once (default 50, from 1 to 250); the
                        host stamps each frame with the time it was drawn
+  --burst-frames <n>   how many frames the source-bursts scenario's host withholds twice a second,
+                       before delivering them together, each stamped with the time it was drawn
+                       (default 3, from 1 to 4)
   --web-root <dir>     have the host serve the page from this folder (another build of the page,
                        to compare it with this one against the same host)
   --drag-rate <n>      pointer moves a second in the scenarios that drag (default 90, between
@@ -103,7 +111,8 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --scenarios <list>   comma-separated subset of ${DEMO_SCENARIOS.join(', ')} against the demo
                        host (default: all; ${LINK_SCENARIOS.join(', ')} only when named:
                        ${LINK_MBPS} Mb/s with ${LINK_DELAY_MS} ms more delay, ${LINK_STALL_MS} ms stalls every
-                       ${LINK_STALL_EVERY_MS / 1000} s, the connection cut halfway), or of ${SIMULATOR_SCENARIOS.join(', ')} with
+                       ${LINK_STALL_EVERY_MS / 1000} s, the connection cut halfway; and ${SOURCE_SCENARIOS.join(', ')},
+                       also only when named), or of ${SIMULATOR_SCENARIOS.join(', ')} with
                        --simulator (default: all; sim-duo-fold needs an iPhone Duo)
   --switches <n>       rounds of switching in ${SWITCHING_SCENARIOS.join(' and ')} (default 12)
   --hidden-seconds <s> how long the page stays hidden and frozen behind a second page in those
@@ -138,6 +147,8 @@ export interface Options {
   warmup: number;
   animate: number;
   jitter: number;
+  /** How many frames the source-bursts scenario's host withholds at a time. */
+  burstFrames: number;
   /** How long the bursts scenario's link holds back what the host sends, in ms. */
   burstMs: number;
   /** A folder the host serves the page from, in place of its own. */
@@ -179,6 +190,7 @@ export function parseOptions(argv: string[]): Options {
     animate: 60,
     jitter: 8,
     burstMs: 50,
+    burstFrames: 3,
     dragRate: 90,
     switches: 12,
     hiddenSeconds: 8,
@@ -206,6 +218,7 @@ export function parseOptions(argv: string[]): Options {
       case '--animate': options.animate = Number(value(argument)); break;
       case '--jitter': options.jitter = Number(value(argument)); break;
       case '--burst-ms': options.burstMs = Number(value(argument)); break;
+      case '--burst-frames': options.burstFrames = Number(value(argument)); break;
       case '--web-root': options.webRoot = resolve(value(argument)); break;
       case '--drag-rate': options.dragRate = Number(value(argument)); break;
       case '--scenarios': {
@@ -284,6 +297,7 @@ export function parseOptions(argv: string[]): Options {
   }
   if (!Number.isFinite(options.jitter) || options.jitter < 0) fail('--jitter takes a number of milliseconds');
   if (!Number.isFinite(options.burstMs) || options.burstMs < 1 || options.burstMs > 250) fail('--burst-ms takes 1 to 250 milliseconds');
+  if (!Number.isInteger(options.burstFrames) || options.burstFrames < 1 || options.burstFrames > 4) fail('--burst-frames takes a number of frames, from 1 to 4');
   if (!Number.isFinite(options.dragRate) || options.dragRate < 1 || options.dragRate > 1000) fail('--drag-rate takes a number of moves a second, from 1 to 1000');
   if (options.chrome.endsWith('.app')) options.chrome = join(options.chrome, 'Contents/MacOS/Google Chrome');
   if (!options.out) {
@@ -2431,9 +2445,9 @@ async function main(): Promise<void> {
 
     // Uneven delivery, each on a host of its own.
     // `bursts` keeps the source even and holds the link instead (scripts/link.ts): frames a link
-    // holds back reach the page together, which frames withheld at the source would not (the
-    // host sends only the newest picture it has).
-    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; stamp?: boolean }; link?: LinkShape; drop?: boolean; note: string }> = {
+    // holds back reach the page together, which frames withheld at the source (`source-bursts`) do
+    // not: the host sends only the newest picture it has.
+    const uneven: Record<(typeof UNEVEN_SCENARIOS)[number], { source: { jitter?: number; bursts?: number; stamp?: boolean }; link?: LinkShape; drop?: boolean; note: string }> = {
       jitter: { source: { jitter: options.jitter }, note: `each frame delivered up to ${options.jitter} ms late` },
       'jitter-stamped': {
         source: { jitter: options.jitter, stamp: true },
@@ -2459,6 +2473,10 @@ async function main(): Promise<void> {
         link: {},
         drop: true,
         note: 'the connection is cut halfway through; the page connects again',
+      },
+      'source-bursts': {
+        source: { bursts: options.burstFrames, stamp: true },
+        note: `the source withholds ${options.burstFrames} frames in a row twice a second, then delivers them together, each stamped with the time it was drawn`,
       },
     };
     for (const name of UNEVEN_SCENARIOS) {

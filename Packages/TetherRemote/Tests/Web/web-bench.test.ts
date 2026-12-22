@@ -501,6 +501,9 @@ check('--simulator takes a UDID, implies no build and no 30 a second run, and se
   assert.equal(parseOptions(['--burst-ms', '120']).burstMs, 120);
   assert.throws(() => parseOptions(['--burst-ms', '0']), (error) => error instanceof UsageError);
   assert.throws(() => parseOptions(['--burst-ms', '300']), (error) => error instanceof UsageError);
+  assert.equal(demo.burstFrames, 3);
+  assert.deepEqual(parseOptions(['--scenarios', 'source-bursts', '--burst-frames', '2']).scenarios, ['source-bursts']);
+  assert.throws(() => parseOptions(['--burst-frames', '5']), (error) => error instanceof UsageError);
   assert.equal(parseOptions(['--build-only']).buildOnly, true);
 });
 
@@ -772,8 +775,10 @@ check('the shaped link passes bytes both ways, late by its delay and held back d
     });
     return { ms, holds };
   };
-  const plain = await roundTrip({});
-  assert.ok(plain.ms < 40, `straight through: ${plain.ms} ms`);
+  // A busy Mac can hold up any one reply; a delay of the link's own would hold up all of them.
+  let plain = Infinity;
+  for (let attempt = 0; attempt < 10 && plain >= 40; attempt += 1) plain = Math.min(plain, (await roundTrip({})).ms);
+  assert.ok(plain < 40, `straight through: ${plain} ms`);
   const delayed = await roundTrip({ delayMs: 60 });
   assert.ok(delayed.ms >= 55, `delayed: ${delayed.ms} ms`);
   // A stall that covers the whole first stretch: the reply waits for its end.
