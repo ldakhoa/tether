@@ -5,7 +5,9 @@ import Foundation
 import IOSurface
 import Synchronization
 import TetherCore
+import TetherCoreTesting
 import Testing
+@testable import TetherRemoteClient
 @testable import TetherRemoteHost
 
 /// The colour description a stream's SPS carries: what a viewer shows the pictures as.
@@ -37,6 +39,28 @@ struct EncoderColourTests {
         #expect(!VideoEncoder.isWideGamut(info(CGColorSpace.itur_2020)))
     }
 
+    @Test func aDisplayThatChangesItsColourSpaceChangesTheStreams() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+        let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 60, maxLongSide: 640, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = reply else { throw TestFailure("the stream did not start: \(reply)") }
+        let watched = EncoderHookTests.EncoderLossTests.Watched(try #require(client.stream(info.streamId)))
+        let first = try #require(try await watched.frames(1).first)
+        #expect(try Self.formatExtensions(of: first.parameterSets).primaries == kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
+
+        let display = try loop.session().fakeDisplay
+        display.setColorSpace(named: CGColorSpace.displayP3 as String)
+        display.render(touch: CGPoint(x: 40, y: 40))
+        try await eventually("a keyframe that says Display P3") {
+            try watched.frames.dropFirst().contains {
+                try $0.keyframe && Self.formatExtensions(of: $0.parameterSets).primaries == kCVImageBufferColorPrimaries_P3_D65 as String
+            }
+        }
+    }
+
     /// Encodes one picture and reads back the colour the keyframe's parameter sets describe, as
     /// CoreMedia parses it from the SPS's VUI.
     static func formatExtensions(wideGamut: Bool) throws -> (primaries: String?, transfer: String?, matrix: String?) {
@@ -56,7 +80,10 @@ struct EncoderColourTests {
         encoder.finishFrames()
         let keyframe = try #require(frames.withLock { $0.first })
         #expect(keyframe.keyframe)
-        let sets = keyframe.parameterSets
+        return try formatExtensions(of: keyframe.parameterSets)
+    }
+
+    private static func formatExtensions(of sets: [Data]) throws -> (primaries: String?, transfer: String?, matrix: String?) {
         try #require(sets.count >= 2)
         var description: CMFormatDescription?
         let status = sets.withUnsafeParameterSetPointers { pointers, sizes in

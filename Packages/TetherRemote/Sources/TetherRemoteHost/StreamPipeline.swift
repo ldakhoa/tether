@@ -1016,7 +1016,10 @@ actor StreamPipeline {
             // An encoder keeps the rate it began with, and one told the wrong rate gives its pictures
             // a fraction of their bits.
             let otherRate = encoder.map { $0.fps != fps(for: frame.pixelSize) } ?? false
-            if frame.pixelSize != sourceSize || otherRate || (encoder == nil && mjpegEncoder == nil) {
+            // A display can find out what its pictures are encoded in only with the first of them, and
+            // the encoder names it in its parameter sets.
+            let otherColour = encoder.map { $0.wideGamut != VideoEncoder.isWideGamut(display.info) } ?? false
+            if frame.pixelSize != sourceSize || otherRate || otherColour || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
                 // A new encoder begins with a keyframe that carries its parameter sets, which is
                 // all a viewer needs when it gives the same kind of pictures as the last one.

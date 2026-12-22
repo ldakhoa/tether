@@ -1469,7 +1469,8 @@ public final class FakeDisplay: DeviceDisplay {
         (40, 20, 60), (255, 204, 0),
     ]
 
-    public let info: DisplayInfo
+    public var info: DisplayInfo { state.withLock { $0 } }
+    private let state: Mutex<DisplayInfo>
     public let picture: Picture
     private let surface: IOSurface
     let sequence = Mutex<UInt64>(0)
@@ -1489,7 +1490,7 @@ public final class FakeDisplay: DeviceDisplay {
     public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard, pictureOrientation: DeviceOrientation = .portrait,
                 startsDark: Bool = false, colorSpaceName: String? = nil) {
         self.pictureOrientation = pictureOrientation
-        self.info = DisplayInfo(pixelSize: pixelSize, scale: scale, colorSpaceName: colorSpaceName)
+        self.state = Mutex(DisplayInfo(pixelSize: pixelSize, scale: scale, colorSpaceName: colorSpaceName))
         self.picture = picture
         self.surface = Self.makeSurface(width: Int(pixelSize.width), height: Int(pixelSize.height))
         if !startsDark { render(touch: nil) }
@@ -1519,6 +1520,10 @@ public final class FakeDisplay: DeviceDisplay {
         guard latestFrame == nil, let surface = standIn.withLock({ $0 }) else { return nil }
         return DisplayFrame(surface: surface, sequence: 0)
     }
+
+    /// Says what the pictures from the next one on are encoded in, as a real iPhone's display learns
+    /// from its live pictures. Nil is sRGB.
+    public func setColorSpace(named name: String?) { state.withLock { $0.colorSpaceName = name } }
 
     /// Offers `surface` as the stand-in picture until the display has one of its own.
     public func setStandIn(_ surface: IOSurface?) { standIn.withLock { $0 = surface } }
