@@ -306,7 +306,11 @@ struct DeviceStreamConnection: Sendable {
             hand(ticked.frames)
             for words in ticked.feedback { socket.send(words) }
             var statistics = receiver.statistics
-            (statistics.framesSkipped, statistics.framesDropped) = decoding.shared.withLock { ($0.backlog.skippedDisplays, $0.backlog.dropped) }
+            decoding.shared.withLock { state in
+                statistics.framesSkipped = state.backlog.skippedDisplays
+                statistics.framesDropped = state.backlog.dropped
+                statistics.colorPrimaries = state.colorPrimaries
+            }
             cpu.roll(at: now, shown: statistics.framesShown, into: &statistics)
             monitor?.update(statistics)
             let wait = max(0, min(receiver.nextDeadline(after: now) - now, 0.1))
@@ -388,6 +392,8 @@ private struct DecodeShared {
     /// Frames were lost between the receiver and the decoder (the backlog overflowed, or a frame
     /// failed to decode): skip frames until one needs no earlier picture.
     var broken = false
+    /// What the last picture shown declares.
+    var colorPrimaries: String?
 
     mutating func push(_ frame: StreamFrame) -> Bool {
         guard backlog.push(frame) else {
@@ -461,6 +467,7 @@ private final class DecodeWorker: @unchecked Sendable {
             monitor?.timing(frame, decoded: decoded, milliseconds: milliseconds, cpu: cpu, shown: shown, ready: ready)
             shared.withLock { state in
                 if !decoded { state.broken = true }
+                if let output { state.colorPrimaries = output.colorPrimaries }
                 state.done.append(.init(frame: frame, success: decoded, shown: shown, milliseconds: milliseconds, cpu: cpu, time: ready))
             }
             var byte: UInt8 = 1

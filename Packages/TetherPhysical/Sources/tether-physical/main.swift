@@ -292,7 +292,7 @@ func mirrorStats(_ arguments: Arguments) async throws {
         try await Task.sleep(for: .seconds(duration))
         let stats = capture.statistics
         consumer.cancel()
-        print(String(format: "Live stream: %.1f fps over the last 5 s, %llu frames", stats.framesPerSecond, stats.frames))
+        print(String(format: "Live stream: %.1f fps over the last 5 s, %llu frames, %llu dropped by macOS", stats.framesPerSecond, stats.frames, stats.dropped))
         print("Frame size: \(Int(stats.pixelSize.width))×\(Int(stats.pixelSize.height)), primaries \(stats.colorPrimaries ?? "?"), transfer \(stats.transferFunction ?? "?")")
         if let latency = stats.averageLatency { print(String(format: "Capture latency (presentation → delivery): %.1f ms", seconds(latency) * 1000)) }
         return

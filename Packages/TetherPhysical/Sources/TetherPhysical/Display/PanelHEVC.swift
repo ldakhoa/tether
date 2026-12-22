@@ -3,7 +3,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import IOSurface
-import Synchronization
+import TetherCore
 import VideoToolbox
 
 struct PanelRTP {
@@ -136,12 +136,15 @@ struct PanelResolution: Equatable, Sendable {
         }
     }
 
-    func expanded(_ surface: IOSurface, to full: PanelResolution) -> IOSurface? {
+    /// The picture in the top left corner of `surface`, scaled up to `full` in a surface out of `ring`
+    /// and in the same colours; `surface` itself when it is that size. Nil when the sizes do not fit
+    /// or every surface of the ring is in use.
+    func expanded(_ surface: IOSurface, to full: PanelResolution, into ring: inout SurfaceRing) -> IOSurface? {
         guard width > 0, height > 0, width <= surface.width, height <= surface.height,
               surface.bytesPerElement == 4 else { return nil }
         if self == full { return surface }
-        guard let output = IOSurface(properties: [.width: full.width, .height: full.height,
-            .bytesPerElement: 4, .pixelFormat: surface.pixelFormat]) else { return nil }
+        guard let output = ring.next(width: full.width, height: full.height, pixelFormat: surface.pixelFormat) else { return nil }
+        output.copyColor(from: surface)
         surface.lock(options: .readOnly, seed: nil)
         defer { surface.unlock(options: .readOnly, seed: nil) }
         output.lock(options: [], seed: nil)
@@ -161,6 +164,9 @@ final class PanelHEVC {
     private var session: VTDecompressionSession?
     private var adaptive = false
     private var lastResolution: PanelResolution?
+    /// What the parameter sets say about the colours.
+    private var color = PictureColor()
+    private var ring = SurfaceRing()
     /// Whether the sender may code pictures smaller than the stream's size (the standard
     /// profile's resolution adaptation). Strips of the Remote Desktop profile are always whole.
     private let adaptiveResolution: Bool
@@ -209,6 +215,7 @@ final class PanelHEVC {
             imageBufferAttributes: attributes as CFDictionary, outputCallback: nil, decompressionSessionOut: &session) == noErr,
             let session else { return false }
         format = description
+        color = PictureColor(description)
         VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         adaptive = adaptiveResolution && VTSessionSetProperty(session, key: "NegotiationDetails" as CFString, value: "RVRA1:0;SW:1;FLS" as CFString) == noErr
             && VTSessionSetProperty(session, key: "VideoResolutionAdaptationType" as CFString, value: 3 as CFNumber) == noErr
@@ -219,7 +226,7 @@ final class PanelHEVC {
     /// the sender coded it smaller. `resolution` is the coded size when the caller already read it
     /// from the control trailer (and removed the trailer); otherwise the last slice is searched for
     /// one. With `display` false the picture is decoded as a reference only and `receive` is not
-    /// called.
+    /// called; nor is it when every surface to scale it into is still in use.
     func decode(_ units: [Data], resolution: PanelResolution? = nil, display: Bool = true,
                 receive: @escaping @Sendable (IOSurface) -> Void) -> Bool {
         var bytes = Data()
@@ -256,22 +263,28 @@ final class PanelHEVC {
             CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
                 sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1,
                 sampleSizeArray: [bytes.count], sampleBufferOut: &sample) == noErr, let sample else { return false }
-        let decoded = Mutex(false)
+        let decoded = DecodedPicture()
         let result = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: display ? [] : [._DoNotOutputFrame],
             frameOptions: adaptive ? options as CFDictionary : nil, infoFlagsOut: nil) {
             status, flags, image, _, _ in
-            if !display {
-                decoded.withLock { $0 = status == noErr }
-                return
-            }
-            guard status == noErr, !flags.contains(.frameDropped), let image,
-                  let surface = CVPixelBufferGetIOSurface(image)?.takeUnretainedValue(),
-                  let output = coded.expanded(unsafeBitCast(surface, to: IOSurface.self), to: full) else { return }
-            decoded.withLock { $0 = true }
-            receive(output)
+            decoded.succeeded = status == noErr && (!display || !flags.contains(.frameDropped))
+            if display { decoded.image = image }
         }
-        guard result == noErr, decoded.withLock({ $0 }) else { return false }
+        guard result == noErr, decoded.succeeded else { return false }
+        if display {
+            guard let image = decoded.image, let reference = CVPixelBufferGetIOSurface(image)?.takeUnretainedValue() else { return false }
+            let surface = unsafeBitCast(reference, to: IOSurface.self)
+            guard coded.width <= surface.width, coded.height <= surface.height else { return false }
+            color.apply(to: surface)
+            if let output = coded.expanded(surface, to: full, into: &ring) { receive(output) }
+        }
         lastResolution = coded
         return true
+    }
+
+    /// Where the decoder's callback leaves a picture. It is called before the decode call returns.
+    private final class DecodedPicture: @unchecked Sendable {
+        var succeeded = false
+        var image: CVImageBuffer?
     }
 }

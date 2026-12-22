@@ -35,6 +35,8 @@ public struct DeviceStreamStatistics: Equatable, Sendable, Codable {
     /// The coded size of the last frame, when the sender said.
     public var codedWidth: Int?
     public var codedHeight: Int?
+    /// The colour primaries the pictures declare, for example "P3_D65". Nil when they declare none.
+    public var colorPrimaries: String?
     /// Frames decoded without being shown because newer ones were waiting.
     public var framesSkipped = 0
     /// Frames dropped undecoded because the decoder fell behind.

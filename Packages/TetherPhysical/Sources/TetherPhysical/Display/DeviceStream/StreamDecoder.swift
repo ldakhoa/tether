@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import IOSurface
+import TetherCore
 
 /// Decodes frames of the device stream into one picture of the whole screen.
 ///
@@ -8,10 +9,11 @@ import IOSurface
 /// scaled back up. A frame of the Remote Desktop profile is `tiles` horizontal strips of equal
 /// height, each its own HEVC picture in one sequence, so one decoder session decodes them in
 /// order; the strips are copied top to bottom into one picture, and the padding below the screen
-/// in the last strip is cut off.
+/// in the last strip is cut off. The picture says about its colours what the stream declares.
 final class StreamDecoder {
     enum Result: Equatable {
-        /// Every picture decoded (and, when asked, shown).
+        /// Every picture decoded (and, when asked, shown, unless every surface to draw it into is
+        /// still in use).
         case decoded
         case failed
     }
@@ -20,8 +22,7 @@ final class StreamDecoder {
     /// The screen size in pixels, when known; otherwise the strips' total height is used.
     var screen: PanelResolution?
     private let hevc: PanelHEVC
-    private var pool: CVPixelBufferPool?
-    private var poolSize: PanelResolution?
+    private var ring = SurfaceRing()
 
     init(tiles: Int, screen: PanelResolution? = nil) {
         self.tiles = max(1, tiles)
@@ -41,32 +42,32 @@ final class StreamDecoder {
             let coded = PanelResolution(width: surface.width, height: surface.height)
             let shown = visible(in: coded)
             if shown != coded {
-                guard let canvas = makeCanvas(shown, pixelFormat: surface.pixelFormat),
-                      let cropped = CVPixelBufferGetIOSurface(canvas)?.takeUnretainedValue() else { return .failed }
+                guard let canvas = makeCanvas(shown, like: surface) else { return .decoded }
                 copy(surface, into: canvas, top: 0)
-                receive(unsafeBitCast(cropped, to: IOSurface.self))
+                receive(canvas)
             } else {
                 receive(surface)
             }
             return .decoded
         }
-        var canvas: CVPixelBuffer?
+        var canvas: IOSurface?
+        // Set by the first strip.
         var stripHeight = 0
         for picture in frame.pictures {
             let output = Output()
             guard hevc.decode(picture.units, display: display, receive: { output.surface = $0 }) else { return .failed }
             guard display, let strip = output.surface else { continue }
-            if canvas == nil {
+            if stripHeight == 0 {
                 stripHeight = strip.height
                 let total = PanelResolution(width: strip.width, height: strip.height * tiles)
-                canvas = makeCanvas(visible(in: total), pixelFormat: strip.pixelFormat)
+                canvas = makeCanvas(visible(in: total), like: strip)
             }
-            guard let canvas, strip.height == stripHeight else { return .failed }
-            copy(strip, into: canvas, top: picture.tile * stripHeight)
+            guard strip.height == stripHeight else { return .failed }
+            if let canvas { copy(strip, into: canvas, top: picture.tile * stripHeight) }
         }
         if display {
-            guard let canvas, let surface = CVPixelBufferGetIOSurface(canvas)?.takeUnretainedValue() else { return .failed }
-            receive(unsafeBitCast(surface, to: IOSurface.self))
+            guard stripHeight > 0 else { return .failed }
+            if let canvas { receive(canvas) }
         }
         return .decoded
     }
@@ -81,35 +82,24 @@ final class StreamDecoder {
 
     private static let blockSize = 16
 
-    private func makeCanvas(_ size: PanelResolution, pixelFormat: OSType) -> CVPixelBuffer? {
-        if poolSize != size {
-            let attributes: [CFString: Any] = [
-                kCVPixelBufferPixelFormatTypeKey: pixelFormat, kCVPixelBufferWidthKey: size.width,
-                kCVPixelBufferHeightKey: size.height, kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
-                kCVPixelBufferMetalCompatibilityKey: true,
-            ]
-            pool = nil
-            CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool)
-            poolSize = size
-        }
-        guard let pool else { return nil }
-        var buffer: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-        return buffer
+    /// A surface to put a picture together in, in the colours of its strips. Nil while all are in use.
+    private func makeCanvas(_ size: PanelResolution, like strip: IOSurface) -> IOSurface? {
+        let canvas = ring.next(width: size.width, height: size.height, pixelFormat: strip.pixelFormat)
+        canvas?.copyColor(from: strip)
+        return canvas
     }
 
-    private func copy(_ strip: IOSurface, into canvas: CVPixelBuffer, top: Int) {
-        CVPixelBufferLockBaseAddress(canvas, [])
-        defer { CVPixelBufferUnlockBaseAddress(canvas, []) }
+    private func copy(_ strip: IOSurface, into canvas: IOSurface, top: Int) {
+        canvas.lock(options: [], seed: nil)
+        defer { canvas.unlock(options: [], seed: nil) }
         strip.lock(options: .readOnly, seed: nil)
         defer { strip.unlock(options: .readOnly, seed: nil) }
-        guard let destination = CVPixelBufferGetBaseAddress(canvas) else { return }
-        let rowBytes = CVPixelBufferGetBytesPerRow(canvas)
-        let rows = min(strip.height, CVPixelBufferGetHeight(canvas) - top)
-        let width = min(strip.bytesPerRow, rowBytes, CVPixelBufferGetWidth(canvas) * strip.bytesPerElement)
+        let rows = min(strip.height, canvas.height - top)
+        let width = min(strip.bytesPerRow, canvas.bytesPerRow, canvas.width * strip.bytesPerElement)
         guard rows > 0 else { return }
         for row in 0..<rows {
-            memcpy(destination.advanced(by: (top + row) * rowBytes), strip.baseAddress.advanced(by: row * strip.bytesPerRow), width)
+            memcpy(canvas.baseAddress.advanced(by: (top + row) * canvas.bytesPerRow),
+                   strip.baseAddress.advanced(by: row * strip.bytesPerRow), width)
         }
     }
 

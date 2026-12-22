@@ -110,7 +110,7 @@ extension PhysicalDeviceSession {
         }
         let starter = HelperStreamStarter(helper: helper, arguments: ["--stream", device.id.rawValue, "display=\(displayID)"],
                                           options: ["--profile", profile.rawValue, "--ledger", displayStreamLedger.path])
-        let size = displayInfo.pixelSize
+        let (size, colorSpaceName) = (displayInfo.pixelSize, displayInfo.colorSpaceName)
         let stream = DeviceStreamConnection(address: address, starter: starter,
                                             screen: PanelResolution(width: Int(size.width), height: Int(size.height)), monitor: monitor)
         let watcher = Task { [weak self] in await self?.adapt(candidate, monitor: monitor) }
@@ -122,7 +122,7 @@ extension PhysicalDeviceSession {
             } ?? false
         }, receive: { [weak self] frame in
             guard let self, self.display === display else { return false }
-            display.publish(frame.surface, video: true, from: frame)
+            display.show(frame, undeclared: colorSpaceName)
             display.setLiveStream(true)
             self.mirror.withLock { mirror in
                 if mirror.displayStream.policy.pending?.candidate == candidate {

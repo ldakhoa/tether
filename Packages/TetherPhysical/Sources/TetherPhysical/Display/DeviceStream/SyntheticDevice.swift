@@ -22,6 +22,8 @@ final class SyntheticEncoder: SyntheticSource {
     let codedWidth: Int
     let stripHeight: Int
     let chroma444: Bool
+    /// The colour primaries the pictures declare; nil declares nothing about their colours.
+    let primaries: String?
     private var session: VTCompressionSession?
     private var pool: CVPixelBufferPool?
     private let texture: SyntheticTexture
@@ -42,7 +44,9 @@ final class SyntheticEncoder: SyntheticSource {
     static func wholeBlocks(_ length: Int) -> Int { (length + 15) / 16 * 16 }
     static let markRows = 4
 
-    init?(width: Int, height: Int, tiles: Int, chroma444: Bool, bitsPerSecond: Int) {
+    init?(width: Int, height: Int, tiles: Int, chroma444: Bool, bitsPerSecond: Int,
+          primaries: String? = kCVImageBufferColorPrimaries_P3_D65 as String) {
+        self.primaries = primaries
         self.width = width
         self.height = height
         self.tiles = max(1, tiles)
@@ -68,9 +72,11 @@ final class SyntheticEncoder: SyntheticSource {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitsPerSecond as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: (60 * self.tiles) as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: Int32.max as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_P3_D65)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_sRGB)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        if let primaries {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: primaries as CFString)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_sRGB)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        }
         VTCompressionSessionPrepareToEncodeFrames(session)
     }
 
@@ -86,6 +92,12 @@ final class SyntheticEncoder: SyntheticSource {
             var buffer: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { return nil }
             Self.draw(buffer, frame: index, top: strip * stripHeight, screenHeight: height, texture: texture)
+            if let primaries {
+                let attachments: [CFString: CFString] = [kCVImageBufferColorPrimariesKey: primaries as CFString,
+                    kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_sRGB,
+                    kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2]
+                CVBufferSetAttachments(buffer, attachments as CFDictionary, .shouldPropagate)
+            }
             let time = CMTime(value: CMTimeValue(frameTime), timescale: CMTimeScale(60 * tiles))
             frameTime += 1
             let properties = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
@@ -175,10 +187,6 @@ final class SyntheticEncoder: SyntheticSource {
         let chromaRows = CVPixelBufferGetHeightOfPlane(buffer, 1)
         let chromaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
         for row in 0..<chromaRows { chroma.advanced(by: row * chromaStride).update(repeating: 128, count: chromaStride) }
-        let attachments: [CFString: CFString] = [kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_P3_D65,
-            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_sRGB,
-            kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2]
-        CVBufferSetAttachments(buffer, attachments as CFDictionary, .shouldPropagate)
     }
 
     /// Reads back the frame number and strip position at each of the four strip positions of a
