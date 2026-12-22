@@ -58,7 +58,7 @@ Ask your agent to reproduce a checkout bug. Watch each tap in the mirror and fol
 - **Repeat a test.** Use the `tether` CLI to build your app, tap by label and save a screenshot in CI.
 - **Check a remote build.** Control devices on a cloud Mac from your browser without rebuilding the app locally.
 
-<details>
+<details open>
 <summary>How fast is a confirmed tap?</summary>
 
 Median time over 20 warm taps on an iPhone 17 simulator. Each measurement includes checking that the app responded. [See the test setup, Android results and agent timings](docs/benchmarks.md).
