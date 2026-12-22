@@ -346,7 +346,16 @@ async fn read_to_end_bounded(
     let mut data = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
-        let count = stream.read(&mut chunk).await?;
+        let count = match stream.read(&mut chunk).await {
+            // Linux ends the stream this way, after everything that was said, when the other side
+            // closed it without reading all of its input.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionReset && !data.is_empty() =>
+            {
+                0
+            }
+            other => other?,
+        };
         if count == 0 {
             return Ok(data);
         }

@@ -266,19 +266,22 @@ pub(crate) mod tests {
 
     /// An SDK folder with two images and the package files the host reads.
     pub fn fake_sdk(root: &Path) -> Sdk {
+        // For both kinds of processor, so that the tests of a start run on either.
         for (api, tag) in [
             (34, "google_apis"),
             (35, "google_apis_playstore"),
             (35, "google_apis"),
         ] {
-            let folder = root.join(format!("system-images/android-{api}/{tag}/arm64-v8a"));
-            fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("system.img"), b"").unwrap();
-            fs::write(
-                folder.join("source.properties"),
-                format!("SystemImage.TagDisplay=Tag {tag}\n"),
-            )
-            .unwrap();
+            for abi in ["arm64-v8a", "x86_64"] {
+                let folder = root.join(format!("system-images/android-{api}/{tag}/{abi}"));
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join("system.img"), b"").unwrap();
+                fs::write(
+                    folder.join("source.properties"),
+                    format!("SystemImage.TagDisplay=Tag {tag}\n"),
+                )
+                .unwrap();
+            }
         }
         for (package, revision) in [("emulator", "37.3.10"), ("platform-tools", "37.0.3")] {
             fs::create_dir_all(root.join(package)).unwrap();
@@ -327,7 +330,8 @@ pub(crate) mod tests {
         let images = sdk.images("arm64-v8a");
         assert_eq!(images.len(), 3);
         assert_eq!(images[0].api, 35);
-        assert!(sdk.images("x86_64").is_empty());
+        assert_eq!(sdk.images("x86_64").len(), 3);
+        assert!(sdk.images("riscv64").is_empty());
     }
 
     #[test]

@@ -766,6 +766,17 @@ mod tests {
         }
     }
 
+    /// Asks until there is an answer, for at most ten seconds.
+    async fn eventually<T>(what: &str, answer: impl Fn() -> Option<T>) -> T {
+        for _ in 0..1000 {
+            if let Some(answer) = answer() {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{what} never happened");
+    }
+
     async fn settled(host: &AndroidHost) -> HostState {
         for _ in 0..200 {
             let state = host.state();
@@ -800,9 +811,10 @@ mod tests {
             let host = host.clone();
             tokio::spawn(async move { host.lease(&request()).await })
         };
-        while host.state() != HostState::Starting {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        eventually("the start", || {
+            (host.state() == HostState::Starting).then_some(())
+        })
+        .await;
         let error = host.lease(&request()).await.unwrap_err().to_string();
         assert!(error.contains("already holds its one emulator"), "{error}");
         host.shut_down().await.unwrap();
@@ -824,15 +836,12 @@ mod tests {
         };
         // Once the device exists, make it impossible to delete.
         let avd_home = host.inner.world.avd_home();
-        let device = loop {
-            if let Some(name) = host.inner.world.worker_avds().first() {
-                break avd_home.join(format!("{name}.avd"));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        while !device.join("config.ini").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let device = eventually("the device", || {
+            let name = host.inner.world.worker_avds().first()?.clone();
+            let device = avd_home.join(format!("{name}.avd"));
+            device.join("config.ini").exists().then_some(device)
+        })
+        .await;
         fs::set_permissions(&device, fs::Permissions::from_mode(0o500)).unwrap();
         assert!(starting.await.unwrap().is_err());
         let HostState::Stuck { id, .. } = host.state() else {

@@ -154,7 +154,15 @@ mod tests {
             .arg("30")
             .spawn()
             .unwrap();
-        let owner = ProcessIdentity::of(child.id() as i32).unwrap();
+        // Its command line is there a moment after the process.
+        let started = std::time::Instant::now();
+        let owner = loop {
+            if let Some(owner) = ProcessIdentity::of(child.id() as i32) {
+                break owner;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no process");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         let gate = Gate::new(Some(owner));
         gate.run(async { Ok(()) }).await.unwrap();
         child.kill().unwrap();
