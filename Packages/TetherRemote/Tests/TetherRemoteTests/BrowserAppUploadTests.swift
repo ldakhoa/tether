@@ -308,9 +308,17 @@ struct BrowserAppUploadTests {
             if success {
                 guard case .done = result else { throw TestFailure("install failed: \(result)") }
                 #expect(hold.installation?.hasPrefix("42:") == true)
+                #expect(hold.installationEvent == 1)
+                let repeated = try await browser.chunk(archive, name: "build-42.ipa")
+                guard case .done = repeated else { throw TestFailure("second install failed") }
+                let next = try #require(await sessions.state(of: "FAKE-IPHONE"))
+                #expect(next.installation == hold.installation)
+                #expect(next.installationEvent == 2)
+                #expect(installer.installs.count == 2)
             } else {
                 #expect(message(of: result) == "Not approved")
                 #expect(hold.installation == nil)
+                #expect(hold.installationEvent == nil)
             }
         }
     }

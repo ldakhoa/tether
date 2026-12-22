@@ -183,6 +183,46 @@ impl Case {
     }
 }
 
+/// Adds the flow file's line to each failed check in `evidence` and, when whole lines can be
+/// deleted, the ranges whose removal accepts what the app does now.
+pub(super) fn locate_failed_checks(evidence: &mut Evidence, lines: &super::import::ExpectLines) {
+    let mut failed = Vec::new();
+    for item in &mut evidence.expectations {
+        let (Some(group), Some(entry)) = (
+            item["group"].as_str().map(str::to_owned),
+            item["entry"].as_u64().map(|entry| entry as usize),
+        ) else {
+            continue;
+        };
+        if let Some(line) = lines.line(&group, entry) {
+            item["line"] = json!(line);
+        }
+        failed.push((group, entry));
+    }
+    let failed: Vec<(&str, usize)> = failed
+        .iter()
+        .map(|(group, entry)| (group.as_str(), *entry))
+        .collect();
+    if let Some(ranges) = lines.removal(&failed) {
+        evidence.remove_lines = ranges;
+    }
+}
+
+/// How the line ranges read in a message: `12, 14-15`.
+pub(super) fn line_ranges(ranges: &[[usize; 2]]) -> String {
+    ranges
+        .iter()
+        .map(|[first, last]| {
+            if first == last {
+                first.to_string()
+            } else {
+                format!("{first}-{last}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn escape(text: &str) -> String {
     text.chars().filter(|letter| matches!(letter, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
         .collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -412,6 +452,16 @@ fn markdown(
 }
 
 pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recording) -> i32 {
+    finish_run(cases, as_json, parsed, recording, None)
+}
+
+pub(super) fn finish_run(
+    cases: &[Case],
+    as_json: bool,
+    parsed: &Parsed,
+    recording: Recording,
+    promotion: Option<super::import::Promotion>,
+) -> i32 {
     let count = |kind| {
         cases
             .iter()
@@ -473,8 +523,28 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
             }
         }
     }
+    let mut promoted = None;
+    if code == exit::OK
+        && let Some(promotion) = promotion
+    {
+        match promotion.save() {
+            Ok(path) => {
+                if !as_json {
+                    println!("Saved verified copy to {}", path.display());
+                }
+                promoted = Some(path);
+            }
+            Err(error) => {
+                diagnostic!("replay passed but promotion failed: {error}");
+                code = exit::USAGE;
+            }
+        }
+    }
     if as_json {
         let mut report = json!({"flows":cases, "exit_code":code});
+        if let Some(path) = promoted {
+            report["promoted"] = json!(path);
+        }
         if unconfirmed {
             report["release_unconfirmed"] = json!(true);
         }
@@ -535,6 +605,34 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
                 }
                 for selector in &problem.suggestions {
                     eprintln!("  Suggested selector: {selector}");
+                }
+                if let Some(step) = case.steps.last().filter(|step| step.status == "failed") {
+                    let mut seen = 0;
+                    for item in &step.evidence.expectations {
+                        if let (Some(group), Some(entry), Some(line)) = (
+                            item["group"].as_str(),
+                            item["entry"].as_u64(),
+                            item["line"].as_u64(),
+                        ) {
+                            if seen < 10 {
+                                eprintln!(
+                                    "  Unmet check: {} line {line} ({group} #{entry})",
+                                    case.file
+                                );
+                            }
+                            seen += 1;
+                        }
+                    }
+                    if seen > 10 {
+                        eprintln!("  and {} more unmet checks", seen - 10);
+                    }
+                    if !step.evidence.remove_lines.is_empty() {
+                        eprintln!(
+                            "  To accept what the app does now, remove lines {} of {}.",
+                            line_ranges(&step.evidence.remove_lines),
+                            case.file
+                        );
+                    }
                 }
             }
             if let Some(folder) = &case.artifacts {

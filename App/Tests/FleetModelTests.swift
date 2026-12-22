@@ -14,9 +14,11 @@ private final class FakeFleetLink: FleetLink {
     let starts = Mutex(0)
     let stops = Mutex(0)
     let agents = Mutex(false)
+    let extras = Mutex<HubLink.HoldExtras>([])
 
-    func setAllowsAgents(_ allowed: Bool) {
+    func setAllowsAgents(_ allowed: Bool, extras: HubLink.HoldExtras) {
         agents.withLock { $0 = allowed }
+        self.extras.withLock { $0 = extras }
     }
 
     func statusUpdates() -> AsyncStream<HubLinkStatus> { statuses.stream() }
@@ -146,6 +148,32 @@ struct FleetModelTests {
         #expect(await eventually { fixture.shared.status.isRunning })
         #expect(!fixture.link.agents.withLock { $0 })
         fixture.remote.leaveFleet()
+        #expect(await eventually { fixture.direct.status.isRunning })
+    }
+
+    @Test func filesAndPortsAreAllowedOneByOneAndEndWithAgentAccess() async {
+        let fixture = Fixture()
+        let fleet = fixture.fleet
+        func offered() -> HubLink.HoldExtras { fixture.link.extras.withLock { $0 } }
+        #expect(fixture.remote.joinFleet(address: address, token: token))
+        #expect(await eventually { fixture.shared.status.isRunning })
+        fleet.setHoldExtra(.ports, allowed: true)
+        #expect(offered() == [])
+        fixture.remote.setAllowsFleetAgents(true)
+        #expect(offered() == [])
+        fleet.setHoldExtra(.ports, allowed: true)
+        #expect(offered() == .ports)
+        fleet.setHoldExtra(.files, allowed: true)
+        #expect(offered() == [.files, .ports])
+        fleet.setHoldExtra(.ports, allowed: false)
+        #expect(offered() == .files)
+        fixture.remote.setAllowsFleetAgents(false)
+        #expect(offered() == [])
+        fixture.remote.setAllowsFleetAgents(true)
+        #expect(offered() == [])
+        fleet.setHoldExtra(.files, allowed: true)
+        fixture.remote.setFleetEnabled(false)
+        #expect(fleet.holdExtras == [])
         #expect(await eventually { fixture.direct.status.isRunning })
     }
 

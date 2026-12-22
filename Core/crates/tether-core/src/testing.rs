@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::app_files::{AppContainer, AppFileEntry, FileKind};
 use crate::camera::{CameraFeedReport, CameraSource};
-use crate::device::{DeviceBackend, DeviceSession};
+use crate::device::{DeviceBackend, DeviceSession, TypingRoute};
 use crate::keyboard::keystrokes_for;
 use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
@@ -380,6 +380,8 @@ pub enum FakeEvent {
     LocaleSet(DeviceLocale),
     /// A file written into an app's container: app, path and size.
     AppFileWritten(String, String, u64),
+    /// Photos or videos added, with the size of each file when it was added.
+    MediaAdded(Vec<u64>),
 }
 
 /// A file in the fake's app containers.
@@ -395,6 +397,8 @@ struct FakeFile {
 type HitTest = Arc<dyn Fn(Point) -> DeviceResult<Option<UiElement>> + Send + Sync>;
 
 struct SessionState {
+    emulator_generation: Option<String>,
+    review_registration: String,
     events: Vec<FakeEvent>,
     tree: UiElement,
     hit_test: Option<HitTest>,
@@ -408,6 +412,9 @@ struct SessionState {
     decisions: Vec<Vec<String>>,
     display_change_tokens: VecDeque<u64>,
     display_still_since: Option<tokio::time::Instant>,
+    install_time: Duration,
+    /// How the next installs fail, once their time passed.
+    install_failure: Option<DeviceError>,
     tree_read_at: Option<tokio::time::Instant>,
     /// The process each read of the tree reports, one per read; the last one stays. Empty for a
     /// device that cannot say.
@@ -449,10 +456,13 @@ struct SessionState {
     /// Typing with no `focused` element fails, as the physical driver does.
     refuse_unfocused: bool,
     typing_failure: Option<String>,
+    typing_routes: Vec<TypingRoute>,
     /// What a foldable reports; `None` for a device that does not fold.
     posture: Option<PostureState>,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
     touch_delay: Duration,
+    /// Every screenshot takes this long to come back.
+    screenshot_delay: Duration,
     /// The bytes every screenshot comes back as; [`TINY_PNG`] unless a test changes the screen.
     screen_image: Vec<u8>,
     /// Set: every screenshot fails with this message.
@@ -598,6 +608,18 @@ pub struct FakeSession {
 }
 
 impl FakeSession {
+    pub fn set_emulator_generation(&self, value: &str) {
+        let mut state = self.state();
+        if state.emulator_generation.as_deref() != Some(value) {
+            state.review_registration = uuid::Uuid::new_v4().to_string();
+            state.emulator_generation = Some(value.into());
+        }
+    }
+
+    pub fn review_registration(&self) -> String {
+        self.state().review_registration.clone()
+    }
+
     pub fn new(device: DeviceDescriptor) -> Self {
         Self::with_display(
             device,
@@ -615,6 +637,8 @@ impl FakeSession {
             device,
             display,
             state: Mutex::new(SessionState {
+                emulator_generation: None,
+                review_registration: uuid::Uuid::new_v4().to_string(),
                 events: Vec::new(),
                 tree,
                 hit_test: None,
@@ -625,6 +649,8 @@ impl FakeSession {
                 decisions: Vec::new(),
                 display_change_tokens: VecDeque::new(),
                 display_still_since: None,
+                install_time: Duration::ZERO,
+                install_failure: None,
                 tree_read_at: None,
                 tree_process_ids: VecDeque::new(),
                 tree_process_id: None,
@@ -651,8 +677,10 @@ impl FakeSession {
                 hidden_focus: None,
                 refuse_unfocused: false,
                 typing_failure: None,
+                typing_routes: Vec::new(),
                 posture: None,
                 touch_delay: Duration::ZERO,
+                screenshot_delay: Duration::ZERO,
                 screen_image: TINY_PNG.to_vec(),
                 screenshot_failure: None,
                 rotation_supported: true,
@@ -769,6 +797,16 @@ impl FakeSession {
     /// The display keeps drawing for `time`, and then no more.
     pub fn set_display_moving_for(&self, time: Duration) {
         self.state().display_still_since = Some(tokio::time::Instant::now() + time);
+    }
+
+    /// An install takes `time`, and counts as done (and as an event) only after it.
+    pub fn set_install_time(&self, time: Duration) {
+        self.state().install_time = time;
+    }
+
+    /// Makes every install fail with `failure`, or work again with `None`.
+    pub fn set_install_failure(&self, failure: Option<DeviceError>) {
+        self.state().install_failure = failure;
     }
 
     /// Puts text on the pasteboard as if something on the device had copied it.
@@ -903,6 +941,12 @@ impl FakeSession {
 
     pub fn set_touch_delay(&self, delay: Duration) {
         self.state().touch_delay = delay;
+    }
+
+    /// Makes every screenshot take `delay` to come back, so a test can change who holds the
+    /// device while one is read.
+    pub fn set_screenshot_delay(&self, delay: Duration) {
+        self.state().screenshot_delay = delay;
     }
 
     /// What screenshots return from now on, so a test can make the screen change.
@@ -1104,6 +1148,11 @@ impl FakeSession {
         self.state().refuse_unfocused = refuse;
     }
 
+    /// The routes of the calls that asked for one.
+    pub fn typing_routes(&self) -> Vec<TypingRoute> {
+        self.state().typing_routes.clone()
+    }
+
     pub fn set_typing_failure(&self, message: Option<&str>) {
         self.state().typing_failure = message.map(str::to_owned);
     }
@@ -1119,6 +1168,10 @@ impl FakeSession {
 
 #[async_trait]
 impl DeviceSession for FakeSession {
+    fn emulator_generation(&self) -> Option<String> {
+        self.state().emulator_generation.clone()
+    }
+
     fn device(&self) -> DeviceDescriptor {
         self.device.clone()
     }
@@ -1186,6 +1239,10 @@ impl DeviceSession for FakeSession {
 
     async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
         self.record(FakeEvent::Screenshot(request));
+        let delay = self.state().screenshot_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         if let Some(message) = self.state().screenshot_failure.clone() {
             return Err(DeviceError::OperationFailed(message));
         }
@@ -1478,8 +1535,15 @@ impl DeviceSession for FakeSession {
     }
 
     async fn install_app(&self, path: &Path) -> DeviceResult<()> {
+        let time = self.state().install_time;
+        if !time.is_zero() {
+            tokio::time::sleep(time).await;
+        }
         let mut state = self.state();
         state.events.push(FakeEvent::Install(path.to_path_buf()));
+        if let Some(failure) = state.install_failure.clone() {
+            return Err(failure);
+        }
         let name = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1607,6 +1671,22 @@ impl DeviceSession for FakeSession {
         let hidden = state.hidden_focus.clone();
         append_to_focused(&mut state.tree, text, hidden.as_deref());
         Ok(())
+    }
+
+    /// Records the route. Like a real device, only an iOS or iPadOS simulator types directly.
+    async fn type_text_routed(&self, text: &str, route: TypingRoute) -> DeviceResult<()> {
+        let simulator = self.device.kind == DeviceKind::Simulator
+            && matches!(
+                self.device.platform,
+                DevicePlatform::Ios | DevicePlatform::IpadOs
+            );
+        if route == TypingRoute::Direct && !simulator {
+            return Err(DeviceError::Unsupported(
+                "direct typing outside an iOS or iPadOS simulator".into(),
+            ));
+        }
+        self.state().typing_routes.push(route);
+        self.type_text(text).await
     }
 
     async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
@@ -2127,6 +2207,17 @@ impl DeviceSession for FakeSession {
         Ok(data.len() as u64)
     }
 
+    async fn add_media(&self, paths: &[String]) -> DeviceResult<()> {
+        let mut sizes = Vec::new();
+        for path in paths {
+            let metadata = std::fs::metadata(path)
+                .map_err(|error| DeviceError::OperationFailed(error.to_string()))?;
+            sizes.push(metadata.len());
+        }
+        self.state().events.push(FakeEvent::MediaAdded(sizes));
+        Ok(())
+    }
+
     async fn push_app_file(
         &self,
         bundle_id: &str,
@@ -2204,6 +2295,8 @@ pub struct FakeBackend {
     id: String,
     devices: Mutex<Vec<DeviceDescriptor>>,
     sessions: Mutex<HashMap<String, Arc<FakeSession>>>,
+    /// How installs go on a device that was shut down, for its next session.
+    installs: Mutex<HashMap<String, (Duration, Option<DeviceError>)>>,
     /// Every simulator created: name, model and runtime as asked for.
     created: Mutex<Vec<(String, String, Option<String>)>>,
     /// The ids of the simulators created as temporary.
@@ -2229,6 +2322,12 @@ pub struct FakeBackend {
     runtimes: Mutex<Option<Vec<SimulatorRuntimeCache>>>,
     /// The runtime ids `build_shared_cache` was asked to build, in order.
     built_caches: Mutex<Vec<String>>,
+    /// What the backend says of how much runs; `None` is a backend that does not count it.
+    pub capacity: Mutex<Option<serde_json::Value>>,
+    /// How long opening a session takes.
+    open_session_delay: Mutex<Duration>,
+    /// Successful opens, including callers that later decline to take a screenshot.
+    opened: Mutex<Vec<String>>,
 }
 
 /// The Android SDK a [`FakeBackend`]'s catalog pretends this Mac has.
@@ -2338,6 +2437,7 @@ impl FakeBackend {
             id: id.into(),
             devices: Mutex::new(devices),
             sessions: Mutex::new(HashMap::new()),
+            installs: Mutex::new(HashMap::new()),
             created: Mutex::new(Vec::new()),
             created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
@@ -2351,6 +2451,9 @@ impl FakeBackend {
             android: Mutex::new(FakeAndroid::NoSdk),
             runtimes: Mutex::new(None),
             built_caches: Mutex::new(Vec::new()),
+            capacity: Mutex::default(),
+            open_session_delay: Mutex::new(Duration::ZERO),
+            opened: Mutex::default(),
         }
     }
 
@@ -2467,13 +2570,29 @@ impl FakeBackend {
         Some(
             sessions
                 .entry(id.into())
-                .or_insert_with(|| Arc::new(Self::make_session(device)))
+                .or_insert_with(|| {
+                    let session = Self::make_session(device);
+                    if let Some((time, failure)) = self.installs.lock().unwrap().get(id).cloned() {
+                        session.set_install_time(time);
+                        session.set_install_failure(failure);
+                    }
+                    Arc::new(session)
+                })
                 .clone(),
         )
     }
 
     pub fn set_devices(&self, devices: Vec<DeviceDescriptor>) {
         *self.devices.lock().unwrap() = devices;
+    }
+
+    /// Makes opening a session take this long, as a phone that is slow to answer does.
+    pub fn set_open_session_delay(&self, delay: Duration) {
+        *self.open_session_delay.lock().unwrap() = delay;
+    }
+
+    pub fn opened_sessions(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
     }
 
     fn stopped_simulator<'a>(
@@ -2529,6 +2648,10 @@ impl Default for FakeBackend {
 
 #[async_trait]
 impl DeviceBackend for FakeBackend {
+    async fn capacity(&self) -> Option<serde_json::Value> {
+        self.capacity.lock().unwrap().clone()
+    }
+
     async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
         Ok(self.devices.lock().unwrap().clone())
     }
@@ -2559,6 +2682,10 @@ impl DeviceBackend for FakeBackend {
             }
         }
         self.start(id).await
+    }
+
+    async fn check_boot_as(&self, _: &str, _: Option<bool>) -> DeviceResult<()> {
+        self.refuse_if_failing("check_boot_as")
     }
 
     async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
@@ -2630,7 +2757,11 @@ impl DeviceBackend for FakeBackend {
             d.state = DeviceState::Shutdown;
             d.unavailability_reason = None;
         })?;
-        self.sessions.lock().unwrap().remove(id);
+        if let Some(session) = self.sessions.lock().unwrap().remove(id) {
+            let state = session.state();
+            let how = (state.install_time, state.install_failure.clone());
+            self.installs.lock().unwrap().insert(id.into(), how);
+        }
         Ok(())
     }
 
@@ -2889,6 +3020,10 @@ impl DeviceBackend for FakeBackend {
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        let delay = *self.open_session_delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let device = self
             .devices
             .lock()
@@ -2901,6 +3036,52 @@ impl DeviceBackend for FakeBackend {
             return Err(DeviceError::NotBooted(device.name));
         }
         let session = self.fake_session(id).expect("device exists");
+        self.opened.lock().unwrap().push(id.into());
         Ok(session)
+    }
+
+    async fn review_check(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> Option<crate::device::ReviewCheck> {
+        let session = self.fake_session(id)?;
+        let token = session.review_registration();
+        if registration != token {
+            return None;
+        }
+        Some(Arc::new(move || session.review_registration() == token))
+    }
+
+    async fn open_review_session(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        let check = self
+            .review_check(id, registration)
+            .await
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        let session = self.open_session(id).await?;
+        if !check() {
+            return Err(DeviceError::DeviceNotFound(id.into()));
+        }
+        Ok(session)
+    }
+
+    async fn open_emulator_session(
+        &self,
+        id: &str,
+        generation: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        let session = self
+            .fake_session(id)
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        if session.device().kind != DeviceKind::Emulator
+            || session.emulator_generation().as_deref() != Some(generation)
+        {
+            return Err(DeviceError::DeviceNotFound(id.into()));
+        }
+        self.open_session(id).await
     }
 }

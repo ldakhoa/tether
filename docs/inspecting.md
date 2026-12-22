@@ -51,14 +51,31 @@ callout; with Snap to Elements on, a mark lands on the element under it and the 
 goes with each note (the screenshot, a crop of the marked area, the elements, the last ten seconds
 of network traffic, recent logs), then send the review, or copy it as a prompt to paste anywhere.
 
-An agent can also ask: `request_review` (`tether review request "…"`) shows a banner over the
-mirror and waits until you approve the screen, send notes or decline. The agent gets the notes as
-text with the marked screenshot and the crops, saved in a folder of the review's own. It closes
-each note with `resolve_note` (`tether review resolve`), which takes a fresh crop of the same area
-so you can compare before and after, or marks it as needing you.
+The Mac keeps the original screen and rendered images in local history for editing. Your choices
+control what a copied prompt, an agent or a paired browser receives. Turning off Screenshot also
+hides the raw image and browser thumbnail. Crops is a separate choice. Tool edits can remove
+shared context. To share more of the saved screen later, reopen it in the Mac editor.
+
+Your choices limit what Tether sends. The review folder on your Mac still holds the original
+screen and the marked image, and any process that runs as you can read them. Delete the review to
+remove them.
+
+An agent can ask for a review with `request_review` (`tether review request "…"`). A banner over
+the mirror lets you approve the screen, send notes or decline. When the agent closes a note with
+`resolve_note` (`tether review resolve`), Tether can take a fresh crop of the marked area on the
+same device if you shared crops. A note marked as needing you skips capture. If Tether cannot
+identify the original emulator or save the new crop, the note stays open. The agent can try
+again or save the summary alone with `--no-after`.
+
+If someone changes or replaces a saved review while you have it open, reopen it and check
+your edits before trying again. The Mac and browser check the version you saw when you
+edit or delete a review, accept a note or reopen it. If saving fails, the previous review
+and its images stay together.
+A review you submit answers only the request you were answering when you chose Submit.
 
 Saved reviews are listed in the inspector's Review tab, newest first, with how many notes are still
-open; open one to see its notes, edit its annotations or delete it. The browser page has the same
-Review tab and drawing tools, so `tether serve` without the Mac app answers review requests from a
+open. Open one to see its notes, edit its annotations or delete it. A paired browser can read
+and edit reviews and answer pending requests for the selected device only. The browser page has
+the same Review tab and drawing tools, so `tether serve` without the Mac app answers requests from a
 paired browser, or from its own terminal when no browser is connected.
 

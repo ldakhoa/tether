@@ -2,6 +2,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 import TetherCore
+import TetherHubLink
 import TetherRemoteHost
 import TetherTheme
 
@@ -147,6 +148,10 @@ private struct FleetSection: View {
     @State private var joining = false
     @State private var leaving = false
 
+    private func holdExtra(_ extra: HubLink.HoldExtras) -> Binding<Bool> {
+        Binding(get: { fleet.holdExtras.isSuperset(of: extra) }, set: { fleet.setHoldExtra(extra, allowed: $0) })
+    }
+
     var body: some View {
         Section {
             if let origin = fleet.origin {
@@ -169,10 +174,22 @@ private struct FleetSection: View {
                     }
                     .tint(ThemeStyle(.accent))
                     .disabled(!remote.canJoinFleet || !remote.allowsBrowserTools || fleet.sharesUSB)
+                    if fleet.allowsAgents {
+                        Toggle(isOn: holdExtra(.files)) {
+                            Text("Allow Files for Held Devices")
+                            Text("An agent can keep files on this Mac for the simulator or emulator it holds. They are deleted when it lets go of the device. Changing this reconnects the hub.")
+                        }
+                        .tint(ThemeStyle(.accent))
+                        Toggle(isOn: holdExtra(.ports)) {
+                            Text("Allow Ports of Held Devices")
+                            Text("An agent can reach servers on the simulator or emulator it holds, and let that device reach servers on the agent’s machine. Changing this reconnects the hub.")
+                        }
+                        .tint(ThemeStyle(.accent))
+                    }
                     Toggle(isOn: Binding(get: { remote.allowsSimulatorNetwork }, set: { remote.setAllowsSimulatorNetwork($0) })) {
                         Text("Allow Offline Tests on Simulators")
                         if remote.allowsBrowserTools {
-                            Text("A browser can block new connections on the iPhone or iPad simulator it holds. Requires the signed Tether Network filter. Reload the browser after enabling. Pausing fleet access turns this off.")
+                            Text("A browser can take the iPhone or iPad simulator it holds offline: the signed Tether Network filter blocks the whole simulator, and without it only an app the browser names is told that it is offline. Reload the browser after enabling. Pausing fleet access turns this off.")
                         } else {
                             Text("Turn on Allow Debugging Tools in the Browser first.")
                         }

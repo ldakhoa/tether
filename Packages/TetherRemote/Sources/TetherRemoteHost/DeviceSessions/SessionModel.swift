@@ -55,6 +55,7 @@ public struct DeviceSessionState: Hashable, Sendable {
     public let sessionID: UUID
     let takeoverID: UUID?
     public let installation: String?
+    public let installationEvent: UInt64?
     public let deviceID: String
     public let holder: SessionHolder
     /// When the session started, or when its holder took it over.

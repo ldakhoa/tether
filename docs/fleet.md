@@ -32,6 +32,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 - [Flow runs](fleet-runs.md): read run reports and start suites from an agent or the command line.
 - [Device control for agents and CI](fleet-device-control.md): let agents control virtual devices,
   limit them by pool and watch them.
+- [Files and ports of a held device](fleet-files-and-ports.md): keep files on the Mac for one hold,
+  copy them into apps, photos and installs, and reach a development server from the device.
 - [Capacity and single-use workers](fleet-disposable-workers.md): limit simultaneous workers and
   run clean, disposable ones.
 - [Using a device in the browser](fleet-sessions.md): open a device, one person per device, and
@@ -40,9 +42,14 @@ To **use** a fleet from Linux or macOS without installing the host, see the
   connections in a fleet browser session with the optional Mac filter.
 - [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
   agent or a CI job.
+- [Your own rule for who gets a device](fleet-admission.md): a small program that refuses or
+  reorders claims, and two limits that need none.
 - [Operating a fleet](fleet-operations.md): services, backups, upgrades and removal.
+- [Fleet alerts](fleet-alerts.md): tell Slack or a webhook when a Mac or a booking needs a person.
 - [Fleet configuration reference](fleet-configuration.md): every option, variable, state file and
   fixed limit of the hub, a Mac and the `tether-fleet` client.
+- [The hub's HTTP API](fleet-api.md): every route a script can call, with its callers, fields and
+  replies.
 - [Troubleshoot a fleet](fleet-troubleshooting.md): what each message means and what to do, from
   the hub to a flow run.
 - [Fleet security](fleet-security.md): who is trusted with what, credentials, what the hub can see,
@@ -53,6 +60,38 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 - [Videos on flow reports](run-videos.md): attach a silent video to each flow in a report.
 - [Review webhooks](review-hooks.md): notify a service when a build's review changes.
 - [Remote control](remote.md): the browser page of a single Mac, without a hub.
+
+## Requirements
+
+| Part | What it needs |
+| --- | --- |
+| A Mac that hosts devices | macOS 26 or later on Apple silicon. An [Intel source build](standalone.md#intel-macs) is experimental |
+| Its iOS simulators | Xcode, with the iOS runtimes you want to offer |
+| Its Android emulators | An Android SDK with `platform-tools`, `emulator` and a system image, a JDK and the command-line tools |
+| Its memory | Enough for the devices kept running at once. For agents, `--agent-devices auto` allows half the Mac's memory in GB, from 1 to 8 devices |
+| Its disk | Room for Xcode, runtimes, system images and the devices' data. There is no fixed minimum |
+| The hub | macOS or Linux. A Mac is not needed |
+| The hub's memory | There is no fixed minimum: watch the process on your own load |
+| The hub's disk | Room for the builds (up to 500 MiB each unless changed), recordings and run videos kept in its state folder |
+| People | A current browser. H.264 with WebCodecs gives the smoothest picture, and software decoding is the fallback |
+| Node.js | 22.18 or later, only to build the browser page from source |
+
+`tether-fleet doctor ios` and `tether-fleet doctor android` check a Mac against the second and
+third rows. Automated checks run on GitHub's `macos-26` runners for the Swift packages, the app
+and the Rust core, and on Linux for the Rust core. See
+[New system and Xcode releases](devices.md#new-system-and-xcode-releases) for what is tested.
+
+## Growing a fleet
+
+Add a Mac with `tether hub host add <name>` on the hub and `tether serve --hub` on the Mac (see
+[Adding Macs](fleet-macs.md#adding-macs)). Macs connect out, so no port is opened on them. Each
+Mac has its own [load limit](fleet-sessions.md#when-a-mac-is-full), starts one device at a time
+and shows its history on the fleet page. To take a Mac out of agent work for maintenance, run
+`tether hub host drain-agents <name>`, and `resume-agents` afterwards. `host remove` disconnects
+it for good.
+
+Devices are hosted by Macs only: there is no Windows or Linux device host, and a Linux machine
+serving Android emulators to a hub is [not finished](fleet-configuration.md#an-android-worker-without-a-mac).
 
 ## How it works
 

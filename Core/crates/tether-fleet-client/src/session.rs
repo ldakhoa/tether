@@ -33,6 +33,18 @@ pub mod exit {
     /// The call needs a person (an approval or `request_user`) and nobody could be asked: no
     /// Tether window, no terminal for the daemon, and this command not run in a terminal.
     pub const NOBODY_HERE: i32 = 7;
+    /// `tether-fleet device`: the hold ended, or the holder stopped during the action so its
+    /// outcome is unknown. Connect again and check the device before repeating anything.
+    pub const HOLD_ENDED: i32 = 8;
+    /// `tether-fleet device`: there is no device session by that name on this machine.
+    pub const NO_SESSION: i32 = 9;
+    /// A fleet command was refused: the token's scope or device pool, a policy, or something that
+    /// is not possible as asked. The same command is refused again.
+    pub const REFUSED: i32 = 10;
+    /// A fleet command got no device before its wait ended.
+    pub const NO_DEVICE: i32 = 11;
+    /// `tether-fleet run`: the hold on the device ended while the command was running.
+    pub const HOLD_LOST: i32 = 12;
 }
 
 /// An error that ends the command: what to say on stderr, and the exit code.

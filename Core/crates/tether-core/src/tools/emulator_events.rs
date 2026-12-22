@@ -104,7 +104,9 @@ fn number(args: &Args) -> Result<String, ToolFailure> {
 impl Call {
     /// `system_action` with `touch_fingerprint`.
     pub fn fingerprint(args: &Args) -> Result<Self, ToolFailure> {
-        let finger = args.int("finger", 1, MAX_FINGER)?.unwrap_or(1);
+        let finger = args
+            .int("finger", 1, MAX_FINGER)?
+            .unwrap_or(super::defaults::FINGER);
         Ok(Self(EmulatorEvent::FingerprintTouch {
             finger: finger as u8,
         }))

@@ -127,6 +127,76 @@ A standalone Mac set up to share **all** its real devices, such as one in a devi
 Mac is joining also says whether its real devices are offered. `--no-real-devices` leaves them
 out of any `tether serve`, joined or not.
 
+### Offering part of a Mac
+
+A Mac offers every simulator and emulator it has. To offer only some of them, name them:
+
+```sh
+tether serve config set offer 'Test iPhone,00000000-0000-0000-0000-00000000A001'
+tether serve config set virtual-devices ios
+tether serve config set platforms ios
+```
+
+- `offer` takes names or IDs, compared without case. A name several devices share offers all of them.
+- `virtual-devices` offers simulators (`ios`), emulators (`android`) or neither (`none`).
+- `platforms` goes further: the other platform's tools are not started at all.
+
+**What is not offered does not exist for anyone who asks.** It is in no list, and a request for it by
+name or ID gets the answer an unknown device gets: from the page, the hub, an agent, a flow, and the
+`tether` command and MCP tools on this Mac. It cannot be watched, started, erased or deleted through
+Tether. A device can be created, copied or renamed only under a name that is offered, so with a list
+of IDs alone nothing can be created. This decides what Tether hands out; it does not hide a device
+from Xcode or from someone who uses the Mac itself.
+
+`offer` never adds a real device: those also need [`--real-devices`](#real-devices), or [a lab
+phone's enrolment](fleet-lab-phones.md).
+
+A device that is named and not there now is said at the start, on the Mac only, and is offered as soon
+as it appears. When the settings leave nothing to offer, the Mac starts all the same and says so. A
+device a session left running when it was taken out of `offer` stays as it is until it is offered again.
+
+### Tags
+
+Tags say what a Mac's devices are for, in words of your choice:
+
+```sh
+tether serve config set tags ci,office
+tether serve config set ios-tags xcode-27
+```
+
+`tags` are on every device of the Mac, `ios-tags` also on its simulators and `android-tags` also on its
+emulators. Each holds at most 16 tags of a lowercase letter or digit followed by letters, digits, dots,
+underscores or hyphens, 32 characters at most. The hub checks and bounds them again.
+
+Ask for them wherever a device is chosen. A device must carry **every** tag named:
+
+```sh
+tether-fleet devices list --tag ci,office
+tether-fleet devices explain --require tag=ci,tag=xcode-27
+tether-fleet flow run flows/*.yaml --platform ios --tag ci
+```
+
+A booking takes the same text in `--require`, and HTTP and MCP take it in `require`.
+
+**Whose word a tag is.** A tag of a Mac is that Mac's own statement, and the hub does not check that it
+is true. It never counts as a [device profile](fleet-device-control.md#device-profiles), which the hub's
+operator declares, and no profile trait can be met by a tag. The tags of a [lab
+phone](fleet-lab-phones.md) come from its enrolment on the Mac.
+
+| Where | Tags of a Mac | Tags of a lab phone |
+| --- | --- | --- |
+| `--tag`, `--require tag=…`, a booking's `require` | match | match |
+| `lab_phones: ["tag:…"]` in `device-pools.json` | do not count | give access |
+| `tags: […]` in `device-pools.json` | must all be there | do not count |
+
+The first row only chooses among devices the token may already use. In the pool file, `tags` can only
+narrow a grant, so a Mac cannot give a token access to anything by adding a tag. It can take its
+devices out of such a grant, or put them in, so use it to sort work and not to separate teams that do
+not trust the Mac's owner.
+
+When a Mac connects again with other tags, the hub records one `worker.tags-changed` event with the
+number of devices, never the tags. After a restart of the hub the first connection records none.
+
 ### Staying awake
 
 A Mac that goes to sleep leaves the fleet until someone wakes it. So while it is joined, the Mac
@@ -147,6 +217,123 @@ sleep.
 
 For working on the hub without a Mac set up, `cargo run -p tether-hub-link --example connect`
 (in `Core/`) joins with fixed devices and a given pairing code; its source says how.
+
+## iOS runtimes and Android images
+
+A Mac needs the iOS runtime or the Android system image of every device it creates. Prepare a Mac
+at its own keyboard, or let the hub's administrators do it for many Macs at once.
+
+### On the Mac
+
+```sh
+tether-fleet component list
+tether-fleet component install ios 26.0
+tether-fleet component install android 35 --tag google_apis
+tether-fleet component remove ios 26.0 --dry-run
+```
+
+`list` shows the version, build, size, how many devices use each one, and which ones Tether
+installed. `install` downloads through Xcode or the Android SDK Manager, whichever the Mac has;
+`tether-fleet setup` installs those. It checks first that enough disk is free: 8 GB for iOS or 2 GB
+for Android, on top of what the Mac keeps free (4 GB, or more where
+[the workers file](fleet-configuration.md#the-workers-file) says so). It waits up to 20 minutes,
+or as long as `--timeout` says, and exits 0 when the component is there, also when it already was.
+
+An Android image can ask for a license. `install` then names it and stops. Read it with
+`sdkmanager --licenses`, then accept it there, or repeat the command with
+`--accept-android-licenses` to let Tether accept what this image asks for.
+
+`remove` takes away only what Tether installed, only if nothing changed it since, and only while no
+simulator or emulator uses it, Tether's or anyone's. It needs `--yes`. After a removal, macOS can
+keep some of the download for a while, so the free space may grow later.
+
+One installation or removal per platform runs at a time on a Mac. A second request for the same
+component waits for the first and shares its result.
+
+### From the hub
+
+Both sides have to allow it, and both start with it off. The person at the Mac decides with an
+option, or once for every start with `tether serve config set component-installs administrators`:
+
+```sh
+tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether/hub-token \
+  --component-installs administrators
+```
+
+Add `--accept-android-licenses` if Tether may accept Android licenses in your name on this Mac.
+The hub cannot accept one. With `tether hub serve --join`, the Mac's option is
+`--mac-component-installs`.
+
+The hub's operator turns on the other side, and can limit it to some versions:
+
+```sh
+tether-hub config set component-installs administrators
+tether-hub config set component-ios 18,26.0
+tether-hub config set component-android 34,35:google_apis
+```
+
+Then an administrator can ask, on the hub's computer or through [the API](fleet-api.md#components):
+
+```sh
+tether-hub component list
+tether-hub component install ios 26.0 --all-hosts
+tether-hub component install android 35 --host "Studio Mac" --host "Desk Mac" --timeout 1h
+tether-hub component remove ios 26.0 --all-hosts --dry-run
+```
+
+The Macs work at the same time, each under its own option, disk check and lock. The command waits
+and says for each Mac how it ended:
+
+| Answer | Meaning |
+| --- | --- |
+| `installed`, `already_installed` | The Mac has it. |
+| `removed`, `not_installed`, `would_remove` | After `remove`: gone, was not there, or what `--dry-run` found. |
+| `refused` | Nothing was started; the reason follows. |
+| `failed` | It started and did not finish; the reason follows. |
+| `skipped` | Nothing was sent: the Mac is not connected, or its Tether is too old. |
+| `unknown` | The connection was lost, or the Mac gave no answer in time. It may still finish. |
+
+It exits 0 only when every chosen Mac ended as asked. The work belongs to the Mac: stopping the
+command, losing the connection or restarting the hub does not stop it, and nothing is started a
+second time. A Mac that comes back reports what runs and how it ended. Stopping `tether serve`
+stops the installation. A removal that has not begun is dropped; one that has begun gets a few
+seconds, and then finishes without Tether, so look with `component list` afterwards. A change of the
+Mac's page port does the same, because it makes a new link.
+
+Pausing agents with `host drain-agents` does not stop this maintenance. What an administrator can
+do to a Mac this way, and what not, is in
+[Fleet security](fleet-security.md#installing-runtimes-and-images). The reasons for a refusal are
+in [Troubleshoot a fleet](fleet-troubleshooting.md#ios-runtimes-and-android-images).
+
+## Devices started or quit outside Tether
+
+A simulator or emulator that someone starts or quits with other tools shows in the hub's list
+without anyone telling Tether. The Mac app is told of a simulator by the system as it happens,
+and looks for Android emulators every 2 seconds, then reports the change to the hub at once. A
+program that is told of no change looks every 5 seconds. Add the time of one message to the hub.
+
+The hub and automation know that a person is using a device only while it is held in Tether: by a
+member or someone who paired at the Mac, using it in the browser, or by an agent. Such a device reads as
+busy and automation does not take it. A device that someone only uses in another program has no
+holder and is free to take.
+
+## When `tether serve --hub` ends
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | It was stopped with Control-C or `SIGTERM` |
+| 1 | The host failed while running; the message says why |
+| 2 | The command line is wrong, or a setting of this Mac, in its settings file or a variable, is not valid |
+| 6 | Tether is already running on the same socket, such as the app or another `tether serve` |
+| 64 | The host refuses an option, such as a token file that other users can read |
+
+A hub that refuses a Mac (a removed Mac, a wrong token) does not end the process: it says so and
+asks again every few minutes, so the service manager does not restart it in a loop.
+
+Two processes must not use one Mac's token. The hub keeps the newer connection and closes the
+older one, which says "Another connection with this Mac's token took its place." and asks again
+after a few minutes, taking the place back. Stop one of them, or add a second Mac with its own
+token. Two processes on one Mac also need their own `--socket`, `--state-dir` and `--port`.
 
 ## Watching the Macs' load
 
@@ -193,8 +380,14 @@ last hour, 6 hours, 24 hours (the default) or 7 days, so a slow afternoon can be
 day. The dashed lines mark 70% and 80%, and a gap means the Mac sent nothing then. Each point is
 the average of one minute (1 hour), 5 minutes (6 hours), 10 minutes (24 hours) or an hour (7
 days); its reading also gives the highest processor use within it. A chart takes keyboard focus:
-Left and Right move to the previous and next reading, Home and End to the oldest and latest, and
+Left or Down moves to the previous reading. Right or Up moves to the next. Home and End move to the oldest and latest, and
 Escape hides the reading. The page draws the charts itself and loads nothing from elsewhere.
+
+A script or a page of your own gets the same from
+[`GET /api/fleet`](fleet-api.md#get-apifleet), and the fleet in numbers from
+[`GET /api/account/overview`](fleet-api.md#get-apiaccountoverview): devices free, held, starting and
+out of use, Macs connected, bookings waiting. When a device leaves the list of a connected Mac,
+`GET /api/fleet` names it for another hour to administrators and to the member who held it last.
 
 ### History
 
@@ -267,9 +460,19 @@ The load limit and the agents' cap also depend on both versions.
 | With the load limit | From before it | The Mac uses its own `--load-limit` and `--agent-devices`, still refuses devices when it is full and starts one device at a time, and tells the hub nothing new. |
 | With the load limit | With it | As described in [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
 
+Tags, service tiers and `watching` work the same way:
+
+| Mac | Hub | What happens |
+| --- | --- | --- |
+| From before them | With them | The Mac's devices have no tags, so a request for a tag passes them over. The hub takes the Mac to accept every tier and live views, as it does. |
+| With them | From before them | The hub shows no tags and refuses `tag` and `require=tag=…` as unknown. The Mac still offers only what it is set to, and itself refuses a tier it does not accept and a live view. |
+
 A Mac also sends each device's model, and why an unavailable device is unavailable; a hub from
 before ignores both, and a Mac from before sends neither, so the fleet page finds its devices by
 name and system alone and calls an unavailable one just that.
+
+[Previews](fleet-sessions.md#previews) need a Mac and a hub that both know them. An older hub never
+asks for one, and the fleet page offers none for an older Mac.
 
 ## Keeping the page and the Macs in step
 
@@ -288,3 +491,6 @@ range it speaks, and the session uses the newest version both know.
 So build the hub's page from the newest Tether the team runs, and rebuild it, then restart the
 hub, when the Macs move to a newer Tether. A Mac that falls behind keeps working for as long as
 it and the page still share a protocol version.
+
+Real phones can be lent to agents too, from a Mac dedicated to them: see [Lab phones for agents and
+CI](fleet-lab-phones.md).

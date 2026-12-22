@@ -14,6 +14,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
 | On-screen keyboard bounds (`describe_ui` with `keyboard_only`) | iPhone and iPad | No | Android 11+ with the helper, main display only | No |
 | [Capture a fleet agent's steps](flows.md#capture-a-fleet-agents-steps) | Capture and verify | No | Capture and verify | No |
+| [Start QA from a build](fleet-device-control.md#start-qa-from-a-build) | iOS and iPadOS simulator builds | No | APKs | No |
 | [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
 | [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
 | Slim Simulators (fewer background services; Settings, or `tether settings`) | iOS and iPadOS 18.5 or later; applies when the simulator next starts | No | Ignored | No |
@@ -53,7 +54,24 @@ sections below it say how simulators, emulators and foldables are managed.
 | Web view tools and Web Inspector | Yes | No | No | No |
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, once control is set up | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
+| [Files of a held fleet device](fleet-files-and-ports.md) (opt-in on the Mac and in the agent) | Keep, push into apps, add as media, install | No | Keep, push into debuggable apps, add as media, install | No |
+| [Ports of a held fleet device](fleet-files-and-ports.md#the-device_ports-tool) (opt-in on the Mac and in the agent) | Forward and reverse | No | Forward and reverse | No |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
+
+## New system and Xcode releases
+
+Apple and Google release new systems every year, and Tether drives some of Apple's tools through
+private interfaces that can change with them. Tether needs macOS 26 or later. The automated checks
+run on GitHub's `macos-26` runners with their default Xcode, so a newer Xcode or system can work
+before any check covers it.
+
+"Experimental" means that the part is built and may work, but is not exercised by the checks and
+has not been confirmed on that hardware or version. Treat a failure there as a bug to report, not
+as something that is meant to work.
+
+To report a problem after an update, [open an issue](../CONTRIBUTING.md) with the device model and
+its system version, your macOS and Xcode versions, the Tether version and the steps that led to it.
+`tether-fleet doctor ios` shows what Xcode and `simctl` answer on the Mac.
 
 ## Device controls in the Mac app
 
@@ -331,3 +349,6 @@ compact window have no canvas.
   point drawn under the pointer on either half.
 - Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are
   told which screen is in use. Folding needs Xcode 27 or later.
+
+In a fleet, enrolled real phones can be lent to agents and CI: see [Lab phones for agents and
+CI](fleet-lab-phones.md).

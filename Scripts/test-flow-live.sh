@@ -103,11 +103,16 @@ report_fleet_runner_memory() {
 report_fleet_runner_memory before
 scratch="$(mktemp -d -t tether-live-flow)"
 simulator=''
+preserve_accounting=0
 cleanup() {
     if [[ -n $simulator ]]; then
         /usr/bin/python3 -I Scripts/fixtures/flow_simulator.py retire "$name" "$simulator" || exit 1
     fi
-    rm -rf "$scratch"
+    if [[ $preserve_accounting == 1 ]]; then
+        echo 'Android browser boot-loss cleanup unconfirmed; retaining scratch accounting.' >&2
+    else
+        rm -rf "$scratch"
+    fi
     report_fleet_runner_memory after
 }
 trap cleanup EXIT
@@ -175,6 +180,9 @@ else
     Scripts/heavy.sh Packages/TetherAndroid/.build/debug/tether-android create "$name" phone "system-images/android-$version/google_apis/arm64-v8a/"
     if [[ $1 == android-suite ]]; then
         export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+        if [[ ${TETHER_TEST_BROWSER_BOOT_LOSS:-0} == 1 ]]; then
+            preserve_accounting=1
+        fi
         Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
         if [[ ${TETHER_TEST_SHARED_COMMAND_LOSS:-0} == 1 ]]; then
             node --input-type=module <<'NODE'
@@ -187,6 +195,8 @@ assert.ok(Number.isSafeInteger(pid) && pid > 1)
 assert.ok(gone(pid), 'shared test emulator still running after wrapper cleanup')
 console.log('Verified original emulator process exit after test wrapper cleanup.')
 NODE
+        elif [[ ${TETHER_TEST_BROWSER_BOOT_LOSS:-0} == 1 ]]; then
+            node Scripts/fixtures/android-boot-receipt.mjs verify "$ANDROID_AVD_HOME/browser-boot-loss.json" "$name"
         fi
     elif [[ $1 == android-idle ]]; then
         TETHER_TEST_OWNED_AVD=1 Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
@@ -215,6 +225,9 @@ if [[ $1 == *-frame || $1 == *-suite ]]; then
         import { verifyLiveReport } from "./Scripts/fixtures/live-report.mjs"
         verifyLiveReport(process.env, process.argv[1])
     ' "$scratch/results.xml"
+    if [[ ${TETHER_TEST_BROWSER_BOOT_LOSS:-0} == 1 ]]; then
+        preserve_accounting=0
+    fi
     exit 0
 fi
 for report in "$scratch"/results*.xml; do

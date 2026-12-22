@@ -52,6 +52,23 @@ enum SimulatorCatalog {
     }
 }
 
+extension Simctl {
+    /// Clones the simulator `udid` of this set as `name` and returns the new simulator's ID.
+    func clone(
+        _ udid: String, name: String, into destination: URL?, timeout: Duration, operation: String
+    ) async throws -> String {
+        let name = try SimulatorCatalog.validatedName(name)
+        // --set selects the source. The last positional argument selects the destination.
+        let arguments = ["clone", udid, name] + (destination.map { [$0.path] } ?? [])
+        let output = try await check(arguments, timeout: timeout, operation: operation)
+        let made = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let copy = UUID(uuidString: made), copy != UUID(uuidString: udid) else {
+            throw DeviceError.operationFailed("simctl did not return a new simulator id for \(name).")
+        }
+        return copy.uuidString
+    }
+}
+
 /// Recheck the device in a fresh snapshot after any approval. Only pass an actual UDID
 /// to simctl, which also accepts selectors such as "all" for an erase.
 struct StoppedSimulator {
@@ -67,17 +84,9 @@ struct StoppedSimulator {
         self.device = device
     }
 
-    func clone(name: String, using simctl: Simctl) async throws -> String {
-        let name = try SimulatorCatalog.validatedName(name)
-        // --set selects the source. The last positional argument selects the destination.
-        var arguments = ["clone", device.id.rawValue, name]
-        if let path = simctl.deviceSetPath { arguments.append(path.path) }
-        let output = try await simctl.check(arguments, timeout: .seconds(120), operation: "to clone \(device.name)")
-        let udid = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let copy = UUID(uuidString: udid), copy != UUID(uuidString: device.id.rawValue) else {
-            throw DeviceError.operationFailed("simctl did not return a new simulator id for \(name).")
-        }
-        return copy.uuidString
+    func clone(name: String, using simctl: Simctl, timeout: Duration = .seconds(120)) async throws -> String {
+        try await simctl.clone(
+            device.id.rawValue, name: name, into: simctl.deviceSetPath, timeout: timeout, operation: "to clone \(device.name)")
     }
 
     func erase(using simctl: Simctl) async throws {
@@ -109,23 +118,68 @@ extension SimulatorBackend {
             throw DeviceError.operationFailed("\(runtime.name) cannot run \(template.name).")
         }
         let simctl = try await simctlOrThrow()
-        let output = try await simctl.check(["create", name, templateID, runtimeID], timeout: .seconds(120), operation: "to create \(name)")
-        let udid = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let udid: String
+        do {
+            let output = try await simctl.check(["create", name, templateID, runtimeID], timeout: createTimeout, operation: "to create \(name)")
+            udid = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            throw await named(error, deviceID: nil)
+        }
+        await serviceRecovery?.noteSuccess(deviceID: nil)
         return try await createdDevice(udid: udid, name: name)
     }
 
     public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
         let simctl = try await simctlOrThrow()
         let source = try await StoppedSimulator(id, in: devices())
-        let udid = try await source.clone(name: name, using: simctl)
+        let udid: String
+        do {
+            udid = try await source.clone(name: name, using: simctl, timeout: createTimeout)
+        } catch {
+            throw await named(error, deviceID: id.rawValue)
+        }
+        await serviceRecovery?.noteSuccess(deviceID: id.rawValue)
         return try await createdDevice(udid: udid, name: name)
+    }
+
+    /// Makes a new simulator in this backend's own set from the shut-down simulator `source` of the
+    /// set at `set`. CoreSimulator gives it a new ID and files of its own; `source` stays as it is.
+    public func importSimulator(_ source: DeviceID, from set: URL, name: String) async throws -> DeviceDescriptor {
+        let own = try await simctlOrThrow()
+        guard UUID(uuidString: source.rawValue) != nil, let destination = own.deviceSetPath else {
+            throw DeviceError.operationFailed("A saved simulator can only be copied into a private device set.")
+        }
+        let udid = try await own.using(deviceSet: set)
+            .clone(
+                source.rawValue, name: name, into: destination, timeout: createTimeout,
+                operation: "to copy the saved simulator")
+        await serviceRecovery?.noteSuccess(deviceID: nil)
+        return try await createdDevice(udid: udid, name: name)
+    }
+
+    /// Deletes the shut-down simulator `id` of the set at `set`, which must be one this process
+    /// made and nobody else uses.
+    public func deleteSimulator(_ id: DeviceID, from set: URL) async throws {
+        guard UUID(uuidString: id.rawValue) != nil else { throw DeviceError.deviceNotFound(id.rawValue) }
+        try await simctlOrThrow().using(deviceSet: set)
+            .check(["delete", id.rawValue], timeout: .seconds(120), operation: "to remove the copied files")
     }
 
     public func eraseSimulator(_ id: DeviceID) async throws {
         let simctl = try await simctlOrThrow()
-        let device = try await StoppedSimulator(id, in: devices())
-        try await device.erase(using: simctl)
+        // As CoreSimulator lists it: a device shown as unavailable for its missing data is
+        // shut down and can be erased.
+        let device = try await StoppedSimulator(id, in: listedDevices())
+        do {
+            try await device.erase(using: simctl)
+        } catch {
+            throw await named(error, deviceID: id.rawValue)
+        }
         SimulatorBootState.shared.forget(id.rawValue)
+        if let serviceRecovery {
+            await serviceRecovery.noteSuccess(deviceID: id.rawValue)
+            await refreshList()
+        }
     }
 
     private func createdDevice(udid: String, name: String) async throws -> DeviceDescriptor {

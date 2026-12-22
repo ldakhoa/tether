@@ -57,7 +57,7 @@ fn rename(shared: &Arc<Shared>, cookie: &str) -> JoinHandle<(StatusCode, Option<
     tokio::spawn(async move {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let service = hyper::service::service_fn(move |request| {
-            handle(shared.clone(), request, IpAddr::from([127, 0, 0, 1]))
+            handle(shared.clone(), request, IpAddr::from([127, 0, 0, 1]), false)
         });
         tokio::spawn(
             hyper::server::conn::http1::Builder::new()

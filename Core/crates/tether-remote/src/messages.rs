@@ -231,6 +231,13 @@ pub struct FoldableModelFrame {
     pub presentation_micros: Option<u64>,
 }
 
+/// A device and one continuous registration. This value conveys no permissions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredRemoteDevice {
+    pub device: RemoteDevice,
+    pub registration_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteDevice {
     pub id: String,
@@ -835,6 +842,10 @@ pub enum HostMessage {
         sessions: Vec<RemoteDeviceSession>,
         takeover_ids: std::collections::HashMap<String, String>,
     },
+    /// Version 16. Preserve the positional layout of the original Devices list.
+    RegisteredDevices {
+        devices: Vec<RegisteredRemoteDevice>,
+    },
 }
 
 impl ClientMessage {
@@ -870,6 +881,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::RegisteredDevices { .. } => 16,
             HostMessage::DeviceSessionsExact { .. } => 14,
             HostMessage::SessionLinks { .. } => 13,
             HostMessage::MicrophoneAvailable { .. } | HostMessage::MicrophoneState { .. } => 12,

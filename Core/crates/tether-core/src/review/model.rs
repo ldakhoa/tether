@@ -1,5 +1,8 @@
 //! Data types for visual reviews, annotations, element anchors, and note resolutions.
 
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Point, Rect, Size};
@@ -376,6 +379,12 @@ impl ReviewOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub id: String,
+    /// A local edit token. IDs are reusable and timestamps only have second precision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Kept in local history only. An AVD name may refer to a later emulator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_generation: Option<String>,
     pub device_id: String,
     pub device_name: String,
     pub device_kind: String,
@@ -399,6 +408,36 @@ pub struct Review {
 }
 
 impl Review {
+    /// Compare the version a browser opened without disclosing the local revision.
+    /// A restart invalidates open editors. This checks freshness only, never access.
+    pub fn edit_token(&self) -> String {
+        static VERSIONS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let version = VERSIONS.hash_one((
+            &self.id,
+            &self.device_id,
+            &self.created_at,
+            &self.updated_at,
+            &self.revision,
+        ));
+        format!("{version:016x}")
+    }
+
+    /// Encode the local editor's full record together with the version sent in the list.
+    /// The version is only valid for this process, so it stays out of review.json.
+    pub fn editor_json(&self) -> serde_json::Result<String> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct EditorRecord<'a> {
+            #[serde(flatten)]
+            review: &'a Review,
+            edit_token: String,
+        }
+        serde_json::to_string(&EditorRecord {
+            review: self,
+            edit_token: self.edit_token(),
+        })
+    }
+
     pub fn open_note_count(&self) -> usize {
         self.notes
             .iter()
@@ -443,6 +482,9 @@ impl Review {
                 })
             })
             .or_else(|| {
+                if !self.context.include_elements {
+                    return None;
+                }
                 self.notes.iter().find_map(|n| {
                     n.elements.first().and_then(|el| {
                         el.label
@@ -456,6 +498,7 @@ impl Review {
             });
         ReviewSummary {
             id: self.id.clone(),
+            edit_token: self.edit_token(),
             device_id: self.device_id.clone(),
             device_name: self.device_name.clone(),
             device_kind: self.device_kind.clone(),
@@ -480,6 +523,8 @@ impl Review {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewSummary {
     pub id: String,
+    #[serde(default)]
+    pub edit_token: String,
     pub device_id: String,
     pub device_name: String,
     pub device_kind: String,
@@ -542,6 +587,8 @@ pub struct ReviewNoteDraft {
 /// Unsaved review submitted from the Mac app, paired browser, or `save_review`.
 #[derive(Debug, Clone)]
 pub struct ReviewDraft {
+    pub expected_revision: Option<String>,
+    pub device_generation: Option<String>,
     pub device_id: String,
     pub device_name: String,
     pub device_kind: String,

@@ -152,3 +152,15 @@ test('reject a redirected server, ambiguous mapping and unsupported input', t =>
     assert.throws(guest.verify, /ambiguous Android worker transport/)
     assert.ok(!f.calls.some(args => args.includes('-T')))
 })
+
+test('one listener process may have descriptor fields but no second owner', t => {
+    const f = fixture(t)
+    f.replies.listener = 'p123\nf12\nf13\n'
+    f.replies.server = 'p234\nf7\n'
+    const guest = f.open()
+    guest.verify()
+    for (const reply of ['p123\nf12\np456\nf13', 'p123\nf12\np123', 'f12', 'p123\nx456', 'p123\nf']) {
+        f.replies.listener = reply
+        assert.throws(() => guest.verify(), /Could not verify the private headless Android worker/)
+    }
+})

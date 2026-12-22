@@ -98,7 +98,9 @@ daemon and its sessions in place. To switch to the app, use `tether remote clien
 for connected browsers and finish any work in those browsers and your agents. Press Control-C
 in the terminal running `tether serve`, then choose **Try Again** in **Settings ▸ Agents** if
 the app reported that the socket was in use. A separate `--socket` changes where agents
-connect. Use `--state-dir` as well to keep a separate standalone profile.
+connect. Use `--state-dir` as well to keep a separate standalone profile. Saved visual reviews
+live in that profile’s `Reviews` folder. Restart with the same state directory to reopen them.
+The Mac app keeps its own history. A demo without a state directory removes its reviews on exit.
 
 With `--tailscale`, the page is also served over HTTPS to machines on the Mac's Tailscale tailnet,
 at `https://<name>.<tailnet>.ts.net:<port>/` (the Mac's MagicDNS name) and its `100.x.y.z` address,
@@ -269,6 +271,20 @@ browser reads and changes the same two settings without being asked, since pairi
 consent. The settings only the person changes in the app (Safety, Automation, remote access and
 the like) cannot be changed from either.
 
+Everything else about how the host serves this Mac is an option of `tether serve`, and most options can
+be kept in a settings file, so a service or the next start uses them too:
+
+```sh
+tether serve config list                              # each setting, its value and where it comes from
+tether serve config set offer 'Test iPhone,Test iPad' # only these devices exist for the page and agents
+tether serve config set watching off                  # tools and screenshots, no live view
+tether serve config unset offer
+```
+
+An option wins over its `TETHER_SERVE_…` variable, and the variable over the file. A change counts from
+the next start. See [A Mac's settings file](fleet-configuration.md#a-macs-settings-file) for every key and
+[Offering part of a Mac](fleet-macs.md#offering-part-of-a-mac) for what happens to the other devices.
+
 ## One person per device
 
 By default every browser paired with `tether serve` and every agent can use every device at once,
@@ -290,7 +306,9 @@ iPhone or iPad simulator before launch, even without a network filter. A separat
 A Mac that keeps sessions also says no when it is full: past its load limit (`--load-limit`, 80%
 processor or memory use by default, or `off`) it hands out no free device, it starts one device at
 a time, and agents may keep only so many devices started (`--agent-devices`, by default half the
-Mac's memory in gigabytes, 1 to 8). [When a Mac is full](fleet-sessions.md#when-a-mac-is-full) says how.
+Mac's memory in gigabytes, 1 to 8). You can also limit how many simulators and emulators run, whoever
+started them, and how much memory they leave free ([Limits of a Mac](fleet-sessions.md#limits-of-a-mac)).
+[When a Mac is full](fleet-sessions.md#when-a-mac-is-full) says how.
 
 When the daemon stops, every session ends, and a simulator or emulator a session started is shut
 down; one that was already running is left running. A daemon that is killed outright cannot do

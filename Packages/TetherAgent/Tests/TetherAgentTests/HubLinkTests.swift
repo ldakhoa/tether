@@ -93,6 +93,16 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(throws: HubLinkError.self) { try HubLink.origin(of: "fleet.example.com") }
     }
 
+    @Test func readsTheMemoryLevelTheSystemReports() {
+        #expect(HubLinkSystemReports.level(sysctl: 1) == "normal")
+        #expect(HubLinkSystemReports.level(sysctl: 2) == "warning")
+        #expect(HubLinkSystemReports.level(sysctl: 4) == "critical")
+        #expect(HubLinkSystemReports.level(sysctl: 0) == "normal")
+        #expect(["normal", "warning", "critical"].contains(HubLinkSystemReports.currentLevel()))
+        #expect(HubLinkSystemReports.lowDiskGiB(free: 3 << 30) == 3)
+        #expect(HubLinkSystemReports.lowDiskGiB(free: 5 << 30) == nil)
+    }
+
     @Test func runtimeInventoryUsesCompatibleImagesWithoutReportingPaths() async throws {
         #expect(hubRuntimes([]) == nil)
         var catalog = FakeBackend.sampleCatalogWithAndroid
@@ -151,7 +161,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: true, isReal: false)])
         let port = try #require(closedLoopbackPort())
         let link = try HubLink(
-            server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test", agents: fixture.server
+            server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test", agents: fixture.fleetAgents
         )
         link.setAllowsAgents(true)
         let statuses = link.statusUpdates()
@@ -176,11 +186,61 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         let replacement = host(3)
         #expect(await replacement.agentAccess(device: id, owner: "new", request: .claim) == .granted)
         await original.releaseAgent(device: id, owner: "old")
+        // Asking for what is already so changes nothing.
+        link.setAllowsAgents(true)
         #expect(await replacement.agentAccess(device: id, owner: "new", request: .renew) == .granted)
         await replacement.releaseAgent(device: id, owner: "new")
         #expect(await sessions.fleetInventory().retiring)
         await link.stop()
         await sessions.endAll()
+    }
+
+    @Test func changingWhatAHoldMayUseJoinsAgain() async throws {
+        let fixture = Fixture()
+        fixture.backend.setDevices([FakeBackend.sampleDevices()[0]])
+        await fixture.registry.refresh()
+        let sessions = await DeviceSessions.serving(fixture.registry)
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let port = try #require(closedLoopbackPort())
+        let link = try HubLink(
+            server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test", agents: fixture.fleetAgents
+        )
+        link.setAllowsAgents(true)
+        let statuses = link.statusUpdates()
+        link.start()
+        _ = try await next(statuses) { if case .disconnected = $0 { true } else { false } }
+        func granted(_ generation: Int, owner: String) async -> Bool {
+            let desk = PairingDesk(server: server)
+            let host = LinkHost(owner: link, generation: generation, desk: desk, sessions: sessions, registry: fixture.registry)
+            defer { withExtendedLifetime(host) {} }
+            guard await host.agentAccess(device: "FAKE-IPHONE", owner: owner, request: .claim) == .granted else { return false }
+            await host.releaseAgent(device: "FAKE-IPHONE", owner: owner)
+            return true
+        }
+        #expect(await granted(1, owner: "first"))
+        link.setAllowsAgents(true, extras: .ports)
+        #expect(await !granted(1, owner: "second"))
+        #expect(await granted(2, owner: "third"))
+        link.setAllowsAgents(true, extras: .ports)
+        #expect(await granted(2, owner: "fourth"))
+        // Nothing is offered to agents that are kept out.
+        link.setAllowsAgents(false, extras: [.files, .ports])
+        #expect(await !granted(3, owner: "fifth"))
+        await link.stop()
+        await sessions.endAll()
+    }
+
+    @Test func thePortsOfADeviceAreAskedOfTheMac() async {
+        let bridge = DevicePortsBridge(KnownPorts())
+        #expect(await bridge.simulatorOwns(device: "phone", socket: .init(ipv6: true, localPort: 8081, remotePort: 50000)))
+        #expect(await !bridge.simulatorOwns(device: "phone", socket: .init(ipv6: false, localPort: 8081, remotePort: 50000)))
+        #expect(await !bridge.simulatorOwns(device: "phone", socket: .init(ipv6: true, localPort: 8081, remotePort: nil)))
+        #expect(await !bridge.simulatorOwns(device: "other", socket: .init(ipv6: true, localPort: 8081, remotePort: 50000)))
+        #expect(bridge.reservesPort(port: 5037) && !bridge.reservesPort(port: 8081))
+        #expect(await bridge.adbPort(device: "emulator") == 5555)
+        #expect(await bridge.adbPort(device: "other") == nil)
+        #expect(await bridge.adbSign(token: Data([1, 2])) == Data([2, 1]))
     }
 
     @Test func localProofRequiresTheCurrentLinkAndNamedHold() async throws {
@@ -193,7 +253,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         // The browser registry stays booted while the agent registry changes.
         let server = try await makeServer(sessions: sessions)
         defer { server.stop() }
-        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.server)
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
         let desk = PairingDesk(server: server)
         let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: fixture.registry)
         let old = LinkHost(owner: link, generation: -1, desk: desk, sessions: sessions, registry: fixture.registry)
@@ -247,7 +307,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await sessions.update(devices: [SessionDevice(device)])
         let server = try await makeServer(sessions: sessions)
         defer { server.stop() }
-        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.server)
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
         let host = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: sessions, registry: fixture.registry)
         link.setAllowsAgents(true)
         try #require(await sessions.claimAgent(id, owner: "worker") == .granted)
@@ -275,7 +335,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         let desk = PairingDesk(server: server)
         let id = try #require(await desk.devices().first { $0.kind == .simulator }).id.rawValue
         await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: false, isReal: false)])
-        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.server)
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
         let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: fixture.registry)
         let old = LinkHost(owner: link, generation: -1, desk: desk, sessions: sessions, registry: fixture.registry)
         func allowed(_ source: LinkHost, _ owner: String) async -> Bool {
@@ -299,6 +359,77 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         await host.endAgentStart(device: id, owner: "worker")
         await host.releaseAgent(device: id, owner: "worker")
         #expect(await !allowed(host, "worker"))
+        await link.stop()
+        await sessions.endAll()
+    }
+
+    /// The hub reads the Mac's limits with the devices, and a start past one names it.
+    @Test func theHubReadsHowMuchRunsAndWhichLimitStopsAStart() async throws {
+        let fixture = Fixture()
+        var limits = CapacitySettings()
+        limits.simulators = 1
+        limits.emulators = 3
+        limits.weights = .init(ios: 4, slim: 2, android: 6)
+        let registry = DeviceRegistry(backends: [fixture.backend], limits: limits)
+        var admission = SessionAdmission(agentDevices: 2)
+        admission.places = SessionPlaces(registry.capacity)
+        admission.startTimeout = 600
+        let sessions = DeviceSessions(fleetAgentsOnly: true, admission: admission) { _ in }
+        let server = try await makeServer(registry: registry, sessions: sessions)
+        defer { server.stop() }
+        let desk = PairingDesk(server: server)
+        // The phone runs already, nobody's session, and takes the only place.
+        let id = "FAKE-IPAD"
+        await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: false, isReal: false)])
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
+        link.setAllowsAgents(true)
+        let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: registry)
+
+        let report = try #require(await host.capacity())
+        #expect(report.ios.limit == 1)
+        #expect(report.ios.running == 1)
+        #expect(!report.ios.overLimit)
+        #expect(report.ios.next == "ios_limit")
+        #expect(report.android.limit == 3)
+        #expect(report.android.next == nil)
+        #expect(report.agents == .init(held: 0, limit: 8))
+        #expect((report.weightIos, report.weightSlim, report.weightAndroid) == (4, 2, 6))
+        #expect(report.startSeconds == 660)
+
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .claim) == .granted)
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .beginFlowStart) == .limit(reason: "ios_limit"))
+        try await registry.shutdown("FAKE-IPHONE")
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .beginFlowStart) == .granted)
+        await host.endAgentStart(device: id, owner: "worker")
+        await link.stop()
+        await sessions.endAll()
+    }
+
+    /// On a Mac reserved for agents, an agent's start of a running simulator is a restart (as
+    /// `restart_with_build` asks for), and the check before a question gives the same answer as
+    /// the turn would, without taking one.
+    @Test func aMacReservedForAgentsRestartsARunningSimulator() async throws {
+        let fixture = Fixture()
+        let sessions = DeviceSessions(fleetAgentsOnly: true) { _ in }
+        let server = try await makeServer(registry: fixture.registry, sessions: sessions)
+        defer { server.stop() }
+        let desk = PairingDesk(server: server)
+        let id = try #require(await desk.devices().first { $0.kind == .simulator }).id.rawValue
+        await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: true, isReal: false)])
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.fleetAgents)
+        let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: fixture.registry)
+        link.setAllowsAgents(true)
+        await sessions.setFleetAgentDevices(1)
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .claim) == .granted)
+        #expect(await host.agentStartRefusal(device: id, owner: "other", restart: true) != nil)
+        #expect(await host.agentStartRefusal(device: id, owner: "worker", restart: false) != nil)
+        #expect(await host.agentStartRefusal(device: id, owner: "worker", restart: true) == nil)
+        guard case .go = await host.beginAgentStart(device: id, owner: "worker") else {
+            Issue.record("A running simulator is restarted on a Mac reserved for agents.")
+            return
+        }
+        await host.endAgentStart(device: id, owner: "worker")
+        await host.releaseAgent(device: id, owner: "worker")
         await link.stop()
         await sessions.endAll()
     }
@@ -791,6 +922,36 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(hubDevice(row, session: nil, start: nil).capabilities == 0)
     }
 
+    @Test func reportsOnlyPublicCatalogImagesOnDisposableGuests() {
+        var device = DeviceDescriptor(
+            id: DeviceID(rawValue: "test"), name: "Phone", kind: .emulator, platform: .android,
+            osVersion: "15", modelName: "Test", state: .shutdown, backendID: "fake"
+        )
+        func report(_ runtime: String?, singleUse: Bool = true) -> String? {
+            device.runtimeID = runtime
+            return hubDevice(device, session: nil, start: nil, singleUse: singleUse).workerImage
+        }
+        let image = "system-images/android-35/google_apis/arm64-v8a/"
+        #expect(report(nil) == nil)
+        #expect(report(image, singleUse: false) == nil)
+        #expect(report(image) == "android-35.google_apis.arm64-v8a")
+        for invalid in ["/local/" + image, image + "extra", "system-images/android-35/private/x86_64/",
+                        "system-images/android-test/default/x86_64/", "system-images/android-35/default/custom/"] {
+            #expect(report(invalid) == nil)
+        }
+        device.kind = .physical
+        #expect(report(image) == nil)
+        device.kind = .simulator
+        device.platform = .iOS
+        let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
+        #expect(report(image) == nil)
+        #expect(report(runtime, singleUse: false) == nil)
+        #expect(report(runtime) == runtime)
+        #expect(report(runtime + "-1") == runtime + "-1")
+        #expect(report(runtime + "-private") == nil)
+        #expect(report(runtime + "-") == nil)
+    }
+
     @Test func tellsTheHubEachDevicesModelAndWhyItIsUnavailable() {
         func device(_ state: DeviceState, model: String, reason: String?) -> DeviceDescriptor {
             DeviceDescriptor(
@@ -850,4 +1011,56 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         #expect(devices.count > 1)
         #expect(devices.map(\.id) == (await registry.devices()).map(\.id).reversed())
     }
+
+    @Test func aMacsTagsGoWithTheKindTheyWereGivenFor() async throws {
+        var statement = MacStatement()
+        statement.tags = ["ci", "shelf"]
+        statement.simulatorTags = ["ios", "ci"]
+        statement.emulatorTags = ["droid"]
+        #expect(statement.tags(of: .simulator) == ["ci", "ios", "shelf"])
+        #expect(statement.tags(of: .emulator) == ["ci", "droid", "shelf"])
+        #expect(statement.tags(of: .physical) == ["ci", "shelf"])
+
+        let fixture = Fixture()
+        let server = try await makeServer(registry: fixture.registry)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", statement: statement)
+        let host = LinkHost(
+            owner: link, generation: 0, desk: PairingDesk(server: server), sessions: nil, registry: fixture.registry, statement: statement)
+        let devices = await host.devices()
+        #expect(devices.count == 3)
+        for device in devices {
+            #expect(device.tags == (device.id == "FAKE-PHONE" ? ["ci", "shelf"] : ["ci", "ios", "shelf"]))
+        }
+        let plain = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: nil, registry: fixture.registry)
+        #expect(await plain.devices().allSatisfy(\.tags.isEmpty))
+        await link.stop()
+    }
+
+    @Test func tagsAreShortLowercaseNames() {
+        for tag in ["a", "0", "ios-26.3_x", String(repeating: "a", count: 32)] { #expect(MacStatement.isTag(tag), "\(tag)") }
+        for tag in ["", "none", "A", "-a", ".a", "a b", "a,b", "é", String(repeating: "a", count: 33)] {
+            #expect(!MacStatement.isTag(tag), "\(tag)")
+        }
+    }
+
+    /// The hub hears only of what the Mac offers.
+    @Test func aHiddenDeviceIsNotReportedToTheHub() async throws {
+        let registry = DeviceRegistry(backends: [FakeBackend()], offer: DeviceOffer(devices: ["Fake iPad"]))
+        let server = try await makeServer(registry: registry)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
+        let host = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: nil, registry: registry)
+        #expect(await host.devices().map(\.id) == ["FAKE-IPAD"])
+        await link.stop()
+    }
+}
+
+private struct KnownPorts: DevicePorts {
+    func simulator(_ id: String, owns localPort: UInt16, to remotePort: UInt16?, ipv6: Bool) async -> Bool {
+        id == "phone" && localPort == 8081 && remotePort == 50000 && ipv6
+    }
+    func reserves(_ port: UInt16) -> Bool { port == 5037 }
+    func adbPort(of id: String) async -> UInt16? { id == "emulator" ? 5555 : nil }
+    func adbSign(_ token: Data) async -> Data? { Data(token.reversed()) }
 }

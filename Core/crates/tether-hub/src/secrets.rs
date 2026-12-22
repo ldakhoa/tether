@@ -5,6 +5,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::rand::{SecureRandom, SystemRandom};
 use subtle::ConstantTimeEq;
 
+/// Bounded input supplied by the hub operator. Reject devices, symbolic links
+/// and files that another account can change or (for secrets) read.
+pub(crate) fn operator_file(path: &std::path::Path, private: bool, limit: u64) -> Option<Vec<u8>> {
+    tether_hub_link::operator_file::read(path, private, limit).ok()
+}
+
 /// What a host token starts with, so that one is recognisable where it is pasted.
 pub const HOST_TOKEN_PREFIX: &str = "thub_host_";
 

@@ -26,15 +26,17 @@ pub enum Kind {
     Upgrade,
     ServerError,
     Sessions,
+    Config,
 }
 
 impl Kind {
-    const ALL: [Kind; 5] = [
+    const ALL: [Kind; 6] = [
         Kind::Host,
         Kind::Origin,
         Kind::Upgrade,
         Kind::ServerError,
         Kind::Sessions,
+        Kind::Config,
     ];
 
     /// What the left-out lines were about, for the line that counts them.
@@ -45,6 +47,7 @@ impl Kind {
             Kind::Upgrade => "requests refused for a missing WebSocket upgrade",
             Kind::ServerError => "answers the hub could not give",
             Kind::Sessions => "failures to save the members' sessions",
+            Kind::Config => "failures to read the fleet",
         }
     }
 }
@@ -57,7 +60,8 @@ struct Slot {
 
 #[derive(Debug, Default)]
 pub struct Notices {
-    slots: Mutex<[Slot; 5]>,
+    slots: Mutex<[Slot; Kind::ALL.len()]>,
+    pub(crate) events: crate::journal::Journal,
 }
 
 impl Notices {
@@ -118,7 +122,28 @@ impl Notices {
     /// Logs the line for an event of `kind`, if it is its turn.
     pub fn log(&self, kind: Kind, line: impl FnOnce() -> String) {
         if let Some(line) = self.admit(kind, Instant::now(), line) {
-            crate::log(&line);
+            use crate::journal::Event;
+            self.events.record_detail(
+                match kind {
+                    Kind::Host => Event::Host,
+                    Kind::Origin => Event::Origin,
+                    Kind::Upgrade => Event::Upgrade,
+                    Kind::ServerError => Event::ServerError,
+                    Kind::Sessions => Event::Sessions,
+                    Kind::Config => Event::ReloadFailed,
+                },
+                None,
+                // The file that could not be read, by its code.
+                if matches!(kind, Kind::Config) {
+                    crate::journal::Detail::default().reason("hub-json")
+                } else {
+                    crate::journal::Detail::default()
+                },
+            );
+            match kind {
+                Kind::ServerError | Kind::Sessions | Kind::Config => crate::log_error(&line),
+                Kind::Host | Kind::Origin | Kind::Upgrade => crate::log(&line),
+            }
         }
     }
 }

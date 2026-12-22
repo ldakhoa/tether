@@ -11,6 +11,151 @@ struct FleetWorkerPoolTests {
         try manager.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
 
+    @Test func coldWorkersPreferTheReservedSlotForTheirPlatform() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        for name in ["1", "2", "2/.tether-ios-only", "3", "3/.tether-android-only",
+                     "3/.tether-on-demand", "android", "ios"] {
+            try create(root.appending(path: name))
+        }
+        let android = try #require(try Daemon.reserveWorker(
+            pool: root, state: root.appending(path: "android"), simulator: false,
+            syncs: { false }, checkCapacity: { _ in }
+        ))
+        #expect(android.number == 3)
+        let ios = try #require(try Daemon.reserveWorker(
+            pool: root, state: root.appending(path: "ios"), simulator: true,
+            syncs: { false }, checkCapacity: { _ in }
+        ))
+        #expect(ios.number == 2)
+        try android.release()
+        try ios.release()
+    }
+
+    @Test func aReservedSlotRejectsTheWrongPlatformAndInconsistentRules() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let slot = root.appending(path: "1")
+        try create(slot)
+        try create(slot.appending(path: ".tether-ios-only"))
+        func denied() {
+            #expect(throws: DaemonOptionError.self) {
+                try Daemon.reserveWorker(pool: root, state: root, simulator: false,
+                                         syncs: { false }, checkCapacity: { _ in })
+            }
+            #expect(!manager.fileExists(atPath: slot.appending(path: FleetWorkerPool.marker).path))
+        }
+        denied()
+        let other = slot.appending(path: ".tether-android-only")
+        try create(other)
+        denied()
+        try manager.removeItem(at: other)
+        try manager.createSymbolicLink(at: other, withDestinationURL: root)
+        denied()
+    }
+
+    @Test func warmingLeavesCapacityForAColdWorkerAndCannotReuseItsState() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        for name in ["1", "1/.tether-on-demand", "2", "warm", "cold", "other"] {
+            try create(root.appending(path: name))
+        }
+        func reserve(_ name: String, warm: Bool) throws -> FleetWorkerPool {
+            try #require(try Daemon.reserveWorker(
+                pool: root, state: root.appending(path: name), simulator: false, warm: warm,
+                syncs: { false }, checkCapacity: { _ in }
+            ))
+        }
+        let warm = try reserve("warm", warm: true)
+        #expect(warm.number == 2)
+        #expect(throws: DaemonOptionError.self) { try reserve("other", warm: true) }
+        let cold = try reserve("cold", warm: false)
+        #expect(cold.number == 1)
+        try warm.release()
+        // Even an ineligible slot must be checked for an existing reservation.
+        #expect(throws: DaemonOptionError.self) { try reserve("cold", warm: true) }
+        try cold.release()
+        let next = try reserve("other", warm: true)
+        #expect(next.number == 2)
+        try next.release()
+    }
+
+    @Test func aPolicyChangeBlocksAdmissionButAllowsConfirmedRetirement() async throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let slot = root.appending(path: "1")
+        try create(slot)
+        let worker = try FleetWorkerPool(root, state: root, warm: true)
+        try worker.verifyAdmission()
+        try create(slot.appending(path: ".tether-on-demand"))
+        #expect(throws: DaemonOptionError.self) { try worker.verifyAdmission() }
+        await #expect(throws: DaemonOptionError.self) { try await worker.acquireWarmBoot() }
+        try worker.release()
+        #expect(!manager.fileExists(atPath: slot.appending(path: FleetWorkerPool.marker).path))
+        #expect(manager.fileExists(atPath: slot.appending(path: ".tether-on-demand").path))
+    }
+
+    @Test func invalidWarmBootLimitDoesNotReserveAGuest() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let slot = root.appending(path: "1")
+        let limit = root.appending(path: ".tether-warm-boots")
+        try create(slot)
+        try create(limit)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
+        try manager.createSymbolicLink(at: limit.appending(path: "1"), withDestinationURL: slot)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
+        #expect(try manager.contentsOfDirectory(atPath: slot.path).isEmpty)
+    }
+
+    @Test func warmBootWaitRespectsCapacityCancellationAndDrain() async throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let limit = root.appending(path: ".tether-warm-boots")
+        let other = root.appending(path: "other")
+        for path in [root.appending(path: "1"), root.appending(path: "2"), other, limit, limit.appending(path: "3")] {
+            try create(path)
+        }
+        let first = try FleetWorkerPool(root, state: root)
+        let second = try FleetWorkerPool(root, state: other)
+        let held = try await first.acquireWarmBoot()
+        try #require(held != nil)
+        await #expect(throws: DaemonOptionError.self) { try await second.acquireWarmBoot(timeout: .zero) }
+        let waiting = Task { try await second.acquireWarmBoot() }
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        try first.verifyAdmission()
+        try second.verifyAdmission()
+        let next = Task { try await second.acquireWarmBoot(timeout: .seconds(2)) }
+        try held?.close()
+        let permit = try await next.value
+        try #require(permit != nil)
+        let queued = Task { try await first.acquireWarmBoot(timeout: .seconds(2)) }
+        let drain = root.appending(path: ".tether-drain")
+        try create(drain)
+        await #expect(throws: DaemonOptionError.self) { try await queued.value }
+        try permit?.close()
+        try manager.removeItem(at: drain)
+        // Replacing a boot directory must not allow a parallel boot.
+        try manager.moveItem(at: limit, to: root.appending(path: "moved"))
+        try create(limit)
+        try create(limit.appending(path: "3"))
+        await #expect(throws: DaemonOptionError.self) { try await first.acquireWarmBoot() }
+        try first.release()
+        try second.release()
+    }
+
+    @Test func noWarmBootLimitByDefault() async throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        try create(root.appending(path: "1"))
+        let worker = try FleetWorkerPool(root, state: root)
+        let lock = try await worker.acquireWarmBoot()
+        #expect(lock == nil)
+        try worker.release()
+        await #expect(throws: DaemonOptionError.self) { try await worker.acquireWarmBoot() }
+    }
+
     @Test func failedPreflightDoesNotConsumeTheLastSlot() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
@@ -70,14 +215,14 @@ struct FleetWorkerPoolTests {
             let inherited = fcntl(original.fileDescriptor, F_DUPFD_CLOEXEC, 0)
             try #require(inherited >= 0)
             defer { close(inherited) }
-            var first = try FleetWorkerPool.PressureLock(acquiring: original)
+            var first = try FleetWorkerPool.DirectoryLock(acquiring: original)
             try #require(first != nil)
-            #expect(try FleetWorkerPool.PressureLock(acquiring: directory()) == nil)
+            #expect(try FleetWorkerPool.DirectoryLock(acquiring: directory()) == nil)
             if explicit { try first?.close() } else { first = nil }
-            let next = try #require(try FleetWorkerPool.PressureLock(acquiring: directory()))
+            let next = try #require(try FleetWorkerPool.DirectoryLock(acquiring: directory()))
             try first?.close()
             first = nil
-            #expect(try FleetWorkerPool.PressureLock(acquiring: directory()) == nil)
+            #expect(try FleetWorkerPool.DirectoryLock(acquiring: directory()) == nil)
             try next.close()
         }
     }
@@ -420,5 +565,28 @@ struct FleetWorkerPoolLiveTests {
         try await other.stop()
         #expect(try manager.contentsOfDirectory(atPath: spare.path).isEmpty)
         checkWorkerDoctor(state: root.appending(path: "c"), slot: slot, occupied: true, generation: replacement)
+    }
+}
+
+extension FleetWorkerPoolTests {
+    @Test func aDrainedPoolRefusesNewGenerationsWithoutInterferingWithRetirement() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        for path in ["1", "2", "first", "second"] { try create(root.appending(path: path)) }
+        let first = try FleetWorkerPool(root, state: root.appending(path: "first"))
+        let second = root.appending(path: "second")
+        let drain = root.appending(path: ".tether-drain")
+        try create(drain)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: second) }
+        #expect(try manager.contentsOfDirectory(atPath: root.appending(path: "2").path).isEmpty)
+        try first.verify()
+        try first.release()
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: second) }
+        try manager.removeItem(at: drain)
+        try manager.createSymbolicLink(at: drain, withDestinationURL: root.appending(path: "absent"))
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: second) }
+        try manager.removeItem(at: drain)
+        let next = try FleetWorkerPool(root, state: second)
+        try next.release()
     }
 }

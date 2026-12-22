@@ -6,10 +6,9 @@
 //! to a temporary file that is then renamed over the old one, so a reader never sees half a
 //! file, and writers of `hub.json` take an exclusive lock on `hub.lock` first.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -50,6 +49,9 @@ impl Fleet {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostRecord {
+    /// Stop new automation and inspection grants until explicitly resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drain_agents: bool,
     /// The name in addresses, `/h/<id>/`: lowercase letters, digits and dashes.
     pub id: String,
     /// The name as given.
@@ -78,6 +80,14 @@ pub struct SessionRecord {
     pub invite: String,
     /// Seconds since 1970.
     pub expires_at: i64,
+    /// When a sign-in proxy's token opened the session, in seconds since 1970; none for a
+    /// session opened with a password or an invite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_since: Option<i64>,
+    /// The hash of the identity that token named. A proxy session an older hub saved has none and
+    /// ends at start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_identity: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -106,7 +116,26 @@ impl StateDir {
     /// owner if it is not.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        fs::create_dir_all(&path)?;
+        // Only a leaf created by this call belongs to us. An existing path
+        // can be a checkout or contain the operator's own ignore rules.
+        if let Some(parent) = path.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path.join(".gitignore"))?
+                    .write_all(b"*\n")?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+            Err(e) => return Err(e),
+        }
         let permissions = fs::metadata(&path)?.permissions();
         if permissions.mode() & 0o077 != 0 {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
@@ -165,6 +194,12 @@ impl StateDir {
         let result = change(&mut fleet)?;
         write_json(&self.path.join(FLEET_FILE), &fleet)?;
         Ok(result)
+    }
+
+    /// The folder's lock, held until the value drops: whoever changes a file of the folder that
+    /// two commands might change at once takes it first.
+    pub(crate) fn lock(&self) -> io::Result<Lock> {
+        Lock::take(&self.path.join(LOCK_FILE))
     }
 
     pub fn load_sessions(&self) -> io::Result<Vec<SessionRecord>> {
@@ -240,69 +275,24 @@ pub(crate) fn fail_writes(errno: i32) -> impl Drop {
 }
 
 /// Writes `value` to a temporary file beside `path` (0600), syncs it and renames it over `path`.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("state");
-    let temporary = folder.join(format!(
-        ".{name}.{}.{}",
-        std::process::id(),
-        crate::secrets::random_secret().get(..8).unwrap_or("tmp")
-    ));
-    let result = (|| {
-        #[cfg(test)]
-        if let Some(errno) = FAILING_WRITES.with(std::cell::Cell::get) {
-            return Err(io::Error::from_raw_os_error(errno));
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-        bytes.push(b'\n');
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        // The rename itself is durable once the folder is synced.
-        File::open(folder)?.sync_all()
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(errno) = FAILING_WRITES.with(std::cell::Cell::get) {
+        return Err(failed("write", path, io::Error::from_raw_os_error(errno)));
     }
-    result.map_err(|error| failed("write", path, error))
+    tether_hub_link::settings::write_json(path, value).map_err(|error| failed("write", path, error))
 }
 
-/// An exclusive `flock` on the lock file, released when dropped.
-struct Lock(File);
+/// An exclusive `flock` on a lock file of the state folder, released when dropped.
+pub(crate) struct Lock {
+    _held: tether_hub_link::settings::Lock,
+}
 
 impl Lock {
-    fn take(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)
-            .map_err(|error| failed("write", path, error))?;
-        // SAFETY: flock on a descriptor this function owns; it only blocks until the lock is free.
-        let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if status != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self(file))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // SAFETY: unlocks the descriptor this value owns.
-        unsafe {
-            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
-        }
+    pub(crate) fn take(path: &Path) -> io::Result<Self> {
+        tether_hub_link::settings::Lock::take(path)
+            .map(|held| Self { _held: held })
+            .map_err(|error| failed("write", path, error))
     }
 }
 
@@ -339,6 +329,30 @@ mod tests {
     }
 
     #[test]
+    fn only_new_state_folders_get_a_private_gitignore() {
+        let root = scratch("ignore");
+        let path = root.join("nested/state");
+        assert!(StateDir::open_to_read(&path).is_err());
+        assert!(!root.exists());
+        StateDir::open(&path).unwrap();
+        let ignore = path.join(".gitignore");
+        assert_eq!(fs::read(&ignore).unwrap(), b"*\n");
+        assert_eq!(fs::metadata(&ignore).unwrap().mode() & 0o777, 0o600);
+        assert!(!root.join("nested/.gitignore").exists());
+
+        fs::write(&ignore, "mine").unwrap();
+        StateDir::open(&path).unwrap();
+        assert_eq!(fs::read(&ignore).unwrap(), b"mine");
+        StateDir::open(&root).unwrap();
+        assert!(!root.join(".gitignore").exists());
+        std::os::unix::fs::symlink(&ignore, root.join(".gitignore")).unwrap();
+        StateDir::open(&root).unwrap();
+        assert_eq!(fs::read(&ignore).unwrap(), b"mine");
+        assert!(root.join(".gitignore").is_symlink());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn writes_privately_and_atomically() {
         let path = scratch("write");
         let state = StateDir::open(&path).unwrap();
@@ -351,6 +365,7 @@ mod tests {
         state
             .update(|fleet| {
                 fleet.hosts.push(HostRecord {
+                    drain_agents: false,
                     id: "studio".into(),
                     name: "Studio".into(),
                     token_hash: "x".into(),
@@ -378,7 +393,7 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .filter(|name| name.starts_with('.'))
             .collect();
-        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(names, [".gitignore"]);
         fs::remove_dir_all(&path).unwrap();
     }
 

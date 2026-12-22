@@ -1,0 +1,461 @@
+//! `baseline prepare`, `save`, `check` and `remove`: a device that a person sets up once and
+//! every later worker gets a copy of.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+use tether_fleet_client::render::print_json;
+use tether_fleet_client::session::exit;
+use tether_fleet_client::worker::installed::Stale;
+use tether_fleet_client::worker::{self, Baseline, Held, Kind, Platform, hold};
+
+use super::prepare::{self, Preparation, Start};
+use crate::workers::recover::System;
+use crate::workers::{config, host, named, now_ms};
+
+/// Said before every save, because a copy of a device is also a copy of what is signed in on it.
+const SHARED: &str = "Every copy of a saved device starts with the same accounts, app data and \
+     identifiers, so save only a device that uses test accounts.";
+
+/// The words of one command, sorted: what is neither a flag nor the value of one is a position.
+struct Words<'a> {
+    positions: Vec<&'a str>,
+    flags: Vec<&'a str>,
+    values: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> Words<'a> {
+    fn read(words: &[&'a str], flags: &[&str], values: &[&str]) -> Option<Self> {
+        let mut read = Self {
+            positions: Vec::new(),
+            flags: Vec::new(),
+            values: Vec::new(),
+        };
+        let mut words = words.iter().copied();
+        while let Some(word) = words.next() {
+            if flags.contains(&word) && !read.flags.contains(&word) {
+                read.flags.push(word);
+            } else if values.contains(&word) {
+                read.values.push((word, words.next()?));
+            } else if word.starts_with("--") {
+                return None;
+            } else {
+                read.positions.push(word);
+            }
+        }
+        Some(read)
+    }
+
+    fn has(&self, flag: &str) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    /// The value of an option that may be given once. The outer `None` means it was repeated.
+    fn one(&self, name: &str) -> Option<Option<&'a str>> {
+        let mut found = self.values.iter().filter(|(option, _)| *option == name);
+        let first = found.next().map(|(_, value)| *value);
+        found.next().is_none().then_some(first)
+    }
+}
+
+/// Runs one of this file's commands. `None` when the words are not one of them.
+pub fn run(words: &[&str], json: bool) -> Option<Result<i32, String>> {
+    let (command, rest) = words.split_first()?;
+    Some(match *command {
+        "prepare" => {
+            let words = Words::read(
+                rest,
+                &["--discard"],
+                &["--from", "--install", "--run-flow", "--daemon"],
+            )?;
+            let [pool, id] = words.positions[..] else {
+                return None;
+            };
+            let from = words.one("--from")?;
+            let daemon = words.one("--daemon")?.map(PathBuf::from);
+            match (from, words.has("--discard")) {
+                (None, true) if words.values.is_empty() => discard(Path::new(pool), id, json),
+                (Some(from), false) => {
+                    let steps = words
+                        .values
+                        .iter()
+                        .copied()
+                        .filter(|(option, _)| matches!(*option, "--install" | "--run-flow"))
+                        .collect::<Vec<_>>();
+                    prepare(Path::new(pool), id, from, daemon, &steps, json)
+                }
+                _ => return None,
+            }
+        }
+        "save" => {
+            let words = Words::read(rest, &["--yes"], &[])?;
+            let [pool, id] = words.positions[..] else {
+                return None;
+            };
+            save(Path::new(pool), id, words.has("--yes"), json)
+        }
+        "check" => {
+            let words = Words::read(rest, &[], &["--max-age"])?;
+            let (pool, id) = match words.positions[..] {
+                [pool] => (pool, None),
+                [pool, id] => (pool, Some(id)),
+                _ => return None,
+            };
+            check(Path::new(pool), id, words.one("--max-age")?, json)
+        }
+        "remove" => {
+            let words = Words::read(rest, &["--apply", "--recipe", "--image"], &[])?;
+            let [pool, id] = words.positions[..] else {
+                return None;
+            };
+            let kind = match (words.has("--recipe"), words.has("--image")) {
+                (true, true) => return None,
+                (true, false) => Some(Kind::Recipe),
+                (false, true) => Some(Kind::Image),
+                (false, false) => None,
+            };
+            remove(Path::new(pool), id, kind, words.has("--apply"), json)
+        }
+        _ => return None,
+    })
+}
+
+fn needs_a_mac() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        Ok(())
+    } else {
+        Err("Devices are prepared and saved on the Mac that hosts them; it needs macOS.".into())
+    }
+}
+
+/// `tether install` or `tether flow run` for the prepared device, and no other.
+fn step(program: &Path, prep: &Preparation, option: &str, value: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .arg("--socket")
+        .arg(prep.socket())
+        // Without the preparation's own process the command must fail, not start the app.
+        .arg("--no-launch");
+    if let Some(device) = &prep.record.device {
+        command.args(["--device", device]);
+    }
+    match option {
+        "--install" => command.args(["install", value]),
+        _ => command.args(["flow", "run", value]),
+    };
+    command.stdin(Stdio::null());
+    command
+}
+
+fn prepare(
+    pool: &Path,
+    id: &str,
+    from: &str,
+    daemon: Option<PathBuf>,
+    steps: &[(&str, &str)],
+    json: bool,
+) -> Result<i32, String> {
+    needs_a_mac()?;
+    let program = daemon.unwrap_or_else(config::default_program);
+    if !program.is_absolute() {
+        return Err("Give --daemon an absolute path.".into());
+    }
+    let mut prep = Preparation::start(&Start {
+        pool,
+        id,
+        from,
+        program: &program,
+    })?;
+    eprintln!("Making the device and waiting for it to become quiet. This can take some minutes.");
+    if let Err(error) = prep.wait_until_ready() {
+        return Err(match prep.remove(&System) {
+            Ok(()) => format!("{error} Nothing of it was left."),
+            Err(left) => format!(
+                "{error} {left} When that is settled, remove it with baseline prepare --discard."
+            ),
+        });
+    }
+    for (option, value) in steps {
+        let mut command = step(&program, &prep, option, value);
+        if json {
+            // What the steps print is for a person; the one JSON answer stays alone on stdout.
+            use std::os::fd::AsFd;
+            if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
+                command.stdout(fd);
+            }
+        }
+        if !command.status().is_ok_and(|status| status.success()) {
+            eprintln!(
+                "tether-fleet: {option} {value} failed. The device still runs: finish it by hand and save it, or remove it with baseline prepare --discard."
+            );
+            return Ok(exit::FAILED);
+        }
+    }
+    let device = prep.record.device.as_deref().unwrap_or_default();
+    if json {
+        print_json(
+            &json!({"id": id, "from": prep.record.from, "device": device,
+            "socket": prep.socket()}),
+        );
+    } else {
+        println!("Device {device} is ready to set up. It is on no hub, so nobody can lease it.");
+        println!("Use it with these options of the tether command:");
+        println!(
+            "  tether --socket {} --no-launch --device {device} <command>",
+            quoted(&prep.socket().to_string_lossy())
+        );
+        println!(
+            "Save it as {id} with tether-fleet baseline save, or remove it with tether-fleet baseline prepare --discard."
+        );
+    }
+    Ok(exit::OK)
+}
+
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn discard(pool: &Path, id: &str, json: bool) -> Result<i32, String> {
+    needs_a_mac()?;
+    prepare::discard(pool, id, &System)?;
+    if json {
+        print_json(&json!({"id": id, "discarded": true}));
+    } else {
+        println!("Removed the preparation of {id} and its device.");
+    }
+    Ok(exit::OK)
+}
+
+fn agreed(yes: bool) -> Result<bool, String> {
+    eprintln!("{SHARED}");
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err("Add --yes to save this device without a question.".into());
+    }
+    eprint!("Save it? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|_| "Cannot read the answer.")?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+fn save(pool: &Path, id: &str, yes: bool, json: bool) -> Result<i32, String> {
+    needs_a_mac()?;
+    let mut prep = Preparation::open(pool, id)?;
+    if !agreed(yes)? {
+        eprintln!("Nothing was saved. The device stays as it is.");
+        return Ok(exit::OK);
+    }
+    eprintln!("Waiting for the device to become quiet, then shutting it down and saving it.");
+    let saved = prep.save(&System, &mut |_| Ok(()));
+    let baseline = match saved {
+        Ok(baseline) => baseline,
+        Err(error) => {
+            eprintln!("tether-fleet: {}", prepare::kept(&error));
+            if json {
+                print_json(&json!({"event": "baseline_save_failed", "id": id, "reason": error}));
+            }
+            return Ok(exit::FAILED);
+        }
+    };
+    // The version is complete here, whatever happens to the device it came from.
+    let left = prep.remove(&System).err();
+    if let Some(left) = &left {
+        eprintln!(
+            "tether-fleet: {id} is saved, but the device it was made from was not removed. {left} Try baseline prepare --discard."
+        );
+    }
+    let image = baseline.image();
+    if json {
+        let mut data = json!(baseline);
+        data["pin"] = baseline.pin().into();
+        data["kind"] = baseline.kind().as_str().into();
+        data["preparation_removed"] = left.is_none().into();
+        print_json(&data);
+    } else {
+        println!(
+            "Saved {id} ({}{}).",
+            size(image.map_or(0, |image| image.bytes)),
+            if image.is_some_and(|image| image.quiet) {
+                ""
+            } else {
+                ", before the device became quiet"
+            }
+        );
+        println!("  --fleet-baseline {}", baseline.pin());
+    }
+    Ok(exit::OK)
+}
+
+pub fn size(bytes: u64) -> String {
+    let gb = bytes as f64 / 1e9;
+    if gb >= 1.0 {
+        format!("{gb:.1} GB")
+    } else {
+        format!("{:.0} MB", bytes as f64 / 1e6)
+    }
+}
+
+/// What `check` found out about one baseline.
+struct Checked {
+    baseline: Baseline,
+    stale: Option<Stale>,
+    /// Why its saved files cannot be used.
+    damaged: Option<&'static str>,
+}
+
+impl Checked {
+    fn startable(&self) -> bool {
+        self.damaged.is_none() && !self.stale.is_some_and(Stale::blocks)
+    }
+
+    fn row(&self) -> Value {
+        let mut row = json!({"id": self.baseline.id(), "kind": self.baseline.kind().as_str(),
+            "platform": match self.baseline.platform() {
+                Platform::Ios => "ios",
+                Platform::Android => "android",
+            }, "ok": self.startable()});
+        if let Some(stale) = self.stale {
+            row["stale"] = stale.as_str().into();
+            row["reason"] = stale.sentence().into();
+        }
+        if let Some(damaged) = self.damaged {
+            row["damaged"] = true.into();
+            row["reason"] = damaged.into();
+        }
+        row
+    }
+}
+
+fn check(pool: &Path, id: Option<&str>, max_age: Option<&str>, json: bool) -> Result<i32, String> {
+    let max_age = max_age
+        .map(|text| config::age(text, "--max-age"))
+        .transpose()?;
+    let baselines = match id {
+        Some(id) => vec![Baseline::load(pool, id)?],
+        None => Baseline::list(pool)?,
+    };
+    let installed = host::installed();
+    let now = now_ms() / 1000;
+    let checked = baselines
+        .into_iter()
+        .map(|baseline| Checked {
+            stale: installed.stale(&baseline, max_age, now),
+            damaged: (baseline.kind() == Kind::Image)
+                .then(|| {
+                    hold(pool, &baseline.pin())
+                        .and_then(|held: Held| held.verify())
+                        .err()
+                })
+                .flatten(),
+            baseline,
+        })
+        .collect::<Vec<_>>();
+    let fine = checked.iter().all(Checked::startable);
+    if json {
+        let items = checked.iter().map(Checked::row).collect::<Vec<_>>();
+        print_json(&json!({"valid": fine, "items": items}));
+    } else if checked.is_empty() {
+        println!("No baselines in this pool.");
+    } else {
+        for one in &checked {
+            let id = one.baseline.id();
+            match (one.damaged, one.stale) {
+                (Some(damaged), _) => println!("{id}: {damaged}"),
+                (None, Some(stale)) => println!("{id}: {}", stale.sentence()),
+                (None, None) => println!("{id}: fits this Mac."),
+            }
+        }
+    }
+    Ok(if fine { exit::OK } else { exit::FAILED })
+}
+
+fn remove(
+    pool: &Path,
+    id: &str,
+    kind: Option<Kind>,
+    apply: bool,
+    json: bool,
+) -> Result<i32, String> {
+    worker::version(id)?;
+    // A recipe and a saved device with one name stop every worker of that name. Taking one of
+    // them away repairs the workers file that names it.
+    let repairs = kind.is_some()
+        && Baseline::list(pool)
+            .is_ok_and(|all| all.iter().filter(|one| one.id() == id).count() == 2);
+    if !repairs {
+        let made_from = |from: &str| from.split_once('#').map_or(from, |(id, _)| id) == id;
+        if let Some((record, _)) = prepare::list(pool)?
+            .iter()
+            .find(|(record, _)| made_from(&record.from))
+        {
+            return Err(format!(
+                "The preparation of {} is made from this baseline. Save or discard it first.",
+                record.id
+            ));
+        }
+        if named::names(pool, id)? {
+            return Err(
+                "A workers file of this pool names this baseline. Change that target first.".into(),
+            );
+        }
+    }
+    let kind = worker::remove(pool, id, kind, apply)?;
+    if json {
+        print_json(&json!({"id": id, "kind": kind.as_str(), "removed": apply}));
+    } else {
+        let what = match kind {
+            Kind::Recipe => "recipe",
+            Kind::Image => "saved device",
+        };
+        if apply {
+            println!("Removed the {what} {id}.");
+        } else {
+            println!("Nothing uses the {what} {id}. Add --apply to remove it.");
+        }
+    }
+    Ok(exit::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_flags_options_or_positions_and_an_unknown_option_is_refused() {
+        let read = Words::read(
+            &[
+                "pool",
+                "shop@1",
+                "--install",
+                "a",
+                "--discard",
+                "--install",
+                "b",
+            ],
+            &["--discard"],
+            &["--install", "--from"],
+        )
+        .unwrap();
+        assert_eq!(read.positions, ["pool", "shop@1"]);
+        assert!(read.has("--discard"));
+        assert_eq!(read.values, [("--install", "a"), ("--install", "b")]);
+        assert_eq!(read.one("--install"), None);
+        assert_eq!(read.one("--from"), Some(None));
+        assert!(Words::read(&["--from"], &[], &["--from"]).is_none());
+        assert!(Words::read(&["--force"], &[], &[]).is_none());
+        assert!(Words::read(&["--yes", "--yes"], &["--yes"], &[]).is_none());
+        assert_eq!(quoted("a'b"), r"'a'\''b'");
+        assert_eq!(
+            (size(2_340_000_000), size(12_000_000)),
+            ("2.3 GB".into(), "12 MB".into())
+        );
+    }
+}

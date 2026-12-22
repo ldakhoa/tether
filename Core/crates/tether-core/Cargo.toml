@@ -31,6 +31,8 @@ unicode-normalization.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Private state folders for the lab phone tests.
+tempfile = "=3.27.0"
 tether-core = { path = ".", features = ["testing"] }
 # Paused time, for what happens seconds after a call (the end of a watch_frame run).
 tokio = { workspace = true, features = ["test-util"] }

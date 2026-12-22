@@ -559,6 +559,27 @@ fn a_remote_failure_never_repeats_what_the_mac_reported() {
         assert!(reason.starts_with(start));
         assert!(!reason.to_lowercase().contains("someone"));
     }
+    for (operation, path) in [
+        ("touch input", "touch"),
+        ("touch input (choose Set Up Control… in Tether)", "touch"),
+        ("multi-touch input on this Xcode", "multi-touch"),
+        ("keyboard input", "keyboard"),
+    ] {
+        let message = DeviceError::Unsupported(operation.into()).to_string();
+        let input = reach::missing_input(&message).unwrap();
+        assert_eq!(input.path, path);
+        assert!(input.sentence.ends_with("Nothing was sent."));
+        assert_eq!(
+            reach::remote_reason(&message, &none).as_deref(),
+            Some(input.sentence)
+        );
+        // Words around it mean that the call had done something already.
+        assert_eq!(reach::missing_input(&format!("Tapped. {message}")), None);
+    }
+    for other in ["touch inputs", "folding", "the keyboard action"] {
+        let message = DeviceError::Unsupported(other.into()).to_string();
+        assert_eq!(reach::missing_input(&message), None);
+    }
     for private in [
         "Could not write /Users/someone/file.",
         "No element with label \"Balance 100\" is on screen.",

@@ -270,7 +270,7 @@ impl Transform {
                     .min(center.y.min(end.y))
                     .min(size.height - center.y.max(end.y));
             }
-            (0.9 * room.max(0.0) / self.scale.max(1.0)).min(40.0)
+            (0.9 * room.max(0.0) / self.scale.max(1.0)).min(super::defaults::PINCH_RADIUS)
         });
         let steps = if self.kind == "tap" {
             1

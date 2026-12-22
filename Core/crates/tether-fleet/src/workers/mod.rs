@@ -1,0 +1,620 @@
+//! `tether-fleet worker`: one supervisor keeps a Mac's disposable workers ready. Each device runs
+//! in its own `tether serve` process with its own private state, token file and log; the
+//! supervisor only starts them, reads their events and decides what to start next.
+pub(crate) mod child;
+pub(crate) mod config;
+pub(crate) mod host;
+mod learn;
+mod marker;
+pub(crate) mod named;
+mod plan;
+pub(crate) mod recover;
+mod run;
+mod slots;
+mod status;
+pub(crate) mod store;
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rustix::fs::{Mode, mkdirat};
+use rustix::io::Errno;
+use serde_json::json;
+use tether_fleet_client::render::print_json;
+use tether_fleet_client::session::exit;
+use tether_fleet_client::worker::{Baseline, Platform};
+
+use config::{Limits, Started, WorkersFile};
+use learn::Learned;
+use slots::State;
+
+const HELP: &str = "Usage: tether-fleet worker <command> <workers-file> [options]
+
+  check <file>                     Validate the file, pool, tokens and baselines; start nothing
+  setup <file>                     Create the private pool, slots and state folders (safe to repeat)
+  run <file>                       Supervise workers in the foreground (for launchd); SIGTERM drains
+  status <file>                    Show each slot, the limits and what fills next
+  forget <file> [<baseline>]       Forget learned usage, for one baseline or all
+  recover <file> <slot> [--apply]  Inspect a parked slot; --apply removes its one guest and frees it
+  empty <file> [--platform ios|android] [--apply]
+                                   Stop this pool's workers, end their leases and recover the slots
+
+Add --json for machine-readable output. The workers file must be private (0600).
+See docs/fleet-disposable-workers.md.";
+
+/// Socket paths must fit macOS's 104-byte limit with the longest slot number.
+pub(crate) const SOCKET_LIMIT: usize = 103;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Where the supervisor keeps its files. Everything lives in the private state folder, apart
+/// from the lock that keeps a second supervisor off the same pool.
+pub mod paths {
+    use std::path::PathBuf;
+
+    use super::config::WorkersFile;
+
+    pub const POOL_DRAIN: &str = ".tether-drain";
+
+    pub fn supervisor_lock(file: &WorkersFile) -> PathBuf {
+        file.pool.join(".tether-supervisor")
+    }
+    pub fn learned(file: &WorkersFile) -> PathBuf {
+        file.state.join("learned.json")
+    }
+    pub fn status(file: &WorkersFile) -> PathBuf {
+        file.state.join("status.json")
+    }
+    /// `worker empty --apply` leaves this for a running supervisor.
+    pub fn empty_request(file: &WorkersFile) -> PathBuf {
+        file.state.join("empty-request.json")
+    }
+    pub fn slot_record(file: &WorkersFile, slot: u8) -> PathBuf {
+        file.slot_dir(slot).join("slot.json")
+    }
+    pub fn pool_draining(file: &WorkersFile) -> bool {
+        file.pool.join(POOL_DRAIN).exists()
+    }
+}
+
+pub fn run(args: &[String]) -> Result<i32, String> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let apply = args.iter().any(|arg| arg == "--apply");
+    let mut platform = None;
+    let mut words = Vec::new();
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(word) = iter.next() {
+        match word {
+            "--json" | "--apply" => {}
+            "--platform" => {
+                platform = Some(match iter.next() {
+                    Some("ios") => Platform::Ios,
+                    Some("android") => Platform::Android,
+                    _ => return Err("--platform takes ios or android.".into()),
+                })
+            }
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return Ok(exit::OK);
+            }
+            flag if flag.starts_with("--") => {
+                return Err(format!("Unknown option {flag}.\n\n{HELP}"));
+            }
+            word => words.push(word),
+        }
+    }
+    let ["worker", command, file, rest @ ..] = words.as_slice() else {
+        return Err(HELP.into());
+    };
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "tether-fleet worker runs on the Mac that hosts the devices; it needs macOS.".into(),
+        );
+    }
+    let usage = |ok: bool| if ok { Ok(()) } else { Err(HELP.to_string()) };
+    let path = Path::new(file);
+    match *command {
+        "check" => {
+            usage(rest.is_empty() && !apply && platform.is_none())?;
+            check(path, json)
+        }
+        "setup" => {
+            usage(rest.is_empty() && !apply && platform.is_none())?;
+            setup(path, json)
+        }
+        "run" => {
+            usage(rest.is_empty() && !apply && platform.is_none())?;
+            run::Supervisor::start(path, json)?.run()
+        }
+        "status" => {
+            usage(rest.is_empty() && !apply && platform.is_none())?;
+            show_status(path, json)
+        }
+        "forget" => {
+            usage(rest.len() <= 1 && !apply && platform.is_none())?;
+            forget(path, rest.first().copied(), json)
+        }
+        "recover" => {
+            usage(rest.len() == 1 && platform.is_none())?;
+            let slot = rest[0]
+                .parse::<u8>()
+                .map_err(|_| "Give the slot as a number.".to_string())?;
+            let file = WorkersFile::load(path)?;
+            let lines = recover::recover(&file, slot, apply, &recover::System)?;
+            report(&lines, json, true, apply);
+            Ok(exit::OK)
+        }
+        "empty" => {
+            usage(rest.is_empty())?;
+            let file = WorkersFile::load(path)?;
+            let (lines, clean) = recover::empty(&file, platform, apply, &recover::System)?;
+            report(&lines, json, clean, apply);
+            Ok(if clean { exit::OK } else { exit::FAILED })
+        }
+        _ => Err(HELP.into()),
+    }
+}
+
+fn report(lines: &[String], json: bool, clean: bool, applied: bool) {
+    if json {
+        print_json(&json!({"applied": applied, "clean": clean, "report": lines}));
+    } else {
+        println!("{}", lines.join("\n"));
+    }
+}
+
+/// How many boots at once the pool already allows: its numbered `.tether-warm-boots` folders.
+fn warm_boot_slots(pool: &Path) -> Option<usize> {
+    let entries = std::fs::read_dir(pool.join(".tether-warm-boots")).ok()?;
+    Some(
+        entries
+            .take(64)
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<u8>().ok())
+                    .is_some_and(|n| (1..=16).contains(&n))
+            })
+            .count(),
+    )
+}
+
+fn check(path: &Path, json: bool) -> Result<i32, String> {
+    let mut file = WorkersFile::load(path)?;
+    let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    if let Err(error) = file.resolve(host::installed, false) {
+        problems.push(error);
+    }
+    let installed = host::installed();
+    let (max_age, now) = (file.baseline_max_age()?, now_ms() / 1000);
+    let longest = file.slot_dir(16).join("s");
+    if longest.as_os_str().len() > SOCKET_LIMIT {
+        problems.push(
+            "The state folder path is too long for worker sockets. Choose a shorter one."
+                .to_owned(),
+        );
+    }
+    if !file.daemon_program().is_file() {
+        problems
+            .push("The tether command was not found. Set \"daemon\" to its absolute path.".into());
+    }
+    let mut targets = Vec::new();
+    for target in &file.targets {
+        if let Some(name) = target.automatic() {
+            // Its own problem is named above, and a recipe that is not made yet is none.
+            let made =
+                !target.baseline.is_empty() && Baseline::load(&file.pool, &target.baseline).is_ok();
+            if !made {
+                if !target.baseline.is_empty() {
+                    warnings.push(format!(
+                        "The recipe {name} does not exist yet. setup and run make it."
+                    ));
+                }
+                continue;
+            }
+        }
+        match Baseline::load(&file.pool, &target.baseline) {
+            Ok(baseline) => {
+                let stale = installed.stale(&baseline, max_age, now);
+                if let Some(stale) = stale {
+                    let says = format!("{} is stale. {}", target.id(), stale.sentence());
+                    if stale.blocks() {
+                        problems.push(says);
+                    } else {
+                        warnings.push(says);
+                    }
+                }
+                if !target.baseline.contains('#') {
+                    warnings.push(format!(
+                        "Pin {} as {} so a changed recipe cannot start.",
+                        target.id(),
+                        baseline.pin()
+                    ));
+                }
+                if let Some(memory) = baseline.hardware().memory_mb
+                    && f64::from(memory) > file.limits.android_gb * 1024.0
+                {
+                    warnings.push(format!(
+                        "{} gives its emulator {memory} MB, more than limits.android_gb counts. \
+                         Raise android_gb.",
+                        target.id()
+                    ));
+                }
+                let platform = match baseline.platform() {
+                    Platform::Ios => "ios",
+                    Platform::Android => "android",
+                };
+                if (platform == "ios" && file.limits.ios == 0)
+                    || (platform == "android" && file.limits.android == 0)
+                {
+                    problems.push(format!(
+                        "{} is {platform}, but limits allow no {platform} devices.",
+                        target.id()
+                    ));
+                }
+                let started = match target.started() {
+                    Started::Count(n) => json!(n),
+                    Started::Learn { most } => json!({"learn": true, "most": most}),
+                };
+                targets.push(json!({"baseline": target.id(), "platform": platform, "ready": target.ready, "started": started,
+                    "kind": baseline.kind().as_str(), "stale": stale.map(|stale| stale.as_str())}));
+            }
+            Err(error) => problems.push(format!("Baseline {}: {error}", target.id())),
+        }
+    }
+    let mut tokens = 0;
+    for slot in 1..=file.limits.total {
+        match child::token(&file, slot) {
+            Ok(_) => tokens += 1,
+            Err(message) => problems.push(message),
+        }
+    }
+    if let Some(existing) = warm_boot_slots(&file.pool)
+        && existing != usize::from(file.limits.boots)
+    {
+        warnings.push(format!(
+            "The pool allows {existing} boot(s) at once, but limits.boots is {}. Workers follow \
+             the pool; setup does not change it.",
+            file.limits.boots
+        ));
+    }
+    warnings.extend(slot_marker_warnings(&file));
+    let beyond = run::slots_beyond_total(&file);
+    if !beyond.is_empty() {
+        warnings.push(run::beyond_total_sentence(&beyond));
+    }
+    let wants = |platform: &str| targets.iter().any(|t| t["platform"] == platform);
+    if wants("android") {
+        if file.limits.total == 1 && wants("ios") {
+            warnings.push(
+                "limits.total is 1 but the targets name both platforms. Once a slot has held a \
+                 simulator it cannot hold an Android device, so allow at least 2."
+                    .into(),
+            );
+        } else if (1..=file.limits.total).all(|slot| recover::simulator_storage(&file, slot)) {
+            warnings.push(
+                "Every slot has held a simulator, so no Android device can start. Raise \
+                 limits.total, or stop the supervisor and remove the FleetDevices folder of a \
+                 free slot's worker state."
+                    .into(),
+            );
+        }
+    }
+    let pool_ready = (1..=file.limits.total).all(|slot| file.pool.join(slot.to_string()).is_dir());
+    if !pool_ready {
+        problems
+            .push("The pool is not set up. Run tether-fleet worker setup with this file.".into());
+    }
+    let arguments = child::arguments(
+        &file,
+        1,
+        &file.targets[0].baseline,
+        true,
+        file.timing()?.idle.as_secs(),
+    );
+    if json {
+        print_json(&json!({
+            "valid": problems.is_empty(), "problems": problems, "warnings": warnings,
+            "targets": targets, "slots": file.limits.total, "tokens": tokens,
+            "worker": {"program": "tether", "arguments": arguments, "token_variable": child::TOKEN_VARIABLE},
+        }));
+    } else {
+        for warning in &warnings {
+            println!("Warning: {warning}");
+        }
+        for problem in &problems {
+            println!("Problem: {problem}");
+        }
+        for target in &targets {
+            println!(
+                "{} ({}): keep {} ready, started {}.",
+                target["baseline"].as_str().unwrap_or(""),
+                target["platform"].as_str().unwrap_or(""),
+                target["ready"],
+                target["started"]
+            );
+        }
+        println!(
+            "{} slots, {tokens} with a private token file.",
+            file.limits.total
+        );
+        println!("Each worker runs: tether {}", arguments.join(" "));
+        println!(
+            "with the slot's token in {} and nothing else from this environment but HOME, USER, LANG, the developer tool folders and the paths of certificate and header files.",
+            child::TOKEN_VARIABLE
+        );
+        println!(
+            "{}",
+            if problems.is_empty() {
+                "The file is ready. Nothing was started."
+            } else {
+                "Fix the problems above. Nothing was started."
+            }
+        );
+    }
+    Ok(if problems.is_empty() {
+        exit::OK
+    } else {
+        exit::FAILED
+    })
+}
+
+/// The restrictions of a slot that `setup` creates: the top slots are on demand, those for
+/// either platform first, then iOS, then Android.
+fn slot_markers(limits: &Limits, slot: u8) -> &'static [&'static str] {
+    let first = u32::from(limits.total) - limits.on_demand_total() + 1;
+    let Some(place) = u32::from(slot).checked_sub(first) else {
+        return &[];
+    };
+    let either = u32::from(limits.on_demand);
+    if place < either {
+        &[marker::ON_DEMAND]
+    } else if place < either + u32::from(limits.on_demand_ios) {
+        &[marker::ON_DEMAND, marker::IOS_ONLY]
+    } else {
+        &[marker::ON_DEMAND, marker::ANDROID_ONLY]
+    }
+}
+
+/// What to say about existing pool slots when they keep fewer or other slots for unstarted
+/// devices than the file asks. Only for a file that names a platform's slots: restrictions made
+/// by hand are the owner's business otherwise.
+fn slot_marker_warnings(file: &WorkersFile) -> Vec<String> {
+    let limits = &file.limits;
+    if limits.on_demand_ios == 0 && limits.on_demand_android == 0 {
+        return Vec::new();
+    }
+    let names = [marker::ON_DEMAND, marker::IOS_ONLY, marker::ANDROID_ONLY];
+    let slots = (1..=limits.total)
+        .map(|slot| {
+            let dir = file.pool.join(slot.to_string());
+            let has = names
+                .iter()
+                .copied()
+                .filter(|name| dir.join(name).is_dir())
+                .collect::<Vec<_>>();
+            (slot, has, slot_markers(limits, slot))
+        })
+        .collect::<Vec<_>>();
+    // Which slots carry the restrictions does not matter, only how many of each.
+    let on_demand = |all: Vec<&[&str]>| {
+        let mut kinds = all
+            .into_iter()
+            .filter(|markers| markers.contains(&marker::ON_DEMAND))
+            .map(|markers| markers.join(" "))
+            .collect::<Vec<_>>();
+        kinds.sort();
+        kinds
+    };
+    if on_demand(slots.iter().map(|(_, has, _)| has.as_slice()).collect())
+        == on_demand(slots.iter().map(|(_, _, wants)| *wants).collect())
+    {
+        return Vec::new();
+    }
+    let list = |markers: &[&str]| {
+        if markers.is_empty() {
+            "none".to_owned()
+        } else {
+            markers.join(" and ")
+        }
+    };
+    slots
+        .iter()
+        .filter(|(_, has, wants)| has.as_slice() != *wants)
+        .map(|(slot, has, wants)| {
+            format!(
+                "Pool slot {slot} has the markers {}, but the file asks for {}. setup does not \
+                 change a slot that exists.",
+                list(has),
+                list(wants)
+            )
+        })
+        .collect()
+}
+
+fn setup(path: &Path, json: bool) -> Result<i32, String> {
+    let mut file = WorkersFile::load(path)?;
+    let mut created = Vec::new();
+    let mut note = |what: String, made: bool| {
+        if made {
+            created.push(what);
+        }
+    };
+    let pool_new = store::ensure_dir(&file.pool)?;
+    note("pool".into(), pool_new);
+    let total = file.limits.total;
+    let pool =
+        marker::dir(None, &file.pool).map_err(|_| "Cannot open the worker pool.".to_string())?;
+    // Slots that exist keep their restrictions. Only new top slots are marked.
+    for slot in 1..=total {
+        let made = store::ensure_dir(&file.pool.join(slot.to_string()))?;
+        let markers = slot_markers(&file.limits, slot);
+        if made && !markers.is_empty() {
+            let fd = marker::dir(Some(&pool), slot.to_string())
+                .map_err(|_| "Cannot open a pool slot.".to_string())?;
+            for name in markers {
+                match mkdirat(&fd, *name, Mode::RWXU) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(_) => return Err(format!("Cannot mark pool slot {slot} as on demand.")),
+                }
+            }
+        }
+        note(format!("pool slot {slot}"), made);
+    }
+    let boots = file.pool.join(".tether-warm-boots");
+    if !boots.exists() {
+        store::ensure_dir(&boots)?;
+        for number in 1..=file.limits.boots {
+            store::ensure_dir(&boots.join(number.to_string()))?;
+        }
+        note(
+            format!("a limit of {} warm boot(s)", file.limits.boots),
+            true,
+        );
+    }
+    for dir in [&file.state, &file.state.join("slots"), &file.tokens] {
+        let made = store::ensure_dir(dir)?;
+        note(store::describe(dir), made);
+    }
+    for slot in 1..=total {
+        let made = store::ensure_dir(&file.slot_dir(slot))?;
+        store::ensure_dir(&file.daemon_state(slot))?;
+        note(format!("state for slot {slot}"), made);
+    }
+    named::note(path, &file)?;
+    if file
+        .targets
+        .iter()
+        .any(|target| target.automatic().is_some())
+    {
+        let before = Baseline::list(&file.pool)?;
+        file.resolve(host::installed, true)?;
+        for target in file.targets.iter().filter(|t| t.automatic().is_some()) {
+            let made = !before.iter().any(|one| one.id() == target.id());
+            note(format!("the recipe {}", target.id()), made);
+        }
+    }
+    let missing = (1..=total)
+        .filter(|&slot| child::token(&file, slot).is_err())
+        .collect::<Vec<_>>();
+    if json {
+        print_json(&json!({"created": created, "missing_tokens": missing}));
+    } else {
+        if created.is_empty() {
+            println!("Everything was already in place. Nothing changed.");
+        } else {
+            println!("Created {}.", created.join(", "));
+        }
+        if !missing.is_empty() {
+            let list = missing
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "Add a private host token file (0600) to the tokens folder for slot(s) {list}."
+            );
+        }
+    }
+    Ok(exit::OK)
+}
+
+fn show_status(path: &Path, json: bool) -> Result<i32, String> {
+    let mut file = WorkersFile::load(path)?;
+    let now = now_ms();
+    // The supervisor's lock, not the age of a file, says whether it runs.
+    let running = run::supervisor_running(&file);
+    let live = if running {
+        store::read_private(&paths::status(&file), 1 << 20)?
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    } else {
+        None
+    };
+    let status = match live {
+        Some(status) => status,
+        None => {
+            // A kind that nothing installed fits is shown by the name of its recipe.
+            if file.resolve(host::installed, false).is_err() {
+                for target in &mut file.targets {
+                    if let Some(name) = target.automatic().filter(|_| target.baseline.is_empty()) {
+                        target.baseline = name;
+                    }
+                }
+            }
+            let baselines = file
+                .targets
+                .iter()
+                .filter_map(|target| Baseline::load(&file.pool, &target.baseline).ok())
+                .collect::<Vec<_>>();
+            let stale = run::stale(&file, &baselines, &host::installed());
+            let platforms = run::platforms(&file).unwrap_or_default();
+            let slots = (1..=file.limits.total)
+                .map(|slot| run::load_slot(&file, slot))
+                .collect::<Vec<_>>();
+            let learned = Learned::load(&paths::learned(&file));
+            status::build(status::Input {
+                file: &file,
+                platforms: &platforms,
+                slots: &slots,
+                targets: &Default::default(),
+                learned: &learned,
+                stale: &stale,
+                readings: None,
+                running,
+                draining: false,
+                decision: None,
+                pid: None,
+                now,
+            })
+        }
+    };
+    if json {
+        print_json(&status);
+    } else {
+        println!("{}", status::render(&status, now));
+        let parked = status["slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|slot| slot["state"] == json!(State::Parked))
+            .count();
+        if parked > 0 {
+            println!("Inspect a parked slot with: tether-fleet worker recover <file> <slot>");
+        }
+    }
+    Ok(exit::OK)
+}
+
+fn forget(path: &Path, baseline: Option<&str>, json: bool) -> Result<i32, String> {
+    let file = WorkersFile::load(path)?;
+    let Some(_locks) = run::take_locks(&file)? else {
+        return Err("A supervisor runs for this pool. Stop it first, or its next save keeps the old counts.".into());
+    };
+    let id = baseline.map(|b| b.split_once('#').map_or(b, |(id, _)| id));
+    let mut learned = Learned::load(&paths::learned(&file));
+    let removed = learned.forget(id);
+    learned.save(&paths::learned(&file))?;
+    if json {
+        print_json(&json!({"forgotten": removed}));
+    } else {
+        println!("Forgot {removed} learned entries.");
+    }
+    Ok(exit::OK)
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    #[test]
+    fn worker_says_in_one_sentence_that_it_needs_a_mac() {
+        let args = ["worker", "status", "/tmp/workers.json"].map(String::from);
+        let error = super::run(&args).unwrap_err();
+        assert!(error.contains("needs macOS"), "{error}");
+    }
+}

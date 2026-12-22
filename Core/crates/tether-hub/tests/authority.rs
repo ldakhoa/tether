@@ -850,3 +850,78 @@ async fn a_short_password_does_not_tell_which_accounts_exist() {
         "a known account answers in {known:?}, an unknown one in {unknown:?}"
     );
 }
+
+/// An interrupted client's temporary file and a revoked writer's completed
+/// upload must both disappear. Neither can displace an existing review.
+#[tokio::test]
+async fn interrupted_and_revoked_uploads_leave_only_the_reviewed_build() {
+    let mut fleet = Fleet::start("review-interrupt").await;
+    let admin = admin(&fleet).await;
+    let token = writer(&fleet, &admin, "Review job").await;
+    let original = apk(32);
+    let build = ok(upload_build(&fleet, &admin, &original).await);
+    let path = format!("/api/v1/builds/{}", build["id"]);
+    let files = || {
+        std::fs::read_dir(fleet.state_dir.join("library"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let saved = files();
+    assert_eq!(saved.len(), 1);
+    let bytes = form("sample.apk", &apk(256 * 1024));
+    let sent = bytes.len() / 2;
+    for revoke in [false, true] {
+        let mut partial = start_upload(&fleet, &token, &bytes, sent).await;
+        support::eventually("the incoming file to reach disk", async || {
+            files().len() == 2
+        })
+        .await;
+        if revoke {
+            let id = ok(fleet.get("/api/account", &admin).await)["tokens"][0]["id"].clone();
+            ok(account(&fleet, &admin, json!({"action":"revoke","id":id})).await);
+            partial.write_all(&bytes[sent..]).await.unwrap();
+            let reply = status_line(&mut partial).await;
+            assert!(
+                reply.starts_with("HTTP/1.1 401 ") || reply.starts_with("HTTP/1.1 403 "),
+                "{reply}"
+            );
+        }
+        drop(partial);
+        support::eventually("only the original file to remain", async || {
+            files() == saved
+        })
+        .await;
+        let rows = ok(fleet.get("/api/v1/builds", &admin).await);
+        assert_eq!(rows["total"], 1);
+        assert_eq!(rows["items"][0]["id"], build["id"]);
+    }
+
+    let edited = ok(fleet
+        .send(
+            "PATCH",
+            &path,
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", &admin),
+                ("content-type", "application/json"),
+            ],
+            json!({"status_label":"In Progress"}).to_string(),
+        )
+        .await);
+    assert_eq!(edited["status_label"], "In Progress");
+    fleet.restart().await;
+    assert_eq!(
+        ok(fleet.get(&path, &admin).await)["status_label"],
+        "In Progress"
+    );
+    assert_eq!(
+        fleet
+            .get(&format!("{path}/file"), &admin)
+            .await
+            .body
+            .as_ref(),
+        original
+    );
+    fleet.stop().await;
+}

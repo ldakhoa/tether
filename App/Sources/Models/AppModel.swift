@@ -197,6 +197,14 @@ final class AppModel {
         buildCache = BuildCacheModel(folder: environment.buildCacheFolder)
         connectHandoffs()
         connectReviews()
+        devices.onDeviceDeleted = { [weak self] id in
+            self?.environment.agentServer.retireDeviceRefs(id)
+            self?.reviews.discardSessions(of: [id])
+        }
+        devices.onDevicesVanished = { [weak self] ids in
+            for id in ids { self?.environment.agentServer.retireDeviceRefs(id) }
+            self?.reviews.discardSessions(of: ids)
+        }
         connectDeviceControl()
         environment.windowControl?.model = self
         environment.appControl?.model = self

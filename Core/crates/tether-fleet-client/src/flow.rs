@@ -1,12 +1,14 @@
 mod fleet;
 mod format;
 mod import;
+mod launch_defaults;
 mod live;
 mod patch;
 mod record;
 pub mod replay;
 mod report;
 mod runner;
+mod schema;
 pub(crate) mod video;
 
 pub(crate) use live::watch_url;
@@ -46,13 +48,32 @@ pub const CAPABILITIES: Opt = Opt::value(
     "names",
     "Comma-separated required Mac features.",
 );
+pub const TAG: Opt = Opt::value(
+    "tag",
+    "names",
+    "Comma-separated tags the device must carry, all of them.",
+);
+
+pub const META: Opt = Opt::value(
+    "meta",
+    "key=value",
+    "Tell the hub's admission program this about the request. Repeatable, at most 16.",
+);
+
+/// The pairs of `--meta`, checked.
+pub fn meta(parsed: &Parsed) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    tether_hub_link::metadata::pairs(parsed.values(META.long).iter().map(String::as_str))
+        .map_err(String::from)
+}
 
 pub const OPTIONS: &[Opt] = &[
+    META,
     KIND,
     MODEL,
     MIN_OS,
     MAX_OS,
     CAPABILITIES,
+    TAG,
     Opt::value(
         "selector-patch",
         "file",
@@ -83,6 +104,43 @@ pub const OPTIONS: &[Opt] = &[
         "NAME=value",
         "Import only. Supply a public source variable. Repeatable.",
     ),
+    Opt::value(
+        "promote-import",
+        "source",
+        "Run only. Save a verified copy of an unchanged import after a successful single-use Fleet replay.",
+    ),
+    Opt::value(
+        "reviewed-import",
+        "checksum",
+        "Run only. Approve a reviewed code proposal by report checksum with --promote-import.",
+    ),
+    Opt::value(
+        "repair-agent",
+        "executable",
+        "Import only. Ask a trusted local executable for a gap-by-gap review. Requires --yes.",
+    ),
+    Opt::value(
+        "agent-timeout",
+        "seconds",
+        "Import only. Limit each repair request to 1–600 seconds (default 60).",
+    ),
+    Opt::flag(
+        "yes",
+        "Import only. Confirm running the explicitly selected repair agent.",
+    ),
+    Opt::flag(
+        "preview",
+        "Import only. Summarize conversions and gaps without writing files.",
+    ),
+    Opt::flag(
+        "resume",
+        "Import only. Skip unchanged source and output pairs. Stop on changed files.",
+    ),
+    Opt::value(
+        "limit",
+        "1..500",
+        "Import only. Write at most this many new reports and associated flows.",
+    ),
     Opt::flag(
         "overwrite",
         "Import only. Update unedited output from the same source.",
@@ -91,6 +149,11 @@ pub const OPTIONS: &[Opt] = &[
         "var",
         "NAME=value",
         "Override a non-secret flow variable. Repeatable.",
+    ),
+    Opt::value(
+        "launch-defaults",
+        "file",
+        "Run only. Launch arguments and environment for apps, by app ID, added under each flow's own launch. Default: launch-defaults.yaml beside the flows.",
     ),
     Opt::value(
         "secret",
@@ -118,6 +181,11 @@ pub const OPTIONS: &[Opt] = &[
         "Replay product failures from step one. Flaky passes still fail CI. Default 0.",
     ),
     Opt::value(
+        "typing",
+        "auto|direct|keys",
+        "How type steps enter text. direct needs the Mac's opt-in and works only for the app under test on a simulator; keys types US characters. Default auto.",
+    ),
+    Opt::value(
         "artifacts",
         "folder",
         "Failure details and screenshots. Default .tether/artifacts.",
@@ -137,6 +205,7 @@ pub const OPTIONS: &[Opt] = &[
         "origin",
         "Include an explicitly public HTTPS dashboard link in --summary for recorded runs.",
     ),
+    crate::token::OPTION,
     Opt::value(
         "hub",
         "origin",
@@ -174,6 +243,10 @@ pub const OPTIONS: &[Opt] = &[
         "keep",
         "features",
         "Keep features such as push,photos with --service-tier lean or slim.",
+    ),
+    Opt::flag(
+        "strict-tier",
+        "Use only devices that can start with --service-tier lean or slim. Without it, one that has a single tier (Android, iOS before 18.5) runs with that one.",
     ),
     Opt::value(
         "queue-seconds",
@@ -235,7 +308,23 @@ pub const OPTIONS: &[Opt] = &[
 ];
 
 pub fn validate(parsed: &Parsed) -> Result<(), String> {
+    import::Promotion::validate(parsed)?;
     let mode = parsed.positionals.first().map(String::as_str);
+    if mode == Some("schema") {
+        let options = OPTIONS
+            .iter()
+            .any(|option| parsed.has(option.long) || parsed.value(option.long).is_some())
+            // `tether` takes --device before it gets here, so it is not one of the options above.
+            || parsed.value("device").is_some();
+        return if parsed.positionals.len() == 1 && parsed.rest.is_empty() && !options {
+            Ok(())
+        } else {
+            Err("flow schema takes no files or options".into())
+        };
+    }
+    if mode != Some("run") && parsed.value("launch-defaults").is_some() {
+        return Err("--launch-defaults requires flow run".into());
+    }
     if ["selector-patch", "edit-expect", "write-copy"]
         .iter()
         .any(|name| parsed.value(name).is_some())
@@ -243,11 +332,11 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
         return patch::validate(parsed);
     }
     if mode != Some("run")
-        && [KIND, MODEL, MIN_OS, MAX_OS, CAPABILITIES]
+        && [KIND, MODEL, MIN_OS, MAX_OS, CAPABILITIES, TAG, META]
             .iter()
             .any(|field| parsed.value(field.long).is_some())
     {
-        return Err("Fleet device filters require flow run".into());
+        return Err("Fleet device filters and --meta require flow run".into());
     }
     report::validate_summary(parsed)?;
     if let Some(count) = parsed.value("retries")
@@ -256,6 +345,13 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
             || !matches!(count, "0" | "1" | "2" | "3"))
     {
         return Err("use --retries once with flow run and a number from 0 to 3".into());
+    }
+    if let Some(typing) = parsed.value("typing")
+        && (mode != Some("run")
+            || parsed.values("typing").len() != 1
+            || !matches!(typing, "auto" | "direct" | "keys"))
+    {
+        return Err("use --typing once with flow run, as auto, direct or keys".into());
     }
     if parsed.has("share-video") && (mode != Some("run") || parsed.has("no-record")) {
         return Err("--share-video requires flow run with fleet reporting".into());
@@ -269,7 +365,19 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
     for option in OPTIONS {
         let name = option.long;
         if (parsed.has(name) || parsed.value(name).is_some())
-            && matches!(name, "from" | "out" | "env" | "overwrite") != (mode == Some("import"))
+            && matches!(
+                name,
+                "from"
+                    | "out"
+                    | "env"
+                    | "overwrite"
+                    | "preview"
+                    | "resume"
+                    | "limit"
+                    | "yes"
+                    | "repair-agent"
+                    | "agent-timeout"
+            ) != (mode == Some("import"))
         {
             return Err(format!("--{name} does not apply to this flow command"));
         }
@@ -304,7 +412,10 @@ fn options(parsed: &Parsed) -> Result<(Bindings, Duration), String> {
     let within = parsed
         .value("within")
         .or_else(|| parsed.value("hub").and_then(|_| parsed.value("timeout")))
-        .unwrap_or("10")
+        .map_or_else(
+            || crate::defaults::WITHIN_SECONDS.to_string(),
+            str::to_owned,
+        )
         .parse()
         .map_err(|_| "--within needs a number of seconds")?;
     let within = format::duration(within)?;
@@ -318,7 +429,7 @@ fn options(parsed: &Parsed) -> Result<(Bindings, Duration), String> {
         format::validate_name(name)?;
         if matches!(
             name.as_str(),
-            "TETHER_HUB_API_TOKEN" | "TETHER_HUB_RUN_TOKEN"
+            "TETHER_HUB_API_TOKEN" | "TETHER_HUB_API_TOKEN_FILE" | "TETHER_HUB_RUN_TOKEN"
         ) {
             return Err(format!("{name} is reserved for fleet access"));
         }
@@ -348,10 +459,19 @@ pub fn run(
     hub_token: Option<&str>,
     run_token: Option<&str>,
 ) -> i32 {
+    if parsed.positionals[0] == "schema" {
+        return schema::print();
+    }
     if parsed.positionals[0] == "import" {
         return import::run(parsed, globals.json);
     }
-    let paths = &parsed.positionals[1..];
+    // A defaults file named among the inputs (a glob or a folder brings it) is not a flow: `run`
+    // leaves it out and `check` checks it as launch defaults.
+    let (defaults_files, flow_paths): (Vec<&String>, Vec<&String>) = parsed.positionals[1..]
+        .iter()
+        .partition(|path| launch_defaults::is_defaults_file(path));
+    let paths: Vec<String> = flow_paths.into_iter().cloned().collect();
+    let paths = &paths[..];
     let setup_error = |index: Option<usize>, message: String| {
         let mut cases: Vec<_> = paths.iter().map(|path| Case::skipped(path)).collect();
         for (number, case) in cases.iter_mut().enumerate() {
@@ -381,20 +501,65 @@ pub fn run(
     {
         return setup_error(None, "--dashboard-origin requires run reporting".into());
     }
+    if parsed.positionals[0] == "check" {
+        for file in &defaults_files {
+            match launch_defaults::LaunchDefaults::read(Path::new(file.as_str())) {
+                Ok(_) => diagnostic!("{file} is valid as launch defaults"),
+                Err(error) => {
+                    let mut case = Case::skipped(file);
+                    case.fail(Problem::environment(&error));
+                    return report::finish(&[case], globals.json, parsed, Recording::default());
+                }
+            }
+        }
+    }
+    if paths.is_empty() {
+        if parsed.positionals[0] == "check" && !defaults_files.is_empty() {
+            return 0;
+        }
+        // With no flow there is no case to carry the reason, so the defaults file does.
+        let cases: Vec<_> = defaults_files
+            .iter()
+            .take(1)
+            .map(|file| {
+                let mut case = Case::skipped(file);
+                case.fail(Problem::environment(
+                    "no flow files: launch-defaults.yaml holds launch defaults, and is never run \
+                     as a flow",
+                ));
+                case
+            })
+            .collect();
+        return report::finish(&cases, globals.json, parsed, Recording::default());
+    }
     let (variables, within) = match options(parsed) {
         Ok(options) => options,
         Err(error) => return setup_error(None, error),
     };
-    let fleet = match fleet::Fleet::prepare(parsed, hub_token, run_token) {
-        Ok(fleet) => fleet,
+    let mut promotion = match import::Promotion::prepare(parsed) {
+        Ok(value) => value,
         Err(error) => return setup_error(None, error),
+    };
+    let mut fleet = match fleet::Fleet::prepare(parsed, hub_token, run_token) {
+        Ok(fleet) => fleet,
+        Err(error) => return setup_error(None, error.into()),
     };
     let launch = fleet.as_ref().and_then(fleet::Fleet::bundle);
     let mut flows = Vec::new();
     let mut secrets = Bindings::new();
     for (index, path) in paths.iter().enumerate() {
-        match Flow::read(path, &variables, launch) {
+        let input = match &mut promotion {
+            Some(promotion) => promotion.parse(fleet.as_ref()),
+            None => Flow::read(path, &variables, launch),
+        };
+        match input {
             Ok(mut flow) => {
+                if parsed.positionals[0] == "check"
+                    && let Err(error) =
+                        launch_defaults::LaunchDefaults::find(parsed.value("launch-defaults"), path)
+                {
+                    return setup_error(Some(index), error);
+                }
                 flow.skip = !selected(parsed, &flow.tags);
                 if !flow.skip
                     && let Some(fleet) = &fleet
@@ -409,6 +574,25 @@ pub fn run(
     if let Err(error) = record::filter_build(parsed, hub_token, &mut flows) {
         return setup_error(None, error);
     }
+    // Defaults join only the flows that run: a flow the tags or the build leave out needs none of
+    // the variables they read.
+    if parsed.positionals[0] == "run" {
+        for (index, flow) in flows.iter_mut().enumerate().filter(|(_, flow)| !flow.skip) {
+            let resolved = launch_defaults::LaunchDefaults::find(
+                parsed.value("launch-defaults"),
+                &paths[index],
+            )
+            .and_then(|found| {
+                found.map_or(Ok(None), |defaults| {
+                    defaults.resolve(flow, fleet.is_some(), |name| std::env::var(name).ok())
+                })
+            });
+            match resolved {
+                Ok(applied) => flow.launch_defaults = applied,
+                Err(error) => return setup_error(Some(index), error),
+            }
+        }
+    }
     for (index, flow) in flows.iter().enumerate() {
         if !flow.skip
             && parsed.value("retries").is_some_and(|value| value != "0")
@@ -420,7 +604,7 @@ pub fn run(
             return setup_error(Some(index), error);
         }
         if !flow.skip
-            && let Some(fleet) = &fleet
+            && let Some(fleet) = &mut fleet
             && let Err(error) = fleet.validate(flow, &secrets)
         {
             return setup_error(Some(index), error);
@@ -436,10 +620,14 @@ pub fn run(
             case
         })
         .collect();
-    let private = flows
-        .iter()
-        .flat_map(|flow| &flow.steps)
-        .any(|step| step.secret().is_some());
+    let private = flows.iter().any(|flow| {
+        flow.has_launch_variables()
+            || flow
+                .launch_defaults
+                .as_ref()
+                .is_some_and(|defaults| defaults.has_environment())
+            || flow.steps.iter().any(|step| step.secret().is_some())
+    });
     let reporting = if fleet.is_some() {
         run_token.filter(|_| !parsed.has("no-record"))
     } else {
@@ -475,11 +663,20 @@ pub fn run(
             retries: parsed
                 .value("retries")
                 .and_then(|value| value.parse().ok())
-                .unwrap_or(0),
+                .unwrap_or(crate::defaults::RETRIES),
             within,
             private,
+            typing: match parsed.value("typing") {
+                Some("direct") => Some("direct"),
+                Some("keys") => Some("keys"),
+                _ => None,
+            },
             secrets: &secrets,
-            artifacts: Path::new(parsed.value("artifacts").unwrap_or(".tether/artifacts")),
+            artifacts: Path::new(
+                parsed
+                    .value("artifacts")
+                    .unwrap_or(crate::defaults::ARTIFACTS_FOLDER),
+            ),
             devices: parsed.values("device"),
         };
         if let Some(fleet) = fleet {
@@ -488,5 +685,5 @@ pub fn run(
             runner::execute(&flows, &mut cases, globals, options, &mut recording);
         }
     }
-    report::finish(&cases, globals.json, parsed, recording)
+    report::finish_run(&cases, globals.json, parsed, recording, promotion)
 }

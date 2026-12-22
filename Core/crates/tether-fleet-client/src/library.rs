@@ -1,15 +1,31 @@
 use crate::http_client::HttpClient;
+use crate::problem::Problem;
 use rustix::fs::{Mode, OFlags, open};
 use serde_json::{Map, Value};
 use std::fmt::Write;
 use std::path::Path;
+use tether_hub_link::refusal::Code;
 
-pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Result<Value, String> {
+/// An answer that is not in the form the hub sends.
+fn unreadable(sentence: &'static str) -> Problem {
+    Problem::new(Code::ConnectionLost, sentence)
+}
+
+pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Result<Value, Problem> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("invalid build file name")?;
     let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".ipa") {
+        return Err(
+            "an .ipa is a device build; build for an iOS simulator instead and upload the .app.zip"
+                .into(),
+        );
+    }
+    if lower.ends_with(".aab") {
+        return Err("an .aab cannot be installed; upload the APK instead".into());
+    }
     if name.len() > 512
         || name.contains(['"', '\\'])
         || name.chars().any(char::is_control)
@@ -62,7 +78,75 @@ pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Resu
                 .iter()
                 .all(|key| item[key].as_i64().is_some_and(|id| id > 0))
         })
-        .ok_or_else(|| "invalid build response; check the library before uploading again".into())
+        .ok_or_else(|| {
+            unreadable("invalid build response; check the library before uploading again")
+        })
+}
+
+/// The baselines of the disposable workers this token may use.
+pub fn baselines(client: &HttpClient) -> Result<Value, Problem> {
+    page(client, "/api/v1/baselines").map_err(|error| {
+        if error.status == Some(404) {
+            let text = error.to_string();
+            let text = text.trim_end_matches('.');
+            let text = format!("{text}. A hub from before saved devices has no list of baselines.");
+            error.with_message(text)
+        } else {
+            error
+        }
+    })
+}
+
+/// Every app of the library, newest first.
+pub fn apps(client: &HttpClient) -> Result<Value, Problem> {
+    let bytes = client.get_hub("/api/v1/apps", "application/json", 2 * 1024 * 1024)?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(|value| {
+            value
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(Value::is_object))
+        })
+        .ok_or_else(|| unreadable("Invalid app list."))
+}
+
+/// Adds an app before any build of it exists, so that the first upload of its identifier goes
+/// to it.
+pub fn add_app(
+    client: &HttpClient,
+    name: &str,
+    bundle_id: &str,
+    platform: &str,
+) -> Result<Value, Problem> {
+    let plain = |text: &str| !text.trim().is_empty() && !text.chars().any(char::is_control);
+    if !plain(name)
+        || name.chars().count() > 100
+        || !plain(bundle_id)
+        || bundle_id.chars().count() > 255
+        || bundle_id.chars().any(char::is_whitespace)
+        || !matches!(platform, "ios" | "android" | "both")
+    {
+        return Err(
+            "Give a name, a bundle ID without spaces and --platform ios, android or both.".into(),
+        );
+    }
+    let body = serde_json::json!({"name":name, "bundle_id_key":bundle_id, "platform":platform});
+    let bytes = client
+        .post_hub(
+            "/api/v1/apps",
+            body.to_string().into_bytes(),
+            http::StatusCode::CREATED,
+        )
+        .map_err(|error| match error.status {
+            Some(409) => {
+                error.with_message("An app already uses that bundle ID. Nothing was added.")
+            }
+            _ => error,
+        })?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(|item| item["id"].as_i64().is_some_and(|id| id > 0))
+        .ok_or_else(|| unreadable("invalid app response; list the apps before adding it again"))
 }
 
 pub(crate) fn page_path(endpoint: &str, args: &Map<String, Value>) -> Result<String, String> {
@@ -120,23 +204,314 @@ pub(crate) fn page_path(endpoint: &str, args: &Map<String, Value>) -> Result<Str
     Ok(format!("/api/v1/{endpoint}?{}", query.finish()))
 }
 
+fn device_path(base: &str, filters: &Map<String, Value>) -> Result<String, String> {
+    let mut path = base.to_owned();
+    if !filters.is_empty() {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        for (key, value) in filters {
+            query.append_pair(key, value.as_str().ok_or("Invalid device filter.")?);
+        }
+        path.push('?');
+        path.push_str(&query.finish());
+    }
+    Ok(path)
+}
+
+pub(crate) fn check_explain(filters: &Map<String, Value>) -> Result<(), &'static str> {
+    let mut fields = filters.clone();
+    if let Some(value) = fields.remove("require") {
+        tether_hub_link::device_filter::Requirements::parse(value.as_str().unwrap_or_default())?;
+    }
+    let session = fields.remove("sessionId");
+    let revision = fields.remove("revision");
+    if (revision.is_some() && session.is_none())
+        || session.iter().chain(&revision).any(|id| {
+            !id.as_str()
+                .is_some_and(crate::fleet_mcp::devices::valid_session)
+        })
+    {
+        return Err("Check the session ID and revision.");
+    }
+    tether_hub_link::device_filter::DeviceFilter::parse(&fields)?;
+    Ok(())
+}
+
+pub fn explain(client: &HttpClient, filters: &Map<String, Value>) -> Result<Value, Problem> {
+    check_explain(filters)?;
+    let result = page(client, &device_path("/api/v1/devices/explain", filters)?)?;
+    if !matches!(
+        result["status"].as_str(),
+        Some("ready" | "busy" | "incompatible" | "unknown")
+    ) || !result["advice"].is_string()
+    {
+        return Err(unreadable("Invalid device readiness report."));
+    }
+    Ok(result)
+}
+
+/// What the hub says about this client's own token (`GET /api/v1/token`).
+pub fn token_status(client: &HttpClient) -> Result<Value, Problem> {
+    let bytes = client
+        .get_hub("/api/v1/token", "application/json", 2 * 1024 * 1024)
+        .map_err(|problem| {
+            if problem.status == Some(404) {
+                Problem::new(
+                    Code::HubTooOld,
+                    format!(
+                        "This hub cannot describe a token. Update it to a version newer than {}.",
+                        tether_hub_link::client::LAST_HUB_WITHOUT_CODES
+                    ),
+                )
+            } else {
+                problem
+            }
+        })?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(|status| status["kind"].is_string() && status["scope"].is_string())
+        .ok_or_else(|| unreadable("Invalid token report."))
+}
+
+fn plain(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.chars().filter(|ch| !ch.is_control()).collect(),
+        Value::Number(number) => number.to_string(),
+        _ => "-".into(),
+    }
+}
+
+fn moment(value: &Value) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(value.as_i64()?, 0)?;
+    Some(at.format("%Y-%m-%d %H:%M UTC").to_string())
+}
+
+/// [`token_status`] for a person.
+pub fn describe_token(origin: &str, status: &Value) -> String {
+    let mut lines = vec![
+        format!(
+            "Hub      {origin} (version {})",
+            plain(&status["hub"]["version"])
+        ),
+        format!("Token    {}", plain(&status["label"])),
+        format!("Scope    {}", plain(&status["scope"])),
+        format!(
+            "Expires  {}",
+            moment(&status["expiresAt"]).unwrap_or_else(|| "never".into())
+        ),
+    ];
+    if status["kind"] == "device" {
+        match status["pools"].as_array().map(Vec::as_slice) {
+            None => lines.push("Pools    every Mac that serves agents".into()),
+            Some([]) => lines.push("Pools    none: this token may use no Mac".into()),
+            Some(pools) => lines.extend(pools.iter().enumerate().map(|(index, pool)| {
+                format!(
+                    "{}{} ({})",
+                    if index == 0 { "Pools    " } else { "         " },
+                    plain(&pool["host"]),
+                    plain(&pool["mode"])
+                )
+            })),
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// What an explanation says beside its table of devices, for a person: the devices the caller
+/// holds, the Macs that are not simply there, and what there is when nothing matched. An older
+/// hub sends none of it.
+pub fn describe_explanation(report: &Value) -> String {
+    let mut lines = Vec::new();
+    let account = &report["slots"]["account"];
+    let devices = |count| if count == 1 { "device" } else { "devices" };
+    if let Some(held) = account["held"].as_u64() {
+        lines.push(match account["limit"].as_u64() {
+            Some(limit) => format!("Your account holds {held} of {limit} {}.", devices(limit)),
+            None => format!(
+                "Your account holds {held} {}, without a limit.",
+                devices(held)
+            ),
+        });
+    }
+    for host in report["hosts"].as_array().into_iter().flatten() {
+        let name = plain(&host["host"]);
+        match host["state"].as_str() {
+            Some("offline") => lines.push(match moment(&host["seenAt"]) {
+                Some(seen) => format!("{name} is not connected. Last seen {seen}."),
+                None => format!("{name} is not connected."),
+            }),
+            Some("paused") => lines.push(format!("{name} takes no new agents now.")),
+            Some("online") => {
+                if host["capacity"] == "full" {
+                    lines.push(format!("{name} has no room for another device now."));
+                }
+                for platform in host["platforms"].as_array().into_iter().flatten() {
+                    if platform["available"] == false {
+                        let system = match platform["platform"].as_str() {
+                            Some("ios") => "iOS".to_owned(),
+                            Some("android") => "Android".to_owned(),
+                            _ => plain(&platform["platform"]),
+                        };
+                        lines.push(match moment(&platform["since"]) {
+                            Some(since) => format!("{name} cannot run {system} since {since}."),
+                            None => format!("{name} cannot run {system}."),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(kinds) = report["available"]
+        .as_array()
+        .filter(|kinds| !kinds.is_empty())
+    {
+        lines.push("Available instead:".into());
+        lines.extend(kinds.iter().map(|kind| {
+            format!(
+                "  {} {}, {}",
+                plain(&kind["platform"]),
+                plain(&kind["osVersion"]),
+                plain(&kind["model"])
+            )
+        }));
+    }
+    lines.into_iter().map(|line| line + "\n").collect()
+}
+
+pub fn active_bookings(client: &HttpClient, run: Option<&str>) -> Result<Value, Problem> {
+    let mut path = "/api/v1/bookings/active".to_owned();
+    if let Some(run) = run {
+        tether_hub_link::dial::booking_timestamp(run)
+            .ok_or("Use a run ID from bookings new-id.")?;
+        path.push_str("?runId=");
+        path.push_str(run);
+    }
+    booking_report(client, &path)
+}
+
+pub fn booking_stats(client: &HttpClient) -> Result<Value, Problem> {
+    booking_report(client, "/api/v1/bookings/stats")
+}
+
+/// This token's finished bookings since a duration ago (`24h`, `7d`), from the hub's history,
+/// which outlives restarts. A hub without the history refuses the query.
+pub fn booking_history(client: &HttpClient, since: &str) -> Result<Value, Problem> {
+    let valid = since.len() <= 8
+        && since.len() >= 2
+        && since.bytes().rev().skip(1).all(|b| b.is_ascii_digit())
+        && matches!(since.as_bytes()[since.len() - 1], b'm' | b'h' | b'd');
+    if !valid {
+        return Err("Give --since as a duration such as 90m, 24h or 7d.".into());
+    }
+    let path = format!("/api/v1/bookings/stats?since={since}");
+    let bytes = client
+        .get_hub(&path, "application/json", 256 * 1024)
+        .map_err(|problem| {
+            // Such a hub reads the query as a wrong one, and gives no code.
+            if problem.status == Some(400) && !problem.refusal.named {
+                Problem::new(
+                    Code::HubTooOld,
+                    "This hub keeps no booking history yet; update it, or leave out --since.",
+                )
+            } else {
+                problem
+            }
+        })?;
+    let report: Value =
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("Invalid booking report."))?;
+    if !report["grants"].is_u64() {
+        return Err(unreadable("Invalid booking report."));
+    }
+    Ok(report)
+}
+
+fn booking_report(client: &HttpClient, path: &str) -> Result<Value, Problem> {
+    let bytes = client.get_hub(path, "application/json", 2 * 1024 * 1024)?;
+    let report: Value =
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("Invalid booking report."))?;
+    if !report["items"].is_array() {
+        return Err(unreadable("Invalid booking report."));
+    }
+    Ok(report)
+}
+
+pub fn booking_id() -> String {
+    format!(
+        "{}-{}",
+        chrono::Utc::now().timestamp(),
+        uuid::Uuid::new_v4()
+    )
+}
+
+pub(crate) fn booking_wait(value: &Value) -> Result<u64, &'static str> {
+    value
+        .as_u64()
+        .filter(|v| (1..=5).contains(v))
+        .ok_or("Wait 1 to 5 seconds for booking status.")
+}
+
+/// One HTTP operation. On an uncertain creation response, look up the
+/// caller's original ID. Never create a different selection implicitly.
+pub fn booking(
+    client: &HttpClient,
+    action: &str,
+    id: &str,
+    selection: Value,
+) -> Result<Value, Problem> {
+    tether_hub_link::dial::booking_timestamp(id).ok_or("Use an ID from bookings new-id.")?;
+    if let Some(run) = selection.get("runId") {
+        run.as_str()
+            .and_then(tether_hub_link::dial::booking_timestamp)
+            .ok_or("Use a run ID from bookings new-id.")?;
+    }
+    let path = format!("/api/v1/bookings/{id}");
+    let bytes = match action {
+        "create" => client.post_booking(
+            &path,
+            selection.to_string().into_bytes(),
+            http::StatusCode::OK,
+            crate::http_client::BOOKING_TIMEOUT,
+        )?,
+        "renew" => client.post_booking(
+            &format!("{path}/renew"),
+            selection.to_string().into_bytes(),
+            http::StatusCode::OK,
+            crate::http_client::RENEWAL_TIMEOUT,
+        )?,
+        "cancel" | "close-run" => {
+            client.post_hub(&format!("{path}/{action}"), vec![], http::StatusCode::OK)?
+        }
+        "status" => {
+            let path = match selection.get("waitSeconds") {
+                None => path,
+                Some(value) => format!("{path}?wait={}", booking_wait(value)?),
+            };
+            client.get_hub(&path, "application/json", 16384)?
+        }
+        _ => return Err("Unknown booking operation.".into()),
+    };
+    let mut receipt: Value =
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("Invalid booking receipt."))?;
+    if !receipt["status"].is_string() {
+        return Err(unreadable("Invalid booking receipt."));
+    }
+    receipt[if action == "close-run" {
+        "runId"
+    } else {
+        "requestId"
+    }] = Value::String(id.to_owned());
+    Ok(receipt)
+}
+
 pub fn list(
     client: &HttpClient,
     collection: &str,
     filters: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, Problem> {
     let path = match collection {
         "devices" => {
             let filter = tether_hub_link::device_filter::DeviceFilter::parse(filters)?;
-            let mut path = "/api/v1/devices".to_owned();
-            if !filters.is_empty() {
-                let mut query = form_urlencoded::Serializer::new(String::new());
-                for (key, value) in filters {
-                    query.append_pair(key, value.as_str().ok_or("Invalid device filter.")?);
-                }
-                path.push('?');
-                path.push_str(&query.finish());
-            }
+            let path = device_path("/api/v1/devices", filters)?;
             // Older hubs ignore query strings. Never silently broaden a selection.
             let mut result = page(client, &path)?;
             if let Some(items) = result["items"].as_array_mut() {
@@ -150,7 +525,7 @@ pub fn list(
     page(client, &path)
 }
 
-pub(crate) fn page(client: &HttpClient, path: &str) -> Result<Value, String> {
+pub(crate) fn page(client: &HttpClient, path: &str) -> Result<Value, Problem> {
     let bytes = client.get_hub(path, "application/json", 2 * 1024 * 1024)?;
     serde_json::from_slice::<Value>(&bytes)
         .ok()
@@ -159,5 +534,55 @@ pub(crate) fn page(client: &HttpClient, path: &str) -> Result<Value, String> {
                 .as_array()
                 .is_some_and(|items| items.iter().all(Value::is_object))
         })
-        .ok_or_else(|| "Invalid fleet report.".into())
+        .ok_or_else(|| unreadable("Invalid fleet report."))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_token_and_an_explanation_read_as_sentences() {
+        let status = json!({
+            "kind": "device", "scope": "devices", "label": "CI\u{7}", "expiresAt": 1_800_000_000,
+            "pools": [{"host": "Studio", "mode": "shared"}, {"host": "Mini", "mode": "single_use"}],
+            "hub": {"version": "1.2.3"},
+        });
+        assert_eq!(
+            describe_token("https://example.com", &status),
+            "Hub      https://example.com (version 1.2.3)\nToken    CI\nScope    devices\n\
+             Expires  2027-01-15 08:00 UTC\nPools    Studio (shared)\n         Mini (single_use)\n"
+        );
+        let report = json!({
+            "slots": {"account": {"held": 1, "limit": 2}},
+            "hosts": [
+                {"host": "Studio", "state": "offline", "seenAt": 1_800_000_000},
+                {"host": "Mini", "state": "online", "capacity": "full", "platforms": [
+                    {"platform": "ios", "available": false, "since": 1_800_000_000},
+                    {"platform": "android", "available": null, "since": 1_800_000_000},
+                ]},
+            ],
+            "available": [{"platform": "iOS", "osVersion": "26.0", "model": "Test iPhone"}],
+        });
+        assert_eq!(
+            describe_explanation(&report),
+            "Your account holds 1 of 2 devices.\n\
+             Studio is not connected. Last seen 2027-01-15 08:00 UTC.\n\
+             Mini has no room for another device now.\n\
+             Mini cannot run iOS since 2027-01-15 08:00 UTC.\n\
+             Available instead:\n  iOS 26.0, Test iPhone\n"
+        );
+        // An older hub's answer has none of it.
+        assert_eq!(describe_explanation(&json!({"items": []})), "");
+        for (held, limit, said) in [
+            (1, None, "Your account holds 1 device, without a limit."),
+            (2, None, "Your account holds 2 devices, without a limit."),
+            (1, Some(1), "Your account holds 1 of 1 device."),
+        ] {
+            let slots = json!({"slots": {"account": {"held": held, "limit": limit}}});
+            assert_eq!(describe_explanation(&slots).trim_end(), said);
+        }
+    }
 }

@@ -2,6 +2,12 @@ import Foundation
 import TetherCore
 internal import TetherCoreFFI
 
+private extension ReviewVersion {
+    var ffi: FfiReviewVersion {
+        FfiReviewVersion(id: id, deviceId: deviceId, editToken: editToken)
+    }
+}
+
 /// Bridges Tether's UI `ReviewHostProvider` (`ReviewCenter`) to the Rust core's `FfiReviewHost`.
 final class ReviewHostAdapter: FfiReviewHost {
     private let provider: any ReviewHostProvider
@@ -56,7 +62,7 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
     private let decoder = JSONDecoder()
 
     public init(folder: URL? = nil, server: TetherAgentServer? = nil) {
-        self.store = FfiReviewStore(rootPath: folder?.filePath)
+        self.store = FfiReviewStore(rootPath: (folder ?? Tether.identity.reviewsDirectory()).filePath)
         self.server = server
         let changes = self.changes
         store.observe(observer: ReviewObserverAdapter { changes.send(()) })
@@ -116,6 +122,8 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
             deviceId: draft.deviceId,
             deviceName: draft.deviceName,
             deviceKind: draft.deviceKind,
+            expectedRevision: draft.expectedRevision,
+            deviceGeneration: draft.deviceGeneration,
             requestedBy: draft.requestedBy,
             prompt: draft.prompt,
             outcome: draft.outcome,
@@ -135,11 +143,11 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
     }
 
     public func setNoteStatus(
-        reviewID: String, note: Int, status: ReviewNoteStatus, reopenComment: String?
+        version: ReviewVersion, note: Int, status: ReviewNoteStatus, reopenComment: String?
     ) async throws -> ReviewRecord {
         do {
             let resultJSON = try store.setNoteStatus(
-                reviewId: reviewID,
+                version: version.ffi,
                 note: UInt32(clamping: max(1, note)),
                 status: status.rawValue,
                 reopenComment: reopenComment
@@ -150,24 +158,24 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
         }
     }
 
-    public func deleteReview(id: String) async throws {
+    public func deleteReview(_ version: ReviewVersion) async throws {
         do {
-            try store.deleteReview(reviewId: id)
+            try store.deleteReview(version: version.ffi)
         } catch let error as FfiReviewError {
             throw ReviewServiceError(error.localizedDescription)
         }
     }
 
-    public func copyPrompt(for reviewID: String) async -> String? {
-        store.copyPrompt(id: reviewID)
+    public func copyPrompt(for version: ReviewVersion) async -> String? {
+        store.copyPrompt(version: version.ffi)
     }
 
     public func imageURL(reviewID: String, filename: String) -> URL {
         reviewsFolder.appending(path: reviewID, directoryHint: .isDirectory).appending(path: filename)
     }
 
-    public func imageData(reviewID: String, filename: String) -> Data? {
-        try? Data(contentsOf: imageURL(reviewID: reviewID, filename: filename))
+    public func imageData(version: ReviewVersion, filename: String) -> Data? {
+        store.editorImage(version: version.ffi, filename: filename)
     }
 
     public func snapshotElements(deviceID: DeviceID, tree: UIElement) async -> [ReviewElementAnchor] {
@@ -176,6 +184,10 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
             if !anchors.isEmpty { return anchors }
         }
         return LocalElementAnchors.flatten(tree)
+    }
+
+    public func discardScreen(deviceID: DeviceID) {
+        store.discardScreen(deviceId: deviceID.rawValue)
     }
 
     public func updates() -> AsyncStream<Void> {
@@ -194,6 +206,8 @@ public final class LiveReviewService: ReviewService, @unchecked Sendable {
         var deviceId: String
         var deviceName: String
         var deviceKind: String
+        var expectedRevision: String?
+        var deviceGeneration: String?
         var requestedBy: String?
         var prompt: String?
         var outcome: ReviewOutcome

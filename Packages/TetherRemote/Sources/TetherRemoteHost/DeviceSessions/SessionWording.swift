@@ -48,6 +48,10 @@ public enum SessionWording {
         switch reason {
         case .anotherStarting: "Another device is starting on this Mac; yours is next."
         case .lowMemory: "This Mac is short of memory; your device starts as soon as some is free, within a minute."
+        case .iosLimit: "This Mac runs as many simulators as it allows; yours starts if one stops within a minute."
+        case .androidLimit: "This Mac runs as many Android emulators as it allows; yours starts if one stops within a minute."
+        case .runningLimit: "This Mac runs as many simulators and emulators as it allows; yours starts if one stops within a minute."
+        case .memoryBudget: "What runs on this Mac leaves too little of its memory; your device starts if one stops within a minute."
         }
     }
 
@@ -58,6 +62,7 @@ public enum SessionWording {
         return switch reason {
         case .anotherStarting: "It waited \(time) for another device on this Mac to start first."
         case .lowMemory: "It waited \(time) for this Mac to free some memory."
+        case .iosLimit, .androidLimit, .runningLimit, .memoryBudget: "It waited \(time) for another device on this Mac to stop."
         }
     }
 
@@ -68,15 +73,28 @@ public enum SessionWording {
             "Another device is still starting on this Mac, and only one starts at a time. Nothing was started. Try again in about 30 seconds."
         case .lowMemory:
             "This Mac is critically short of memory, so it starts no device now. Nothing was started. Try again in about 30 seconds, or use another Mac."
+        case .iosLimit, .androidLimit, .runningLimit, .memoryBudget: startLimit(reason)
         }
     }
 
+    /// The same sentence the device registry refuses a start with, reason first (`StartLimit`).
+    private static func startLimit(_ reason: StartWaitReason) -> String {
+        let what = switch reason {
+        case .iosLimit: "This Mac already runs as many simulators as it allows."
+        case .androidLimit: "This Mac already runs as many Android emulators as it allows."
+        case .memoryBudget: "What runs on this Mac leaves too little of its memory for this device."
+        default: "This Mac already runs as many simulators and emulators as it allows."
+        }
+        return "\(reason.rawValue): \(what) Nothing was started. Try again when a device has stopped."
+    }
+
     /// Active Fleet leases and devices that cannot be safely reclaimed still count.
-    /// `weight` is what the kept devices count for, `adding` what the new one would.
-    static func agentCap(devices: Int, weight: Int, adding: Int, cap: Int) -> String {
+    /// `weight` is what the kept devices count for, `adding` what the new one would, both in
+    /// quarters of a device.
+    static func agentCap(devices: Int, weight: Int, adding: Int, cap: Int, note: String) -> String {
         let kept = devices == 1 ? "1 device" : "\(devices) devices"
-        let counted = weight == devices && adding == 1 ? "" : " (an Android emulator counts as two)"
-        return "Agents already keep \(kept) started on this Mac, and it allows them \(cap)\(counted). "
+        let counted = weight == devices * 4 && adding == 4 ? "" : " (\(note))"
+        return "agent_limit: Agents already keep \(kept) started on this Mac, and it allows them \(cap)\(counted). "
             + "Too few idle devices can be released safely. Call release_device on one you are done with, then try again."
     }
 

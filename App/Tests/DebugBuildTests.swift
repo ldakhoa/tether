@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TetherAgent
 import TetherCore
 import TetherDiagnostics
 import TetherPhysical
@@ -17,6 +18,15 @@ struct DebugBuildTests {
         #expect(Tether.identity.mcpSocketURL().path(percentEncoded: false).hasSuffix("/Library/Application Support/Tether Debug/mcp.sock"))
         #expect(KeychainPasscodeStore.appService == "dev.tether.Tether.debug.device-passcodes")
         #expect(HeadlessOptions.logPath == "Library/Logs/Tether Debug/Headless.log")
+    }
+
+    @Test func defaultReviewsStayWithTheRunningBuild() {
+        // Only compare paths. No review needs to be read or written.
+        let folder = LiveReviewService().reviewsFolder
+        #expect(folder.standardizedFileURL == Tether.identity.reviewsDirectory().standardizedFileURL)
+        #expect(folder.standardizedFileURL != TetherIdentity.release.reviewsDirectory().standardizedFileURL)
+        #expect(LiveReviewService.defaultFolder(for: Tether.identity, support: support)
+            == Tether.identity.reviewsDirectory(base: support))
     }
 
     @Test func aDebugBuildNeverUpdates() {

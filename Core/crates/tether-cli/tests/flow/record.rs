@@ -533,14 +533,14 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
     assert_eq!(
         before["expectations"],
         json!([
-            {"group":"appear","entry":1,"before":true,"numeric":false},
-            {"group":"gone","entry":1,"before":true,"numeric":false}
+            {"group":"appear","entry":1,"before":true,"numeric":false,"line":3},
+            {"group":"gone","entry":1,"before":true,"numeric":false,"line":3}
         ])
     );
     assert_eq!(
         after["expectations"],
         json!([
-            {"group":"appear","entry":1,"before":false,"numeric":true}
+            {"group":"appear","entry":1,"before":false,"numeric":true,"line":3}
         ])
     );
     assert!(

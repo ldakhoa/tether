@@ -195,7 +195,14 @@ public actor DriverManager {
     /// took about 50 s in testing.
     public var startTimeout: Duration = .seconds(240)
 
-    public init(destination: DriverDestination, configuration: DriverConfiguration = .fromEnvironment()) {
+    /// Called each time the runner answers after a start.
+    private let onStart: @Sendable () -> Void
+
+    public init(
+        destination: DriverDestination, configuration: DriverConfiguration = .fromEnvironment(),
+        onStart: @escaping @Sendable () -> Void = {}
+    ) {
+        self.onStart = onStart
         self.destination = destination
         self.configuration = configuration
     }
@@ -498,6 +505,7 @@ public actor DriverManager {
                     if let info = try? await candidate.info(timeout: .seconds(5)), info.version == DriverWire.version {
                         client = candidate
                         status = .running(port: line.port, host: host)
+                        onStart()
                         return candidate
                     }
                 }

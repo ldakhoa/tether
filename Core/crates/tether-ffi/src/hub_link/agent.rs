@@ -9,23 +9,29 @@ use tether_core::device::{PinchPath, with_cancellation};
 use tether_core::device_holds::DeviceHolds;
 use tether_core::host::AgentClient;
 use tether_core::model::{DeviceKind, DevicePlatform, DeviceState, Point, Size};
+use tether_core::terminal::NOBODY_HERE_PREFIX;
 use tether_core::tools::exec::observe_gesture;
 use tether_core::tools::reach;
 use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
+use tether_core::tools::session::{BuildRestartFailure, BuildRestartStep};
 use tether_core::tools::{Content, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use tether_hub_link::agent::build::Staged;
 use tether_hub_link::agent::local;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
     Admission, CAPTURE_READY, ClaimError, DeviceAgent, INSTALL_DECLINED, INSTALL_NEEDS_APPROVAL,
-    NETWORK_READY, PREPARE_CAPTURE, PREPARE_NETWORK, Reply, Request, VIDEO_BYTES, VIDEO_CHUNK,
+    NETWORK_READY, PREPARE_CAPTURE, PREPARE_NETWORK, RESTART_DECLINED, RESTART_NEEDS_APPROVAL,
+    RESTART_NO_TURN, RESTART_UNANSWERED, Rebuilt, Reply, Request, VIDEO_BYTES, VIDEO_CHUNK,
     VIDEO_READ, VIDEO_START, VIDEO_STOP,
 };
+use tether_hub_link::capacity::StartLimit;
 use tether_hub_link::watch::{FRAME_LIMIT, FrameSize};
 use tokio_util::sync::CancellationToken;
 
 use crate::device_holds::FfiStartAnswer;
 
+use super::lease_files::link_end;
+use super::ports::FfiDevicePorts;
 use super::{
     FfiAgentAccess, FfiAgentRequest, FfiFlowVideoRequest, FfiFlowVideoResult, FfiHubLinkHost,
 };
@@ -36,6 +42,8 @@ tokio::task_local! {
 
 struct FlowStart {
     restart: bool,
+    /// Whether the client knows the reasons that came with a Mac's limits.
+    limits: bool,
     wait: Cell<Option<Admission>>,
 }
 
@@ -43,10 +51,56 @@ struct Lease {
     host: Arc<dyn FfiHubLinkHost>,
     device: String,
     owner: String,
+    /// Set when `device` is an enrolled lab phone. The Swift host's device sessions hold it as
+    /// they hold a simulator; the lab checks the phone and marks it before that hold, and cleans
+    /// it after the device sessions let it go.
+    lab: Option<LabLease>,
+}
+
+const LAB_HOLD_ENDED: &str = "The lab hold ended.";
+const LAB_NOT_AVAILABLE: &str = "The lab phone is not available. Try again shortly.";
+const LAB_STAYS_ON: &str = "A lab phone stays on. Tether does not boot, restart or shut it down.";
+
+struct LabLease {
+    host: Arc<tether_core::lab::LabHost>,
+    alias: String,
 }
 
 impl Lease {
     async fn access(&self, request: FfiAgentRequest) -> Result<(), ClaimError> {
+        if let Some(lab) = &self.lab {
+            match request {
+                FfiAgentRequest::Claim => {
+                    // The lab check and its hold marker come first, so a phone that is not
+                    // ready is never held, and a host stopped from here on cleans it.
+                    lab.host
+                        .begin_hold(&lab.alias, &self.owner)
+                        .await
+                        .map_err(|sentence| ClaimError::Refused(sentence.into()))?;
+                    let granted = self.swift(request).await;
+                    if granted.is_err() {
+                        lab.host.abort_hold(&lab.alias, &self.owner);
+                    }
+                    // The device sessions' own sentence may name the phone as its owner did.
+                    return granted.map_err(|error| match error {
+                        ClaimError::Refused(_) => ClaimError::Refused(LAB_NOT_AVAILABLE.into()),
+                        waiting => waiting,
+                    });
+                }
+                FfiAgentRequest::Renew | FfiAgentRequest::VerifyBooted => {
+                    if !lab.host.holds(&self.device, &self.owner) {
+                        return Err(ClaimError::Refused(LAB_HOLD_ENDED.into()));
+                    }
+                    return self.swift(FfiAgentRequest::Renew).await;
+                }
+                _ => return Err(ClaimError::Refused(LAB_STAYS_ON.into())),
+            }
+        }
+        self.swift(request).await
+    }
+
+    /// The Swift host's device sessions: the one hold of a device, real or virtual.
+    async fn swift(&self, request: FfiAgentRequest) -> Result<(), ClaimError> {
         match self
             .host
             .agent_access(self.device.clone(), self.owner.clone(), request)
@@ -58,6 +112,15 @@ impl Lease {
             FfiAgentAccess::AnotherStarting => Err(ClaimError::Waiting(Admission::AnotherStarting)),
             FfiAgentAccess::LowMemory => Err(ClaimError::Waiting(Admission::LowMemory)),
             FfiAgentAccess::Capacity => Err(ClaimError::Waiting(Admission::Capacity)),
+            FfiAgentAccess::Limit { reason } => {
+                let typed = FLOW_START
+                    .try_with(|start| start.limits)
+                    .unwrap_or_default();
+                Err(ClaimError::Waiting(
+                    StartLimit::from_reason(&reason)
+                        .map_or(Admission::Capacity, |limit| limit.admission(typed)),
+                ))
+            }
         }
     }
 }
@@ -79,6 +142,9 @@ impl DeviceHolds for Lease {
 
     async fn begin_start(&self, device_id: &str) -> Result<Option<String>, String> {
         self.agent_call(device_id).await?;
+        if self.lab.is_some() {
+            return Err(LAB_STAYS_ON.into());
+        }
         let Ok(restart) = FLOW_START.try_with(|start| start.restart) else {
             return match self
                 .host
@@ -104,6 +170,15 @@ impl DeviceHolds for Lease {
         }
     }
 
+    async fn start_refusal(&self, device_id: &str, restart: bool) -> Option<String> {
+        if device_id != self.device {
+            return Some("Another device was requested.".into());
+        }
+        self.host
+            .agent_start_refusal(self.device.clone(), self.owner.clone(), restart)
+            .await
+    }
+
     async fn end_start(&self, device_id: &str) {
         self.host
             .end_agent_start(device_id.into(), self.owner.clone())
@@ -118,6 +193,11 @@ struct RemoteAgent {
     screen: Mutex<Option<Screen>>,
     watch_size: FrameSize,
     recording: AtomicBool,
+    /// Whether this Mac lets anyone watch its devices live.
+    watching: bool,
+    /// None unless the Mac's owner lets agents use the ports of their devices.
+    ports: Option<Arc<dyn FfiDevicePorts>>,
+    start_seconds: u64,
 }
 
 struct Screen {
@@ -148,21 +228,48 @@ impl Screen {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open(
     host: Arc<dyn FfiHubLinkHost>,
     tools: Arc<ToolHost>,
     device: String,
     watch_size: FrameSize,
+    lab: Option<Arc<tether_core::lab::LabHost>>,
+    watching: bool,
+    ports: Option<Arc<dyn FfiDevicePorts>>,
+    start_seconds: u64,
 ) -> Option<Arc<dyn DeviceAgent>> {
     // Fleet requires a Mac configured to manage device holds.
     tools.holds.as_ref()?;
     let client = AgentClient::new("Fleet agent");
+    // The hub names a lab phone by its alias only. The enrollment file maps it to the ID the
+    // tools use; a real device ID from the hub is never looked up.
+    let (device, lab) = match lab {
+        Some(lab) if tether_hub_link::lab::valid_alias(&device) => {
+            let phone = lab.resolve(&device)?;
+            (
+                phone.id,
+                Some(LabLease {
+                    host: lab,
+                    alias: device,
+                }),
+            )
+        }
+        _ => (device, None),
+    };
+    let held: Option<Arc<dyn tether_core::lab::HeldPhones>> = lab.as_ref().map(|lab| {
+        Arc::new(tether_core::lab::hold::LeaseHold {
+            host: lab.host.clone(),
+            lease: client.id.clone(),
+        }) as Arc<dyn tether_core::lab::HeldPhones>
+    });
     let lease = Arc::new(Lease {
         host,
         device: device.clone(),
         owner: client.id.clone(),
+        lab,
     });
-    let session = ToolSession::new(tools.clone(), client).pin_virtual_device(device, lease.clone());
+    let session = ToolSession::new(tools.clone(), client).pin_device(device, lease.clone(), held);
     Some(Arc::new(RemoteAgent {
         lease,
         tools,
@@ -170,6 +277,9 @@ pub(super) fn open(
         screen: Mutex::default(),
         watch_size,
         recording: AtomicBool::new(false),
+        watching,
+        ports,
+        start_seconds,
     }))
 }
 
@@ -185,6 +295,133 @@ fn install_reply(result: Result<ToolOutput, ToolFailure>) -> Reply {
             failed(INSTALL_NEEDS_APPROVAL)
         }
         _ => failed("Install failed. Check the build, device and approval on the Mac."),
+    }
+}
+
+/// Whether `app` is on the device and did not come with its system.
+fn by_a_person(apps: &[tether_core::model::AppInfo], app: &str) -> bool {
+    apps.iter()
+        .any(|item| item.bundle_id == app && !item.is_system_app)
+}
+
+/// What `open_url` says when nobody answered the request to ask a person, however it is worded.
+const NOBODY_ANSWERED: &str =
+    "Nobody answered the request to open the address in time, so it did not run.";
+
+/// The fixed sentence for an `open_url` or `terminate_app` that did not run for a reason the
+/// person can act on: they declined it, nobody could be asked, or the hold ended.
+fn app_control_failure(result: &Result<ToolOutput, ToolFailure>) -> Option<Reply> {
+    use tether_hub_link::agent::{
+        APP_CONTROL_DECLINED, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY,
+    };
+    match result {
+        Err(ToolFailure::Denied(message)) if message.starts_with("The user declined") => {
+            Some(failed(APP_CONTROL_DECLINED))
+        }
+        Err(ToolFailure::Denied(_)) => Some(failed(APP_CONTROL_HOLD_ENDED)),
+        Err(ToolFailure::Failed(message))
+            if message.starts_with(tether_core::terminal::NOBODY_HERE_PREFIX)
+                || message.starts_with("Nobody answered the request") =>
+        {
+            Some(failed(APP_CONTROL_NOBODY))
+        }
+        _ => None,
+    }
+}
+
+/// How the Mac's sessions begin the refusal to restart an emulator
+/// (`DeviceSessions.emulatorRestartRefusal`); other refusals can name a device, whatever it is called.
+const EMULATOR_RESTART_REFUSAL: &str = "Only a simulator can be restarted this way;";
+const RESTART_EMULATOR: &str = "This Mac restarts only simulators for agents; shut the Android emulator down and start it again. Nothing was restarted.";
+
+/// The answer to a restart with a build: only fixed sentences, each naming the step that
+/// stopped it and what state that leaves. `changed` says whether a step touched the device, so
+/// the circuit forgets the installation only then.
+fn restart_reply(result: Result<ToolOutput, BuildRestartFailure>) -> Rebuilt {
+    let failure = match result {
+        Ok(output) if !output.is_error => {
+            return Rebuilt {
+                reply: Reply::Done {
+                    text: "Restarted with the build: installed again, app data cleared, launched."
+                        .into(),
+                },
+                changed: true,
+            };
+        }
+        Ok(_) => {
+            return Rebuilt {
+                reply: failed("The restart with the build failed. Check the device state."),
+                changed: true,
+            };
+        }
+        Err(failure) => failure,
+    };
+    let BuildRestartFailure {
+        step,
+        failure,
+        changed,
+        end: _,
+    } = failure;
+    Rebuilt {
+        reply: failed(restart_sentence(step, &failure)),
+        changed,
+    }
+}
+
+fn restart_sentence(step: BuildRestartStep, failure: &ToolFailure) -> &'static str {
+    match step {
+        BuildRestartStep::Approval => {
+            return match failure {
+                ToolFailure::Denied(_) => RESTART_DECLINED,
+                ToolFailure::Failed(message) if message.starts_with(NOBODY_HERE_PREFIX) => {
+                    RESTART_NEEDS_APPROVAL
+                }
+                ToolFailure::Failed(message) if message.starts_with("Nobody answered") => {
+                    RESTART_UNANSWERED
+                }
+                ToolFailure::Cancelled => "Cancelled. Nothing was restarted.",
+                _ => {
+                    "The device cannot restart with this build now. Check that it is running. Nothing was restarted."
+                }
+            };
+        }
+        BuildRestartStep::Turn => {
+            return match failure {
+                ToolFailure::Failed(message) | ToolFailure::Denied(message)
+                    if message.starts_with(EMULATOR_RESTART_REFUSAL) =>
+                {
+                    RESTART_EMULATOR
+                }
+                _ => RESTART_NO_TURN,
+            };
+        }
+        _ => {}
+    }
+    if matches!(failure, ToolFailure::Denied(_)) {
+        return match step {
+            BuildRestartStep::Restart => {
+                "The hold ended before the restart. Nothing was restarted."
+            }
+            BuildRestartStep::Install => {
+                "The hold ended after the restart. The build was not installed again."
+            }
+            BuildRestartStep::Clear => {
+                "The hold ended after the install. The app's data was not cleared."
+            }
+            _ => "The hold ended after the app's data was cleared. The app was not launched.",
+        };
+    }
+    match step {
+        BuildRestartStep::Restart => {
+            "The restart step failed. Check the device state. The build was not installed again."
+        }
+        BuildRestartStep::Install => {
+            "The install step failed after the restart. The device is running; the app's data was not cleared."
+        }
+        BuildRestartStep::Clear => {
+            "The clear step failed after the install. The app was not launched."
+        }
+        _ => "The launch step failed. The build is installed again and the app's data is cleared.",
     }
 }
 
@@ -211,6 +448,21 @@ fn video_request(request: &Request) -> Option<FfiFlowVideoRequest> {
 }
 
 impl RemoteAgent {
+    /// The one check for the leased device, shared with every tool call of the session: a
+    /// simulator or emulator, or the enrolled lab phone this lease holds now.
+    async fn device(&self) -> Option<tether_core::model::DeviceDescriptor> {
+        self.session.pinned_device(&self.lease.device).await
+    }
+
+    /// What the hub hears when the device is missing.
+    fn missing(&self) -> &'static str {
+        if self.lease.lab.is_some() {
+            "The phone is not available to Tether's tools."
+        } else {
+            "No such virtual device."
+        }
+    }
+
     async fn prepare_flow(&self, cancel: CancellationToken, capture: bool) -> Result<(), Reply> {
         let prepare = with_cancellation(cancel.clone(), async {
             if capture {
@@ -282,10 +534,26 @@ impl RemoteAgent {
 
 #[async_trait]
 impl DeviceAgent for RemoteAgent {
+    fn allows_watching(&self) -> bool {
+        self.watching
+    }
+
+    fn start_seconds(&self) -> u64 {
+        self.start_seconds
+    }
+
     async fn claim(&self) -> Result<(), ClaimError> {
-        let id = &self.lease.device;
-        if self.tools.registry.exact_virtual_device(id).await.is_none() {
-            return Err("No such virtual device.".into());
+        if self.lease.lab.is_some() {
+            // The lab checks the phone and writes its hold marker before anything touches it.
+            self.lease.access(FfiAgentRequest::Claim).await?;
+            if self.device().await.is_none() {
+                self.release().await;
+                return Err(self.missing().into());
+            }
+            return Ok(());
+        }
+        if self.device().await.is_none() {
+            return Err(self.missing().into());
         }
         self.lease.access(FfiAgentRequest::Claim).await
     }
@@ -296,7 +564,7 @@ impl DeviceAgent for RemoteAgent {
 
     async fn frame(&self) -> Option<Vec<u8>> {
         let device = &self.lease.device;
-        let descriptor = self.tools.registry.exact_virtual_device(device).await?;
+        let descriptor = self.device().await?;
         if !descriptor.is_booted() {
             return None;
         }
@@ -351,18 +619,72 @@ impl DeviceAgent for RemoteAgent {
     }
 
     async fn release(&self) {
+        // Quick, whatever ended the lease: the device sessions let the device go (and discard
+        // the lease's videos), the session stops what it ran, and a lab phone's marker turns to
+        // cleaning. The cleanup runs on its own once the device sessions finished theirs.
         self.lease
             .host
             .release_agent(self.lease.device.clone(), self.lease.owner.clone())
             .await;
         self.session.close().await;
+        if let Some(lab) = &self.lease.lab
+            && lab.host.end_hold(&lab.alias, &self.lease.owner)
+        {
+            let host = lab.host.clone();
+            let alias = lab.alias.clone();
+            tokio::spawn(async move { host.clean_after_release(&alias).await });
+        }
+    }
+
+    fn lease_device(&self) -> Option<Arc<dyn tether_hub_link::lease::server::LeaseDevice>> {
+        // A lab phone takes no files: nothing of a hold may stay on it.
+        if self.lease.lab.is_some() {
+            return None;
+        }
+        Some(super::lease_files::device(
+            self.tools.clone(),
+            self.session.client(),
+            self.lease.device.clone(),
+            self.lease.clone(),
+            self.ports.clone(),
+        ))
+    }
+
+    async fn installed(&self, app: &str, cancel: CancellationToken) -> bool {
+        let device = &self.lease.device;
+        if !tether_core::tools::call::exact_app_id(app)
+            || cancel.is_cancelled()
+            || self
+                .lease
+                .access(FfiAgentRequest::VerifyBooted)
+                .await
+                .is_err()
+            || !self.device().await.is_some_and(|d| d.is_booted())
+        {
+            return false;
+        }
+        let read = async {
+            let session = self.tools.registry.session(device).await.ok()?;
+            let apps = session.installed_apps().await.ok()?;
+            Some(by_a_person(&apps, app))
+        };
+        tokio::select! {
+            biased;
+            _=cancel.cancelled()=>false,
+            result=with_cancellation(cancel.clone(),read)=>result==Some(true)
+        }
     }
 
     async fn install(&self, build: &Staged, cancel: CancellationToken) -> Reply {
+        if self.lease.lab.is_some() {
+            // The hub stages builds for simulators and emulators only, and Tether never
+            // re-signs one for a real phone.
+            return failed("Installs on lab phones are not available.");
+        }
         let Some(path) = build.path().to_str() else {
             return failed("The Mac could not stage this build.");
         };
-        let result = RemoteTools::new(self.tools.clone())
+        let (result, end) = RemoteTools::new(self.tools.clone())
             .install_fleet_build(
                 self.session.client(),
                 &self.lease.device,
@@ -371,12 +693,62 @@ impl DeviceAgent for RemoteAgent {
                 cancel,
             )
             .await;
+        build.ended(link_end(end));
         install_reply(result)
+    }
+
+    async fn restart_with_build(
+        &self,
+        build: &Staged,
+        app: &str,
+        cancel: CancellationToken,
+    ) -> Rebuilt {
+        if self.lease.lab.is_some() {
+            return Rebuilt {
+                reply: failed(LAB_STAYS_ON),
+                changed: false,
+            };
+        }
+        let Some(path) = build.path().to_str() else {
+            return Rebuilt {
+                reply: failed("The Mac could not stage this build."),
+                changed: false,
+            };
+        };
+        let result = RemoteTools::new(self.tools.clone())
+            .restart_fleet_build(
+                self.session.client(),
+                &self.lease.device,
+                self.lease.clone(),
+                path,
+                app,
+                cancel,
+            )
+            .await;
+        if let Err(failure) = &result {
+            build.ended(link_end(failure.end));
+        }
+        restart_reply(result)
     }
 
     async fn call(&self, request: Request, cancel: CancellationToken) -> Reply {
         if let Some(video) = video_request(&request) {
+            if self.lease.lab.is_some() {
+                return failed("No flow video available.");
+            }
             return self.video(video, cancel).await;
+        }
+        if self.lease.lab.is_some()
+            && (matches!(
+                request.tool.as_str(),
+                local::CHECK
+                    | local::CHECK_SHUTDOWN
+                    | "check_flow"
+                    | PREPARE_NETWORK
+                    | PREPARE_CAPTURE
+            ) || request.service_tier().is_some())
+        {
+            return failed("Flows and service tiers run on virtual devices only.");
         }
         if matches!(request.tool.as_str(), PREPARE_NETWORK | PREPARE_CAPTURE)
             && request.arguments.is_empty()
@@ -414,12 +786,7 @@ impl DeviceAgent for RemoteAgent {
             return failed("Local device unavailable.");
         }
         if request.tool == "check_flow" && request.arguments.is_empty() {
-            if self
-                .tools
-                .registry
-                .exact_virtual_device(&self.lease.device)
-                .await
-                .is_some_and(|device| device.is_booted())
+            if self.device().await.is_some_and(|device| device.is_booted())
                 && self.renew().await
                 && !cancel.is_cancelled()
             {
@@ -429,19 +796,41 @@ impl DeviceAgent for RemoteAgent {
             }
             return failed("Flow replay requires control of a running virtual device.");
         }
+        if request.tool == "open_url"
+            && request
+                .arguments
+                .get("url")
+                .and_then(Value::as_str)
+                .is_some_and(tether_hub_link::agent::is_file_url)
+        {
+            return failed(tether_hub_link::agent::APP_CONTROL_FILE_URL);
+        }
         let Some((tool, mut arguments)) = request.operation() else {
             return failed("Unsupported device operation or arguments.");
         };
+        if tool == "terminate_app" {
+            // Only an app the person installed. The Mac reads the device's own list, not the hub's.
+            let app = arguments
+                .get("bundle_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if self
+                .lease
+                .access(FfiAgentRequest::VerifyBooted)
+                .await
+                .is_err()
+            {
+                return failed(tether_hub_link::agent::APP_CONTROL_HOLD_ENDED);
+            }
+            if !self.installed(app, cancel.clone()).await {
+                return failed(tether_hub_link::agent::APP_CONTROL_NOT_INSTALLED);
+            }
+        }
         arguments.insert("device".into(), Value::String(self.lease.device.clone()));
         let tier = request.service_tier();
         let restart = if tier.is_some() {
-            let Some(device) = self
-                .tools
-                .registry
-                .exact_virtual_device(&self.lease.device)
-                .await
-            else {
-                return failed("No such virtual device.");
+            let Some(device) = self.device().await else {
+                return failed(self.missing());
             };
             if device.kind != DeviceKind::Simulator
                 || !matches!(device.state, DeviceState::Booted | DeviceState::Shutdown)
@@ -454,9 +843,7 @@ impl DeviceAgent for RemoteAgent {
             false
         };
         let boot_network = if tool == "boot_device" && tier.is_none() {
-            self.tools
-                .registry
-                .exact_virtual_device(&self.lease.device)
+            self.device()
                 .await
                 .filter(|device| {
                     device.kind == DeviceKind::Emulator
@@ -472,6 +859,14 @@ impl DeviceAgent for RemoteAgent {
                 self.session
                     .start_with_services(json!(tier).to_string(), restart)
                     .await
+            } else if tool == "open_url" {
+                // A person may be asked first. Answer before the circuit's own limit does.
+                tokio::time::timeout(
+                    tether_hub_link::agent::APP_CONTROL_APPROVAL_LIMIT,
+                    self.session.call(tool, &arguments),
+                )
+                .await
+                .unwrap_or_else(|_| Err(ToolFailure::Failed(NOBODY_ANSWERED.into())))
             } else {
                 self.session.call(tool, &arguments).await
             }
@@ -481,6 +876,7 @@ impl DeviceAgent for RemoteAgent {
                 .scope(
                     FlowStart {
                         restart,
+                        limits: request.knows_limits(),
                         wait: Cell::new(None),
                     },
                     async { (call.await, FLOW_START.with(|start| start.wait.get())) },
@@ -493,6 +889,11 @@ impl DeviceAgent for RemoteAgent {
         } else {
             call.await
         };
+        if matches!(tool, "open_url" | "terminate_app")
+            && let Some(reply) = app_control_failure(&result)
+        {
+            return reply;
+        }
         let targeted = matches!(tool, "tap" | "long_press" | "double_tap" | "pinch")
             && ["ref", "identifier", "label"]
                 .iter()
@@ -510,6 +911,16 @@ impl DeviceAgent for RemoteAgent {
                     && message == tether_hub_link::agent::START_STORAGE_FAILURE
                 {
                     return failed(tether_hub_link::agent::START_STORAGE_FAILURE);
+                }
+                if matches!(tool, "boot_device" | "restart_device")
+                    && let Err(ToolFailure::Failed(message)) = &other
+                {
+                    if refuses_tier(message) {
+                        return failed(tether_hub_link::agent::SERVICE_TIER_UNAVAILABLE);
+                    }
+                    if let Some(limit) = StartLimit::from_refusal(message) {
+                        return failed(limit.refusal());
+                    }
                 }
                 if let Err(ToolFailure::Failed(message)) = &other
                     && let Some(reason) = tether_core::flow::paste_warning(tool, message)
@@ -593,6 +1004,12 @@ impl DeviceAgent for RemoteAgent {
     }
 }
 
+/// Whether a failed start says that this Mac does not accept the service tier. The registry in
+/// Swift words it, and the tools may put words of their own before it.
+fn refuses_tier(message: &str) -> bool {
+    message.contains(tether_hub_link::agent::SERVICE_TIER_REFUSAL)
+}
+
 #[cfg(test)]
 mod video_tests {
     use super::*;
@@ -632,6 +1049,116 @@ mod video_tests {
             matches!(parse(VIDEO_READ, json!({"seq":VIDEO_BYTES / VIDEO_CHUNK - 1})),
             Some(FfiFlowVideoRequest::Read {offset,limit}) if offset == VIDEO_BYTES - VIDEO_CHUNK && limit == VIDEO_CHUNK)
         );
+    }
+
+    #[test]
+    fn a_restart_with_a_build_names_its_step_in_a_fixed_sentence() {
+        use tether_core::tools::lease_operation::DeviceEnd;
+        use tether_core::tools::session::{BuildRestartFailure, BuildRestartStep};
+        let private = "Could not install /Users/someone/private.app on Test iPhone";
+        let reply = |step, failure| {
+            let rebuilt = restart_reply(Err(BuildRestartFailure {
+                step,
+                failure,
+                changed: false,
+                end: DeviceEnd::Known,
+            }));
+            assert!(!rebuilt.changed, "a failure keeps what the step reported");
+            match rebuilt.reply {
+                Reply::Failed { message } => message,
+                _ => panic!("expected a failure"),
+            }
+        };
+        let changed = restart_reply(Err(BuildRestartFailure {
+            step: BuildRestartStep::Install,
+            failure: ToolFailure::Failed(private.into()),
+            changed: true,
+            end: DeviceEnd::Known,
+        }));
+        assert!(changed.changed);
+        assert_eq!(
+            reply(
+                BuildRestartStep::Approval,
+                ToolFailure::Failed(format!("{NOBODY_HERE_PREFIX}restart Test iPhone"))
+            ),
+            RESTART_NEEDS_APPROVAL
+        );
+        assert_eq!(
+            reply(
+                BuildRestartStep::Approval,
+                ToolFailure::Denied(private.into())
+            ),
+            RESTART_DECLINED
+        );
+        assert_eq!(
+            reply(
+                BuildRestartStep::Approval,
+                ToolFailure::Failed(
+                    "Nobody answered the request to restart Test iPhone within 2 minutes, so it did not run."
+                        .into()
+                )
+            ),
+            RESTART_UNANSWERED
+        );
+        assert_eq!(
+            reply(
+                BuildRestartStep::Turn,
+                ToolFailure::Failed(
+                    "Only a simulator can be restarted this way; shut the Android emulator down and start it again. Nothing was restarted.".into()
+                )
+            ),
+            RESTART_EMULATOR
+        );
+        assert_eq!(
+            reply(
+                BuildRestartStep::Turn,
+                ToolFailure::Failed("Android emulator is being cleaned up.".into())
+            ),
+            RESTART_NO_TURN
+        );
+        let mut seen = std::collections::HashSet::new();
+        for step in [
+            BuildRestartStep::Approval,
+            BuildRestartStep::Turn,
+            BuildRestartStep::Restart,
+            BuildRestartStep::Install,
+            BuildRestartStep::Clear,
+            BuildRestartStep::Launch,
+        ] {
+            for failure in [
+                ToolFailure::Failed(private.into()),
+                ToolFailure::Invalid(private.into()),
+                ToolFailure::Denied(private.into()),
+            ] {
+                let message = reply(step, failure);
+                assert!(!message.contains("someone") && !message.contains("Test iPhone"));
+                seen.insert(message);
+            }
+        }
+        // A refused turn has one sentence; each step after it has its own sentences for a
+        // failure and a lost hold.
+        assert_eq!(seen.len(), 2 + 1 + 4 * 2);
+        for message in &seen {
+            let before_restart = message.ends_with("Nothing was restarted.");
+            assert!(before_restart || !message.contains("Nothing was restarted"));
+        }
+        assert!(matches!(
+            restart_reply(Ok(ToolOutput::text("Restarted Test iPhone"))).reply,
+            Reply::Done { text } if !text.contains("Test iPhone")
+        ));
+    }
+
+    /// The answer to an install that met its limit must not lose against the circuit's own.
+    #[test]
+    fn a_fleet_install_answers_before_the_circuit_gives_up() {
+        let request = Request {
+            tool: "install_app".into(),
+            arguments: Default::default(),
+        };
+        // The hub waits this much longer than the Mac's circuit does.
+        let after_circuit = std::time::Duration::from_secs(15);
+        let limit = tether_core::tools::remote::FLEET_INSTALL_LIMIT;
+        assert!(limit + after_circuit < request.host_reply_limit(360));
     }
 
     #[test]
@@ -681,5 +1208,105 @@ mod video_tests {
             screen.pinch_radii(Point::new(24.0, 400.0), 0.25),
             [0.05, 0.05]
         );
+    }
+}
+
+#[cfg(test)]
+mod app_control_tests {
+    use super::*;
+    use tether_hub_link::agent::{
+        APP_CONTROL_DECLINED, APP_CONTROL_HOLD_ENDED, APP_CONTROL_NOBODY,
+    };
+
+    fn message(result: Result<ToolOutput, ToolFailure>) -> Option<String> {
+        match app_control_failure(&result)? {
+            Reply::Failed { message } => Some(message),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_refused_service_tier_is_known_by_the_words_swift_uses() {
+        let swift =
+            include_str!("../../../../../Packages/TetherCore/Sources/TetherCore/DeviceOffer.swift");
+        let refusal = swift
+            .split_once("refusal = \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .unwrap()
+            .0;
+        assert!(refuses_tier(refusal));
+        assert!(refuses_tier(&format!(
+            "Could not boot Test iPhone: {refusal}"
+        )));
+        assert!(!refuses_tier(
+            "The simulator did not confirm the requested service tier."
+        ));
+    }
+
+    #[test]
+    fn only_an_app_a_person_installed_can_be_ended() {
+        let app = |id: &str, system| tether_core::model::AppInfo {
+            bundle_id: id.into(),
+            name: "Test".into(),
+            version: None,
+            is_system_app: system,
+            is_developer_app: false,
+            is_removable: !system,
+            process_id: None,
+        };
+        let apps = [
+            app("com.example.Notes", false),
+            app("com.apple.Preferences", true),
+        ];
+        assert!(by_a_person(&apps, "com.example.Notes"));
+        assert!(!by_a_person(&apps, "com.apple.Preferences"));
+        assert!(!by_a_person(&apps, "com.example.Missing"));
+    }
+
+    #[test]
+    fn a_step_that_did_not_run_says_whether_it_was_declined_unasked_or_ended_with_the_hold() {
+        assert_eq!(
+            message(Err(ToolFailure::Denied(
+                "The user declined to open example://x on Test iPhone.".into()
+            ))),
+            Some(APP_CONTROL_DECLINED.into())
+        );
+        assert_eq!(
+            message(Err(ToolFailure::Denied(
+                "The virtual device is no longer available.".into()
+            ))),
+            Some(APP_CONTROL_HOLD_ENDED.into())
+        );
+        for nobody in [
+            format!(
+                "{}approve the request",
+                tether_core::terminal::NOBODY_HERE_PREFIX
+            ),
+            "Nobody answered the request to open example://x within 2 minutes, so it did not run."
+                .into(),
+            NOBODY_ANSWERED.into(),
+        ] {
+            assert_eq!(
+                message(Err(ToolFailure::Failed(nobody.clone()))),
+                Some(APP_CONTROL_NOBODY.into()),
+                "{nobody}"
+            );
+        }
+        assert!(message(Err(ToolFailure::Failed("Something else.".into()))).is_none());
+        assert!(APP_CONTROL_NOBODY.contains("--allow open_url"));
+    }
+
+    /// The hub knows a missing input path by its sentence alone, so both sides hold the same ones.
+    #[test]
+    fn the_hub_knows_every_sentence_about_a_missing_input_path() {
+        for (path, _) in tether_hub_link::refusal::INPUT_PATHS {
+            let message = format!("This device does not support {path} input.");
+            let missing = tether_core::tools::reach::missing_input(&message).unwrap();
+            assert_eq!(missing.path, *path);
+            assert_eq!(
+                tether_hub_link::refusal::input_path(missing.sentence),
+                Some(*path)
+            );
+        }
     }
 }

@@ -19,9 +19,9 @@ use crate::public_https;
 #[cfg(test)]
 mod tests;
 
-const RETRIES: &[i64] = &[15, 60, 300, 1800, 7200, 21600];
-const LIFETIME: i64 = 24 * 60 * 60;
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const RETRIES: &[i64] = &[15, 60, 300, 1800, 7200, 21600];
+pub(crate) const LIFETIME: i64 = 24 * 60 * 60;
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Delivery {
     id: String,
@@ -29,6 +29,8 @@ struct Delivery {
     secret: Option<String>,
     body: Bytes,
     attempts: usize,
+    /// The operator marked the destination as one that may be on a private address.
+    private: bool,
 }
 
 pub(crate) fn prune(database: &Connection, time: i64) -> rusqlite::Result<()> {
@@ -42,14 +44,15 @@ pub(crate) fn prune(database: &Connection, time: i64) -> rusqlite::Result<()> {
 fn claim(database: &mut Connection, time: i64) -> rusqlite::Result<Option<Delivery>> {
     let transaction = database.transaction()?;
     let delivery = transaction.query_row(
-        "SELECT d.delivery,h.url,h.secret,d.attempts,d.occurred_at,d.build_id,d.app_id,d.status
+        "SELECT d.delivery,h.url,h.secret,d.attempts,d.occurred_at,d.build_id,d.app_id,d.status,
+                d.platform,d.version_name,d.build_number,a.private
          FROM review_deliveries d JOIN webhooks h ON h.id=d.webhook_id JOIN approved_hooks a ON a.url=h.url
          WHERE h.enabled=1 AND d.next_at<=?1 AND d.occurred_at>?2 AND d.attempts<=?3
          ORDER BY d.next_at,d.id LIMIT 1",
         params![time, time - LIFETIME, RETRIES.len() as i64],
         |row| {
             let id: String = row.get(0)?;
-            let body = json!({
+            let mut body = json!({
                 "id": id,
                 "event": "build.reviewed",
                 "occurred_at": row.get::<_, i64>(4)?,
@@ -59,12 +62,20 @@ fn claim(database: &mut Connection, time: i64) -> rusqlite::Result<Option<Delive
                     "status_label": row.get::<_, String>(7)?,
                 },
             });
+            // A delivery queued by an older hub has none of these, and keeps the body it was
+            // first sent with.
+            if let Some(platform) = row.get::<_, Option<String>>(8)? {
+                body["build"]["platform"] = platform.into();
+                body["build"]["version_name"] = row.get::<_, Option<String>>(9)?.into();
+                body["build"]["build_number"] = row.get::<_, Option<String>>(10)?.into();
+            }
             Ok(Delivery {
                 id,
                 url: row.get(1)?,
                 secret: row.get(2)?,
                 attempts: usize::from(row.get::<_, u16>(3)?),
                 body: Bytes::from(body.to_string()),
+                private: row.get(11)?,
             })
         },
     ).optional()?;
@@ -79,8 +90,8 @@ fn claim(database: &mut Connection, time: i64) -> rusqlite::Result<Option<Delive
     Ok(delivery)
 }
 
-#[derive(PartialEq, Eq)]
-enum Outcome {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
     Delivered,
     Retry,
     Discard,
@@ -100,7 +111,7 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
                     continue;
                 }
                 _ => {
-                    crate::log("Could not read the review webhook queue.");
+                    crate::log_error("Could not read the review webhook queue.");
                     sleep(Duration::from_secs(30)).await;
                     continue;
                 }
@@ -114,7 +125,7 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
                 continue;
             }
             if outcome != Outcome::Delivered {
-                crate::log("A review webhook could not be delivered; no more retries.");
+                crate::log_error("A review webhook could not be delivered; no more retries.");
             }
             let writer = shared.clone();
             let removed = tokio::task::spawn_blocking(move || {
@@ -125,7 +136,7 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
             })
             .await;
             if !matches!(removed, Ok(Ok(_))) {
-                crate::log("Could not acknowledge a review webhook delivery.");
+                crate::log_error("Could not acknowledge a review webhook delivery.");
             }
         }
     };
@@ -137,9 +148,14 @@ pub(crate) async fn run(shared: Arc<Shared>, tls: TlsConnector) {
 
 async fn post(tls: &TlsConnector, delivery: &Delivery) -> Option<Outcome> {
     let (host, path) = super::destination(&delivery.url)?;
-    let stream = match public_https::connect(tls, host).await {
+    let stream = match public_https::connect(tls, host, delivery.private).await {
         Ok(stream) => stream,
-        Err(public_https::Failure::Blocked) => return Some(Outcome::Discard),
+        Err(public_https::Failure::Blocked) => {
+            crate::log_error(
+                "A review webhook is on a private address; add \"private\": true to it in review-hooks.json if that is intended.",
+            );
+            return Some(Outcome::Discard);
+        }
         Err(public_https::Failure::Unavailable) => return None,
     };
     exchange(stream, request(delivery, host, path, now()).ok()?).await
@@ -157,20 +173,28 @@ fn request(
         .header("X-Tether-Delivery", &delivery.id)
         .header("X-Tether-Timestamp", time);
     if let Some(secret) = &delivery.secret {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-        let mut signer = hmac::Context::with_key(&key);
-        signer.update(format!("{time}.").as_bytes());
-        signer.update(&delivery.body);
-        let mut signature = String::from("sha256=");
-        for byte in signer.sign().as_ref() {
-            write!(&mut signature, "{byte:02x}").expect("writing to a string");
-        }
-        builder = builder.header("X-Tether-Signature", signature);
+        builder = builder.header(
+            "X-Tether-Signature",
+            signature(secret.as_bytes(), time, &delivery.body),
+        );
     }
     builder.body(Full::new(delivery.body.clone()))
 }
 
-async fn exchange(
+/// `sha256=` and the hex HMAC-SHA256 with `secret` of `"{time}."` followed by `body`.
+pub(crate) fn signature(secret: &[u8], time: i64, body: &[u8]) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    let mut signer = hmac::Context::with_key(&key);
+    signer.update(format!("{time}.").as_bytes());
+    signer.update(body);
+    let mut signature = String::from("sha256=");
+    for byte in signer.sign().as_ref() {
+        write!(&mut signature, "{byte:02x}").expect("writing to a string");
+    }
+    signature
+}
+
+pub(crate) async fn exchange(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     request: Request<Full<Bytes>>,
 ) -> Option<Outcome> {

@@ -17,6 +17,7 @@ public final class FakeBackend: DeviceBackend {
         var wiped: [DeviceID] = []
         var configurations: [DeviceID: EmulatorConfiguration] = [:]
         var devices: [DeviceDescriptor]
+        var listingFailed = false
         var sessions: [DeviceID: FakeSession] = [:]
         var createdCount = 0
         var unpairings: [Unpairing] = []
@@ -111,7 +112,51 @@ public final class FakeBackend: DeviceBackend {
     private static let duoModelIdentifier = "iPhone19,4"
 
     public func devices() async throws -> [DeviceDescriptor] {
-        state.withLock { $0.devices }
+        await listingGate.wait()
+        return try state.withLock { state in
+            if state.listingFailed { throw DeviceError.backendUnavailable("Device list unavailable.") }
+            return state.devices
+        }
+    }
+
+    public func failListings(_ fail: Bool) {
+        state.withLock { $0.listingFailed = fail }
+    }
+
+    /// Makes `devices()` wait, as a backend that is slow to list does, until `releaseListings()`.
+    public func holdListings() { listingGate.close() }
+
+    /// Lets the listings that are waiting, and every later one, answer.
+    public func releaseListings() { listingGate.open() }
+
+    private let listingGate = ListingGate()
+
+    /// A gate that is open until closed; whoever waits at a closed gate goes on when it opens.
+    private final class ListingGate: Sendable {
+        private struct Gate { var closed = false; var waiting: [CheckedContinuation<Void, Never>] = [] }
+        private let gate = Mutex(Gate())
+
+        func close() { gate.withLock { $0.closed = true } }
+
+        func open() {
+            let waiting = gate.withLock { gate -> [CheckedContinuation<Void, Never>] in
+                gate.closed = false
+                defer { gate.waiting = [] }
+                return gate.waiting
+            }
+            for continuation in waiting { continuation.resume() }
+        }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let proceed = gate.withLock { gate -> Bool in
+                    guard gate.closed else { return true }
+                    gate.waiting.append(continuation)
+                    return false
+                }
+                if proceed { continuation.resume() }
+            }
+        }
     }
 
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
@@ -361,9 +406,22 @@ public final class FakeBackend: DeviceBackend {
     }
 
     public func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        try open(id, expectedGeneration: nil)
+    }
+
+    public func openEmulatorSession(for id: DeviceID, generation: String) async throws -> any DeviceSession {
+        try open(id, expectedGeneration: generation)
+    }
+
+    private func open(_ id: DeviceID, expectedGeneration: String?) throws -> any DeviceSession {
         try state.withLock { state in
             guard let device = state.devices.first(where: { $0.id == id }) else {
                 throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            if let expectedGeneration {
+                guard device.kind == .emulator, device.emulatorGeneration == expectedGeneration else {
+                    throw DeviceError.deviceNotFound(id.rawValue)
+                }
             }
             guard device.isBooted else { throw DeviceError.notBooted(device.name) }
             // A closed session stays closed, as a real one does: whoever asks again gets a new one.

@@ -1,4 +1,5 @@
 import Foundation
+import TetherCore
 
 /// Who starts a device: a person's start goes ahead of an agent's.
 public enum StartRequester: Sendable, Hashable {
@@ -12,6 +13,31 @@ public enum StartWaitReason: String, Sendable, Hashable {
     case anotherStarting = "another_starting"
     /// The Mac is critically short of memory.
     case lowMemory = "low_memory"
+    /// The Mac runs as many devices as it may, or its memory budget is used up. The raw values
+    /// are those of `StartLimit`.
+    case iosLimit = "ios_limit"
+    case androidLimit = "android_limit"
+    case runningLimit = "running_limit"
+    case memoryBudget = "memory_budget"
+
+    /// Whether the person who runs this Mac set the limit. Nobody's start goes past it.
+    public var isLimit: Bool { self != .anotherStarting && self != .lowMemory }
+
+    /// Whether a start waiting for this keeps a start on another platform from going first: a
+    /// full simulator limit does not hold up an emulator.
+    func holdsUp(emulator: Bool) -> Bool {
+        switch self {
+        case .iosLimit: !emulator
+        case .androidLimit: emulator
+        default: true
+        }
+    }
+}
+
+enum StartRefusal {
+    case limit(StartWaitReason)
+    /// The boot could not be recorded for cleanup after a crash.
+    case storage
 }
 
 /// A device whose start waits for its turn.
@@ -35,6 +61,8 @@ struct ActiveStart {
     let owner: String?
     let browser: UUID?
     let sessionID: UUID?
+    /// The Mac's place for the device while it starts.
+    let place: UUID
 }
 
 struct WaitingStart {
@@ -51,16 +79,18 @@ struct WaitingStart {
     }
 }
 
-/// Starting devices takes turns on a Mac that keeps sessions: one device starts at a time, so a
-/// second boot waits for the first; a person's start goes ahead of an agent's; and while memory
-/// is critically short (95% in use), a start waits for some to free up. A person's start waits
-/// at most a minute and then goes ahead anyway; an agent's waits at most 30 seconds and is then
-/// refused, so that a tool call never outlasts the agent's own time limit.
+/// Starting devices takes turns on a Mac that keeps sessions: one device starts at a time, or as
+/// many as the Mac allows, so the next boot waits for one of them; a person's start goes ahead of
+/// an agent's; and while memory is critically short (95% in use), a start waits for some to free
+/// up. A person's start waits at most a minute and then goes ahead anyway; an agent's waits at
+/// most 30 seconds and is then refused, so that a tool call never outlasts the agent's own time
+/// limit. A start also waits while one of the Mac's own limits on what runs has no place left. Those hold for everyone:
+/// when the wait is over a person's start is refused as well.
 ///
 /// Before an agent starts a device, the agents' cap is checked: devices the agents started and
-/// still hold, an Android emulator counting as two. Only devices held by the local agent for
-/// more than a minute without a call can be freed, longest idle first. Fleet leases count
-/// towards the cap until released or expired.
+/// still hold, each counting what the Mac says (an Android emulator as two unless it says
+/// otherwise). Only devices held by the local agent for more than a minute without a call can be
+/// freed, longest idle first. Fleet leases count towards the cap until released or expired.
 extension DeviceSessions {
     /// How often a waiting start looks again (memory may free up without anything saying so).
     static let startRecheck: TimeInterval = 2
@@ -79,12 +109,14 @@ extension DeviceSessions {
         if let refusal = cleanupRefusal(deviceID) {
             return .refused(SessionWording.refusal(refusal, deviceName: device.name, canTakeOver: false, now: clock.now))
         }
-        switch startBlocker(otherStarting: isStartingDevice || !waitingStarts.isEmpty) {
+        switch startBlocker(deviceID, ahead: Array(waitingStarts.values), countsItself: true) {
         case .anotherStarting: return .anotherStarting
         case .lowMemory: return .lowMemory
+        case let limit?: return .limit(limit)
         case nil: break
         }
-        guard device.isRunning == restart, !device.isStarting, !restart || !device.isEmulator else {
+        if restart, device.isEmulator { return .refused(Self.emulatorRestartRefusal) }
+        guard device.isRunning == restart, !device.isStarting else {
             return .refused("The device state changed before the start.")
         }
         guard overload() == nil else { return .load }
@@ -97,9 +129,42 @@ extension DeviceSessions {
             return .refused("The start was cancelled.")
         }
         guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
-        guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
+        switch recordStart(deviceID, owner: owner) {
+        case .limit(let limit): return .limit(limit)
+        case .storage: return .refused(Self.storageFailure)
+        case nil: break
+        }
         freeIdleDevices(freeing)
         return .granted
+    }
+
+    /// Why a flow, or any agent on a Mac reserved for agents, cannot restart an Android emulator.
+    public static let emulatorRestartRefusal =
+        "Only a simulator can be restarted this way; shut the Android emulator down and start it again. Nothing was restarted."
+
+    /// Whether `deviceID` runs now, as the sessions last heard.
+    public func isRunning(_ deviceID: String) -> Bool { devices[deviceID]?.isRunning == true }
+
+    /// The sentence an agent's start (or restart) of `deviceID` would be refused with now, or nil
+    /// when it may go ahead as far as can be told without taking a turn. Checked before a question
+    /// is put to a person, so nobody is asked about a restart the Mac would refuse anyway; it holds
+    /// nothing, so the turn itself is taken only once they have answered.
+    public func agentStartRefusal(_ deviceID: String, owner: String, restart: Bool) -> String? {
+        expireDueAgent(deviceID)
+        guard registrationCurrent(deviceID), holds[deviceID]?.holder == .agent(name: owner),
+              let device = devices[deviceID], !device.isReal else {
+            return "The agent needs control of this virtual device."
+        }
+        if let refusal = cleanupRefusal(deviceID) {
+            return SessionWording.refusal(refusal, deviceName: device.name, canTakeOver: false, now: clock.now)
+        }
+        // An ordinary Mac takes its turn in `beginStart`, which waits rather than refuses.
+        guard fleetAgentsOnly else { return nil }
+        if restart, device.isEmulator { return Self.emulatorRestartRefusal }
+        guard device.isRunning == restart, !device.isStarting else {
+            return "The device state changed before the start."
+        }
+        return nil
     }
 
     /// Waits for the Mac's turn to start `deviceID`. Every `.go` must be followed by
@@ -163,6 +228,8 @@ extension DeviceSessions {
             guard now < waiting.until else {
                 waitingStarts[id] = nil
                 publishWaits()
+                // A person goes ahead of a slow start or short memory. A limit still holds:
+                // taking the place below refuses the start while it is reached.
                 if requester == .agent { return .refused(SessionWording.startGaveUp(reason)) }
                 break
             }
@@ -209,9 +276,12 @@ extension DeviceSessions {
             publishWaits()
             return .refused("The wait to start this device expired. Nothing was started. Try again.")
         }
-        guard recordStart(deviceID, owner: owner, browser: browser?.connection) else {
+        if let refusal = recordStart(deviceID, owner: owner, browser: browser?.connection) {
             publishWaits()
-            return .refused(Self.storageFailure)
+            return switch refusal {
+            case .limit(let limit): .refused(SessionWording.startGaveUp(limit))
+            case .storage: .refused(Self.storageFailure)
+            }
         }
         freeIdleDevices(freeing)
         publishWaits()
@@ -251,7 +321,7 @@ extension DeviceSessions {
                hold.offWhenTaken, devices[deviceID]?.isRunning == false {
                 holds[deviceID]?.awaitingRunning = true
             }
-            activeStarts[deviceID] = nil
+            forgetStart(deviceID)
             finishReleasedStart(deviceID)
         }
         publishWaits()
@@ -281,14 +351,22 @@ extension DeviceSessions {
     /// What keeps the waiting start `id` from going now, if anything.
     private func blocker(for id: UUID) -> StartWaitReason? {
         guard let me = waitingStarts[id] else { return nil }
-        let otherStarting = !activeStarts.isEmpty
-            || devices.values.contains { $0.isStarting && $0.id != me.deviceID }
-            || waitingStarts.contains { $0.key != id && me.isBehind($0.value) }
-        return startBlocker(otherStarting: otherStarting)
+        let ahead = waitingStarts.filter { $0.key != id && me.isBehind($0.value) }.map(\.value)
+        return startBlocker(me.deviceID, ahead: ahead, countsItself: false)
     }
 
-    private func startBlocker(otherStarting: Bool) -> StartWaitReason? {
-        if otherStarting { return .anotherStarting }
+    /// `countsItself`: whether a boot of this very device that the list shows counts as another.
+    private func startBlocker(_ deviceID: String, ahead: [WaitingStart], countsItself: Bool) -> StartWaitReason? {
+        if let limit = admission.places.limit(deviceID) { return limit }
+        let isEmulator = devices[deviceID]?.isEmulator == true
+        let holding = ahead.filter { $0.reason?.holdsUp(emulator: isEmulator) ?? true }
+        let starting = Set(activeStarts.keys)
+            .union(devices.values.filter { $0.isStarting && (countsItself || $0.id != deviceID) }.map(\.id))
+        if starting.count + holding.count >= max(1, admission.places.startsAtOnce) {
+            // The first in line may need more room than this one. Say what it waits for.
+            if starting.isEmpty, let limit = holding.compactMap(\.reason).first(where: \.isLimit) { return limit }
+            return .anotherStarting
+        }
         if let load = admission.readings(), load.memoryPercent >= SessionAdmission.criticalMemoryPercent {
             return .lowMemory
         }
@@ -303,7 +381,7 @@ extension DeviceSessions {
             if start.requiresCleanup {
                 expireFleetStart(deviceID)
             } else {
-                activeStarts[deviceID] = nil
+                forgetStart(deviceID)
             }
         }
     }
@@ -329,7 +407,7 @@ extension DeviceSessions {
     /// Plan evictions without touching idle owners until the new boot is journaled.
     private func agentCapacity(starting deviceID: String) -> AgentCapacity {
         guard devices[deviceID]?.isRunning != true else { return .available([]) }
-        let cap = admission.agentCap
+        let cap = admission.agentCap * 4
         let kept = agentsDevices(except: deviceID)
         let keptWeight = kept.reduce(0) { $0 + weight(of: $1.key) }
         let adding = weight(of: deviceID)
@@ -355,7 +433,8 @@ extension DeviceSessions {
             used -= weight(of: device.id)
         }
         guard used <= cap else {
-            return .refused(SessionWording.agentCap(devices: kept.count, weight: keptWeight, adding: adding, cap: cap))
+            return .refused(SessionWording.agentCap(
+                devices: kept.count, weight: keptWeight, adding: adding, cap: admission.agentCap, note: admission.places.weightNote))
         }
         return .available(freeing)
     }
@@ -380,7 +459,24 @@ extension DeviceSessions {
             .sorted { $0.key < $1.key }
     }
 
+    /// In quarters of a device.
     private func weight(of deviceID: String) -> Int {
-        devices[deviceID]?.isEmulator == true ? 2 : 1
+        admission.places.weight(deviceID) ?? (devices[deviceID]?.isEmulator == true ? 8 : 4)
+    }
+
+    /// How much runs on this Mac, with what the agents keep started. Nil without a registry.
+    public func capacityReport() -> MacCapacityReport? {
+        guard let report = admission.places.report?() else { return nil }
+        let kept = agentsDevices(except: "")
+        let emulators = kept.count { devices[$0.key]?.isEmulator == true }
+        // A device the local agent left idle may be freed for the next start. A Fleet lease never is.
+        let fixed = kept.filter { $0.value.holder != .anAgent }
+        func count(_ rows: [(key: String, value: Hold)]) -> Int { rows.reduce(0) { $0 + weight(of: $1.key) } }
+        return MacCapacityReport(
+            places: report.places, weights: report.weights,
+            agents: .init(
+                simulators: kept.count - emulators, emulators: emulators, held: count(kept),
+                limit: admission.agentCap * 4, fixed: count(fixed)),
+            startSeconds: Int(startLimit.rounded(.up)))
     }
 }

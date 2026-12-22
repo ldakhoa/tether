@@ -89,20 +89,210 @@ export async function checkRemoteWire({ origin, name, invite, until, held, chall
     }
 }
 
-export async function checkBrowserBoot({ origin, invite, until, active, released, liveName, interrupt }) {
+const UUID_PATTERN = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+const MAX_DEVICE_ID = 256
+
+function isValidHostId(value) {
+    return typeof value === 'string' && value.length > 0 && value.trim() === value && !value.includes('/')
+}
+
+function isValidDeviceId(value) {
+    return typeof value === 'string' && value.length > 0 && value.trim() === value && value.length <= MAX_DEVICE_ID
+}
+
+// Serialize a string value for a CSS double-quoted attribute selector (CSSOM
+// "serialize a string"), escaping control characters such as the literal
+// newline in Fleet's React data-list-key as "\a " so hex digits that follow
+// (for example a simulator UDID) are not absorbed into the escape.
+export function escapeCssString(value) {
+    let out = ''
+    for (const ch of String(value)) {
+        const code = ch.codePointAt(0)
+        if (code === 0) out += '\uFFFD'
+        else if ((code >= 0x01 && code <= 0x1f) || code === 0x7f) out += '\\' + code.toString(16) + ' '
+        else if (ch === '"' || ch === '\\') out += '\\' + ch
+        else out += ch
+    }
+    return out
+}
+
+// Build exact Open button match criteria for both the packaged React dashboard
+// (Fleet/Web/src/Overview.tsx: data-list-item="main" and data-list-key="device:<host>\n<device>")
+// and the fallback renderer (Core/crates/tether-hub/web/fleet.js: data-key="open:<host>:<device>").
+export function fleetOpenControlSpec(hostId, deviceId) {
+    if (!isValidHostId(hostId) || !isValidDeviceId(deviceId)) {
+        throw new Error('missing browser boot target')
+    }
+    const reactItem = 'main'
+    const reactKey = `device:${hostId}\n${deviceId}`
+    const fallbackKey = `open:${hostId}:${deviceId}`
+    const enabledFilter = ':not(:disabled):not([aria-disabled="true"])'
+    return {
+        hostId,
+        deviceId,
+        reactItem,
+        reactKey,
+        fallbackKey,
+        selectors: {
+            react: `button[data-list-item="${escapeCssString(reactItem)}"][data-list-key="${escapeCssString(reactKey)}"]${enabledFilter}`,
+            fallback: `button[data-key="${escapeCssString(fallbackKey)}"]${enabledFilter}`,
+        },
+    }
+}
+
+// Keep this function self-contained (no outer closures) so checkBrowserBoot can
+// evaluate the exact same implementation in the browser and in DOM unit tests.
+export function inspectFleetOpenControls(doc, { reactItem, reactKey, fallbackKey, selectors }) {
+    const isDisabled = button => Boolean(button.disabled)
+        || (typeof button.hasAttribute === 'function' && button.hasAttribute('disabled'))
+        || button.getAttribute('aria-disabled') === 'true'
+        || (typeof button.matches === 'function' && button.matches(':disabled, [aria-disabled="true"]'))
+    const react = [...doc.querySelectorAll('button[data-list-item][data-list-key]')]
+        .filter(button => button.getAttribute('data-list-item') === reactItem
+            && button.getAttribute('data-list-key') === reactKey)
+    const fallback = [...doc.querySelectorAll('button[data-key]')]
+        .filter(button => button.getAttribute('data-key') === fallbackKey)
+    const matches = [...react, ...fallback]
+    const enabled = matches.filter(button => !isDisabled(button))
+    const renderer = matches.length === 1 && enabled.length === 1
+        ? (react.length === 1 ? 'react' : 'fallback')
+        : null
+    let selectorMatched = false
+    if (renderer && selectors && typeof selectors[renderer] === 'string') {
+        const selected = [...doc.querySelectorAll(selectors[renderer])]
+        selectorMatched = selected.length === 1 && selected[0] === enabled[0]
+    }
+    return {
+        total: matches.length,
+        enabled: enabled.length,
+        reactTotal: react.length,
+        fallbackTotal: fallback.length,
+        renderer,
+        selectorMatched,
+    }
+}
+
+export function fleetOpenControlEvalScript(spec) {
+    return `(${inspectFleetOpenControls.toString()})(document, ${JSON.stringify(spec)})`
+}
+
+function resolveFleetOpenControlSelector(state, spec) {
+    if (!state || typeof state !== 'object'
+        || !Number.isInteger(state.total) || state.total < 0
+        || !Number.isInteger(state.enabled) || state.enabled < 0) {
+        throw new Error('unexpected browser boot target')
+    }
+    if (state.total > 1) throw new Error('ambiguous browser boot target')
+    if (state.total === 1 && state.enabled === 1) {
+        if ((state.renderer !== 'react' && state.renderer !== 'fallback') || state.selectorMatched !== true) {
+            throw new Error('unexpected browser boot target')
+        }
+        return spec.selectors[state.renderer]
+    }
+    return undefined
+}
+
+export function selectFleetOpenControl(doc, { hostId, deviceId }) {
+    const spec = fleetOpenControlSpec(hostId, deviceId)
+    const state = inspectFleetOpenControls(doc, spec)
+    const selector = resolveFleetOpenControlSelector(state, spec)
+    return selector ? { renderer: state.renderer, selector, state } : null
+}
+
+// Match Packages/TetherRemote/Web/src/lib/deviceLink.ts (fleetRoute and linkedSession)
+// and pin the exact origin, host ID and device ID without echoing private identifiers.
+export function parseFleetDeviceRoute(href, { origin, hostId, deviceId, requireSession = false } = {}) {
+    let url
+    try {
+        url = new URL(href)
+    } catch {
+        throw new Error('unexpected browser boot host')
+    }
+    if (origin !== undefined && url.origin !== origin) throw new Error('unexpected browser boot host')
+    if (!/^\/h\/[^/]+\/$/.test(url.pathname)) throw new Error('unexpected browser boot host')
+    let decodedHost
+    try {
+        decodedHost = decodeURIComponent(url.pathname.slice('/h/'.length, -1))
+    } catch {
+        throw new Error('unexpected browser boot host')
+    }
+    if (!isValidHostId(decodedHost) || (hostId !== undefined && decodedHost !== hostId)) {
+        throw new Error('unexpected browser boot host')
+    }
+    const params = url.searchParams
+    const devices = params.getAll('device')
+    if (devices.length !== 1 || !isValidDeviceId(devices[0])
+        || (deviceId !== undefined && devices[0] !== deviceId)) {
+        throw new Error('unexpected browser boot device')
+    }
+    if (!params.has('session')) {
+        if (requireSession) return null
+        return { hostId: decodedHost, deviceId: devices[0], sessionId: null }
+    }
+    const sessions = params.getAll('session')
+    if (sessions.length !== 1) throw new Error('ambiguous browser boot session')
+    if (!UUID_PATTERN.test(sessions[0])) throw new Error('invalid browser boot session')
+    return { hostId: decodedHost, deviceId: devices[0], sessionId: sessions[0] }
+}
+
+export async function checkBrowserBoot({ origin, invite, until, active, released, liveName, hostId, deviceId, interrupt }) {
     const name = liveName ?? 'Fake iPad'
-    if (interrupt) assert.match(liveName, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
+    let expectedOrigin = origin
+    if (interrupt) {
+        assert.match(liveName, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
+        let parsed
+        try {
+            parsed = new URL(origin)
+        } catch {
+            throw new Error('missing browser boot target')
+        }
+        if (parsed.origin !== origin || !isValidHostId(hostId) || !isValidDeviceId(deviceId)) {
+            throw new Error('missing browser boot target')
+        }
+        expectedOrigin = parsed.origin
+    }
     const qa = browser()
     try {
         qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
         // A shared Mac can report many simulators. Filter to the disposable
-        // guest before clicking, then verify the precise Start target.
+        // guest before clicking, then verify the precise host, device and Start target.
         qa.run(['fill', 'input[aria-label="Find devices"]', name])
-        qa.run(['find', 'role', 'button', 'click', '--name', 'Open ' + name + ' on Demo', '--exact'])
+        if (interrupt) {
+            const spec = fleetOpenControlSpec(hostId, deviceId)
+            const probeScript = fleetOpenControlEvalScript(spec)
+            const openSelector = await until('target open control', () => {
+                if (qa.evaluate('location.origin') !== expectedOrigin) throw new Error('unexpected browser boot host')
+                return resolveFleetOpenControlSelector(qa.evaluate(probeScript), spec)
+            })
+            if (typeof openSelector !== 'string' || !openSelector) {
+                throw new Error('missing browser boot target')
+            }
+            qa.run(['click', openSelector])
+        } else {
+            qa.run(['find', 'role', 'button', 'click', '--name', 'Open ' + name + ' on Demo', '--exact'])
+        }
         const start = '#stage-button[title="Start ' + name + '"]'
+        const readLocation = () => qa.evaluate('location.href')
         try {
-            await until('target start control', () => qa.evaluate('location.pathname.startsWith("/h/") && !!document.querySelector(' + JSON.stringify(start) + ')'))
+            await until('target start control', () => {
+                if (interrupt) {
+                    const href = readLocation()
+                    let url
+                    try {
+                        url = new URL(href)
+                    } catch {
+                        throw new Error('unexpected browser boot host')
+                    }
+                    if (url.origin !== expectedOrigin) throw new Error('unexpected browser boot host')
+                    if (url.pathname === '/') return undefined
+                    if (!url.pathname.startsWith('/h/')) throw new Error('unexpected browser boot host')
+                    parseFleetDeviceRoute(href, { origin: expectedOrigin, hostId, deviceId, requireSession: false })
+                    return qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')') ? true : undefined
+                }
+                return qa.evaluate('location.pathname.startsWith("/h/") && !!document.querySelector(' + JSON.stringify(start) + ')')
+            })
         } catch (error) {
+            if (interrupt && /^(unexpected|ambiguous|invalid) browser boot/.test(error?.message ?? '')) throw error
             // Report only fixed flags. Never copy the address, page content or device names.
             const flags = qa.evaluate(`({
                 remote: location.pathname.startsWith('/h/'),
@@ -113,8 +303,36 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             })`)
             throw new Error('Browser boot state ' + JSON.stringify(flags), { cause: error })
         }
+        let memberId
+        if (interrupt) {
+            // The Mac associates a hold with the Fleet member, whose ID differs from the account record.
+            memberId = qa.evaluate(`(async () => {
+                const response = await fetch('/api/fleet', { cache: 'no-store' })
+                return response.ok ? (await response.json()).member_id ?? null : null
+            })()`)
+            if (typeof memberId !== 'string' || !memberId.trim()) {
+                throw new Error('missing QA member identity')
+            }
+            // Re-verify the exact pinned host, device and Start target immediately before clicking Start.
+            parseFleetDeviceRoute(readLocation(), { origin: expectedOrigin, hostId, deviceId, requireSession: false })
+            if (!qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')')) {
+                throw new Error('unexpected browser boot device')
+            }
+        }
         qa.run(['click', start])
-        if (interrupt) return await interrupt()
+        if (interrupt) {
+            const readSessionId = () => {
+                const route = parseFleetDeviceRoute(readLocation(), {
+                    origin: expectedOrigin,
+                    hostId,
+                    deviceId,
+                    requireSession: true,
+                })
+                return route ? route.sessionId : null
+            }
+            const sessionId = await until('browser boot session', () => readSessionId() ?? undefined)
+            return await interrupt({ hostId, deviceId, memberId, sessionId, readSessionId })
+        }
         const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
         await until('QA boot and picture', picture)
         await until('active marker and hold', active)
@@ -151,7 +369,7 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         const path = qa.evaluate('location.pathname + location.search')
         assert.equal(new URL(path, origin).origin, origin)
         admin.run(['open', origin + path])
-        // A Fleet member opens the Mac from Devices. Only a standalone Mac asks for a code.
+        // A Fleet member opens the Mac from Resources. Only a standalone Mac asks for a code.
         await until('unavailable Fleet link', () => admin.evaluate(`
             document.querySelector('#stage-title')?.innerText === 'No Longer Available'
             && document.querySelector('#stage-link[href="/#macs"]')?.innerText === 'Back to Devices'
@@ -161,6 +379,23 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         assert.ok(picture())
         assert.equal(await busy(), true)
         admin.run(['open', origin])
+        await until('device list without Mac cards', () => admin.evaluate(`
+            !!document.querySelector('input[aria-label="Find devices"]')
+            && !document.body.innerText.includes('Open Mac')
+            && !document.querySelector('.fleet-link[href="/account"]')
+        `))
+        admin.run(['click', '.fleet-account'])
+        await until('settings and shortcuts in account menu', () => admin.evaluate(`
+            ['Settings…', 'Keyboard shortcuts', 'Sign Out'].every(name =>
+                [...document.querySelectorAll('[role="menuitem"]')].some(item => item.innerText.includes(name)))
+        `))
+        admin.run(['find', 'role', 'menuitem', 'click', '--name', 'Keyboard shortcuts'])
+        await until('shortcut guide', () => admin.evaluate('!!document.querySelector("dialog[open] #shortcut-title")'))
+        admin.run(['press', 'Escape'])
+        admin.run(['click', '.fleet-link[href="#resources"]'])
+        await until('current Mac and usage history', () => admin.evaluate(`
+            document.body.innerText.includes('Mac resources') && document.body.innerText.includes('Usage history')
+        `))
         admin.run(['find', 'role', 'button', 'click', '--name', 'Open Mac'])
         await until('paired admin Mac', () => admin.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes("Fake iPhone")'))
         admin.run(['open', origin + path])

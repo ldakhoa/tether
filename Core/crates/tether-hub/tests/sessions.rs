@@ -96,6 +96,7 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
         kind: "simulator".into(),
         platform: "iOS".into(),
         os_version: None,
+        worker_image: None,
         service_tier: None,
         capabilities: Default::default(),
         state: "booted".into(),
@@ -103,12 +104,15 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
         start: None,
         model: None,
         unavailable_reason: None,
+        lab: None,
+        tags: Vec::new(),
     }
 }
 
 fn session(holder: &str, member: Option<MemberRef>, until: Option<i64>) -> SessionSummary {
     SessionSummary {
         installation: None,
+        installation_event: None,
         id: None,
         state: if until.is_some() {
             SESSION_WAITING
@@ -230,10 +234,7 @@ async fn names_members_to_a_mac_and_shows_who_holds_each_device() {
     assert_eq!((&host["free"], &host["total"]), (&1.into(), &4.into()));
 
     // `status` shows the same, and the fleet's grace.
-    let settings = tether_hub::command::Settings {
-        state_dir: Some(fleet.state_dir.clone()),
-        ..Default::default()
-    };
+    let settings = tether_hub::command::Settings::for_folder(fleet.state_dir.clone());
     let mut out = Vec::new();
     tether_hub::command::run(
         &tether_hub::command::Command::Status { json: true },
@@ -737,4 +738,38 @@ async fn shows_which_mac_is_over_the_limit_and_asks_an_old_one_for_nothing_new()
     assert_eq!(new_end.status, StatusCode::CONFLICT);
     assert!(new_end.text().contains("not yours"), "{}", new_end.text());
     drop(old_mac);
+}
+
+#[tokio::test]
+async fn a_device_started_or_quit_outside_tether_is_listed_at_the_links_next_check() {
+    use tether_hub_link::connector::{Connector, ConnectorConfig, DEVICE_POLL_INTERVAL};
+    let fleet = Fleet::start("outside-changes").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mac = Arc::new(SessionMac::default());
+    // The hub link's own interval, as a program that is told of no change keeps it.
+    let config = ConnectorConfig::new(fleet.origin(), &token, page.address);
+    let _connector = Connector::start(config, mac.clone()).unwrap();
+    let cookie = fleet.join().await;
+    let listed = async || {
+        fleet.get("/api/fleet", &cookie).await.json()["hosts"][0]["devices"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    eventually("the Mac connects", async || {
+        fleet.get("/api/fleet", &cookie).await.json()["hosts"][0]["connected"] == true
+    })
+    .await;
+
+    // Nothing tells the link: someone starts a simulator, and later quits it.
+    for (devices, count) in [(vec![device(1, "Test iPhone", None)], 1), (Vec::new(), 0)] {
+        let changed = std::time::Instant::now();
+        *mac.devices.lock().unwrap() = devices;
+        eventually("the change is listed", async || listed().await == count).await;
+        assert!(
+            changed.elapsed() < DEVICE_POLL_INTERVAL + Duration::from_secs(10),
+            "{:?}",
+            changed.elapsed()
+        );
+    }
 }

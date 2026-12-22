@@ -6,10 +6,64 @@ airplane mode, a proxy setting or a change to the Mac's network interfaces. Andr
 [airplane mode](remote.md) instead.
 
 Test with a **new connection**, not just a new request on an existing connection. An open socket,
-including a web view's pooled connection, can still work. The filter does not tell an app its
+including a web view's pooled connection, can still work. The filter alone does not tell an app its
 reachability changed or close its open sockets. Loopback connections (including local development
 servers), UDP port 53 and traffic the Mac cannot attribute to the simulator pass through. DNS over
 TCP has no special exemption. Do not use this for isolation of untrusted software.
+
+## Tell the app under test
+
+The filter alone does not tell an app anything. A session can also name the app under test.
+Tether then restarts that app with a small library that tells it, and only it, that it is
+offline:
+
+- `SCNetworkReachabilityGetFlags` and `nw_path_get_status` report no connection, and the app's
+  `SCNetworkReachability` callbacks and `nw_path_monitor` update handlers are called when the
+  state changes, both ways.
+- Its open TCP connections and connected UDP sockets (QUIC) to other hosts are closed at once,
+  so a pooled connection fails instead of hanging. Loopback stays.
+- New connections to other hosts fail with "Network is down" (`ENETDOWN`) inside the app.
+
+This works on a Mac without the filter too: then only that app is offline. An app that was not
+told on a Mac without the filter is refused, because nothing would be offline. Bringing the
+simulator online, the hold ending, or turning off offline tests brings the app back online. A
+missing state file always means online, and so does one whose Tether process is gone, so a crash
+on the Mac cannot leave the app offline.
+
+A second, optional library covers Swift's `NWPathMonitor` update handlers and `NWPath.status`,
+which an app reaches through Network.framework's Swift symbols and not through the C functions
+above. `appTold` does not promise this part: the answer lists it only after the app's own calls
+went through the library. When it is not listed, assume that Swift path code still sees the real
+state and that the app learns from failed connections.
+
+The Mac lists the capability `simulator_network_app` next to `simulator_network` when it offers
+this. That takes what launching an app takes: a browser that may use `launch_app` without a
+question at the Mac. The page sends `simulator_network` with
+`{"offline":true,"app":"com.example.lakeside"}` and gets, for example:
+
+```json
+{"offline":true,"scope":"device","app":"com.example.lakeside","appTold":true,"appParts":["sockets","reachability","paths"]}
+```
+
+- `scope` is `device` when the filter blocks the whole simulator, `app` when only the app is
+  offline.
+- `appParts` names what the app confirmed: `sockets`, `reachability` (`SCNetworkReachability`),
+  `paths` (the C path functions) and `swift_paths`. The library checks each part inside the app.
+- `appTold` is true only when the first three are all there. With the filter, an answer can be
+  offline with `appTold` false: the simulator is blocked and the app was not told everything.
+
+`{}` reads the state, and the Mac asks the app again rather than remembering its last answer. If
+the app has ended, a Mac without the filter answers `{"offline":false,"appTold":false,"appParts":[]}`.
+`{"offline":false,"app":"com.example.lakeside"}` brings the app back and answers
+`{"offline":false,"appTold":true,"appParts":["sockets","reachability","paths"]}`. A plain
+`{"offline":false}` does the same and answers `{"offline":false}`.
+
+Limits: a web view's networking process, extensions, widgets and other apps are separate
+processes and are not told (the filter still blocks them when it is installed). The library is
+loaded only into an app restarted for it; launching the app again normally removes it. A library
+that Tether adds to a single launch, such as the simulated camera's, is not in the restarted app.
+Android is unchanged: airplane mode already does all of this. Flows have no offline step yet.
+[OfflineProbe](../Tools/OfflineProbe/README.md) is a small app that logs what an app sees.
 
 ## Set up the host
 

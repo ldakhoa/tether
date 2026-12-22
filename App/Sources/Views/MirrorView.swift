@@ -16,7 +16,8 @@ struct MirrorView: View {
         @Bindable var window = window
         let barHeight = CompactWindowSizing.actionBarHeight
         let activeReview = model.reviews.session(for: mirror.device.id)
-        let pendingReview = activeReview?.request ?? model.reviews.pendingRequest(for: mirror.device.id)
+        let pendingReview = model.reviews.pendingRequest(for: mirror.device.id)
+        let submission = activeReview?.submission
         let isCapturingReview = model.reviews.capturingDevices.contains(mirror.device.id)
         ZStack {
             MirrorSurface(mirror: mirror, window: window,
@@ -38,17 +39,18 @@ struct MirrorView: View {
                                     request: pendingReview,
                                     noteCount: activeReview?.notes.count ?? 0,
                                     isSubmitting: activeReview?.isSubmitting ?? false,
-                                    onApprove: { model.reviews.approve(deviceID: mirror.device.id) },
+                                    onApprove: { model.reviews.answer(pendingReview, in: activeReview, approved: true) },
                                     onSend: {
+                                        guard let submission else { return }
                                         Task {
                                             _ = await model.reviews.submit(
-                                                deviceID: mirror.device.id,
+                                                submission,
                                                 mirror: mirror,
                                                 networkCapture: model.environment.networkCapture
                                             )
                                         }
                                     },
-                                    onDecline: { model.reviews.decline(deviceID: mirror.device.id) },
+                                    onDecline: { model.reviews.answer(pendingReview, in: activeReview, approved: false) },
                                     onStartAnnotating: activeReview == nil ? {
                                         Task {
                                             await model.reviews.startReview(for: mirror, request: pendingReview)
@@ -59,22 +61,24 @@ struct MirrorView: View {
                                         }
                                     } : nil
                                 )
+                                .disabled(isCapturingReview)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                             }
-                            if let activeReview, !activeReview.isNavigatingLive {
+                            if let activeReview, let submission, !activeReview.isNavigatingLive {
                                 ReviewFloatingToolbar(
                                     session: activeReview,
-                                    onDone: { model.reviews.endReview(for: mirror.device.id) },
+                                    onDone: { model.reviews.closeReview(activeReview) },
                                     onSave: activeReview.editingReviewID != nil ? {
                                         Task {
                                             _ = await model.reviews.submit(
-                                                deviceID: mirror.device.id,
+                                                submission,
                                                 mirror: mirror,
                                                 networkCapture: model.environment.networkCapture
                                             )
                                         }
                                     } : nil
                                 )
+                                .disabled(activeReview.isSubmitting)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                             }
                             // The main window also shows requests that name no device.
@@ -110,6 +114,7 @@ struct MirrorView: View {
                     .overlay(alignment: .bottomTrailing) {
                         if let activeReview, !activeReview.isNavigatingLive, let editingID = activeReview.editingNoteID {
                             ReviewNoteEditorCard(session: activeReview, noteID: editingID)
+                                .disabled(activeReview.isSubmitting)
                                 .padding(.trailing, 16)
                                 .padding(.bottom, 12)
                                 .transition(.scale(scale: 0.96).combined(with: .opacity))
@@ -136,9 +141,11 @@ struct MirrorView: View {
                         ReviewScreenStrip(
                             session: activeReview,
                             isCapturing: isCapturingReview,
+                            canUseLiveDevice: activeReview.liveSession(on: mirror) != nil,
                             onAddScreen: {
+                                guard activeReview.liveSession(on: mirror) != nil else { return }
                                 if activeReview.isNavigatingLive {
-                                    Task { await model.reviews.addScreen(from: mirror) }
+                                    Task { await model.reviews.addScreen(from: mirror, to: activeReview) }
                                 } else {
                                     activeReview.isNavigatingLive = true
                                     activeReview.editingNoteID = nil
@@ -146,6 +153,7 @@ struct MirrorView: View {
                                 }
                             },
                             onResumeLive: {
+                                guard activeReview.liveSession(on: mirror) != nil else { return }
                                 activeReview.isNavigatingLive = true
                                 activeReview.editingNoteID = nil
                                 activeReview.bumpRevision()
@@ -155,6 +163,7 @@ struct MirrorView: View {
                                 activeReview.bumpRevision()
                             }
                         )
+                        .disabled(activeReview.isSubmitting)
                     } else {
                         MirrorBottomBar(mirror: mirror, window: window)
                     }
@@ -169,7 +178,7 @@ struct MirrorView: View {
         .onAppear { mirror.addViewer() }
         .onDisappear { mirror.removeViewer() }
         .reviewKeyShortcuts(session: activeReview) {
-            model.reviews.endReview(for: mirror.device.id)
+            if let activeReview { model.reviews.closeReview(activeReview) }
         }
         .onChange(of: window.designTools.comparison?.url) { warnIfDesignDoesNotFit() }
         .onChange(of: activeReview != nil) { _, isReviewing in

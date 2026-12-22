@@ -63,6 +63,69 @@ function CreateToken({ settings, close }: { settings: TokenSettings; close: (sav
   </form>;
 }
 
+type Readiness = {
+  status: string;
+  advice: string;
+  items: { sessionId: string; name: string; host: string; workerImage?: string; status: string; reason: string; missing: string[]; unknown?: string[]; requirements?: Record<string, { actual: string | null; source: string }> }[];
+};
+
+function DeviceReadiness({ id }: { id: string }) {
+  const [report, setReport] = useState<Readiness>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const current = useRef<AbortController | null>(null);
+  useEffect(() => () => current.current?.abort(), []);
+  return <details className="detail" onToggle={event => {
+    if (!event.currentTarget.open) {
+      current.current?.abort();
+      setReport(undefined);
+      setPending(false);
+      setError('');
+    }
+  }}>
+    <summary className="cursor-pointer">Check device readiness</summary>
+    <form className="my-2 flex flex-wrap items-end gap-2" onChange={() => setReport(undefined)}
+      onSubmit={async event => {
+        event.preventDefault();
+        const params = new URLSearchParams({ tokenId: id });
+        new FormData(event.currentTarget).forEach((value, key) => {
+          if (typeof value === 'string' && value.trim()) params.set(key, value.trim());
+        });
+        current.current?.abort();
+        const controller = current.current = new AbortController();
+        setPending(true);
+        setReport(undefined);
+        setError('');
+        try {
+          const response = await fetch('/api/account/readiness?' + params, { cache: 'no-store', signal: controller.signal });
+          if (!response.ok) throw new Error();
+          const result: Readiness = await response.json();
+          if (!controller.signal.aborted) setReport(result);
+        } catch {
+          if (!controller.signal.aborted) setError('Check your filters and device access, then try again.');
+        } finally {
+          if (!controller.signal.aborted) setPending(false);
+        }
+      }}>
+      <fieldset className="flex flex-wrap gap-2" disabled={pending}>
+        {Object.entries({ platform: 'Platform (ios or android)', kind: 'Kind (simulator or emulator)', model: 'Exact model',
+          minOs: 'Minimum OS', maxOs: 'Maximum OS', capabilities: 'Capabilities (comma-separated)', require: 'Device traits (e.g. abi=arm64,form=phone)' }).map(([key, label]) =>
+          <label key={key}>{label}<Input name={key} autoComplete="off" maxLength={512} /></label>)}
+      </fieldset>
+      <Button type="submit" size="sm" variant="outline" disabled={pending}>{pending ? 'Checking…' : 'Check availability'}</Button>
+    </form>
+    <div role="status">{error || (report && <><p>{report.status} · {report.advice}</p>
+      <ul>{report.items.map(item => <li key={item.sessionId}>
+        {item.host} / {item.name} · {item.status} · {item.reason.replaceAll('_', ' ')} {item.missing.join(', ')}
+        {item.unknown?.length ? ' · Unknown ' + item.unknown.join(', ') : ''}
+        {item.workerImage && !item.requirements?.image &&
+          <span className="break-all"> · Image {item.workerImage} (connector)</span>}
+        {Object.entries(item.requirements ?? {}).map(([key, evidence]) => evidence.actual !== null &&
+          <span key={key} className="break-all"> · {key}={evidence.actual} ({evidence.source})</span>)}
+      </li>)}</ul></>)}</div>
+  </details>;
+}
+
 function TokenDetails({ token, now, role }: { token: TokenInfo; now: number; role: string }) {
   const state = tokenStatus(token, now);
   const access = token.host ? 'Mac' : token.devices ? 'Device control' : token.write && role !== 'viewer' ? 'Build write' : 'Read only';
@@ -76,6 +139,7 @@ function TokenDetails({ token, now, role }: { token: TokenInfo; now: number; rol
       <summary className="cursor-pointer">Token ID for device pools</summary>
       <code className="select-all break-all">{token.id}</code>
     </details>}
+    {token.devices && !token.host && state !== 'expired' && role !== 'viewer' && <DeviceReadiness id={token.id} />}
     {token.write && role === 'viewer' && <p className="detail">Build writes are suspended while you’re a Viewer.</p>}
   </div>;
 }

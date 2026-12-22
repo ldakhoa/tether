@@ -42,6 +42,8 @@ struct SubmittingReviewHost {
 impl ReviewHost for SubmittingReviewHost {
     async fn request_review(&self, request: ReviewRequest) -> ReviewHostOutcome {
         let draft = ReviewDraft {
+            expected_revision: None,
+            device_generation: None,
             device_id: request.device_id,
             device_name: request.device_name,
             device_kind: "simulator".into(),
@@ -241,7 +243,9 @@ async fn paired_browser_can_save_review_and_unblock_pending_request_review() {
     assert_eq!(list_json["pending"][0]["id"], request_id);
 
     // Browser submits a note answering the pending request_review.
+    let registration = harness.phone().review_registration();
     let save_args = json!({
+        "device_registration":registration,
         "request_id": request_id,
         "notes": [{
             "number": 1,
@@ -295,7 +299,9 @@ async fn paired_browser_can_save_review_and_unblock_pending_request_review() {
 
     // Browser can edit r1 in-place without creating r2.
     let edit_args = json!({
+        "device_registration":registration,
         "review_id": "r1",
+        "edit_token": raw_json["editToken"],
         "format": "json",
         "notes": [{
             "number": 1,
@@ -317,6 +323,7 @@ async fn paired_browser_can_save_review_and_unblock_pending_request_review() {
         .await
         .unwrap();
     let edited_json: Value = serde_json::from_str(&edited.joined_text()).unwrap();
+    assert_ne!(edited_json["editToken"], raw_json["editToken"]);
     assert_eq!(edited_json["id"], "r1");
     assert_eq!(edited_json["notes"][0]["text"], "Updated from browser");
 
@@ -326,13 +333,14 @@ async fn paired_browser_can_save_review_and_unblock_pending_request_review() {
             AgentClient::new("Browser"),
             "FAKE-IPHONE",
             "save_review",
-            r#"{"review_id":"r1","format":"json","note_status":{"note":1,"status":"accepted"}}"#,
+            &json!({"device_registration":registration,"review_id":"r1","edit_token":edited_json["editToken"],"format":"json","note_status":{"note":1,"status":"accepted"}}).to_string(),
             Duration::from_secs(5),
             CancellationToken::new(),
         )
         .await
         .unwrap();
     let accepted_json: Value = serde_json::from_str(&accepted.joined_text()).unwrap();
+    assert_ne!(accepted_json["editToken"], edited_json["editToken"]);
     assert_eq!(accepted_json["notes"][0]["status"], "accepted");
 
     let deleted = remote
@@ -340,7 +348,8 @@ async fn paired_browser_can_save_review_and_unblock_pending_request_review() {
             AgentClient::new("Browser"),
             "FAKE-IPHONE",
             "save_review",
-            r#"{"review_id":"r1","remove":true}"#,
+            &json!({"device_registration":registration,"review_id":"r1","edit_token":accepted_json["editToken"],"remove":true})
+                .to_string(),
             Duration::from_secs(5),
             CancellationToken::new(),
         )

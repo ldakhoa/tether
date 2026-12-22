@@ -7,6 +7,8 @@ public enum FleetAgentAccess: Sendable, Equatable {
     case anotherStarting
     case lowMemory
     case capacity
+    /// One of the Mac's own limits on what runs has no place left.
+    case limit(StartWaitReason)
 }
 
 extension DeviceSessions {

@@ -12,6 +12,8 @@ extension DeviceSessions {
         shutdownStore: SessionShutdownStore? = nil,
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full }
     ) async -> DeviceSessions {
+        var admission = admission
+        admission.places = SessionPlaces(registry.capacity)
         let sessions = DeviceSessions(
             grace: grace, clock: clock, fleetAgentsOnly: fleetAgentsOnly, afterSingleUse: afterSingleUse,
             admission: admission, shutdownStore: shutdownStore, deviceScope: deviceScope
@@ -39,6 +41,32 @@ extension DeviceSessions {
                 await self?.updateRegistry(snapshot)
             }
         }
+    }
+}
+
+extension SessionPlaces {
+    /// The places the device registry counts.
+    public init(_ capacity: DeviceCapacity) {
+        self.init()
+        limit = { capacity.limit(starting: $0).flatMap(StartWaitReason.init) }
+        take = { capacity.take($0, token: $1).flatMap(StartWaitReason.init) }
+        giveBack = { capacity.giveBack($0, token: $1) }
+        weight = { capacity.weight(of: $0) }
+        startsAtOnce = capacity.settings.startsAtOnce
+        report = { capacity.report() }
+        let weights = capacity.settings.weights
+        if weights != CapacitySettings.standardWeights {
+            func count(_ quarters: Int) -> String { (Double(quarters) / 4).formatted(.number.locale(Locale(identifier: "en_US_POSIX"))) }
+            weightNote = "a simulator counts as \(count(weights.ios)), a slim one as \(count(weights.slim)) "
+                + "and an Android emulator as \(count(weights.android))"
+        }
+    }
+}
+
+extension StartWaitReason {
+    /// The agents' cap is not a wait: a start over it is refused at once.
+    init?(_ limit: StartLimit) {
+        self.init(rawValue: limit.rawValue)
     }
 }
 

@@ -3,12 +3,26 @@ import Synchronization
 
 public protocol DeviceLifecycleObserver: AnyObject, Sendable {
     func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?)
+    /// Called before a new inventory can expose the same ID for another guest.
+    func virtualDeviceRetired(_ id: DeviceID)
+}
+
+public extension DeviceLifecycleObserver {
+    func virtualDeviceRetired(_ id: DeviceID) {}
 }
 
 /// The one place the app and the MCP server go for devices. It merges every backend's device
 /// list and hands out one shared `DeviceSession` per booted device.
+///
+/// It is also the one place that decides which devices exist for everyone above it: what the
+/// `DeviceOffer` leaves out never enters the inventory every request works from.
 public actor DeviceRegistry {
     private let backends: [any DeviceBackend]
+    private let offer: DeviceOffer
+    private let policy: SimulatorServicePolicy
+    private let timeouts: StartTimeouts
+    /// The places this Mac has for running devices. Every start here takes one first.
+    public nonisolated let capacity: DeviceCapacity
     private var snapshots: [String: [DeviceDescriptor]] = [:]
     private var inventory: [DeviceDescriptor] = []
     // A new object marks each uninterrupted period of unambiguous ownership.
@@ -23,14 +37,18 @@ public actor DeviceRegistry {
 
         let report: Mutex<Report?>
         let token = UUID()
+        // Never send the internal maintenance token or the emulator generation to a page.
+        let reviewID = UUID().uuidString
         let id: String
         let backendID: String
         let kind: DeviceKind
+        let emulatorGeneration: String?
 
         init(_ device: DeviceDescriptor) {
             id = device.id.rawValue
             backendID = device.backendID
             kind = device.kind
+            emulatorGeneration = device.emulatorGeneration
             report = Mutex(Report(device.state))
         }
     }
@@ -39,7 +57,13 @@ public actor DeviceRegistry {
     private var starting: Set<String> = []
     private var maintenance: Set<String> = []
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
-    private var refreshing: Task<Void, Never>?
+    // Closing a session for Reconnect also retires its old mirrors, even
+    // though the device itself stays registered.
+    private final class SessionLifetime: Sendable {
+        let open = Mutex(true)
+    }
+    private var lifetimes: [DeviceID: SessionLifetime] = [:]
+    private var refreshing: Task<Set<String>, Never>?
     private var revisions: [String: UInt] = [:]
     private var closing: [DeviceID: Task<Void, Never>] = [:]
     private var observers: [Task<Void, Never>] = []
@@ -50,8 +74,38 @@ public actor DeviceRegistry {
     private let updates = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
     private let closings = Broadcaster<DeviceID>(delivery: .everyValue, replaysLatest: false)
 
-    public init(backends: [any DeviceBackend]) {
+    public init(
+        backends: [any DeviceBackend], offer: DeviceOffer = .everything, policy: SimulatorServicePolicy = .standard,
+        limits: CapacitySettings = .standard, timeouts: StartTimeouts = .standard,
+        memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) {
         self.backends = backends
+        self.offer = offer
+        self.policy = policy
+        self.timeouts = timeouts
+        capacity = DeviceCapacity(
+            settings: limits, slimByDefault: policy.defaultTier.map { $0 != .stock } ?? false, memoryBytes: memoryBytes)
+    }
+
+    /// The devices named in the offer that this Mac does not have now, as they were written.
+    /// Each is offered once it appears.
+    public func missingOffers() -> [String] {
+        offer.missing(from: inventory)
+    }
+
+    private func checkOffered(newDevice name: String, kind: DeviceKind) throws {
+        guard offer.includes(newDevice: name, kind: kind) else {
+            throw DeviceError.operationFailed("This Mac does not offer a device with that name.")
+        }
+    }
+
+    // A device offered by its name must not leave the offer when someone renames it here.
+    private func checkOffered(_ id: DeviceID, renamedTo name: String) throws {
+        guard var device = inventory.first(where: { $0.id == id }) else { return }
+        device.name = name
+        guard offer.includes(device) else {
+            throw DeviceError.operationFailed("This Mac does not offer a device with that name.")
+        }
     }
 
     deinit {
@@ -88,6 +142,21 @@ public actor DeviceRegistry {
         }
     }
 
+    /// A browser binds its draft to the guest it saw. Read both fields in one actor turn.
+    /// A reordering callback may suspend while the inventory changes.
+    public func reviewDevices() -> [(device: DeviceDescriptor, registration: String, current: @Sendable () -> Bool)] {
+        inventory.compactMap { device in
+            guard let entry = exactPresence(device.id), let report = entry.report.withLock({ $0 }) else { return nil }
+            return (device, entry.reviewID, { @Sendable in entry.report.withLock { $0 === report } })
+        }
+    }
+
+    /// This identifier conveys no permission. It only narrows an already authorized call.
+    public func reviewCheck(for id: DeviceID, registration: String) -> (@Sendable () -> Bool)? {
+        guard let entry = exactPresence(id), entry.reviewID == registration else { return nil }
+        return { entry.report.withLock { $0 != nil } }
+    }
+
     /// Check a pinned virtual device against the same conflict-free inventory
     /// as devices(). The check stays false after any change of state or owner.
     public func virtualDeviceCheck(_ id: String, state: DeviceState) -> (@Sendable () -> Bool)? {
@@ -102,32 +171,63 @@ public actor DeviceRegistry {
     /// but the next request after it finishes always goes to the backends again.
     @discardableResult
     public func refresh() async -> [DeviceDescriptor] {
-        if refreshing == nil {
-            refreshing = Task {
-                defer { refreshing = nil }
-                let started = revisions
-                await withTaskGroup(of: (String, [DeviceDescriptor]?).self) { group in
-                    for backend in backends {
-                        group.addTask { (backend.id, try? await backend.devices()) }
-                    }
-                    for await (id, snapshot) in group {
-                        // On failure keep the last good list. A newer watch event also wins
-                        // over an older request that was still waiting for its response.
-                        if let snapshot, revisions[id] == started[id] {
-                            apply(snapshot, from: id)
-                        }
+        _ = await refreshBackends()
+        return devices()
+    }
+
+    /// Only a backend that answered a fresh request can confirm a removal. An
+    /// older cached list, a failed read, or an ID hidden by a conflict cannot.
+    public func confirmedMissing(_ candidates: [DeviceDescriptor]) async -> Set<DeviceID> {
+        _ = await refreshing?.value
+        let listed = await refreshBackends()
+        let present = Set(snapshots.values.joined().map { $0.id.rawValue.lowercased() })
+        return Set(candidates.compactMap { device in
+            guard listed.contains(device.backendID), !present.contains(device.id.rawValue.lowercased()) else { return nil }
+            return device.id
+        })
+    }
+
+    private func refreshBackends() async -> Set<String> {
+        if let refreshing { return await refreshing.value }
+        let task = Task {
+            defer { refreshing = nil }
+            let started = revisions
+            var listed: Set<String> = []
+            await withTaskGroup(of: (String, [DeviceDescriptor]?).self) { group in
+                for backend in backends {
+                    group.addTask { (backend.id, try? await backend.devices()) }
+                }
+                for await (id, snapshot) in group {
+                    // On failure keep the last good list. A newer watch event also wins
+                    // over an older request that was still waiting for its response.
+                    if let snapshot, revisions[id] == started[id] {
+                        apply(snapshot, from: id)
+                        listed.insert(id)
                     }
                 }
             }
+            return listed
         }
-        await refreshing?.value
-        return devices()
+        refreshing = task
+        return await task.value
+    }
+
+    /// Lists the devices again with a listing that starts after this call.
+    ///
+    /// `refresh()` joins a listing that is already under way, and that one may hold an answer
+    /// from before the call: the registry publishes each backend's list as it arrives, so a
+    /// caller that has just seen a short list, because one backend was quicker than the others,
+    /// would be handed the same short list again. This waits for a listing under way to finish
+    /// and then asks every backend once more, so what it returns is not older than the call.
+    @discardableResult
+    public func refreshWithNewListing() async -> [DeviceDescriptor] {
+        _ = await refreshing?.value
+        return await refresh()
     }
 
     /// A listing started before the mutation may still describe the previous state.
     private func refreshAfterChange() async {
-        await refreshing?.value
-        await refresh()
+        await refreshWithNewListing()
     }
 
     /// Yields the merged device list now, then again whenever it changes.
@@ -188,6 +288,8 @@ public actor DeviceRegistry {
 
     public func serviceTierMatches(_ tier: SimulatorServiceTier, on id: DeviceID, running: Bool) async throws -> Bool {
         let backend = try await backend(owning: id)
+        try policy.check(tier.name)
+        let tier = policy.applied(to: tier)
         let current = try await backend.devices().filter { $0.id.rawValue.caseInsensitiveCompare(id.rawValue) == .orderedSame }
         guard current.count == 1, let device = current.first, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8), device.kind == .simulator,
               device.state == (running ? .booted : .shutdown),
@@ -203,10 +305,69 @@ public actor DeviceRegistry {
         let owner = try await backend(owning: id)
         let key = id.rawValue.lowercased()
         try checkNotStarting(key)
+        var options = options
+        options.policy = nil
+        options.timeouts = timeouts == .standard ? nil : timeouts
+        if policy != .standard, inventory.contains(where: { $0.id == id && $0.kind == .simulator }) {
+            try policy.check(options)
+            options.policy = policy
+        }
+        // Taken before anything starts, so that two starts cannot both have the last place, and
+        // kept until a new list shows the device, so that nothing falls between the two.
+        let place = UUID()
+        let device = inventory.first { $0.id == id }
+        let slim = startsSlim(device, options)
+        if let limit = capacity.take(id.rawValue, slim: slim, token: place) {
+            throw DeviceError.operationFailed(limit.refusal)
+        }
         starting.insert(key)
-        defer { starting.remove(key) }
-        try await owner.boot(id, options: options)
+        defer {
+            starting.remove(key)
+            capacity.giveBack(id.rawValue, token: place)
+        }
+        let began = ContinuousClock.now
+        do {
+            try await owner.boot(id, options: options)
+        } catch {
+            // A start that ran out of the time set for it ends in a known state. A device that
+            // already ran, or that someone else was starting, is not this start's to stop.
+            // When the start did not say how the simulator runs, the shorter time may have ended it.
+            let limit = if let slim { timeouts.limit(for: device?.kind ?? .simulator, slim: slim) } else {
+                [timeouts.ios, timeouts.slim].compactMap(\.self).min()
+            }
+            if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit) {
+                try? await owner.shutdown(id)
+            }
+            await refreshAfterChange()
+            throw error
+        }
         await refreshAfterChange()
+    }
+
+    private static func ranOut(_ error: any Error, after elapsed: Duration, of limit: TimeInterval) -> Bool {
+        if case DeviceError.timedOut = error { return true }
+        return elapsed >= .seconds(limit)
+    }
+
+    /// Whether a start leaves some of a simulator's services out, which decides what it counts
+    /// for. Nil when the start does not say: a choice saved for the simulator may then decide, and
+    /// the estimate is the Mac's default until the device runs.
+    private func startsSlim(_ device: DeviceDescriptor?, _ options: BootOptions) -> Bool? {
+        guard let device, device.kind == .simulator,
+              SimulatorServiceTier.supports(platform: device.platform, version: device.osVersion) else { return false }
+        guard options.serviceTier != nil || options.slimChoice != nil || options.slim else { return nil }
+        let start = policy.start(options, savedChoice: nil, slimByDefault: false)
+        return start.tier.map { $0.name != .stock } ?? start.slim
+    }
+
+    /// Refuses a start this Mac does not accept, for a caller about to shut the device down first.
+    public func checkStart(_ id: DeviceID, options: BootOptions) async throws {
+        _ = try await backend(owning: id)
+        guard let device = inventory.first(where: { $0.id == id }) else { return }
+        if device.kind == .simulator { try policy.check(options) }
+        if let limit = capacity.limit(starting: id.rawValue, slim: startsSlim(device, options)) {
+            throw DeviceError.operationFailed(limit.refusal)
+        }
     }
 
     // A backend may publish a streamable device before boot returns. Permit
@@ -264,7 +425,10 @@ public actor DeviceRegistry {
     public func catalogs() async -> [BackendCatalog] {
         var result: [BackendCatalog] = []
         for backend in backends where backend.supportsDeviceManagement {
-            if let catalog = try? await backend.catalog() {
+            if var catalog = try? await backend.catalog() {
+                let every = catalog.templates.count
+                catalog.templates.removeAll { !offer.includes(newDevicesFor: $0.platform) }
+                if catalog.templates.isEmpty, every > 0 { continue }
                 result.append(BackendCatalog(backendID: backend.id, displayName: backend.displayName, catalog: catalog))
             }
         }
@@ -283,9 +447,26 @@ public actor DeviceRegistry {
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
+        // Refused before anything is made: nobody could use or delete a device that is not offered.
+        if offer != .everything {
+            guard let template = try await backend.catalog().templates.first(where: { $0.id == templateID }),
+                  offer.includes(newDevicesFor: template.platform) else {
+                throw DeviceError.backendUnavailable("There is no device source named \(backendID).")
+            }
+            try checkOffered(newDevice: name, kind: template.platform == .android ? .emulator : .simulator)
+        }
+        let creating = try await beginCreating(templateID, on: backend)
+        defer { if let creating { capacity.endCreating(creating) } }
         let device = try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
         await refreshAfterChange()
         return device
+    }
+
+    private func beginCreating(_ templateID: DeviceTemplate.ID, on backend: any DeviceBackend) async throws -> UUID? {
+        // The catalog says what is being made. Read it only for a limit it can reach.
+        guard capacity.settings.existingSimulators != nil || capacity.settings.existingEmulators != nil,
+              let template = try await backend.catalog().templates.first(where: { $0.id == templateID }) else { return nil }
+        return try capacity.beginCreating(template.platform == .android ? .emulator : .simulator)
     }
 
     /// Creates a shut-down simulator from words: `model` names the device type and `osVersion` the
@@ -314,12 +495,18 @@ public actor DeviceRegistry {
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
-        try await backend(owning: id).renameDevice(id, to: name)
+        let owner = try await backend(owning: id)
+        try checkOffered(id, renamedTo: name)
+        try await owner.renameDevice(id, to: name)
         await refreshAfterChange()
     }
 
     public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
-        let copy = try await backend(owning: id).cloneSimulator(id, name: name)
+        let owner = try await backend(owning: id)
+        try checkOffered(newDevice: name, kind: .simulator)
+        let creating = try capacity.beginCreating(.simulator)
+        defer { capacity.endCreating(creating) }
+        let copy = try await owner.cloneSimulator(id, name: name)
         await refreshAfterChange()
         return copy
     }
@@ -344,7 +531,9 @@ public actor DeviceRegistry {
 
     /// Writes an Android emulator's changed settings for its next start.
     public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
-        try await backend(owning: id).configureEmulator(id, configuration)
+        let owner = try await backend(owning: id)
+        try checkOffered(id, renamedTo: configuration.name)
+        try await owner.configureEmulator(id, configuration)
         await refreshAfterChange()
     }
 
@@ -352,7 +541,11 @@ public actor DeviceRegistry {
     public func duplicateDevice(
         _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> DeviceDescriptor {
-        let copy = try await backend(owning: id).duplicateDevice(id, name: name, progress: progress)
+        let owner = try await backend(owning: id)
+        try checkOffered(newDevice: name, kind: .emulator)
+        let creating = try capacity.beginCreating(.emulator)
+        defer { capacity.endCreating(creating) }
+        let copy = try await owner.duplicateDevice(id, name: name, progress: progress)
         await refreshAfterChange()
         return copy
     }
@@ -360,6 +553,7 @@ public actor DeviceRegistry {
     /// The simulator runtime images of every backend that has them, with their shared caches.
     /// Throws `.unsupported` when no backend has simulators.
     public func simulatorRuntimes() async throws -> [SimulatorRuntimeCache] {
+        guard offer.virtualDevices.includes(.simulator) else { throw DeviceError.unsupported("simulator runtimes") }
         var all: [SimulatorRuntimeCache] = []
         var supported = false
         for backend in backends {
@@ -377,7 +571,7 @@ public actor DeviceRegistry {
     /// Builds a runtime's shared cache with the backend that lists it, then refreshes the device
     /// list so running simulators on it show that they need a restart.
     public func buildSharedCache(runtimeID: String) async throws -> SimulatorRuntimeCache {
-        for backend in backends {
+        for backend in backends where offer.virtualDevices.includes(.simulator) {
             guard let runtimes = try? await backend.simulatorRuntimes(), runtimes.contains(where: { $0.runtimeID == runtimeID }) else {
                 continue
             }
@@ -409,10 +603,37 @@ public actor DeviceRegistry {
 
     /// The shared session for a booted device, opened on first use.
     public func session(for id: DeviceID) async throws -> any DeviceSession {
+        try await session(for: id, expectedEmulatorGeneration: nil)
+    }
+
+    /// A saved emulator review names one installation. Check the current registration
+    /// before joining an open, and let the backend check the guest before connecting.
+    public func session(
+        for id: DeviceID, expectedEmulatorGeneration: String?, reviewRegistration: String? = nil
+    ) async throws -> any DeviceSession {
         try checkMaintenance(id)
+        var generation = expectedEmulatorGeneration
+        if let reviewRegistration {
+            guard let entry = exactPresence(id), entry.reviewID == reviewRegistration else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            if entry.kind == .emulator {
+                guard let original = entry.emulatorGeneration, !original.isEmpty,
+                      generation == nil || generation == original else {
+                    throw DeviceError.deviceNotFound(id.rawValue)
+                }
+                generation = original
+            }
+        }
+        let expectedGeneration = generation
+        func matches(_ entry: Presence) -> Bool {
+            if let reviewRegistration, entry.reviewID != reviewRegistration { return false }
+            guard let expected = expectedGeneration else { return true }
+            return entry.kind == .emulator && !expected.isEmpty && entry.emulatorGeneration == expected
+        }
         if let previous = closing[id] {
             try checkIdentity(id.rawValue)
-            guard let original = exactPresence(id) else {
+            guard let original = exactPresence(id), matches(original) else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
             await previous.value
@@ -423,28 +644,40 @@ public actor DeviceRegistry {
         }
         let task: Task<any DeviceSession, any Error>
         if let existing = sessions[id] {
-            guard exactPresence(id) != nil else { throw DeviceError.deviceNotFound(id.rawValue) }
+            guard let entry = exactPresence(id), matches(entry) else { throw DeviceError.deviceNotFound(id.rawValue) }
             task = existing
         } else {
             let backend = try await backend(owning: id)
-            guard closing[id] == nil, let registration = exactPresence(id), registration.backendID == backend.id else {
+            guard closing[id] == nil, let registration = exactPresence(id),
+                  registration.backendID == backend.id, matches(registration) else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
             task = sessions[id] ?? Task {
                 // The task may first run after the registration was retired.
                 guard self.presence[id] === registration else { throw DeviceError.deviceNotFound(id.rawValue) }
+                if let expectedEmulatorGeneration = expectedGeneration {
+                    return try await backend.openEmulatorSession(for: id, generation: expectedEmulatorGeneration)
+                }
                 return try await backend.openSession(for: id)
             }
             sessions[id] = task
         }
+        let session: any DeviceSession
         do {
-            let session = try await task.value
-            guard sessions[id] == task else { throw DeviceError.deviceNotFound(id.rawValue) }
-            return session
+            session = try await task.value
         } catch {
             if sessions[id] == task { sessions[id] = nil }
             throw error
         }
+        guard sessions[id] == task else { throw DeviceError.deviceNotFound(id.rawValue) }
+        if let expectedEmulatorGeneration = expectedGeneration {
+            let device = session.device
+            guard device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8), device.kind == .emulator,
+                  device.emulatorGeneration == expectedEmulatorGeneration else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+        }
+        return session
     }
 
     /// The device's shared session when one is open or opening, without opening one: for
@@ -453,6 +686,17 @@ public actor DeviceRegistry {
         guard exactPresence(id) != nil, let task = sessions[id],
               let session = try? await task.value, sessions[id] == task else { return nil }
         return session
+    }
+
+    /// Pin the registration that actually opened this session. Inventory events can
+    /// reach a mirror after a replacement has already taken the same ID.
+    public func registrationCheck(for session: any DeviceSession) async -> (@Sendable () -> Bool)? {
+        let id = session.device.id
+        guard let task = sessions[id], let opened = try? await task.value,
+              opened === session, sessions[id] == task, exactPresence(id) != nil else { return nil }
+        let lifetime = lifetimes[id, default: SessionLifetime()]
+        lifetimes[id] = lifetime
+        return { lifetime.open.withLock { $0 } }
     }
 
     public func closeSession(for id: DeviceID) async {
@@ -464,6 +708,7 @@ public actor DeviceRegistry {
     // must invalidate only the retired session, never its replacement.
     private func beginClose(_ id: DeviceID) {
         guard let task = sessions.removeValue(forKey: id) else { return }
+        lifetimes.removeValue(forKey: id)?.open.withLock { $0 = false }
         notifyListeners(closing: id)
         closing[id] = Task {
             if let session = try? await task.value { await session.invalidate() }
@@ -512,14 +757,20 @@ public actor DeviceRegistry {
         revisions[backendID, default: 0] &+= 1
         // IDs are case-insensitive in lookup and are the key for both session
         // caches and Fleet holds. Suppress every conflicting row, in any order.
-        let rows = backends.flatMap { snapshots[$0.id] ?? [] }
+        // A device that is not offered is left out first, so it cannot even cause a conflict.
+        // `snapshots` keeps it: `confirmedMissing` must not take it for a deleted one.
+        // The places count it as well: it uses the Mac like any other.
+        let every = backends.flatMap { snapshots[$0.id] ?? [] }
+        capacity.update(every)
+        let rows = every.filter(offer.includes)
         let groups = Dictionary(grouping: rows) { $0.id.rawValue.lowercased() }
         conflicts = Set(groups.compactMap { $0.value.count > 1 ? $0.key : nil })
         inventory = rows.filter { !conflicts.contains($0.id.rawValue.lowercased()) }
         var current: [DeviceID: Presence] = [:]
         for device in inventory {
             if let previous = presence[device.id], previous.backendID == device.backendID,
-               previous.id.utf8.elementsEqual(device.id.rawValue.utf8), previous.kind == device.kind {
+               previous.id.utf8.elementsEqual(device.id.rawValue.utf8), previous.kind == device.kind,
+               previous.emulatorGeneration == device.emulatorGeneration {
                 previous.report.withLock { report in
                     if report?.state != device.state { report = Presence.Report(device.state) }
                 }
@@ -532,6 +783,9 @@ public actor DeviceRegistry {
         // may be blocked while their asynchronous inventory stream catches up.
         for (id, old) in presence where current[id] !== old {
             old.report.withLock { $0 = nil }
+            if old.kind == .simulator || old.kind == .emulator {
+                for listener in listeners { listener.observer?.virtualDeviceRetired(DeviceID(old.id)) }
+            }
         }
         let previous = presence
         presence = current

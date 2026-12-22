@@ -130,7 +130,10 @@ async fn stalled(frame: Stall, cancel: bool) {
         }
         Stall::Heartbeat => tokio::time::advance(HEARTBEAT_INTERVAL).await,
         Stall::Confirmation => {
-            let report = HostMessage::Devices { devices: vec![] };
+            let report = HostMessage::Devices {
+                devices: vec![],
+                capacity: None,
+            };
             client
                 .send(Message::text(serde_json::to_string(&report).unwrap()))
                 .await

@@ -1,5 +1,40 @@
 // The driver and CLI share stderr. Report fixed categories only. Raw
 // output can contain the Watch link, private paths and device identifiers.
+import { readdirSync } from 'node:fs'
+
+export function assertShutdownComplete(store) {
+    let entries
+    try {
+        entries = readdirSync(store)
+    } catch {
+        throw new Error('cannot inspect shutdown store')
+    }
+    if (entries.length) throw new Error('pending shutdown marker')
+}
+
+export function readMcpReply(agent, id) {
+    if (agent.exitCode !== null || agent.signalCode) throw new Error('MCP process exited before reply')
+    try {
+        const reply = agent.output.split('\n').slice(0, -1).map(line => JSON.parse(line)).find(row => row.id === id)
+        if (reply?.error !== undefined) throw new Error()
+        return reply
+    } catch {
+        throw new Error('invalid MCP reply')
+    }
+}
+
+export function checkedMcpText(reply, failure) {
+    if (Boolean(reply?.isError) !== failure) throw new Error('unexpected MCP tool outcome')
+    const text = reply?.content?.[0]?.text
+    if (typeof text !== 'string') throw new Error('missing MCP tool result')
+    if (!text.startsWith('{')) return text
+    try {
+        return JSON.parse(text)
+    } catch {
+        throw new Error('invalid MCP tool result')
+    }
+}
+
 const diagnostics = new Map([
     ['The Mac could not boot the held device. Check Mac approval and fleet support.', 'boot refused or failed'],
     ['Fleet readiness check failed. Check the hold, build and platform.', 'readiness failed'],

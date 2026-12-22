@@ -393,6 +393,11 @@ struct Simctl: Sendable {
         self.runner = runner
     }
 
+    /// The same simctl for the devices of another set.
+    func using(deviceSet: URL) -> Simctl {
+        Simctl(developerDirectory: developerDirectory, deviceSetPath: deviceSet, runner: runner)
+    }
+
     @discardableResult
     func run(_ arguments: [String], environment: [String: String] = [:], timeout: Duration = .seconds(60)) async throws -> ProcessOutput {
         try await runner(

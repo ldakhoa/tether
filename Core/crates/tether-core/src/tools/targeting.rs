@@ -130,7 +130,9 @@ impl ScrollSearch {
         Ok(Some(Box::new(Self {
             inside: optional("inside")?,
             until: optional("until")?,
-            max_passes: args.int("max_passes", 1, 50)?.unwrap_or(10) as usize,
+            max_passes: args
+                .int("max_passes", 1, 50)?
+                .unwrap_or(super::defaults::SCROLL_PASSES) as usize,
             step: args.number("distance")?,
         })))
     }
@@ -591,10 +593,10 @@ impl Executor<'_> {
         target: &TapTarget,
     ) -> Result<&'a UiElement, ToolFailure> {
         match target {
-            TapTarget::Element(query) => {
+            TapTarget::Element(query) | TapTarget::ElementAt(query, _) => {
                 resolve_clear_of_keyboard(query, tree).map_err(ToolFailure::Failed)
             }
-            TapTarget::Ref(reference) => {
+            TapTarget::Ref(reference) | TapTarget::RefAt(reference, _) => {
                 let fail = |error: RefError| ToolFailure::Failed(error.message(reference));
                 let mut refs = ax_refs::lock(&self.host.ax_refs, self.refs);
                 let state = refs
@@ -889,14 +891,14 @@ impl Executor<'_> {
     ) -> Result<Located, ToolFailure> {
         let in_view = |e: &UiElement| area.contains(e.tap_point()) && visible(tree, e);
         match until {
-            TapTarget::Element(q) => {
+            TapTarget::Element(q) | TapTarget::ElementAt(q, _) => {
                 let found = ui::matches(q, scope);
                 if found.iter().any(|e| in_view(e)) {
                     return Ok(Located::Visible);
                 }
                 Ok(Located::Offscreen(found.iter().map(|e| e.frame).collect()))
             }
-            TapTarget::Ref(reference) => {
+            TapTarget::Ref(reference) | TapTarget::RefAt(reference, _) => {
                 let mut refs = ax_refs::lock(&self.host.ax_refs, self.refs);
                 let fail = |e: RefError| ToolFailure::Failed(e.message(reference));
                 let state = refs

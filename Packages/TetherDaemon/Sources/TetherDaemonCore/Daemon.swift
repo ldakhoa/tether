@@ -58,18 +58,31 @@ public enum Daemon {
         let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
         let workerRoot = try FleetWorkerRoot(state, dedicated: dedicated)
         defer { withExtendedLifetime(workerRoot) {} }
+        // Opened once, for every generation: exactly this version, which cannot be removed while
+        // this process runs.
+        let baseline = try fleetBaseline(options)
+        defer { withExtendedLifetime(baseline) {} }
+        if FleetWorkerRelease.answers(dedicated: dedicated, warm: options.fleetWorkerWarm, pool: options.fleetWorkerPool) {
+            FleetWorkerRelease.install(output: output)
+        }
+
+        if options.hub != nil, dedicated { output.hub.takePast() }
 
         // Keep the signal handler installed across generations. Only a completed
         // retirement of a claimed worker can request another generation.
         let limit = options.fleetWorkerLimit ?? 1
         for index in 0..<limit {
             guard !shutdown.requested, !Task.isCancelled else { break }
+            if let pool = options.fleetWorkerPool, try FleetWorkerPool.draining(at: pool) {
+                output.emit("worker_drained", "Fleet worker pool is draining. No new guest will start.")
+                break
+            }
             if dedicated { try workerRoot.verify(simulator: options.fleetSimulator != nil) }
             if index > 0 {
                 output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
             }
             guard try await serve(
-                options, state: state, output: output, stops: stops, stop: stop, shutdown: shutdown
+                options, state: state, baseline: baseline, output: output, stops: stops, stop: stop, shutdown: shutdown
             ) else { break }
         }
         output.emit("stopped", "Tether daemon stopped.")
@@ -94,10 +107,21 @@ public enum Daemon {
         return source
     }
 
+    /// The baseline the worker's device comes from, which must be for the device it was given.
+    static func fleetBaseline(_ options: DaemonOptions) throws -> FleetBaseline? {
+        guard let pin = options.fleetBaselinePin, let pool = options.fleetWorkerPool,
+              let device = options.fleetSimulator ?? options.fleetEmulator else { return nil }
+        let baseline = try FleetBaseline(pool: pool, pin: pin)
+        guard baseline.spec == device.template + "@" + device.runtime else {
+            throw DaemonOptionError(message: "The baseline \(baseline.id) is for another device than the one given.")
+        }
+        return baseline
+    }
+
     // A rejected preflight must not strand a crash marker. Provider and
     // admission checks still run after reservation as conditions may change.
     static func reserveWorker(
-        pool: URL?, state: URL, simulator: Bool,
+        pool: URL?, state: URL, simulator: Bool, warm: Bool = false,
         syncs: () -> Bool = { SimulatorPasteboardSync.isOn() },
         checkCapacity: (URL) throws -> Void = FleetWorkerCapacity.check
     ) throws -> FleetWorkerPool? {
@@ -106,11 +130,19 @@ public enum Daemon {
             throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before starting a dedicated simulator.")
         }
         try checkCapacity(state)
-        return try FleetWorkerPool(pool, state: state)
+        let reservation = try FleetWorkerPool(pool, state: state, simulator: simulator, warm: warm)
+        do {
+            try reservation.verifyAdmission()
+            return reservation
+        } catch {
+            // No provider has been started. Release only our own intact slot.
+            try reservation.release()
+            throw error
+        }
     }
 
     private static func serve(
-        _ options: DaemonOptions, state: URL, output: DaemonOutput, stops: AsyncStream<Void>,
+        _ options: DaemonOptions, state: URL, baseline: FleetBaseline?, output: DaemonOutput, stops: AsyncStream<Void>,
         stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
     ) async throws -> Bool {
         let interactive = !options.detached && isatty(STDIN_FILENO) == 1
@@ -120,16 +152,27 @@ public enum Daemon {
         )
         // The few of Tether's settings that mean something without the app (`DaemonAppControl`).
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
-        let physical = options.demo || options.androidOnly || !options.realDevices
-            ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
+        // One host at a time offers a state folder's lab phones: a second one stops here, naming
+        // the first, before it lists any device.
+        let labLock = options.labDevices ? try HubLink.LabPhones.lock(stateDirectory: state.path) : nil
+        defer { withExtendedLifetime(labLock) {} }
+        let lab = Self.labPhones(options, state: state)
+        let physical = options.demo || options.androidOnly || !(options.realDevices || options.labDevices)
+            ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive, labUDIDs: lab?.listIOS) { device, backend in
+                output.emit("driver_started", "Control of a real device started.",
+                            fields: ["device": device.rawValue, "backend": backend.rawValue])
+            }
         // Providers check the catalog and private state before consuming a
         // slot. From the first mutation onward, only retirement can free it.
         var pending: FleetWorkerPool?
         var generation = ["worker_generation": UUID().uuidString]
+        // A release request sent while this generation provisions still counts once it is offered.
+        let releasesBefore = FleetWorkerRelease.requests
         func reserve() throws {
             try Task.checkCancellation()
+            // A preparation is not a worker of the pool: it takes no numbered slot.
             guard let reservation = try reserveWorker(
-                pool: options.fleetWorkerPool, state: state, simulator: options.fleetSimulator != nil
+                pool: options.fleetPrepare ? nil : options.fleetWorkerPool, state: state, simulator: options.fleetSimulator != nil, warm: options.fleetWorkerWarm
             ) else { return }
             pending = reservation
             generation["worker_generation"] = reservation.generation
@@ -145,6 +188,13 @@ public enum Daemon {
         }
         let privateSet: FleetDeviceSet?
         let slot: (any FleetWorkerSlot)?
+        let copied: @Sendable (FleetBaseline.Copy) -> Void = { copy in
+            output.emit(
+                "baseline_copied",
+                copy.cloned ? "Copied the saved device." : "Copied every file of the saved device: this volume cannot clone files.",
+                fields: ["copy_ms": String(copy.milliseconds), "cloned": copy.cloned ? "true" : "false"]
+            )
+        }
         let registry: DeviceRegistry
         let singleUse: (@Sendable () -> Void)?
         if let spec = options.fleetSimulator {
@@ -158,22 +208,49 @@ public enum Daemon {
             }
             privateSet = isolated
             let source = SimulatorBackend(
-                networkRouteDirectory: state.appending(path: "NetworkRouting"), dedicatedSet: isolated
+                networkRouteDirectory: state.appending(path: "NetworkRouting"), dedicatedSet: isolated,
+                bootStalled: { output.bootStalled($0, stage: $1.rawValue) },
+                serviceRecovery: simulatorServiceRecovery(options, output: output)
             )
             guard try await source.devices().isEmpty else {
                 throw DaemonOptionError(message: "Inspect leftover simulators in \(isolated.directory.path) before restarting.")
             }
+            let seed = baseline.flatMap { baseline in
+                baseline.source.map { saved in
+                    FleetSimulatorSeed(
+                        state: state, source: saved, copy: { try baseline.copy(to: $0, create: true) },
+                        importing: { try await source.importSimulator($0, from: $1, name: $2) },
+                        deleting: { try await source.deleteSimulator($0, from: $1) }, copied: copied
+                    )
+                }
+            }
             let simulator = try await FleetSimulatorSlot.create(
-                on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated,
+                on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated, seed: seed,
                 beforeProvisioning: reserve
             )
             try isolated.bindDevice(simulator.created.id.rawValue)
             slot = simulator
         } else if let spec = options.fleetEmulator {
             privateSet = nil
-            slot = try await FleetEmulatorSlot.create(
-                in: state, template: spec.template, runtime: spec.runtime, beforeProvisioning: reserve
-            )
+            var copying: (@Sendable (URL) throws -> FleetBaseline.Copy)?
+            if let baseline, baseline.source != nil {
+                copying = { folder in
+                    let copy = try baseline.copy(to: folder, create: false)
+                    copied(copy)
+                    return copy
+                }
+            }
+            do {
+                slot = try await FleetEmulatorSlot.create(
+                    in: state, template: spec.template, runtime: spec.runtime,
+                    hardware: options.fleetEmulatorHardware ?? AndroidWorkerHardware(), copying: copying,
+                    beforeProvisioning: reserve, bootStalled: { output.bootStalled($0) }
+                )
+            } catch let undone as FleetProvisioningUndone {
+                try pending?.release()
+                pending = nil
+                throw undone.cause
+            }
         } else {
             privateSet = nil
             slot = nil
@@ -190,9 +267,13 @@ public enum Daemon {
                     stop.yield(())
                 }
             }
-            output.emit("provisioned", "Created \(slot.created.name) (\(slot.created.id)).", fields: generation)
+            output.emit("provisioned", "Created \(slot.created.name) (\(slot.created.id)).",
+                        fields: generation.merging(["device": slot.created.id.rawValue]) { old, _ in old })
         } else {
-            registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
+            registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical,
+                                                         lab: lab, output: output),
+                                      offer: options.offer, policy: options.servicePolicy,
+                                      limits: options.limits, timeouts: options.timeouts)
             singleUse = nil
         }
         defer { withExtendedLifetime(privateSet) {} }
@@ -216,12 +297,13 @@ public enum Daemon {
         let sharing: HostSessions?
         if options.deviceSessions {
             var admission = SessionAdmission(loadLimit: options.loadLimit, agentDevices: options.agentDevices)
+            admission.startTimeout = options.timeouts.longest
             if let slot {
                 admission.workerReady = {
                     do {
-                        try reservation?.verify()
                         try FleetWorkerCapacity.check(at: state)
                         try slot.verifyForClaim(warm: options.fleetWorkerWarm)
+                        try reservation?.verifyAdmission()
                         return true
                     } catch {
                         return false
@@ -238,6 +320,7 @@ public enum Daemon {
             sharing = nil
         }
         let sessions = sharing?.sessions
+        if let lab { await sessions?.setAgentMayHoldRealDevice(lab.mayHold) }
 
         // Isolate credentials across standalone profiles without putting paths in Keychain labels.
         let profile = SHA256.hash(data: Data(state.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -277,11 +360,14 @@ public enum Daemon {
             agent.temporarySimulators = temporary
             agent.buildHistoryStore = state.appending(path: "BuildHistory.json")
             agent.reviews = reviewHost
+            agent.reviewsFolder = state.appending(path: "Reviews", directoryHint: .isDirectory)
             // `--run-goal`, or the paired browser's last choice; never in the demo.
             agent.runGoal = settings.runGoalAtStart(options)
             agent.runGoalConfig = state.appending(path: "run-goal.json")
         }
         let server = host.agentServer
+        // A removed simulator or replaced AVD must not inherit the old screen's refs.
+        await registry.observeLifecycle(server)
 
         let initialDevices = await inventory
         if options.json, options.deviceSet != nil {
@@ -294,6 +380,11 @@ public enum Daemon {
                     }
                 }
             }
+        }
+        if slot == nil, let (event, sentence) = offerNotice(
+            options, offered: initialDevices, missing: await registry.missingOffers()
+        ) {
+            output.emit(event, sentence)
         }
         let avds = try await avdsToBoot(options.bootAVDs, in: registry)
         if slot == nil { await temporary.deleteLeftovers(using: registry) }
@@ -317,11 +408,17 @@ public enum Daemon {
         var pairing: AgentBrowserPairing?
         var hubLink: HubLink?
         do {
-            if options.fleetWorkerWarm, let slot {
+            if options.fleetWorkerWarm || options.fleetPrepare, let slot {
                 guard !shutdown.requested else { throw CancellationError() }
-                let began = ContinuousClock.now
-                try reservation?.verify()
-                try await shutdown.prepare { try await slot.warmUp() }
+                let queued = ContinuousClock.now
+                let bootStart = Mutex(queued)
+                try await shutdown.prepare {
+                    let permit = try await reservation?.acquireWarmBoot()
+                    defer { try? permit?.close() }
+                    bootStart.withLock { $0 = .now }
+                    try await slot.warmUp()
+                }
+                let began = bootStart.withLock { $0 }
                 let rows = await registry.refresh()
                 guard rows.count == 1, rows.first?.id == slot.created.id, rows.first?.state == .booted else {
                     throw DaemonOptionError(message: "The private Fleet device is not ready.")
@@ -330,12 +427,19 @@ public enum Daemon {
                 let duration = began.duration(to: .now).components
                 let ms = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
                 var fields = generation
+                let wait = queued.duration(to: began).components
+                fields["wait_ms"] = String(wait.seconds * 1000 + wait.attoseconds / 1_000_000_000_000_000)
                 fields["boot_ms"] = String(ms)
+                fields["device"] = slot.created.id.rawValue
                 output.emit("warmed", "Disposable device booted.", fields: fields)
+                if options.fleetPrepare {
+                    try await shutdown.prepare { _ = try await settle(slot, baseline: baseline, output: output) }
+                }
             }
             if options.fleetSimulator != nil, SimulatorPasteboardSync.isOn() {
                 throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before advertising a dedicated simulator.")
             }
+            try reservation?.verifyAdmission()
             if options.pair {
                 pairing = try await browser.startBrowserPairing(.init())
             } else if options.web {
@@ -349,7 +453,19 @@ public enum Daemon {
                 guard let sharing else { throw DaemonOptionError(message: "Joining a Fleet hub requires device sessions.") }
                 hubLink = try sharing.link(
                     server: try await browser.remoteServer(), hub: hub, token: token.value,
-                    agents: options.fleetAgentAccess ? server : nil
+                    agents: options.fleetAgentAccess
+                        ? .init(server: server, state: state, devicePorts: HostPorts()) : nil,
+                    labPhones: options.labDevices
+                        ? .init(stateDirectory: state.path, autoEnroll: options.autoEnroll) : nil,
+                    statement: options.statement,
+                    components: options.componentInstalls.map {
+                        .init(installs: $0, acceptAndroidLicenses: options.acceptAndroidLicenses,
+                              stateDirectory: state.path)
+                    },
+                    previews: options.screenPreviews ? registry : nil,
+                    baseline: options.fleetBaselinePin.flatMap { pin in
+                        options.fleetWorkerPool.map { .init(pool: $0.path(percentEncoded: false), pin: pin) }
+                    }
                 )
             }
             // Hub tools call the agent server in process. Do not expose its local socket
@@ -362,12 +478,17 @@ public enum Daemon {
                 try await slot.retire()
                 try reservation?.release()
                 retired = true
-                output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation)
+                output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation.merging(["device": slot.created.id.rawValue]) { kept, _ in kept })
                 if error is CancellationError, shutdown.requested { return false }
             }
             throw error
         }
-        if slot != nil {
+        if let slot, options.fleetPrepare {
+            output.emit(
+                "started", "\(slot.created.name) is ready to set up through \(options.socket.path).",
+                fields: ["socket": options.socket.path, "device": slot.created.id.rawValue]
+            )
+        } else if slot != nil {
             output.emit("started", "Fleet automation only. This Mac will disconnect after one device lease.")
         } else if options.fleetAgentsOnly {
             output.emit("started", "Fleet automation only. Pairing and local MCP are disabled. Device data is retained.")
@@ -376,26 +497,74 @@ public enum Daemon {
         }
         if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
         if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
+        if let hubLink { output.hub.attach(hubLink) }
         let hubReport = hubLink.map { DaemonHub.report($0, awake: options.stayAwake, realDevices: options.realDevices, output: output) }
         let hubAwake = hubLink.map {
             DaemonStayAwake.follow($0.statusUpdates(), hub: $0.hub, kind: options.stayAwake, output: output)
         }
-        hubLink?.setAllowsAgents(options.fleetAgentAccess)
+        hubLink?.setAllowsAgents(options.fleetAgentAccess, extras: options.fleetHoldExtras)
+        // Gives the hub's link a few seconds to send the events reported so far, then closes it
+        // and waits for the tasks that follow it. Safe to call more than once.
+        let stopHubLink = { @Sendable [hubLink, hubReport, hubAwake] () async in
+            guard let hubLink else { return }
+            await hubLink.flushEvents(within: DaemonHubEvents.flushWait)
+            await hubLink.stop()
+            await hubReport?.value
+            await hubAwake?.value
+        }
         if let idle = options.fleetWorkerIdle {
             await sessions?.expireUnusedWorker(after: idle)
             output.emit("waiting", "Unused worker will retire after \(Int(idle)) seconds.")
         }
-        let pressureMonitor: Task<FleetWorkerCapacity.Retirement?, Never>?
-        if options.fleetWorkerWarm, let sessions, let slot {
-            pressureMonitor = FleetWorkerCapacity.monitorWarmWorker(
-                sessions, device: slot.created.id.rawValue, pool: reservation
+        let retirementMonitor: Task<FleetWorkerCapacity.Retirement?, Never>?
+        if options.fleetWorkerWarm || reservation != nil, let sessions, let slot {
+            // Only a started device can stop on its own; an unstarted one has nothing running.
+            let stopped: (@Sendable () async -> Bool)?
+            if options.fleetWorkerWarm {
+                stopped = { await slot.guestStopped() }
+            } else {
+                stopped = nil
+            }
+            retirementMonitor = FleetWorkerCapacity.monitorWorker(
+                sessions, device: slot.created.id.rawValue, pool: reservation, releasesBefore: releasesBefore,
+                stopped: stopped
             ) {
-                try slot.verifyForClaim(warm: true)
+                try slot.verifyForClaim(warm: options.fleetWorkerWarm)
             }
         } else {
-            pressureMonitor = nil
+            retirementMonitor = nil
         }
+        // Only a device this worker started for nobody yet, and only until someone takes it.
+        let idleUse: Task<Void, Never>? = !options.fleetWorkerWarm ? nil : slot.flatMap { slot in
+            sessions.map { sessions in
+                Task { [generation] in
+                    guard let percent = await FleetIdleUse.measure(
+                        claimed: { await sessions.workerClaimed }, processes: { await slot.guestProcesses() }
+                    ), !Task.isCancelled else { return }
+                    var fields = generation.merging(["device": slot.created.id.rawValue, "cpu": String(percent)]) { _, new in new }
+                    fields["tier"] = (try? await slot.devices())?.first.flatMap(FleetIdleUse.tier)
+                    output.emit("idle_cpu", "The idle device uses \(percent)% of one core.", fields: fields)
+                }
+            }
+        }
+        // In the background, and over as soon as somebody holds the device: nobody waits for it.
+        let settling: Task<Void, Never>? = options.fleetWorkerWarm ? slot.map { slot in
+            Task { await settle(slot, baseline: baseline, output: output) { await sessions?.workerClaimed == true } }
+        } : nil
+        // `tether-fleet baseline save` asks for the device to be shut down and kept.
+        let saving: Task<Void, Never>? = options.fleetPrepare ? Task {
+            while !Task.isCancelled {
+                if FleetWorkerRelease.requests > releasesBefore {
+                    stop.yield(())
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            }
+        } : nil
         let pasteboardMonitor = options.fleetSimulator == nil ? nil : shutdown.monitorPasteboard(stop: stop)
+        let claimNotice = slot == nil ? nil : sessions.map {
+            FleetWorkerRelease.announceClaim($0, output: output, fields: generation)
+        }
         if !shutdown.requested { hubLink?.start() }
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)
@@ -450,12 +619,28 @@ public enum Daemon {
 
         var iterator = stops.makeAsyncIterator()
         let retiredNormally = await iterator.next() != nil
+        idleUse?.cancel()
+        saving?.cancel()
+        settling?.cancel()
+        await settling?.value
         pasteboardMonitor?.cancel()
-        pressureMonitor?.cancel()
-        let pressureRetirement = await pressureMonitor?.value
-        defer { try? pressureRetirement?.poolLock?.close() }
-        if pressureRetirement != nil {
+        retirementMonitor?.cancel()
+        claimNotice?.cancel()
+        await claimNotice?.value
+        let retirement = await retirementMonitor?.value
+        defer { try? retirement?.poolLock?.close() }
+        switch retirement?.cause {
+        case .drained?:
+            output.emit("worker_drained", "Retiring unused device during Fleet pool drain.", fields: generation)
+        case .pressure?:
             output.emit("worker_pressure", "Retiring unused warm device under critical memory pressure.", fields: generation)
+        case .released?:
+            output.emit("worker_released", "Retiring unused device at the supervisor's request.", fields: generation)
+        case .crashed?:
+            output.emit("worker_crashed", "The unused started device stopped running. Retiring it.",
+                        fields: generation.merging(slot.map { ["device": $0.created.id.rawValue] } ?? [:]) { kept, _ in kept })
+        case nil:
+            break
         }
         let syncEnabled = await pasteboardMonitor?.value == true
         if syncEnabled {
@@ -466,10 +651,12 @@ public enum Daemon {
         await boot?.value
         await approvals.close()
         await handoff.close()
-        // First, so the hub shows this Mac as gone before its endpoints close.
-        await hubLink?.stop()
-        await hubReport?.value
-        await hubAwake?.value
+        // First, so the hub shows this Mac as gone before its endpoints close. A disposable
+        // worker keeps its control link until it has retired, so that the hub hears how it ended:
+        // once its sessions end the worker is spent, so the link offers no device, and the agent
+        // server below is stopped.
+        let reportsRetirement = slot != nil
+        if !reportsRetirement { await stopHubLink() }
         await reviewHost.close()
         await server.stop()
         await browser.stop()
@@ -478,15 +665,44 @@ public enum Daemon {
         for (device, error) in await host.stopCaptures() {
             output.emit("error", "\(device.rawValue) may still be set to use the capture proxy: \(error.localizedDescription)")
         }
+        if let slot, options.fleetPrepare, !syncEnabled {
+            // Kept on purpose, also if this fails: `save` or `prepare --discard` decides.
+            retired = true
+            await registry.closeSession(for: slot.created.id)
+            try await keepPrepared(slot, saving: retiredNormally && !shutdown.requested, output: output, shutdown: shutdown) {
+                try await settle(slot, baseline: baseline, output: output)
+            }
+            return false
+        }
         if let slot {
             await registry.closeSession(for: slot.created.id)
-            guard let sessions, await sessions.fleetInventory().unavailable.isEmpty else {
+            // A preparation has no sessions, and is retired only when it may hold the clipboard
+            // of the person at this Mac: that must never be saved for other people.
+            let unused = if options.fleetPrepare {
+                true
+            } else {
+                await sessions?.fleetInventory().unavailable.isEmpty == true
+            }
+            guard unused else {
+                output.emit("cleanup_unconfirmed", "Worker retirement unconfirmed. Inspect private state and any pool slot.", fields: generation.merging(["device": slot.created.id.rawValue]) { kept, _ in kept })
+                retired = true
+                await stopHubLink()
                 throw DaemonOptionError(message: "Unconfirmed cleanup. Inspect \(slot.created.name) (\(slot.created.id)).")
             }
-            try await slot.retire()
-            try reservation?.release()
+            output.emit("retiring", "Deleting the disposable device.", fields: generation)
+            do {
+                try await slot.retire()
+                try reservation?.release()
+            } catch {
+                // Reported here rather than by the defer, while the link still runs.
+                retired = true
+                output.emit("cleanup_unconfirmed", "Worker retirement unconfirmed. Inspect private state and any pool slot.", fields: generation.merging(["device": slot.created.id.rawValue]) { kept, _ in kept })
+                await stopHubLink()
+                throw error
+            }
             retired = true
-            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation)
+            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation.merging(["device": slot.created.id.rawValue]) { kept, _ in kept })
+            await stopHubLink()
         } else {
             await temporary.deleteOwn(using: registry)
         }
@@ -497,8 +713,91 @@ public enum Daemon {
         return await sessions.workerClaimed
     }
 
+    /// Waits until the started guest is quiet, and reports the wait. A device that never becomes
+    /// quiet is still usable, and says so.
+    static func settle(_ slot: any FleetWorkerSlot, baseline: FleetBaseline?, output: DaemonOutput) async throws -> GuestSettle.Outcome {
+        var fields = ["device": slot.created.id.rawValue]
+        fields["baseline"] = baseline?.id
+        output.emit("settle_started", "Waiting until the device is quiet.", fields: fields)
+        let began = ContinuousClock.now
+        do {
+            let outcome = try await GuestSettle.wait { await slot.guestProcesses() }
+            fields["seconds"] = String(outcome.seconds)
+            fields["quiet"] = outcome.quiet ? "true" : "false"
+            output.emit("settle_ended", outcome.quiet
+                ? "The device is quiet." : "The device is still busy after \(outcome.seconds) seconds. It can be used.", fields: fields)
+            return outcome
+        } catch {
+            fields["seconds"] = String(GuestSettle.seconds(began.duration(to: .now)))
+            fields["quiet"] = "false"
+            output.emit("settle_ended", "Stopped waiting for the device to become quiet.", fields: fields)
+            throw error
+        }
+    }
+
+    /// For a device that is offered already: the wait ends with the first lease.
+    private static func settle(
+        _ slot: any FleetWorkerSlot, baseline: FleetBaseline?, output: DaemonOutput,
+        until claimed: @escaping @Sendable () async -> Bool
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = try? await settle(slot, baseline: baseline, output: output) }
+            group.addTask {
+                while await !claimed() {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Ends a preparation with its device shut down and in place. For a save the device becomes
+    /// quiet first and `prepared` tells the waiting command that its files are complete.
+    /// Returns whether the device can be saved.
+    @discardableResult
+    static func keepPrepared(
+        _ slot: any FleetWorkerSlot, saving: Bool, output: DaemonOutput, shutdown: DaemonShutdown,
+        settle: @escaping @Sendable () async throws -> GuestSettle.Outcome
+    ) async throws -> Bool {
+        var fields = ["device": slot.created.id.rawValue]
+        let running = try await slot.devices().first?.isBooted == true
+        if saving, running {
+            let quiet = Mutex(false)
+            // An interrupted save shuts the device down at once and keeps it.
+            try? await shutdown.prepare {
+                let outcome = try await settle()
+                quiet.withLock { $0 = outcome.quiet }
+            }
+            fields["quiet"] = quiet.withLock { $0 } ? "true" : "false"
+        }
+        // A guest whose last writes may be missing is shut down all the same, and not saved.
+        let flushed: Result<Void, any Error>
+        do { flushed = .success(try await slot.flushGuest()) } catch { flushed = .failure(error) }
+        if running { try await slot.shutdown(slot.created.id) }
+        if saving, running { try flushed.get() }
+        guard try await slot.devices().first?.state == .shutdown else {
+            throw DeviceError.operationFailed("The prepared device did not shut down.")
+        }
+        if saving, !shutdown.requested {
+            output.emit("prepared", "The device is shut down and can be saved.", fields: fields)
+            return true
+        } else {
+            output.emit("kept", "The device is shut down and kept. Save it or discard it with tether-fleet baseline.", fields: fields)
+            return false
+        }
+    }
+
+    /// With `--lab-devices`, the enrolled phones of the state folder: what the real-device
+    /// backends may list and the device sessions may hand to an agent.
+    static func labPhones(_ options: DaemonOptions, state: URL) -> DaemonLabPhones? {
+        guard options.labDevices, !options.realDevices else { return nil }
+        return DaemonLabPhones(stateDirectory: state.path)
+    }
+
     static func backends(
-        for options: DaemonOptions, state: URL, settings: DaemonAppControl, physical: DaemonPhysicalDevices?
+        for options: DaemonOptions, state: URL, settings: DaemonAppControl, physical: DaemonPhysicalDevices?,
+        lab: DaemonLabPhones? = nil, output: DaemonOutput? = nil
     ) -> [any DeviceBackend] {
         // The demo's real phone stands for the real devices a Mac would list.
         func served(_ devices: [DeviceDescriptor]) -> [DeviceDescriptor] {
@@ -511,6 +810,9 @@ public enum Daemon {
             }
         }
         if options.demo {
+            if options.iosOnly {
+                return [FakeBackend(devices: served(FakeBackend.sampleDevices().filter { $0.platform != .android }))]
+            }
             if options.androidOnly || !options.bootAVDs.isEmpty {
                 let avds = [
                     DeviceDescriptor(id: "FAKE-PIXEL", name: "Fake Pixel", kind: .emulator, platform: .android,
@@ -522,7 +824,12 @@ public enum Daemon {
             }
             return [FakeBackend(devices: served(FakeBackend.sampleDevices()))]
         }
-        let android: [any DeviceBackend] = [AndroidBackend(idleExit: options.fleetAVDIdleExit)] + (options.realDevices ? [AndroidPhysicalBackend()] : [])
+        let realAndroid: [any DeviceBackend] = options.realDevices
+            ? [AndroidPhysicalBackend()]
+            : lab.map { [AndroidPhysicalBackend(onlySerials: $0.listAndroid)] } ?? []
+        let output = output ?? DaemonOutput(json: options.json)
+        let emulators = AndroidBackend(idleExit: options.fleetAVDIdleExit, bootStalled: { output.bootStalled($0) })
+        let android: [any DeviceBackend] = options.iosOnly ? [] : [emulators] + realAndroid
         if options.androidOnly { return android }
         // Simulators listed as real devices for a test would clash with their simulator rows.
         if !options.physicalSimulators.isEmpty, let physical { return [physical.backend] }
@@ -534,9 +841,51 @@ public enum Daemon {
                     DaemonOutput(json: true).emit("simulator_boot", "Shared simulator boot progress.", fields: ["stage": stage.rawValue])
                 }
             },
-            bootsSlim: { settings.slimSimulators }
+            bootStalled: { output.bootStalled($0, stage: $1.rawValue) },
+            bootsSlim: { settings.slimSimulators },
+            serviceRecovery: simulatorServiceRecovery(options, output: output),
+            createTimeout: .seconds(options.createTimeout)
         )
         return [simulators] + (physical.map { [$0.backend] } ?? []) + android
+    }
+
+    /// Names CoreSimulator's problems as events, and ends a broken service only with
+    /// `--recover-simulators` (see `SimulatorServiceRecovery`).
+    static func simulatorServiceRecovery(_ options: DaemonOptions, output: DaemonOutput) -> SimulatorServiceRecovery {
+        SimulatorServiceRecovery(allowsRestart: options.recoverSimulators, environment: .live()) { event in
+            let (name, sentence, fields) = serviceEvent(event)
+            output.emit(name, sentence, fields: fields)
+        }
+    }
+
+    /// The event the daemon prints for `event`: its name, sentence and fields.
+    static func serviceEvent(_ event: SimulatorServiceRecovery.Event) -> (String, String, [String: String]) {
+        switch event {
+        case .problem(let problem, let device, let explanation):
+            return ("simulator_service_problem", explanation, fields(problem, device))
+        case .restarted(let problem):
+            return ("simulator_service_restarted", "Tether restarted the simulator service, which was not working.", fields(problem, nil))
+        case .recovered(let problem, let device):
+            let sentence = device == nil ? "The simulator service works again." : "The simulator works again."
+            return ("simulator_service_recovered", sentence, fields(problem, device))
+        }
+        func fields(_ problem: SimulatorServiceProblem, _ device: String?) -> [String: String] {
+            var fields = ["problem": problem.rawValue]
+            if let device { fields["device"] = device }
+            return fields
+        }
+    }
+
+    /// What the daemon says when the offer names devices this Mac does not have now, or leaves
+    /// nothing. The names stay on this Mac's own output.
+    static func offerNotice(_ options: DaemonOptions, offered: [DeviceDescriptor], missing: [String]) -> (event: String, sentence: String)? {
+        guard options.offer != .everything || options.iosOnly || options.androidOnly else { return nil }
+        let names = missing.map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ")
+        let later = missing.isEmpty ? "" : " Not found now: \(names). Each is offered when it appears."
+        if offered.isEmpty {
+            return ("nothing_offered", "This Mac offers no device with these settings.\(later)")
+        }
+        return missing.isEmpty ? nil : ("offer_missing", "This Mac offers \(offered.count) of its devices.\(later)")
     }
 
     private static func avdsToBoot(_ names: [String], in registry: DeviceRegistry) async throws -> [DeviceDescriptor] {

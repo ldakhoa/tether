@@ -103,6 +103,7 @@ public actor DeviceSessions {
         var confirmed = false
         var confirmationDeadline: Date?
         var installation: String?
+        var installationEvent: UInt64 = 0
         var holder: SessionHolder
         var accessGrant: SessionAccessGrant
         // In-flight screenshots and stream starts must stop for a removed
@@ -138,7 +139,8 @@ public actor DeviceSessions {
         }
 
         func state(for deviceID: String) -> DeviceSessionState {
-            DeviceSessionState(sessionID: sessionID, takeoverID: offer, installation: installation, deviceID: deviceID,
+            DeviceSessionState(sessionID: sessionID, takeoverID: offer, installation: installation,
+                               installationEvent: installation == nil ? nil : installationEvent, deviceID: deviceID,
                                holder: holder, since: since, waitingUntil: waitingUntil)
         }
     }
@@ -170,6 +172,8 @@ public actor DeviceSessions {
     public nonisolated let clock: any SessionClock
     let shutDown: @Sendable (String) async throws -> Void
     public nonisolated let fleetAgentsOnly: Bool
+    /// How long a hub may have to wait for a start on this Mac.
+    public nonisolated let startLimit: TimeInterval
     public nonisolated var fleetSingleUse: Bool { afterSingleUse != nil }
     private nonisolated let afterSingleUse: (@Sendable () -> Void)?
     /// Only a granted lease can justify replacing a retired single-use worker.
@@ -263,6 +267,7 @@ public actor DeviceSessions {
         self.grace = max(0, grace)
         self.clock = clock
         self.admission = admission
+        startLimit = admission.fleetStartLimit
         self.deviceScope = deviceScope
         self.shutDown = shutDown
         self.shutdownStore = shutdownStore
@@ -300,6 +305,7 @@ public actor DeviceSessions {
     func installed(_ installation: String?, deviceID: String, sessionID: UUID) {
         guard let hold = holds[deviceID], hold.sessionID == sessionID, hold.holder.person?.memberID != nil else { return }
         holds[deviceID]?.installation = installation
+        holds[deviceID]?.installationEvent &+= 1
         settle()
     }
 
@@ -369,6 +375,17 @@ public actor DeviceSessions {
 
     private func removeObserver(_ id: UUID) {
         observers[id] = nil
+    }
+
+    /// On a Mac that serves agents only, whether an agent may claim the real device with this
+    /// ID: an enrolled lab phone (`tether serve --lab-devices`). Asked on this actor when a hold
+    /// is claimed, never for one already granted, so it must only read memory. Nil, the
+    /// default, refuses every real device.
+    private var agentMayHoldRealDevice: (@Sendable (String) -> Bool)?
+
+    /// Lets agents claim the real devices `check` accepts; see `agentMayHoldRealDevice`.
+    public func setAgentMayHoldRealDevice(_ check: (@Sendable (String) -> Bool)?) {
+        agentMayHoldRealDevice = check
     }
 
     /// Changes the grace period, as a hub does when the Mac joins it. Sessions already waiting
@@ -666,6 +683,7 @@ public actor DeviceSessions {
             hold.confirmed = false
             hold.confirmationDeadline = nil
             hold.installation = nil
+            hold.installationEvent = 0
             hold.since = now
             hold.waitingUntil = nil
             hold.agentDeadline = nil
@@ -720,6 +738,7 @@ public actor DeviceSessions {
         hold.confirmed = false
         hold.confirmationDeadline = nil
         hold.installation = nil
+        hold.installationEvent = 0
         hold.since = clock.now
         hold.awaitingHandoff = true
         hold.waitingUntil = hold.since.addingTimeInterval(disconnectGrace ?? grace)
@@ -745,16 +764,16 @@ public actor DeviceSessions {
         retireUnusedWorker()
     }
 
-    /// A private worker can give back its unused warm device under memory
-    /// pressure. Race the first claim on this actor and seal before notifying
+    /// A private worker can give back an unused guest during a pool drain,
+    /// or a warm device under critical memory pressure. Race the first claim on this actor and seal before notifying
     /// the daemon. Only the provider may retire the device and release its slot.
     public func retireIdleWorker(
-        _ deviceID: String, underPressure: @Sendable () -> Bool
+        _ deviceID: String, draining: Bool = false, underPressure: @Sendable () -> Bool
     ) -> Bool {
-        guard fleetAgentsOnly, fleetSingleUse, unusedDeadline != nil, !workerClaimed, !spent,
+        guard fleetAgentsOnly, fleetSingleUse, draining || unusedDeadline != nil, !workerClaimed, !spent,
               holds.isEmpty, connections.isEmpty, activeStarts.isEmpty, waitingStarts.isEmpty,
               devices.count == 1, let device = devices[deviceID],
-              !device.isReal, device.isRunning, !device.isStarting,
+              !device.isReal, draining || device.isRunning, !device.isStarting,
               cleanupRefusal(deviceID) == nil, !Task.isCancelled,
               underPressure(), !Task.isCancelled, acceptsDevice(deviceID) else { return false }
         retireUnusedWorker()
@@ -787,7 +806,12 @@ public actor DeviceSessions {
         guard !Task.isCancelled else { return .notHeld }
         if afterSingleUse != nil, !holds.isEmpty, holds[deviceID] == nil { return .notHeld }
         if fleetAgentsOnly {
-            guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID], !device.isReal else {
+            guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID] else {
+                return .notHeld
+            }
+            // A real device only as an enrolled lab phone, asked when the hold is claimed. A
+            // granted hold goes on under its own rules; the lab ends it when the phone leaves.
+            if device.isReal, holds[deviceID] == nil, agentMayHoldRealDevice?(deviceID) != true {
                 return .notHeld
             }
         }
@@ -1044,7 +1068,31 @@ public actor DeviceSessions {
 
     /// Persist before granting a Fleet start. A cold hold retains its marker across
     /// restarts and handoffs, including when inventory lags the boot callback.
-    func recordStart(_ deviceID: String, owner: String?, browser: UUID? = nil) -> Bool {
+    /// Returns why the start is refused, or nil. The Mac's place for the device is
+    /// taken here, in the same turn, so that two starts cannot both get the last one.
+    func recordStart(_ deviceID: String, owner: String?, browser: UUID? = nil) -> StartRefusal? {
+        let place = UUID()
+        if let limit = admission.places.take(deviceID, place) { return .limit(limit) }
+        guard recordMarker(deviceID, owner: owner, browser: browser) else {
+            admission.places.giveBack(deviceID, place)
+            return .storage
+        }
+        forgetStart(deviceID)
+        activeStarts[deviceID] = ActiveStart(
+            requiresCleanup: shutdownStore != nil || owner != nil,
+            deadline: clock.now.addingTimeInterval(owner == nil ? admission.localStartLimit : admission.fleetStartLimit),
+            owner: owner, browser: browser, sessionID: holds[deviceID]?.sessionID, place: place
+        )
+        return nil
+    }
+
+    /// The start no longer counts: its place is free unless the device runs.
+    func forgetStart(_ deviceID: String) {
+        guard let start = activeStarts.removeValue(forKey: deviceID) else { return }
+        admission.places.giveBack(deviceID, start.place)
+    }
+
+    private func recordMarker(_ deviceID: String, owner: String?, browser: UUID?) -> Bool {
         // A joined Mac can also start devices through local MCP or the CLI.
         // A missing agent name does not exempt that boot from crash recovery.
         if let shutdownStore {
@@ -1063,11 +1111,6 @@ public actor DeviceSessions {
                 return false
             }
         }
-        let limit = owner == nil ? SessionAdmission.startLapsesAfter : SessionAdmission.fleetBootLapsesAfter
-        activeStarts[deviceID] = ActiveStart(
-            requiresCleanup: shutdownStore != nil || owner != nil, deadline: clock.now.addingTimeInterval(limit),
-            owner: owner, browser: browser, sessionID: holds[deviceID]?.sessionID
-        )
         return true
     }
 
@@ -1152,7 +1195,7 @@ public actor DeviceSessions {
     }
 
     func expireFleetStart(_ deviceID: String) {
-        activeStarts[deviceID] = nil
+        forgetStart(deviceID)
         if releasedStarts.removeValue(forKey: deviceID) != nil {
             shutdowns.removeValue(forKey: deviceID)?.cancel()
         } else if holds[deviceID]?.bootMarker == nil, devices[deviceID]?.isReal == false {

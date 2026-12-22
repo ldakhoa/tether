@@ -99,6 +99,13 @@ pub trait DeviceHolds: Send + Sync {
     /// The start of the device is over, done or failed: the next one may go.
     async fn end_start(&self, _device_id: &str) {}
 
+    /// The sentence a start of the device (`restart`: of the running device) would be refused
+    /// with now, without taking a turn; none when it may go or would only wait. For a check
+    /// before a person is asked about an action that starts the device.
+    async fn start_refusal(&self, _device_id: &str, _restart: bool) -> Option<String> {
+        None
+    }
+
     /// Claim the local device and remember precisely which session admitted the call.
     /// A pinned connection uses its existing lease instead.
     async fn claim_work(self: Arc<Self>, _device_id: &str) -> Result<Arc<dyn WorkPermit>, String> {
@@ -146,6 +153,7 @@ pub mod fake {
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use async_trait::async_trait;
 
@@ -162,8 +170,13 @@ pub mod fake {
         pub calls: Mutex<Vec<String>>,
         /// Starts to refuse, with the sentence.
         pub refuse_starts: Mutex<Option<String>>,
+        /// How long a refused start waited before it was refused. After a wait the device is let
+        /// go, as a Mac does with one that the agents took only to start it.
+        pub refused_after: Mutex<Option<Duration>>,
         /// What a start says about its wait.
         pub start_note: Mutex<Option<String>>,
+        /// Starts a check before a question refuses, with the sentence (`start_refusal`).
+        pub refused_checks: Mutex<Option<String>>,
         /// Every start asked for and ended, in order: `("begin" | "end", device)`.
         pub starts: Mutex<Vec<(&'static str, String)>>,
         /// What the agents' calls reported left running and stopped, in order:
@@ -217,7 +230,13 @@ pub mod fake {
                 .lock()
                 .unwrap()
                 .push(("begin", device_id.to_owned()));
-            if let Some(sentence) = self.refuse_starts.lock().unwrap().clone() {
+            let refusal = self.refuse_starts.lock().unwrap().clone();
+            if let Some(sentence) = refusal {
+                let wait = *self.refused_after.lock().unwrap();
+                if let Some(wait) = wait {
+                    tokio::time::sleep(wait).await;
+                    self.release(device_id).await;
+                }
                 return Err(sentence);
             }
             Ok(self.start_note.lock().unwrap().clone())
@@ -228,6 +247,14 @@ pub mod fake {
                 .lock()
                 .unwrap()
                 .push(("end", device_id.to_owned()));
+        }
+
+        async fn start_refusal(&self, device_id: &str, _restart: bool) -> Option<String> {
+            self.starts
+                .lock()
+                .unwrap()
+                .push(("check", device_id.to_owned()));
+            self.refused_checks.lock().unwrap().clone()
         }
 
         async fn claim_work(

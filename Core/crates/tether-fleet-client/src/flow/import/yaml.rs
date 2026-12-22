@@ -281,3 +281,235 @@ impl Document {
         text
     }
 }
+
+/// Where one `expect` entry sits in the flow file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CheckLines {
+    pub group: &'static str,
+    /// Position within its group, from 1.
+    pub entry: usize,
+    pub first: usize,
+    pub last: usize,
+    /// The entry fills whole lines of a block list, so its lines can be deleted.
+    pub whole: bool,
+}
+
+/// The lines of one step's `expect` block.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ExpectLines {
+    pub checks: Vec<CheckLines>,
+    /// For each group: its name, the line of its key, and whether that line holds only the key.
+    groups: Vec<(&'static str, usize, bool)>,
+    expect: Option<(usize, bool)>,
+}
+
+impl ExpectLines {
+    /// The line of one check.
+    pub fn line(&self, group: &str, entry: usize) -> Option<usize> {
+        self.checks
+            .iter()
+            .find(|check| check.group == group && check.entry == entry)
+            .map(|check| check.first)
+    }
+
+    /// The line ranges to delete so that none of `failed` is checked any more, or `None` when the
+    /// file's layout does not allow deleting whole lines (for example `expect: {appear: [..]}`).
+    /// A group left without checks goes with its key, and an `expect` left empty goes too.
+    pub fn removal(&self, failed: &[(&str, usize)]) -> Option<Vec<[usize; 2]>> {
+        let mut ranges = Vec::new();
+        let mut emptied = 0;
+        for (name, key_line, alone) in &self.groups {
+            let all: Vec<_> = self
+                .checks
+                .iter()
+                .filter(|check| check.group == *name)
+                .collect();
+            let gone: Vec<_> = all
+                .iter()
+                .filter(|check| failed.contains(&(check.group, check.entry)))
+                .collect();
+            if gone.is_empty() {
+                continue;
+            }
+            if gone.iter().any(|check| !check.whole) {
+                return None;
+            }
+            if gone.len() == all.len() {
+                if !alone {
+                    return None;
+                }
+                emptied += 1;
+                ranges.push([*key_line, all.last()?.last]);
+            } else {
+                ranges.extend(gone.iter().map(|check| [check.first, check.last]));
+            }
+        }
+        if ranges.is_empty() {
+            return None;
+        }
+        if emptied == self.groups.len()
+            && let Some((line, alone)) = self.expect
+        {
+            if !alone {
+                return None;
+            }
+            let last = ranges.iter().map(|range| range[1]).max()?;
+            ranges = vec![[line, last]];
+        }
+        Some(ranges)
+    }
+}
+
+/// The last line of the list entry that starts on `first`: the parser ends a block scalar where the
+/// next token starts, so only lines indented below the entry's dash count.
+fn entry_end(lines: &[&str], first: usize, reported: usize) -> usize {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let dash = lines
+        .get(first.wrapping_sub(1))
+        .map_or(0, |line| indent(line));
+    (first..reported.min(lines.len()))
+        .take_while(|&at| lines[at].trim().is_empty() || indent(lines[at]) > dash)
+        .filter(|&at| !lines[at].trim().is_empty())
+        .last()
+        .map_or(first, |at| at + 1)
+}
+
+/// The line each step starts on, from 1. `None` when the file is not the shape the parser reads.
+pub(crate) fn step_lines(source: &str) -> Option<Vec<usize>> {
+    let mut events = events(source).ok()?;
+    let root = node(&mut events, 0).ok()?;
+    Some(
+        root.get("steps")?
+            .list()?
+            .iter()
+            .map(|step| step.line)
+            .collect(),
+    )
+}
+
+/// The lines of every step's `expect` entries, one item per step (empty for steps without
+/// checks). `None` when the file is not the shape the parser reads.
+pub(crate) fn expect_lines(source: &str) -> Option<Vec<ExpectLines>> {
+    let mut events = events(source).ok()?;
+    let root = node(&mut events, 0).ok()?;
+    let lines: Vec<&str> = source.lines().collect();
+    let text = |number: usize| lines.get(number.checked_sub(1)?).map(|line| line.trim());
+    let key_alone = |number: usize, key: &str| {
+        text(number)
+            .and_then(|line| line.strip_prefix(key))
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|rest| {
+                let rest = rest.trim();
+                rest.is_empty() || rest.starts_with('#')
+            })
+    };
+    let mut steps = Vec::new();
+    for step in root.get("steps")?.list()? {
+        let mut found = ExpectLines::default();
+        if let Some(expect) = step.get("expect") {
+            found.expect = Some((expect.line, key_alone(expect.line, "expect")));
+            for group in ["appear", "gone"] {
+                let Some(list) = expect.get(group) else {
+                    continue;
+                };
+                found
+                    .groups
+                    .push((group, list.line, key_alone(list.line, group)));
+                for (index, item) in list.list().unwrap_or_default().iter().enumerate() {
+                    let last = entry_end(&lines, item.line, item.last);
+                    found.checks.push(CheckLines {
+                        group,
+                        entry: index + 1,
+                        first: item.line,
+                        last,
+                        whole: text(item.line).is_some_and(|line| {
+                            line.starts_with("- ")
+                                && (last == item.line || !line.contains(['{', '[']))
+                        }),
+                    });
+                }
+            }
+        }
+        steps.push(found);
+    }
+    Some(steps)
+}
+
+#[cfg(test)]
+mod check_line_tests {
+    use super::*;
+
+    const FLOW: &str = "\
+app_id: com.example.Notes
+steps:
+  - tap: Save
+    expect:
+      appear:
+        - text: Saved
+        - id: banner
+          role: text
+      gone:
+        - text: Draft
+  - back
+  - tap: Next
+    expect: {appear: [{text: Page}]}
+";
+
+    #[test]
+    fn each_check_has_its_line_and_whole_blocks_can_be_removed() {
+        let steps = expect_lines(FLOW).unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].line("appear", 1), Some(6));
+        assert_eq!(steps[0].line("appear", 2), Some(7));
+        assert_eq!(steps[0].line("gone", 1), Some(10));
+        assert_eq!(steps[1], ExpectLines::default());
+        // One entry of a group of two goes alone; its lines run to the end of its mapping.
+        assert_eq!(steps[0].removal(&[("appear", 2)]), Some(vec![[7, 8]]));
+        // A group with no check left goes with its key line.
+        assert_eq!(steps[0].removal(&[("gone", 1)]), Some(vec![[9, 10]]));
+        // Every check of the step: the whole `expect` goes.
+        assert_eq!(
+            steps[0].removal(&[("appear", 1), ("appear", 2), ("gone", 1)]),
+            Some(vec![[4, 10]])
+        );
+        assert_eq!(steps[0].removal(&[]), None);
+        // `expect: {appear: [..]}` on one line cannot be removed line by line, but has its line.
+        assert_eq!(steps[2].line("appear", 1), Some(13));
+        assert_eq!(steps[2].removal(&[("appear", 1)]), None);
+    }
+
+    #[test]
+    fn a_check_written_over_several_lines_ends_before_the_next_one() {
+        let source = "\
+steps:
+  - tap: Save
+    expect:
+      appear:
+        - text: |
+            Saved
+
+        - text: banner
+        - text: \"two
+            lines\"
+        - text: >-
+            folded
+  - back
+";
+        let steps = expect_lines(source).unwrap();
+        assert_eq!(steps[0].removal(&[("appear", 1)]), Some(vec![[5, 6]]));
+        assert_eq!(steps[0].removal(&[("appear", 2)]), Some(vec![[8, 8]]));
+        assert_eq!(steps[0].removal(&[("appear", 3)]), Some(vec![[9, 10]]));
+        assert_eq!(steps[0].removal(&[("appear", 4)]), Some(vec![[11, 12]]));
+    }
+
+    #[test]
+    fn each_step_has_its_first_line() {
+        assert_eq!(step_lines(FLOW), Some(vec![3, 11, 12]));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_flow_has_no_lines() {
+        assert!(expect_lines("- a\n- b\n").is_none());
+        assert!(expect_lines("steps: [back").is_none());
+    }
+}

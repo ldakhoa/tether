@@ -2,30 +2,50 @@
 // directory. Never follow an ini path or clear a real worker's fence.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readdirSync, readFileSync, renameSync } from 'node:fs'
+import { lstatSync, readdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+    androidAnnouncementDirs,
+    findAndroidAnnouncement,
+    isFlowAvd,
+    isWorkerAvd,
+} from './android-announcement.mjs'
 
 // Observe the child of our specific daemon. Never send a termination
 // signal by PID or infer ownership from a free emulator port.
-export function guestPID(parent, name, { launching = false } = {}) {
-    const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 3000 })
-    const ids = rows.split('\n').map(line => line.trim().split(/\s+/, 3))
-        .filter(([, ppid, command]) => Number(ppid) === parent && command.endsWith('/qemu-system-aarch64-headless'))
+export function emulatorChildPID(parent, { launching = false, rows } = {}) {
+    assert.ok(Number.isSafeInteger(parent) && parent > 1)
+    const listing = rows ?? execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 3000 })
+    const ids = listing.split('\n').map(line => line.match(/^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/))
+        .filter(row => row && Number(row[2]) === parent && row[3].endsWith('/qemu-system-aarch64-headless'))
     if (launching && !ids.length) return undefined
     assert.equal(ids.length, 1)
-    const pid = Number(ids[0][0])
+    const pid = Number(ids[0][1])
     assert.ok(Number.isSafeInteger(pid) && pid > 1)
-    const ini = join(process.env.HOME, 'Library/Caches/TemporaryItems/avd/running', 'pid_' + pid + '.ini')
-    let contents
-    try {
-        contents = readFileSync(ini, 'utf8')
-    } catch (error) {
-        if (launching && error.code === 'ENOENT') return undefined
-        throw error
-    }
-    const fields = contents.split(/\r?\n/)
-    assert.ok(fields.includes('avd.id=' + name) || fields.includes('avd.name=' + name))
     return pid
+}
+
+export function guestPID(parent, name, {
+    launching = false,
+    env = process.env,
+    rows,
+    announcementDirs,
+    statPath,
+    readFile,
+} = {}) {
+    const pid = emulatorChildPID(parent, { launching, rows })
+    if (!pid) return undefined
+    const dirs = announcementDirs ?? androidAnnouncementDirs(env)
+    const match = findAndroidAnnouncement({
+        pid,
+        avd: name,
+        announcementDirs: dirs,
+        launching,
+        statPath,
+        readFile,
+        allowAvd: value => isFlowAvd(value) || isWorkerAvd(value),
+    })
+    return match ? pid : undefined
 }
 
 export function gone(pid) {

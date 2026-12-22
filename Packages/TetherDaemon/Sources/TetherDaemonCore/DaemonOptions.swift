@@ -1,7 +1,9 @@
 import Foundation
+import TetherAndroid
 import TetherCore
 import TetherHubLink
 import TetherRemoteHost
+import TetherSimulator
 
 public struct DaemonOptionError: LocalizedError {
     public let message: String
@@ -16,6 +18,18 @@ public struct DaemonOptions: Sendable {
     public private(set) var allowed: Set<String> = []
     public private(set) var demo = false
     public private(set) var androidOnly = false
+    /// `--platforms ios`: the Android tools are not started. `--android-only` is the other half.
+    public private(set) var iosOnly = false
+    /// Which devices exist for anyone who asks (`--offer`, `--virtual-devices`).
+    public private(set) var offer = DeviceOffer.everything
+    /// The service tiers this Mac accepts, and what it adds to them.
+    public private(set) var servicePolicy = SimulatorServicePolicy.standard
+    /// What this Mac tells its hub about its devices.
+    public private(set) var statement = MacStatement()
+    /// How much runs on this Mac, and how long a start or a creation may take.
+    public private(set) var limits = CapacitySettings.standard
+    public private(set) var timeouts = StartTimeouts.standard
+    public private(set) var createTimeout: TimeInterval = 120
     public private(set) var bootAVDs: [String] = []
     public private(set) var detached = false
     public private(set) var json = false
@@ -38,13 +52,35 @@ public struct DaemonOptions: Sendable {
     public private(set) var hub: String?
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
+    /// What agents may use of this Mac for a device they hold, beside its tools.
+    public private(set) var fleetHoldExtras: HubLink.HoldExtras = []
+    /// `--screen-previews`: answer the hub with small stills of devices no person holds.
+    public private(set) var screenPreviews = false
     public private(set) var fleetAVDIdleExit = false
     public private(set) var fleetAgentsOnly = false
+    /// `--lab-devices`: offer the phones enrolled with `tether lab enroll` to the hub's agents.
+    public private(set) var labDevices = false
+    /// `--auto-enroll`: enroll ready phones plugged in by cable, never one unenrolled by hand.
+    public private(set) var autoEnroll = false
+    /// `--component-installs`: who may have the hub install iOS runtimes and Android images here.
+    /// nil is `off`.
+    public private(set) var componentInstalls: HubLink.Components.Installs?
+    /// `--accept-android-licenses`: accept the licenses such an image asks for.
+    public private(set) var acceptAndroidLicenses = false
     public private(set) var fleetWorkerPool: URL?
     public private(set) var fleetWorkerLimit: Int?
     public private(set) var fleetWorkerWarm = false
     public private(set) var fleetWorkerIdle: TimeInterval?
+    /// `--recover-simulators`: end a broken simulator service while nothing uses it.
+    public private(set) var recoverSimulators = false
     public private(set) var fleetEmulator: (template: String, runtime: String)?
+    /// Hardware from the Android recipe (`--fleet-emulator-hardware`); nil keeps the AVD defaults.
+    public private(set) var fleetEmulatorHardware: AndroidWorkerHardware?
+    /// `--fleet-baseline-pin`: the baseline the device's spec came from, `name@version#digest`.
+    public private(set) var fleetBaselinePin: String?
+    /// `--fleet-prepare`: one private device for the person at this Mac to set up, served on the
+    /// local socket and kept when the daemon ends.
+    public private(set) var fleetPrepare = false
     public private(set) var fleetSimulator: (template: String, runtime: String)?
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
@@ -85,6 +121,42 @@ public struct DaemonOptions: Sendable {
           --allow <list>       Preapprove named tools or actions, comma-separated, or use all for ordinary prompts
           --demo               Serve fake devices
           --android-only       Serve Android emulators and connected Android devices
+          --platforms <which>  Serve all, ios or android devices. The other platform's tools are not started
+          --offer <list>       Only these devices exist for anyone who asks: names or IDs, comma-separated,
+                               or all
+          --virtual-devices <which>
+                               Offer all, ios (simulators), android (emulators) or none; real devices stay
+          --tags, --ios-tags, --android-tags <list>
+                               Tags a hub shows on every device of this Mac, on its simulators, or on
+                               its Android emulators; or none
+          --service-tiers <list>
+                               The service tiers a start may ask for: stock, lean and slim, or all
+          --service-tier <tier>
+                               The tier of a simulator start that names none (default stock)
+          --slim-keep <list>   Features that stay on in every lean or slim start; or none
+          --slim-disable <list>
+                               Services also left off in slim starts; or none
+          --watching <on|off>  Whether anyone may open a live view of a device (default on)
+          --ios-devices, --android-devices, --running-devices <count|off>
+                               How many simulators, emulators, or both together, may run,
+                               whoever started them (default off)
+          --device-weight <list>
+                               What each kind counts in --agent-devices
+                               (default ios=1,slim=1,android=2)
+          --device-memory <list>
+                               The memory each kind is counted with
+                               (default ios=1.5G,slim=1G,android=4G)
+          --reserve-memory <size|off>
+                               Memory the devices leave free, such as 8G (default off)
+          --existing-simulators, --existing-emulators <count|off>
+                               Create no further one when so many exist (default off)
+          --starts-at-once <count>
+                               With device sessions: how many devices start at the same time,
+                               1 to 4 (default 1)
+          --ios-start-timeout, --slim-start-timeout, --android-start-timeout <duration|auto>
+                               How long a start may take, 30s to 15m (default auto)
+          --create-timeout <duration>
+                               How long creating or copying a simulator may take (default 2m)
           --boot-avd <name>    Boot an installed Android emulator on startup (repeatable)
           --detached           Use the approval policy without reading stdin
           --json               Emit JSON Lines events on stdout
@@ -107,24 +179,47 @@ public struct DaemonOptions: Sendable {
                                at the Mac approving; tool approvals still come here or from --allow
           --fleet-agent-access Let device tokens read screens, control virtual devices and request library installs.
                                Needs --hub and cannot be combined with --real-devices.
+          --fleet-agent-files  With --fleet-agent-access, keep files for each held device behind its lease channel.
+          --fleet-agent-ports  With --fleet-agent-access, let an agent connect ports of the virtual device it holds.
+          --screen-previews    With --hub, let the hub's members see small stills of running simulators
+                               and emulators that no person holds. Cannot be combined with --fleet-agents-only.
           --fleet-avd-idle-exit  Set a 120s SDK gRPC idle timer on new AVD launches.
                                  Requires --fleet-agents-only --android-only. Exit may take longer.
           --fleet-agents-only  With --fleet-agent-access, disable pairing and the local MCP socket.
                                Reusing a virtual device retains its previous data.
+          --lab-devices        With --fleet-agents-only, offer the phones enrolled with tether lab enroll
+                               to agents whose device pool names them. Cleans each phone after a hold.
+          --auto-enroll        With --lab-devices, enroll ready phones plugged in by cable.
+          --component-installs off|administrators|bookings
+                               Who may have the hub install and remove iOS runtimes and Android images
+                               on this Mac. Needs --hub. Default off.
+          --accept-android-licenses
+                               With --component-installs, accept the Android licenses an image asks for.
           --fleet-simulator <device-type-id>@<runtime-id>
                                With --fleet-agents-only, serve one new iOS simulator.
                                Retire it after the first lease and exit. Disable pasteboard sync first.
           --fleet-emulator <profile>@<system-image>
                                With --fleet-agents-only, serve a new private Android emulator.
                                Retire it after the first lease and exit.
+          --fleet-emulator-hardware cores=<n>,memory=<MB>,gpu=<mode>
+                               With --fleet-emulator, the recipe's cores, memory and GPU mode.
           --fleet-worker-pool <path>
                                Reserve a numbered slot in a private local pool before provisioning.
+          --fleet-baseline-pin <name@version#digest>
+                               The baseline in the pool that --fleet-simulator or --fleet-emulator comes
+                               from. The device is a copy when it is a saved one. Set by tether serve.
+          --fleet-prepare      Start one private device from a baseline and serve it on the local socket,
+                               to set it up and save it. Keep it at the end. Used by
+                               tether-fleet baseline prepare.
           --fleet-worker-limit <count>
                                Supply 1–16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.
           --fleet-worker-warm  Boot the disposable device before joining. Requires --fleet-worker-idle.
           --fleet-worker-idle <duration>
                                Retire a disposable worker if still unclaimed after 10s to 24h.
                                Omit to wait indefinitely. Does not interrupt a lease.
+          --recover-simulators End Xcode's simulator service when it is broken, ending it can help,
+                               and no simulator, Xcode build, Simulator or Device Hub is in use.
+                               At most once in ten minutes.
           --hub-token-file <path>
                                Read this Mac's host token from a file only you can read (default:
                                the TETHER_HUB_TOKEN environment variable)
@@ -178,6 +273,110 @@ public struct DaemonOptions: Sendable {
         return TimeInterval(number) * unit
     }
 
+    /// The options that say what a Mac with devices of its own offers and how much runs on it. A
+    /// disposable worker offers the one device it makes, and refuses them. `tether serve config` has the same list.
+    static let offerOptions = [
+        "--platforms", "--offer", "--virtual-devices", "--tags", "--ios-tags", "--android-tags", "--service-tiers", "--service-tier",
+        "--slim-keep", "--slim-disable", "--watching",
+        "--ios-devices", "--android-devices", "--running-devices", "--device-weight", "--device-memory", "--reserve-memory",
+        "--existing-simulators", "--existing-emulators", "--starts-at-once",
+        "--ios-start-timeout", "--slim-start-timeout", "--android-start-timeout", "--create-timeout",
+    ]
+
+    /// The entries of a comma-separated option, each once; nil for `word`, which stands for the
+    /// option's default.
+    private static func entries(_ text: String, _ flag: String, unless word: String, limit: Int) throws -> [String]? {
+        if text == word { return nil }
+        let entries = text.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard entries.count <= limit, Set(entries).count == entries.count, !entries.contains(word),
+              entries.allSatisfy({ !$0.isEmpty && $0.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else {
+            throw DaemonOptionError(message: "\(flag) expects at most \(limit) entries separated by commas, each once, or \(word).")
+        }
+        return entries
+    }
+
+    private static func tags(_ text: String, _ flag: String) throws -> [String] {
+        let tags = try entries(text, flag, unless: "none", limit: MacStatement.maxTags) ?? []
+        guard tags.allSatisfy(MacStatement.isTag) else {
+            throw DaemonOptionError(message: "\(flag) expects tags of lowercase letters, digits, dots, underscores and hyphens, at most 32 characters each.")
+        }
+        return tags
+    }
+
+    private static func choice<Value: RawRepresentable & CaseIterable>(_ text: String, _ flag: String) throws -> Value
+    where Value.RawValue == String {
+        guard let value = Value(rawValue: text) else {
+            throw DaemonOptionError(message: "\(flag) expects one of \(Value.allCases.map(\.rawValue).joined(separator: ", ")).")
+        }
+        return value
+    }
+
+    private static func count(_ text: String, _ flag: String, most: Int) throws -> Int {
+        guard !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }), let count = Int(text), (1...most).contains(count) else {
+            throw DaemonOptionError(message: "\(flag) expects a number from 1 to \(most).")
+        }
+        return count
+    }
+
+    private static func optionalCount(_ text: String, _ flag: String, most: Int) throws -> Int? {
+        text == "off" ? nil : try count(text, flag, most: most)
+    }
+
+    /// `text` in thousandths: digits, and at most three more after a dot.
+    private static func thousandths(_ text: some StringProtocol) -> UInt64? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        let part = parts.count == 2 ? String(parts[1]) : "0"
+        guard parts.count <= 2, part.count <= 3, !part.isEmpty, !parts[0].isEmpty,
+              (parts[0] + part).utf8.allSatisfy({ (48...57).contains($0) }),
+              let whole = UInt64(parts[0]), whole <= 1 << 20, let rest = UInt64(part.padding(toLength: 3, withPad: "0", startingAt: 0)) else {
+            return nil
+        }
+        return whole * 1000 + rest
+    }
+
+    /// Bytes, from gigabytes such as `16G` or `1.5G`.
+    private static func bytes(_ text: some StringProtocol) -> UInt64? {
+        guard text.hasSuffix("G"), let gigabytes = thousandths(text.dropLast()) else { return nil }
+        return gigabytes * (1 << 27) / 125
+    }
+
+    /// `ios=…,slim=…,android=…`, each kind at most once. A kind that is left out keeps its value.
+    private static func perDevice<Value>(
+        _ text: String, _ flag: String, _ sizes: PerDeviceSize<Value>, such example: String, read: (Substring) -> Value?
+    ) throws -> PerDeviceSize<Value> {
+        var sizes = sizes
+        var seen: Set<Substring> = []
+        for entry in text.split(separator: ",", omittingEmptySubsequences: false) {
+            let parts = entry.split(separator: "=", omittingEmptySubsequences: false)
+            let kind = Substring((parts.first ?? "").trimmingCharacters(in: .whitespaces))
+            guard parts.count == 2, seen.insert(kind).inserted,
+                  let value = read(Substring(parts[1].trimmingCharacters(in: .whitespaces))) else {
+                throw DaemonOptionError(message: "\(flag) expects a value for each kind, such as \(example).")
+            }
+            switch kind {
+            case "ios": sizes.ios = value
+            case "slim": sizes.slim = value
+            case "android": sizes.android = value
+            default: throw DaemonOptionError(message: "\(flag) takes only ios, slim and android, such as \(example).")
+            }
+        }
+        return sizes
+    }
+
+    private static func timeout(_ text: String, _ flag: String) throws -> TimeInterval {
+        guard let seconds = duration(text), (30...900).contains(seconds) else {
+            throw DaemonOptionError(message: "\(flag) expects a time from 30s to 15m.")
+        }
+        return seconds
+    }
+
+    private static func startTimeout(_ text: String, _ flag: String) throws -> TimeInterval? {
+        text == "auto" ? nil : try timeout(text, flag)
+    }
+
+    private enum Platforms: String, CaseIterable { case all, ios, android }
+    private enum Switch: String, CaseIterable { case on, off }
+
     public static func parse(
         _ arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> Self {
@@ -190,6 +389,7 @@ public struct DaemonOptions: Sendable {
         var webIfAvailable = false
         var hubTokenFile: URL?
         var realDevices: Bool?
+        var offering: String?
         var remaining = arguments[...]
         while let flag = remaining.popFirst() {
             func value() throws -> String {
@@ -199,7 +399,67 @@ public struct DaemonOptions: Sendable {
                 return remaining.removeFirst()
             }
 
+            if offerOptions.contains(flag) { offering = flag }
             switch flag {
+            case "--platforms":
+                let platforms: Platforms = try choice(try value(), flag)
+                options.androidOnly = platforms == .android
+                options.iosOnly = platforms == .ios
+            case "--offer": options.offer.devices = try entries(try value(), flag, unless: "all", limit: 64)
+            case "--virtual-devices": options.offer.virtualDevices = try choice(try value(), flag)
+            case "--tags": options.statement.tags = try tags(try value(), flag)
+            case "--ios-tags": options.statement.simulatorTags = try tags(try value(), flag)
+            case "--android-tags": options.statement.emulatorTags = try tags(try value(), flag)
+            case "--service-tiers":
+                let names = try entries(try value(), flag, unless: "all", limit: 3)
+                options.servicePolicy.accepted = try names.map { Set(try $0.map { try choice($0, flag) }) }
+                    ?? Set(SimulatorServiceTier.Name.allCases)
+            case "--service-tier": options.servicePolicy.defaultTier = try choice(try value(), flag)
+            case "--slim-keep":
+                let names = try entries(try value(), flag, unless: "none", limit: SimulatorServiceTier.Feature.allCases.count) ?? []
+                options.servicePolicy.keep = Set(try names.map { try choice($0, flag) })
+            case "--slim-disable":
+                let names = try entries(try value(), flag, unless: "none", limit: SimulatorBackend.optionalServices.count) ?? []
+                let bare = Set(names.map { $0.hasPrefix("com.apple.") ? String($0.dropFirst("com.apple.".count)) : $0 })
+                guard bare.isSubset(of: SimulatorBackend.optionalServices) else {
+                    throw DaemonOptionError(message: "\(flag) takes only \(SimulatorBackend.optionalServices.sorted().joined(separator: ", ")).")
+                }
+                options.servicePolicy.disable = bare
+            case "--watching":
+                let watching: Switch = try choice(try value(), flag)
+                options.statement.allowsWatching = watching == .on
+            case "--ios-devices": options.limits.simulators = try optionalCount(try value(), flag, most: 64)
+            case "--android-devices": options.limits.emulators = try optionalCount(try value(), flag, most: 64)
+            case "--running-devices": options.limits.running = try optionalCount(try value(), flag, most: 64)
+            case "--device-weight":
+                options.limits.weights = try perDevice(
+                    try value(), flag, CapacitySettings.standardWeights, such: "ios=1,slim=0.5,android=2"
+                ) { text in
+                    // Counted in quarters.
+                    guard let weight = thousandths(text), (250...16_000).contains(weight), weight % 250 == 0 else { return nil }
+                    return Int(weight / 250)
+                }
+            case "--device-memory":
+                options.limits.memory = try perDevice(
+                    try value(), flag, CapacitySettings.standardMemory, such: "ios=1.5G,slim=1G,android=4G"
+                ) { text in bytes(text).flatMap { $0 >= 1 << 28 ? $0 : nil } }
+            case "--reserve-memory":
+                let text = try value()
+                if text == "off" {
+                    options.limits.reservedMemory = nil
+                } else {
+                    guard let size = text == "0" ? 0 : bytes(text), size <= ProcessInfo.processInfo.physicalMemory else {
+                        throw DaemonOptionError(message: "--reserve-memory expects memory such as 8G, at most what this Mac has, or off.")
+                    }
+                    options.limits.reservedMemory = size
+                }
+            case "--existing-simulators": options.limits.existingSimulators = try optionalCount(try value(), flag, most: 256)
+            case "--existing-emulators": options.limits.existingEmulators = try optionalCount(try value(), flag, most: 256)
+            case "--starts-at-once": options.limits.startsAtOnce = try count(try value(), flag, most: 4)
+            case "--ios-start-timeout": options.timeouts.ios = try startTimeout(try value(), flag)
+            case "--slim-start-timeout": options.timeouts.slim = try startTimeout(try value(), flag)
+            case "--android-start-timeout": options.timeouts.android = try startTimeout(try value(), flag)
+            case "--create-timeout": options.createTimeout = try timeout(try value(), flag)
             case "--socket": options.socket = path(try value())
             case "--device-set":
                 options.deviceSet = path(try value())
@@ -263,8 +523,20 @@ public struct DaemonOptions: Sendable {
                 }
             case "--hub-token-file": hubTokenFile = path(try value())
             case "--fleet-agent-access": options.fleetAgentAccess = true
+            case "--fleet-agent-files": options.fleetHoldExtras.insert(.files)
+            case "--fleet-agent-ports": options.fleetHoldExtras.insert(.ports)
+            case "--screen-previews": options.screenPreviews = true
             case "--fleet-avd-idle-exit": options.fleetAVDIdleExit = true
             case "--fleet-agents-only": options.fleetAgentsOnly = true
+            case "--lab-devices": options.labDevices = true
+            case "--auto-enroll": options.autoEnroll = true
+            case "--component-installs":
+                let text = try value()
+                options.componentInstalls = HubLink.Components.Installs(rawValue: text)
+                guard text == "off" || options.componentInstalls != nil else {
+                    throw DaemonOptionError(message: "--component-installs expects off, administrators or bookings.")
+                }
+            case "--accept-android-licenses": options.acceptAndroidLicenses = true
             case "--fleet-simulator", "--fleet-emulator":
                 guard options.fleetSimulator == nil, options.fleetEmulator == nil else {
                     throw DaemonOptionError(message: "Specify only one Fleet device per worker.")
@@ -276,6 +548,12 @@ public struct DaemonOptions: Sendable {
                 let spec = (String(ids[0]), String(ids[1]))
                 if flag == "--fleet-emulator" { options.fleetEmulator = spec }
                 else { options.fleetSimulator = spec }
+            case "--fleet-emulator-hardware":
+                guard options.fleetEmulatorHardware == nil,
+                      let hardware = AndroidWorkerHardware(argument: try value()) else {
+                    throw DaemonOptionError(message: "--fleet-emulator-hardware needs cores=1–16, memory=512–65536 and gpu=auto|host|swiftshader_indirect, each at most once.")
+                }
+                options.fleetEmulatorHardware = hardware
             case "--allow-display-sleep": options.stayAwake = .macOnly
             case "--real-devices", "--no-real-devices":
                 let wanted = flag == "--real-devices"
@@ -294,6 +572,13 @@ public struct DaemonOptions: Sendable {
                     throw DaemonOptionError(message: "Specify --fleet-worker-pool once with an absolute path.")
                 }
                 options.fleetWorkerPool = path(text)
+            case "--fleet-baseline-pin":
+                let pin = try value()
+                guard options.fleetBaselinePin == nil, pin.contains("@"), pin.contains("#") else {
+                    throw DaemonOptionError(message: "Specify --fleet-baseline-pin once as name@version#digest.")
+                }
+                options.fleetBaselinePin = pin
+            case "--fleet-prepare": options.fleetPrepare = true
             case "--fleet-worker-limit":
                 let text = try value()
                 guard options.fleetWorkerLimit == nil, let limit = Int(text), (1...16).contains(limit),
@@ -304,6 +589,9 @@ public struct DaemonOptions: Sendable {
             case "--fleet-worker-warm":
                 guard !options.fleetWorkerWarm else { throw DaemonOptionError(message: "Specify --fleet-worker-warm once.") }
                 options.fleetWorkerWarm = true
+            case "--recover-simulators":
+                guard !options.recoverSimulators else { throw DaemonOptionError(message: "Specify --recover-simulators once.") }
+                options.recoverSimulators = true
             case "--fleet-worker-idle":
                 let text = try value()
                 guard options.fleetWorkerIdle == nil, let idle = Self.duration(text), (10...86_400).contains(idle) else {
@@ -353,6 +641,19 @@ public struct DaemonOptions: Sendable {
         if !options.physicalSimulators.isEmpty, options.demo || options.androidOnly {
             throw DaemonOptionError(message: "--physical-simulator cannot be used with --demo or --android-only.")
         }
+        if options.androidOnly, options.iosOnly {
+            throw DaemonOptionError(message: "--platforms ios and --android-only cannot be used together.")
+        }
+        if options.iosOnly, !options.bootAVDs.isEmpty {
+            throw DaemonOptionError(message: "--boot-avd starts an Android emulator and cannot be used with --platforms ios.")
+        }
+        if let offering, options.fleetSimulator != nil || options.fleetEmulator != nil || options.fleetWorkerPool != nil {
+            throw DaemonOptionError(message: "\(offering) is for a Mac that serves its own devices. A disposable worker offers the one device it makes.")
+        }
+        guard options.servicePolicy.accepted.contains(options.servicePolicy.defaultTier ?? .stock) else {
+            throw DaemonOptionError(message: "--service-tier must be one of the tiers --service-tiers names. Without it a start gets stock.")
+        }
+        options.statement.acceptedTiers = options.servicePolicy.accepted
         if options.androidOnly, hasDeviceSetArgument {
             throw DaemonOptionError(message: "--device-set applies to iOS simulators and cannot be used with --android-only.")
         }
@@ -364,8 +665,32 @@ public struct DaemonOptions: Sendable {
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
         }
+        if !options.fleetHoldExtras.isEmpty, !options.fleetAgentAccess {
+            let flag = options.fleetHoldExtras.contains(.files) ? "--fleet-agent-files" : "--fleet-agent-ports"
+            throw DaemonOptionError(message: "\(flag) needs --fleet-agent-access.")
+        }
+        if options.screenPreviews, options.hub == nil || options.fleetAgentsOnly {
+            throw DaemonOptionError(message: "--screen-previews needs --hub and cannot be combined with --fleet-agents-only.")
+        }
+        if options.screenPreviews, !options.statement.allowsWatching {
+            throw DaemonOptionError(message: "--screen-previews cannot be combined with --watching off.")
+        }
         if options.fleetWorkerPool != nil, options.fleetEmulator == nil, options.fleetSimulator == nil {
             throw DaemonOptionError(message: "--fleet-worker-pool requires --fleet-emulator or --fleet-simulator.")
+        }
+        if options.fleetBaselinePin != nil, options.fleetWorkerPool == nil {
+            throw DaemonOptionError(message: "--fleet-baseline-pin requires --fleet-worker-pool.")
+        }
+        if options.fleetPrepare {
+            guard options.fleetBaselinePin != nil, options.detached, options.stateDirectory != nil,
+                  options.hub == nil, !options.fleetAgentsOnly, !options.fleetWorkerWarm, options.fleetWorkerIdle == nil,
+                  options.fleetWorkerLimit == nil, !options.web, !webIfAvailable, !options.deviceSessions else {
+                throw DaemonOptionError(message: "--fleet-prepare needs --fleet-baseline-pin, --detached and --state-dir, and keeps its device on this Mac: no hub, browser page, sessions or warm worker.")
+            }
+            options.realDevices = false
+        }
+        if options.fleetEmulatorHardware != nil, options.fleetEmulator == nil {
+            throw DaemonOptionError(message: "--fleet-emulator-hardware requires --fleet-emulator.")
         }
         if options.fleetWorkerLimit != nil, !options.detached || !options.fleetWorkerWarm {
             throw DaemonOptionError(message: "--fleet-worker-limit requires --detached and --fleet-worker-warm.")
@@ -384,14 +709,14 @@ public struct DaemonOptions: Sendable {
             }
         }
         if options.fleetEmulator != nil {
-            guard options.fleetAgentsOnly, !options.demo, options.bootAVDs.isEmpty, options.deviceSet == nil,
+            guard options.fleetAgentsOnly || options.fleetPrepare, !options.demo, options.bootAVDs.isEmpty, options.deviceSet == nil,
                   options.physicalSimulators.isEmpty else {
                 throw DaemonOptionError(message: "--fleet-emulator requires --fleet-agents-only and a private Android home. Omit --boot-avd and --device-set.")
             }
             options.androidOnly = true
         }
         if options.fleetSimulator != nil {
-            guard options.fleetAgentsOnly, !options.demo, !options.androidOnly, options.bootAVDs.isEmpty,
+            guard options.fleetAgentsOnly || options.fleetPrepare, !options.demo, !options.androidOnly, options.bootAVDs.isEmpty,
                   options.deviceSet == nil,
                   options.physicalSimulators.isEmpty else {
                 throw DaemonOptionError(message: "--fleet-simulator needs --fleet-agents-only and its own device set. Omit --device-set and TETHER_SIM_DEVICE_SET.")
@@ -408,6 +733,20 @@ public struct DaemonOptions: Sendable {
                   !options.browserMicrophone, !options.browserNetworkCapture else {
                 throw DaemonOptionError(message: "--fleet-agents-only cannot enable browser sharing or pairing.")
             }
+        }
+        if options.autoEnroll, !options.labDevices {
+            throw DaemonOptionError(message: "--auto-enroll needs --lab-devices.")
+        }
+        if options.labDevices, !options.fleetAgentsOnly || options.demo
+            || options.fleetSimulator != nil || options.fleetEmulator != nil {
+            throw DaemonOptionError(message: "--lab-devices needs --fleet-agent-access --fleet-agents-only and no private worker.")
+        }
+        if options.componentInstalls != nil, options.hub == nil || options.demo
+            || options.fleetSimulator != nil || options.fleetEmulator != nil {
+            throw DaemonOptionError(message: "--component-installs needs --hub, and neither --demo nor a private worker.")
+        }
+        if options.acceptAndroidLicenses, options.componentInstalls == nil {
+            throw DaemonOptionError(message: "--accept-android-licenses needs --component-installs administrators or bookings.")
         }
         if options.hub != nil { options.deviceSessions = true }
         if !options.realDevices, !options.physicalSimulators.isEmpty {

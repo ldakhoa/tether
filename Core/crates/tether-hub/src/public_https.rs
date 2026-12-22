@@ -1,6 +1,6 @@
 //! Outbound HTTPS for webhooks and build imports. Each connection uses only
 //! the addresses we just checked, with the original DNS name for TLS.
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use rustls::{ClientConfig, pki_types::ServerName};
@@ -62,14 +62,22 @@ pub(crate) fn public(address: IpAddr) -> bool {
     }
 }
 
+/// Whether a destination at `addresses` may be reached: only public addresses, unless the operator
+/// marked it `"private": true`.
+pub(crate) fn allowed(private: bool, addresses: &[SocketAddr]) -> bool {
+    private || addresses.iter().all(|address| public(address.ip()))
+}
+
 pub(crate) enum Failure {
     Blocked,
     Unavailable,
 }
 
+/// Connect to `host`; `private` when the operator marked it as one inside their network.
 pub(crate) async fn connect(
     tls: &TlsConnector,
     host: &str,
+    private: bool,
 ) -> Result<TlsStream<TcpStream>, Failure> {
     if !domain(host) {
         return Err(Failure::Blocked);
@@ -79,7 +87,7 @@ pub(crate) async fn connect(
         .await
         .map_err(|_| Failure::Unavailable)?
         .collect();
-    if addresses.iter().any(|address| !public(address.ip())) {
+    if !allowed(private, &addresses) {
         return Err(Failure::Blocked);
     }
     let socket = TcpStream::connect(addresses.as_slice())

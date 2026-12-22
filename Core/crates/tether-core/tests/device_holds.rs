@@ -1210,6 +1210,19 @@ async fn a_start_the_mac_refuses_leaves_the_device_as_it_was() {
     // Nothing to end: the turn was never given.
     assert_eq!(starts(&holds, 1).await, [("begin", "FAKE-IPAD".to_owned())]);
 
+    // A start that waited for a place, after which the Mac let the device go, gives the same
+    // reason, and not that the agents no longer hold it.
+    *holds.refuse_starts.lock().unwrap() =
+        Some("running_limit: This Mac already runs as many as it allows.".into());
+    *holds.refused_after.lock().unwrap() = Some(Duration::from_millis(1100));
+    let boot = json!({"device": "FAKE-IPAD"});
+    let refused = h.call("boot_device", boot.clone()).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "running_limit: This Mac already runs as many as it allows."
+    );
+    assert!(!holds.held_by_agents.lock().unwrap().contains("FAKE-IPAD"));
+
     // A paired browser's start is the remote control's to queue, not the agents'.
     let browser = Harness::with(vec![], {
         let holds = holds.clone();

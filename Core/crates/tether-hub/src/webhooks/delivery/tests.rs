@@ -18,7 +18,7 @@ fn database() -> Connection {
     let mut database = Connection::open_in_memory().unwrap();
     database.pragma_update(None, "foreign_keys", "ON").unwrap();
     crate::history::migrate(&mut database).unwrap();
-    approve(&mut database, &[URL.to_owned()]).unwrap();
+    approve(&mut database, &[(URL.to_owned(), false)]).unwrap();
     save(
         &database,
         None,
@@ -43,6 +43,7 @@ fn database() -> Connection {
             process_name: None,
             version: None,
             number: None,
+            abis: None,
         }),
     };
     add_build(
@@ -109,7 +110,8 @@ fn only_committed_review_changes_queue_a_snapshot() {
             payload,
             json!({
                 "id":delivery.id, "event":"build.reviewed", "occurred_at":payload["occurred_at"].as_i64().unwrap(),
-                "build":{"id":1,"app_id":1,"status_label":status}
+                "build":{"id":1,"app_id":1,"status_label":status,"platform":"ios",
+                    "version_name":null,"build_number":null}
             })
         );
         assert_eq!(delivery.secret.as_deref(), Some("test-signing-key"));
@@ -126,6 +128,53 @@ fn only_committed_review_changes_queue_a_snapshot() {
     assert_eq!(count(&database), 1);
     remove(&database, 1).unwrap();
     assert_eq!(count(&database), 0);
+}
+
+#[test]
+fn an_upload_that_already_sets_a_status_sends_no_review_event() {
+    // `database` uploads a build marked Done with a webhook that is listening.
+    let database = database();
+    assert_eq!(count(&database), 0);
+}
+
+#[test]
+fn a_notification_carries_the_version_at_the_time_of_the_review() {
+    let mut database = database();
+    let version = |database: &Connection, name: &str, number: &str| {
+        edit(
+            database,
+            1,
+            &json!({"version_name":name,"build_number":number}),
+            now(),
+            &Contributors::new(),
+        )
+        .unwrap();
+    };
+    version(&database, "2.1.0", "57");
+    review(&database, "Rejected");
+    version(&database, "2.2.0", "58");
+    let delivery = claim(&mut database, now()).unwrap().unwrap();
+    let payload: Value = serde_json::from_slice(&delivery.body).unwrap();
+    assert_eq!(payload["build"]["version_name"], "2.1.0");
+    assert_eq!(payload["build"]["build_number"], "57");
+    assert_eq!(payload["build"]["platform"], "ios");
+}
+
+#[test]
+fn a_delivery_queued_before_the_upgrade_keeps_its_body() {
+    let mut database = database();
+    database
+        .execute(
+            "INSERT INTO review_deliveries(webhook_id,build_id,app_id,status) VALUES(1,1,1,'Done')",
+            [],
+        )
+        .unwrap();
+    let delivery = claim(&mut database, now()).unwrap().unwrap();
+    let payload: Value = serde_json::from_slice(&delivery.body).unwrap();
+    assert_eq!(
+        payload["build"],
+        json!({"id":1,"app_id":1,"status_label":"Done"})
+    );
 }
 
 #[test]
@@ -195,6 +244,26 @@ fn destinations_reject_ambiguous_urls_and_nonpublic_addresses() {
     }
 }
 
+#[test]
+fn a_private_address_is_reached_only_by_a_destination_marked_private() {
+    let inside = ["192.168.1.20:443".parse().unwrap()];
+    let outside = ["198.51.99.1:443".parse().unwrap()];
+    assert!(!public_https::allowed(false, &inside));
+    assert!(public_https::allowed(true, &inside));
+    assert!(public_https::allowed(false, &outside));
+    // One private address among public ones is enough to refuse an unmarked destination.
+    assert!(!public_https::allowed(false, &[inside[0], outside[0]]));
+
+    let mut database = database();
+    review(&database, "Rejected");
+    assert!(!claim(&mut database, now()).unwrap().unwrap().private);
+    database
+        .execute("UPDATE approved_hooks SET private=1", [])
+        .unwrap();
+    review(&database, "Done");
+    assert!(claim(&mut database, now() + 3600).unwrap().unwrap().private);
+}
+
 #[tokio::test]
 async fn signs_the_exact_post_and_never_follows_redirects() {
     let mut delivery = Delivery {
@@ -203,6 +272,7 @@ async fn signs_the_exact_post_and_never_follows_redirects() {
         secret: Some("test-signing-key".into()),
         body: Bytes::from_static(br#"{"id":"test-delivery"}"#),
         attempts: 0,
+        private: false,
     };
     let (host, path) = destination(URL).unwrap();
     for (status, expected) in [

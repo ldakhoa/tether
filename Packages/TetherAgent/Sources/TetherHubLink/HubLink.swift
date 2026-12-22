@@ -73,10 +73,132 @@ public final class HubLink: Sendable {
     public let hub: String
 
     private let server: RemoteControlServer
-    private let agents: TetherAgentServer?
+    private let agents: Agents?
     private let token: String
     private let desk: PairingDesk
     private let load: MacLoad?
+    private let labPhones: LabPhones?
+    private let components: Components?
+
+    /// Lets the hub have this Mac install iOS runtimes and Android images
+    /// (`tether serve --component-installs`). The Rust core runs a fixed list of commands and
+    /// checks every value; without this the hub is told that the Mac allows none.
+    public struct Components: Sendable, Equatable {
+        /// Who may ask, as the option names them.
+        public enum Installs: String, Sendable, CaseIterable { case administrators, bookings }
+        public let installs: Installs
+        public let acceptAndroidLicenses: Bool
+        /// The daemon's state folder, whose devices count as Tether's own.
+        public let stateDirectory: String
+
+        public init(installs: Installs, acceptAndroidLicenses: Bool, stateDirectory: String) {
+            self.installs = installs
+            self.acceptAndroidLicenses = acceptAndroidLicenses
+            self.stateDirectory = stateDirectory
+        }
+    }
+
+    /// What fleet agents reach on this Mac once ``setAllowsAgents(_:)`` lets them.
+    public struct Agents: Sendable {
+        /// The agent server whose tools act on the devices.
+        public let server: TetherAgentServer
+        /// The folder where Tether keeps track of the devices agents hold, and their files: its
+        /// own, never one a person uses. It keeps a device out while a build that was cut off
+        /// may still go on, whatever else this Mac offers.
+        public let leaseFolder: URL
+        /// What the ports of a held device need this Mac for; nil offers no ports.
+        public let devicePorts: (any DevicePorts)?
+
+        /// - Parameter state: the state folder of the program that runs the link.
+        public init(server: TetherAgentServer, state: URL, devicePorts: (any DevicePorts)? = nil) {
+            self.server = server
+            leaseFolder = state.appending(path: "Fleet/Lease Files", directoryHint: .isDirectory)
+            self.devicePorts = devicePorts
+        }
+    }
+
+    /// What an agent may use of this Mac for a device it holds, beside the device's tools. The
+    /// Mac's owner turns each on by itself.
+    public struct HoldExtras: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+
+        /// Keep files for the held device on this Mac (`--fleet-agent-files`).
+        public static let files = Self(rawValue: 1)
+        /// Connect ports of the held device with the agent's machine (`--fleet-agent-ports`).
+        public static let ports = Self(rawValue: 2)
+    }
+
+    /// The registry the hub's screen previews are taken from, or nil when this Mac offers none.
+    private let previews: DeviceRegistry?
+    private let baseline: Baseline?
+
+    /// The baseline this Mac's disposable device was made from, so that the hub can show it. The
+    /// link also reports the baselines of the pool, from one worker of the pool at a time.
+    public struct Baseline: Sendable, Equatable {
+        /// The worker pool's folder. Only names, versions and states from it reach the hub.
+        public let pool: String
+        /// `name@version#digest`.
+        public let pin: String
+
+        public init(pool: String, pin: String) {
+            self.pool = pool
+            self.pin = pin
+        }
+    }
+
+    /// The enrolled lab phones a Mac offers its hub's agents (`tether serve --lab-devices`).
+    /// The Rust core reads the enrollment file in `stateDirectory`, checks the phones and cleans
+    /// them after each hold. The device backends list only the enrolled phones
+    /// (``enrolled(stateDirectory:)``), and the device sessions hold one as they hold a simulator.
+    public struct LabPhones: Sendable {
+        public let stateDirectory: String
+        public let autoEnroll: Bool
+
+        public init(stateDirectory: String, autoEnroll: Bool) {
+            self.stateDirectory = stateDirectory
+            self.autoEnroll = autoEnroll
+        }
+
+        /// The enrolled phones, read from the enrollment file now.
+        public struct Enrolled: Sendable, Equatable {
+            /// Hardware UDIDs of the enrolled iPhones and iPads.
+            public var iOSUDIDs: Set<String> = []
+            /// `adb` serials of the enrolled Android phones.
+            public var androidSerials: Set<String> = []
+            /// The IDs the device registry and the device sessions know the phones by.
+            public var deviceIDs: Set<String> = []
+            public init() {}
+        }
+
+        /// The enrolled phones of a state folder, read from its enrollment file now. None when
+        /// the file cannot be read.
+        public static func enrolled(stateDirectory: String) -> Enrolled {
+            let read = ffiLabEnrolled(stateDir: stateDirectory)
+            var enrolled = Enrolled()
+            enrolled.iOSUDIDs = Set(read.iosUdids)
+            enrolled.androidSerials = Set(read.androidSerials)
+            enrolled.deviceIDs = Set(read.deviceIds)
+            return enrolled
+        }
+
+        /// The lab of a state folder, held by this process until the returned lock is released.
+        /// Throws, naming the process, when another host already offers the folder's phones.
+        public static func lock(stateDirectory: String) throws -> Lock {
+            do {
+                return Lock(held: try ffiLabLock(stateDir: stateDirectory))
+            } catch let error as FfiHubLinkError {
+                throw HubLinkError(message: error.message)
+            }
+        }
+
+        /// Keep it for as long as the host runs.
+        public final class Lock: Sendable {
+            fileprivate let held: FfiLabLock
+            fileprivate init(held: FfiLabLock) { self.held = held }
+        }
+    }
+    private let statement: MacStatement
     private let statuses = Broadcaster<HubLinkStatus>(delivery: .everyValue, replaysLatest: true, initial: .waitingForPage)
     private let eventBroadcaster = Broadcaster<HubLinkEvent>(delivery: .everyValue, replaysLatest: false)
     private let state = Mutex(State())
@@ -85,7 +207,7 @@ public final class HubLink: Sendable {
         var status: HubLinkStatus = .waitingForPage
         var started = false
         var stopped = false
-        var allowsAgents = false
+        var agentAccess = AgentAccess(allowed: false, extras: [])
         var link: FfiHubLink?
         /// The page port `link` connects circuits to.
         var linkPort: UInt16?
@@ -94,7 +216,29 @@ public final class HubLink: Sendable {
         var generation = 0
         var connection = UUID()
         var tasks: [Task<Void, Never>] = []
+        /// Events reported while there is no link yet, oldest first, at most
+        /// `HubLink.pendingLimit`; the first link gets them in order.
+        var pending: [PendingEvent] = []
+        /// The memory pressure level last reported, `normal` included, which a new link starts
+        /// with: an alert the hub raised over an earlier link clears only when it hears `normal`.
+        var memoryLevel = "normal"
     }
+
+    private struct AgentAccess: Equatable {
+        var allowed: Bool
+        var extras: HoldExtras
+    }
+
+    struct PendingEvent: Sendable {
+        let event: String
+        let device: String?
+        let reason: String?
+        let count: UInt32?
+        var at: Int64?
+    }
+
+    /// The most events kept before the first link exists.
+    static let pendingLimit = 32
 
     /// Reads the hub address as the link will, and returns the hub's origin or throws an error
     /// whose description says what is wrong (for checking options before anything starts).
@@ -112,9 +256,25 @@ public final class HubLink: Sendable {
     ///   - token: this Mac's host token, as `tether-hub host add` printed it. Never logged.
     ///   - load: the readings of this Mac's load the link reports; nil makes the link take its
     ///     own.
+    ///   - agents: what fleet agents reach here; nil keeps them out.
+    ///   - statement: what this Mac says about its devices: tags, service tiers, live views.
+    ///   - components: what the hub may have this Mac install; nil allows nothing.
+    ///   - previews: the registry to take small stills of the devices' screens from when the hub
+    ///     asks for one; nil offers none.
+    ///   - baseline: what a disposable worker's device was made from; nil for any other Mac.
     /// - Throws: `HubLinkError` when the address cannot be used.
-    public init(server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: TetherAgentServer? = nil) throws {
+    public init(
+        server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: Agents? = nil,
+        labPhones: LabPhones? = nil, statement: MacStatement = MacStatement(),
+        components: Components? = nil, previews: DeviceRegistry? = nil,
+        baseline: Baseline? = nil
+    ) throws {
+        self.statement = statement
         self.hub = try Self.origin(of: hub)
+        self.labPhones = labPhones
+        self.components = components
+        self.previews = previews
+        self.baseline = baseline
         self.server = server
         self.agents = agents
         self.token = token
@@ -157,6 +317,16 @@ public final class HubLink: Sendable {
                 }
             },
         ]
+        tasks.append(contentsOf: HubLinkSystemReports.start(self))
+        if let capacity = agents?.server.registry.capacity {
+            // A device the Mac does not offer changes no list, but it takes a place.
+            tasks.append(Task { [weak self] in
+                for await _ in capacity.updates() {
+                    guard let self else { return }
+                    self.state.withLock { $0.link }?.devicesChanged()
+                }
+            })
+        }
         if let sessions {
             tasks.append(Task { [weak self] in
                 for await _ in await sessions.updates() {
@@ -213,9 +383,46 @@ public final class HubLink: Sendable {
         }
     }
 
-    public func setAllowsAgents(_ allowed: Bool) {
+    /// Tells the hub that something happened on this Mac, such as `warmed` or
+    /// `cleanup_unconfirmed`, about device `device`, with a short code `reason` and a number
+    /// `count`, at `at` in seconds since 1970, or now. A hub that takes such reports gets it as
+    /// soon as the link is up; the link keeps a bounded number while it is down, and a hub from
+    /// before such reports gets none. Never blocks.
+    public func report(
+        event: String, device: String? = nil, reason: String? = nil, count: UInt32? = nil, at: Int64? = nil
+    ) {
+        let link = state.withLock { state -> FfiHubLink? in
+            guard state.link == nil else { return state.link }
+            if !state.stopped {
+                state.pending.append(PendingEvent(event: event, device: device, reason: reason, count: count, at: at))
+                if state.pending.count > Self.pendingLimit { state.pending.removeFirst() }
+            }
+            return nil
+        }
+        link?.reportEvent(event: event, device: device, reason: reason, count: count, at: at)
+    }
+
+    /// Reports memory pressure level `level` (`normal`, `warning` or `critical`).
+    func memoryLevelChanged(_ level: String) {
+        state.withLock { $0.memoryLevel = level }
+        report(event: "worker_pressure", reason: level)
+    }
+
+    /// Waits at most `within` until the events reported so far went to the hub, so that a Mac
+    /// about to leave still says how it ended. Returns at once when there is no link or the hub
+    /// takes no events.
+    @discardableResult
+    public func flushEvents(within: Duration) async -> Bool {
+        guard let link = state.withLock({ $0.link }) else { return true }
+        let milliseconds = within.components.seconds * 1000 + within.components.attoseconds / 1_000_000_000_000_000
+        return await link.flushEvents(timeoutMs: UInt32(clamping: milliseconds))
+    }
+
+    /// Lets fleet agents in, or keeps them out. A change joins the hub again, which ends the
+    /// holds of the link before.
+    public func setAllowsAgents(_ allowed: Bool, extras: HoldExtras = []) {
         guard agents != nil, server.deviceSessions != nil else { return }
-        join(allowingAgents: allowed)
+        join(allowing: AgentAccess(allowed: allowed, extras: allowed ? extras : []))
     }
 
     fileprivate func isCurrent(generation: Int) -> Bool {
@@ -239,39 +446,65 @@ public final class HubLink: Sendable {
     }
 
     fileprivate func permitsAgent(generation: Int) -> Bool {
-        state.withLock { $0.allowsAgents && $0.generation == generation && !$0.stopped }
+        state.withLock { $0.agentAccess.allowed && $0.generation == generation && !$0.stopped }
     }
 
-    private func join(port requestedPort: UInt16? = nil, allowingAgents: Bool? = nil) {
-        let replaced = state.withLock { state -> (FfiHubLink?, Int, UInt16, Bool)? in
+    private func join(port requestedPort: UInt16? = nil, allowing access: AgentAccess? = nil) {
+        let replaced = state.withLock { state -> (FfiHubLink?, Int, UInt16, AgentAccess)? in
             guard !state.stopped else { return nil }
-            if let allowingAgents {
-                guard allowingAgents != state.allowsAgents else { return nil }
-                state.allowsAgents = allowingAgents
+            if let access {
+                guard access != state.agentAccess else { return nil }
+                state.agentAccess = access
             } else if state.link != nil, state.linkPort == requestedPort { return nil }
             guard let port = requestedPort ?? state.linkPort else { return nil }
             state.generation += 1
             state.linkPort = port
             defer { state.link = nil }
-            return (state.link, state.generation, port, state.allowsAgents)
+            return (state.link, state.generation, port, state.agentAccess)
         }
-        guard let (previous, generation, port, allowsAgents) = replaced else { return }
+        guard let (previous, generation, port, access) = replaced else { return }
         if let previous { Task { await previous.stop() } }
-        let host = LinkHost(owner: self, generation: generation, desk: desk, sessions: server.deviceSessions, registry: agents?.registry)
+        let host = LinkHost(
+            owner: self, generation: generation, desk: desk, sessions: server.deviceSessions, registry: agents?.server.registry,
+            labPhones: labPhones != nil, statement: statement, previews: previews
+        )
+        // The same for the whole life of the sessions, unlike the counts.
+        let startSeconds = server.deviceSessions.map { UInt64(clamping: Int($0.startLimit.rounded(.up))) } ?? 360
         do {
             let link = try FfiHubLink.start(
                 config: FfiHubLinkConfig(
-                    hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil
+                    hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil,
+                    leaseFolder: agents?.leaseFolder.path, leaseFiles: access.extras.contains(.files),
+                    labStateDir: labPhones?.stateDirectory, labAutoEnroll: labPhones?.autoEnroll ?? false,
+                    serviceTiers: statement.acceptedTiers.map(\.rawValue).sorted(), watching: statement.allowsWatching,
+                    startSeconds: startSeconds,
+                    componentInstalls: components?.installs.rawValue,
+                    acceptAndroidLicenses: components?.acceptAndroidLicenses ?? false,
+                    componentStateDir: components?.stateDirectory,
+                    baselinePool: baseline?.pool, baselinePin: baseline?.pin
                 ),
                 host: host,
                 load: load?.watch,
-                agents: allowsAgents ? agents?.core : nil
+                agents: access.allowed ? agents?.server.core : nil,
+                ports: access.extras.contains(.ports) ? agents?.devicePorts.map(DevicePortsBridge.init) : nil
             )
-            let kept = state.withLock { state -> Bool in
-                guard state.generation == generation, !state.stopped else { return false }
+            let (kept, pending) = state.withLock { state -> (Bool, [PendingEvent]) in
+                guard state.generation == generation, !state.stopped else { return (false, []) }
                 state.link = link
                 state.linkPort = port
-                return true
+                var pending = state.pending
+                state.pending = []
+                // A new link starts with the level, normal too, unless the pending reports hold
+                // it; the link itself repeats it on each reconnection.
+                if !pending.contains(where: { $0.event == "worker_pressure" }) {
+                    pending.append(PendingEvent(event: "worker_pressure", device: nil, reason: state.memoryLevel, count: nil))
+                }
+                return (true, pending)
+            }
+            for event in pending {
+                link.reportEvent(
+                    event: event.event, device: event.device, reason: event.reason, count: event.count, at: event.at
+                )
             }
             if !kept { Task { await link.stop() } }
         } catch let error as FfiHubLinkError {
@@ -353,8 +586,24 @@ final class LinkHost: FfiHubLinkHost {
     private let sessions: DeviceSessions?
     private let registry: DeviceRegistry?
     private let videos: FlowVideos?
+    /// Whether this Mac offers enrolled lab phones: the device backends then list those phones
+    /// only, and agents may hold them.
+    private let labPhones: Bool
+    private let statement: MacStatement
+    /// Stills of the devices' screens, on a Mac that offers them.
+    private let previews: ScreenPreviews?
 
-    init(owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?, registry: DeviceRegistry?) {
+    init(
+        owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?, registry: DeviceRegistry?,
+        labPhones: Bool = false, statement: MacStatement = MacStatement(), previews: DeviceRegistry? = nil
+    ) {
+        self.statement = statement
+        if let previews, let sessions {
+            self.previews = ScreenPreviews(sessions: sessions, registry: previews) { await desk.devices() }
+        } else {
+            self.previews = nil
+        }
+        self.labPhones = labPhones
         self.owner = owner
         self.generation = generation
         self.desk = desk
@@ -414,12 +663,23 @@ final class LinkHost: FfiHubLinkHost {
         return member
     }
 
+    func screenPreviews() -> Bool { previews != nil }
+
+    func screenPreview(device: String) async -> Data? {
+        guard let previews, owner?.isCurrent(generation: generation) == true else { return nil }
+        return await previews.take(device)
+    }
+
     func rescan() async {
         await desk.rescan()
     }
 
     func runtimes() async -> FfiRuntimeInventory? {
         hubRuntimes(await desk.catalogs())
+    }
+
+    func capacity() async -> FfiMacCapacity? {
+        await sessions?.capacityReport().map(FfiMacCapacity.init)
     }
 
     func devices() async -> [FfiHubDevice] {
@@ -436,7 +696,9 @@ final class LinkHost: FfiHubLinkHost {
                 start: waits[device.id.rawValue].map {
                     FfiHubStartWait(reason: $0.reason.rawValue, until: Int64($0.until.timeIntervalSince1970.rounded(.up)))
                 },
-                cleanup: inventory?.unavailable[device.id.rawValue]
+                cleanup: inventory?.unavailable[device.id.rawValue],
+                singleUse: singleUse(),
+                tags: statement.tags(of: device.kind)
             )
         }
     }
@@ -480,10 +742,13 @@ final class LinkHost: FfiHubLinkHost {
             guard current() else { return .refused(message: "Fleet agent access ended.") }
             return .granted
         }
+        // A real device is listed here only when it is an enrolled lab phone; the Rust core
+        // asks for one only after its lab check, under its own alias.
+        let labPhones = self.labPhones
         guard await desk.devices().contains(where: {
-            $0.id.rawValue == device && ($0.kind == .simulator || $0.kind == .emulator)
+            $0.id.rawValue == device && ($0.kind == .simulator || $0.kind == .emulator || (labPhones && $0.kind == .physical))
         }), current() else {
-            return .refused(message: "No such virtual device.")
+            return .refused(message: labPhones ? "The device is not available." : "No such virtual device.")
         }
         let answer: FleetAgentAccess
         let starting = request == .beginFlowStart || request == .beginFlowRestart
@@ -506,6 +771,7 @@ final class LinkHost: FfiHubLinkHost {
         case .anotherStarting: return .anotherStarting
         case .lowMemory: return .lowMemory
         case .capacity: return .capacity
+        case .limit(let reason): return .limit(reason: reason.rawValue)
         }
     }
 
@@ -513,14 +779,18 @@ final class LinkHost: FfiHubLinkHost {
         guard let sessions else { return .refused(sentence: "Device sessions are unavailable.") }
         if sessions.fleetAgentsOnly {
             // A remote MCP boot on a dedicated worker uses the same immediate
-            // permit as a flow. Local and browser starts remain disabled.
-            switch await agentAccess(device: device, owner: owner, request: .beginFlowStart) {
+            // permit as a flow. Local and browser starts remain disabled. A
+            // running device is being restarted, which a flow asks for as such.
+            let request: FfiAgentRequest = await sessions.isRunning(device) ? .beginFlowRestart : .beginFlowStart
+            switch await agentAccess(device: device, owner: owner, request: request) {
             case .granted: return .go(note: nil)
             case .refused(let reason): return .refused(sentence: reason)
             case .capacity: return .refused(sentence: "The Mac has reached its agent device limit.")
             case .anotherStarting: return .refused(sentence: "Another device is waiting or starting on the Mac.")
             case .lowMemory: return .refused(sentence: "The Mac is critically low on memory.")
             case .load: return .refused(sentence: "The Mac is above its load limit.")
+            case .limit(let reason):
+                return .refused(sentence: StartLimit(rawValue: reason)?.refusal ?? "The Mac has no place for another device.")
             }
         }
         let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
@@ -537,6 +807,11 @@ final class LinkHost: FfiHubLinkHost {
         }
     }
 
+    func agentStartRefusal(device: String, owner: String, restart: Bool) async -> String? {
+        guard let sessions else { return "Device sessions are unavailable." }
+        return await sessions.agentStartRefusal(device, owner: owner, restart: restart)
+    }
+
     func endAgentStart(device: String, owner: String) async {
         await sessions?.endStart(device, owner: owner)
     }
@@ -544,6 +819,16 @@ final class LinkHost: FfiHubLinkHost {
     func releaseAgent(device: String, owner: String) async {
         await videos?.discard(owner: owner)
         await sessions?.agentDone(device, agent: .agent(name: owner))
+    }
+
+    /// Whether the device sessions are done with `device`: nobody holds it and the cleanup of
+    /// its last session finished (no drain, late call or failed cleanup). The Rust core cleans a
+    /// lab phone only after that.
+    func deviceSettled(device: String) async -> Bool {
+        guard let sessions else { return true }
+        let inventory = await sessions.fleetInventory()
+        if inventory.held.contains(where: { $0.deviceID == device }) { return false }
+        return await !sessions.devicesWithUnfinishedCleanup.contains(device)
     }
 
     func flowVideo(device: String, owner: String, request: FfiFlowVideoRequest) async -> FfiFlowVideoResult {
@@ -609,7 +894,8 @@ final class LinkHost: FfiHubLinkHost {
         case .local: .local
         case .agent: .agent
         }
-        return FfiHubSession(id: report.sessionID, installation: report.installation, holder: holder,
+        return FfiHubSession(id: report.sessionID, installation: report.installation,
+                             installationEvent: report.installationEvent, holder: holder,
                              since: report.since, waitingUntil: report.waitingUntil)
     }
 
@@ -629,7 +915,10 @@ func hubRuntimes(_ catalogs: [BackendCatalog]) -> FfiRuntimeInventory? {
 
 /// What the hub is told about `device`: what the fleet page shows and finds it by. Its model, and
 /// why it is unavailable only while it is, are left out when the Mac knows none.
-func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHubStartWait?, cleanup: String? = nil) -> FfiHubDevice {
+func hubDevice(
+    _ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHubStartWait?,
+    cleanup: String? = nil, singleUse: Bool = false, tags: [String] = []
+) -> FfiHubDevice {
     var device = device
     if let cleanup {
         device.state = .unavailable
@@ -641,13 +930,40 @@ func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHu
         platform: device.platform.rawValue,
         osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
         serviceTier: device.isSlim && device.state == .booted ? device.serviceTier?.name.rawValue ?? "reduced" : nil,
+        workerImage: singleUse ? workerImage(device) : nil,
         capabilities: device.kind == .physical ? 0 : device.inventoryCapabilities?.rawValue ?? 0,
         state: device.state.rawValue,
         session: session,
         start: start,
         model: device.modelName.isEmpty ? nil : device.modelName,
-        unavailableReason: device.state == .unavailable && !reason.isEmpty ? reason : nil
+        unavailableReason: device.state == .unavailable && !reason.isEmpty ? reason : nil,
+        tags: tags
     )
+}
+
+/// A public runtime identifier for a disposable device. Keep SDK roots, names
+/// of custom images and paths out of the report. The hub checks this again.
+private func workerImage(_ device: DeviceDescriptor) -> String? {
+    guard let id = device.runtimeID else { return nil }
+    func version(_ part: Substring) -> Bool {
+        (1...3).contains(part.utf8.count) && part.utf8.allSatisfy { (48...57).contains($0) }
+    }
+    switch (device.kind, device.platform) {
+    case (.simulator, .iOS), (.simulator, .iPadOS):
+        let prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+        guard id.hasPrefix(prefix) else { return nil }
+        let parts = id.dropFirst(prefix.count).split(separator: "-", omittingEmptySubsequences: false)
+        return (2...3).contains(parts.count) && parts.allSatisfy(version) ? id : nil
+    case (.emulator, .android):
+        let parts = id.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[0] == "system-images", parts[4].isEmpty,
+              parts[1].hasPrefix("android-"), version(parts[1].dropFirst("android-".count)),
+              ["default", "google_apis", "google_apis_playstore", "aosp_atd", "google_atd"].contains(parts[2]),
+              ["arm64-v8a", "x86_64", "x86", "armeabi-v7a"].contains(parts[3]) else { return nil }
+        return parts[1...3].joined(separator: ".")
+    default:
+        return nil
+    }
 }
 
 /// Readings of this Mac's processor and memory use, taken every few seconds while the object

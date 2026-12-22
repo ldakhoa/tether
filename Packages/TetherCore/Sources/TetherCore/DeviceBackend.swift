@@ -30,6 +30,9 @@ public protocol DeviceBackend: AnyObject, Sendable {
     /// Opens a connection to a booted device. Throws `DeviceError.notBooted` otherwise.
     func openSession(for id: DeviceID) async throws -> any DeviceSession
 
+    /// Match the installed AVD and its running guest before probing or opening a transport.
+    func openEmulatorSession(for id: DeviceID, generation: String) async throws -> any DeviceSession
+
     // MARK: Creating and removing devices
 
     /// True when this backend can create, rename and delete devices (simulators, emulators).
@@ -80,6 +83,10 @@ public protocol DeviceBackend: AnyObject, Sendable {
 
 extension DeviceBackend {
     public func availability() async -> BackendAvailability { .available }
+
+    public func openEmulatorSession(for id: DeviceID, generation: String) async throws -> any DeviceSession {
+        throw DeviceError.deviceNotFound(id.rawValue)
+    }
 
     public func boot(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("booting")

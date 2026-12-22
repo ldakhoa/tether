@@ -37,9 +37,9 @@ struct MacProcess: Equatable, Sendable {
 
 enum SimulatorProcesses {
     /// The simulator's processes: its launchd_sim, which names the device's folder in its
-    /// arguments, and everything below it.
+    /// arguments, and everything below it. The device set may be any folder.
     static func members(ofDevice udid: String, in table: [MacProcess]) -> [pid_t] {
-        let folder = "/Devices/\(udid)/"
+        let folder = "/\(udid)/"
         let roots = table.filter { $0.name == "launchd_sim" && $0.arguments.contains { $0.contains(folder) } }.map(\.pid)
         guard !roots.isEmpty else { return [] }
         var children: [pid_t: [pid_t]] = [:]

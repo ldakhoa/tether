@@ -143,8 +143,8 @@ struct DeviceCommands: Commands {
                 .disabled(mirror == nil || (mirror?.canRecord != true && mirror?.recording == nil))
             Button(device.map { model.reviews.isReviewing($0.id) } == true ? "Exit Review" : "Review Screen") {
                 guard let mirror else { return }
-                if model.reviews.isReviewing(mirror.deviceID) {
-                    model.reviews.endReview(for: mirror.deviceID)
+                if let review = model.reviews.session(for: mirror.deviceID) {
+                    model.reviews.closeReview(review)
                 } else {
                     Task {
                         await model.reviews.startReview(for: mirror)
@@ -156,7 +156,7 @@ struct DeviceCommands: Commands {
                 }
             }
             .menuShortcut(.reviewScreen)
-            .disabled(mirror?.canCaptureScreen != true)
+            .disabled(mirror?.canCaptureScreen != true || device.flatMap { model.reviews.session(for: $0.id) }?.isSubmitting == true)
             Divider()
             if let mirror, mirror.canOpenDeviceHub {
                 Button("Open in Device Hub") { mirror.openDeviceHub() }

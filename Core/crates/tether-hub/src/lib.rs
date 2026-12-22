@@ -26,23 +26,34 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
+mod access;
 mod accounts;
 pub mod admin;
+mod admission_command;
+mod alerts;
 mod archive;
 pub mod command;
+mod components;
 mod control;
 mod fleet;
 pub mod history;
 mod http;
 mod inspections;
+mod journal;
 mod library;
+mod mail;
 mod notices;
+pub mod operations;
 pub mod origin;
 mod page;
 mod public_https;
 mod runs;
 pub mod secrets;
+pub mod service;
+mod sessions;
+pub mod settings;
 mod shares;
+mod sign_in_proxy;
 pub mod status;
 pub mod store;
 mod uploads;
@@ -56,6 +67,16 @@ use store::StateDir;
 
 /// The port the hub listens on unless told otherwise.
 pub use tether_hub_link::health::DEFAULT_PORT;
+
+/// Rows of one page of a list when the request names no `limit`.
+pub const BUILD_PAGE_SIZE: i64 = 20;
+pub const RUN_PAGE_SIZE: i64 = 50;
+/// Events `logs` and `events` show when the command names no `--lines`.
+pub const EVENT_LINES: usize = 100;
+/// How `usage` groups its figures when the command names no `--by`.
+pub fn usage_group() -> &'static str {
+    operations::usage::GroupBy::default().name()
+}
 /// The most connections served at once.
 const MAX_CONNECTIONS: usize = 4096;
 /// How long a client has to send a request's head.
@@ -66,10 +87,43 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) type ConnectionPermit = Arc<OwnedSemaphorePermit>;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
+/// The [`operations::LogLevel`] in effect, as a number: 0 error, 1 info, 2 debug.
+static LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Sets how much [`log`], [`log_error`] and [`log_debug`] write, for the whole process.
+pub fn set_log_level(level: operations::LogLevel) {
+    LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
+pub(crate) fn level_enabled(level: operations::LogLevel) -> bool {
+    #[cfg(test)]
+    if let Some(captured) = CAPTURED_LEVEL.get() {
+        return level <= captured;
+    }
+    level as u8 <= LEVEL.load(Ordering::Relaxed)
+}
+
+/// Writes a line about a failure to the hub's log, at every log level.
+pub fn log_error(message: &str) {
+    write_log(message);
+}
+
+/// Writes a line to the hub's log at `--log-level debug` only.
+pub fn log_debug(message: &str) {
+    if level_enabled(operations::LogLevel::Debug) {
+        write_log(message);
+    }
+}
 
 /// Writes a line to the hub's log (standard error). Never give it a token, cookie, invite
 /// secret or pairing code.
 pub fn log(message: &str) {
+    if level_enabled(operations::LogLevel::Info) {
+        write_log(message);
+    }
+}
+
+fn write_log(message: &str) {
     #[cfg(test)]
     if CAPTURED.with(|captured| {
         captured
@@ -91,6 +145,7 @@ pub fn log(message: &str) {
 #[cfg(test)]
 thread_local! {
     static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    static CAPTURED_LEVEL: std::cell::Cell<Option<operations::LogLevel>> = const { std::cell::Cell::new(None) };
 }
 
 /// Runs `run`, and returns what it gave and the lines it logged on this thread instead.
@@ -100,6 +155,18 @@ pub(crate) fn capture_log<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     let value = run();
     let lines = CAPTURED.with(|captured| captured.borrow_mut().take().unwrap_or_default());
     (value, lines)
+}
+
+/// As [`capture_log`], with the log level `level` for this thread.
+#[cfg(test)]
+pub(crate) fn capture_log_at<T>(
+    level: operations::LogLevel,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<String>) {
+    CAPTURED_LEVEL.set(Some(level));
+    let captured = capture_log(run);
+    CAPTURED_LEVEL.set(None);
+    captured
 }
 
 /// Silences [`log`] for the whole process, for tests.
@@ -132,6 +199,11 @@ pub struct HubConfig {
     /// How many devices agents may keep started on one Mac; `None` lets each Mac work it out from
     /// its memory. A Mac's own `--agent-devices` wins over it.
     pub agent_devices: Option<u32>,
+    /// The limits a booking and its queue keep, and what to show of the settings. A running hub
+    /// follows the settings file for the limits no option or variable gave.
+    pub settings: settings::Applied,
+    /// How long the operational history is kept, and how much the hub logs.
+    pub operations: operations::Settings,
 }
 
 /// Where the hub finds the browser page when no folder is given (see [`command::Settings`]):
@@ -176,7 +248,7 @@ pub fn check_config(config: &HubConfig) -> Result<Option<Origin>, StartError> {
     }
     if !config.listen.ip().is_loopback() && !public.as_ref().is_some_and(|public| public.secure) {
         return Err(StartError::Config(format!(
-            "The hub would listen on {}, which other computers can reach, but it does not serve HTTPS itself. Put a proxy that serves HTTPS in front of it and give its address with --public-origin https://…, or listen on 127.0.0.1.",
+            "The hub would listen on {}, which other computers can reach over HTTP. Set --public-origin https://… for a reverse proxy, or listen on 127.0.0.1 and use --https with an imported certificate.",
             config.listen
         )));
     }
@@ -218,6 +290,16 @@ impl Hub {
         config: HubConfig,
         limit: usize,
     ) -> Result<Self, StartError> {
+        Self::start_with_services(config, limit, None, None, None).await
+    }
+
+    async fn start_with_services(
+        config: HubConfig,
+        limit: usize,
+        mailer: Option<mail::Mailer>,
+        https: Option<access::listener::Listener>,
+        tunnel: Option<access::tunnel::Tunnel>,
+    ) -> Result<Self, StartError> {
         let public = check_config(&config)?;
         let page = match &config.web_root {
             Some(folder) => Some(webpage::WebPage::load(folder).map_err(StartError::Config)?),
@@ -239,6 +321,12 @@ impl Hub {
                 .as_ref()
                 .map(|_| status::socket_path(state.path())),
         );
+        // After the status socket, which refuses a second hub on this folder: binding the tunnel
+        // removes the folders an earlier run of this hub left.
+        let tunnel = match tunnel {
+            Some(tunnel) => Some(tunnel.bind(state.path()).map_err(StartError::Config)?),
+            None => None,
+        };
         let listener = TcpListener::bind(config.listen).await.map_err(|error| {
             let remedy = match error.kind() {
                 io::ErrorKind::AddrInUse => {
@@ -281,8 +369,9 @@ impl Hub {
                 true,
             ))
         })?;
+        set_log_level(config.operations.log_level);
         let connector = webhooks::configure(&history)?;
-        let shared = Arc::new(fleet::Shared::new(
+        let mut shared = fleet::Shared::new(
             state,
             history,
             OriginPolicy::new(public),
@@ -293,9 +382,51 @@ impl Hub {
                 load_limit: config.load_limit,
                 agent_devices: config.agent_devices,
             },
-        )?);
-        let accept = tokio::spawn(accept_loop(shared.clone(), listener, limit));
+        )?;
+        shared.mailer = mailer;
+        shared.apply_settings(config.settings.clone());
+        shared.operations = operations::Operations::new(config.operations.clone());
+        let shared = Arc::new(shared);
+        shared.notices.events.record(journal::Event::Started, None);
+        if shared.page.is_none() {
+            shared.notices.events.record(journal::Event::NoPage, None);
+        }
+        // Both listeners use the same slots, including pending TLS handshakes.
+        let https_status = https.as_ref().map(access::listener::Listener::status);
+        let tunnel_status = tunnel.as_ref().map(access::tunnel::Bound::status);
+        let accept = tokio::spawn({
+            let shared = shared.clone();
+            async move {
+                let slots = Arc::new(Semaphore::new(limit));
+                let plain = accept_loop(shared.clone(), listener, slots.clone(), None);
+                // The tunnel's connections use the same slots too.
+                let tunnel = {
+                    let (shared, slots) = (shared.clone(), slots.clone());
+                    async move {
+                        if let Some(tunnel) = tunnel {
+                            tunnel.serve(shared, slots).await;
+                        }
+                    }
+                };
+                if let Some(https) = https {
+                    tokio::join!(plain, https.serve(shared, slots), tunnel);
+                } else {
+                    tokio::join!(plain, tunnel);
+                }
+            }
+        });
         let webhooks = connector.map(|tls| tokio::spawn(webhooks::run(shared.clone(), tls)));
+        // Alerts run on their own: no request, booking, cleanup or shutdown waits for them.
+        match alerts::delivery::Internet::new() {
+            Ok(network) => {
+                tokio::spawn(alerts::run(
+                    shared.clone(),
+                    https_status.clone(),
+                    Arc::new(network),
+                ));
+            }
+            Err(_) => log_error("alerts are off: could not set up TLS for them"),
+        }
         let status = status_listener.map(|listener| {
             tokio::spawn(status::serve(
                 shared.clone(),
@@ -303,6 +434,8 @@ impl Hub {
                 status::HubInfo {
                     listen: local,
                     public_origin: config.public_origin.clone(),
+                    https: https_status,
+                    tunnel: tunnel_status,
                     started_at: fleet::now(),
                 },
             ))
@@ -321,7 +454,9 @@ impl Hub {
                                 log(&line);
                             }
                             shared.refresh();
+                            shared.follow_settings();
                             shared.sweep();
+                            sign_in_proxy::tick(&shared);
                             ticks += 1;
                             if ticks.is_multiple_of(60) {
                                 shared.mark_connected_seen();
@@ -337,14 +472,23 @@ impl Hub {
                                 writer.history.flush(now)
                             })
                             .await;
+                            let events = shared.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                operations::write(&events, Some(fleet::now()), ticks % 3600 == 1);
+                            })
+                            .await;
                             // Said once when writing starts failing and once when it works again.
                             match written {
                                 Ok(Err(error)) if !failing => {
                                     failing = true;
-                                    log(&format!("could not write the load history: {error}"));
+                                    shared.notices.events.record(journal::Event::HistoryFailed, None);
+                                    log_error(&format!(
+                                        "could not write the load history: {error}"
+                                    ));
                                 }
                                 Ok(Ok(())) if failing => {
                                     failing = false;
+                                    shared.notices.events.record(journal::Event::HistoryRecovered, None);
                                     log("writing the load history works again");
                                 }
                                 _ => {}
@@ -397,12 +541,21 @@ impl Hub {
 
     /// Tells every Mac the hub is going away, closes every connection and stops listening.
     pub async fn shutdown(self) {
+        self.shared
+            .notices
+            .events
+            .record(journal::Event::Stopping, None);
         self.shared.disconnect_all();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while self.shared.has_connections() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         self.shared.shutdown.cancel();
+        // The bookings end with the hub: their last events and usage go into the final write.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while !self.shared.bookings.settled() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let _ = self.accept.await;
         let _ = self.maintenance.await;
         if let Some(webhooks) = self.webhooks {
@@ -413,17 +566,24 @@ impl Hub {
         }
         drop(self.socket);
         let shared = self.shared.clone();
-        if let Ok(Err(error)) =
-            tokio::task::spawn_blocking(move || shared.history.flush_all()).await
+        if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
+            operations::write(&shared, None, false);
+            shared.history.flush_all()
+        })
+        .await
         {
-            log(&format!("could not write the load history: {error}"));
+            log_error(&format!("could not write the load history: {error}"));
         }
         log("the hub stopped");
     }
 }
 
-async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener, limit: usize) {
-    let connections = Arc::new(Semaphore::new(limit));
+async fn accept_loop(
+    shared: Arc<fleet::Shared>,
+    listener: TcpListener,
+    connections: Arc<Semaphore>,
+    tls: Option<tokio::sync::watch::Receiver<access::listener::Live>>,
+) {
     loop {
         let (stream, peer) = tokio::select! {
             () = shared.shutdown.cancelled() => return,
@@ -442,29 +602,61 @@ async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener, limit: u
         let permit: ConnectionPermit = Arc::new(permit);
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
-        tokio::spawn(async move {
-            let service = service_fn({
-                let shared = shared.clone();
-                let permit = permit.clone();
-                move |mut request: hyper::Request<hyper::body::Incoming>| {
-                    request.extensions_mut().insert(permit.clone());
-                    http::handle(shared.clone(), request, peer.ip())
-                }
-            });
-            let connection = hyper::server::conn::http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT)
-                .max_buf_size(64 * 1024)
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades();
-            tokio::pin!(connection);
-            tokio::select! {
-                _ = connection.as_mut() => {}
-                () = shared.shutdown.cancelled() => {}
+        let acceptor = match &tls {
+            Some(live) => {
+                let Some(current) = live.borrow().current() else {
+                    // A failed renewal must never cause a cleartext fallback.
+                    continue;
+                };
+                Some(current)
             }
-            drop(permit);
+            None => None,
+        };
+        tokio::spawn(async move {
+            match acceptor {
+                None => serve_http(shared, permit, stream, http::Via::Plain(peer.ip())).await,
+                Some(acceptor) => {
+                    let result = tokio::select! {
+                        _ = shared.shutdown.cancelled() => return,
+                        result = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)) => result,
+                    };
+                    if let Ok(Ok(secure)) = result {
+                        serve_http(shared, permit, secure, http::Via::Tls(peer.ip())).await;
+                    }
+                }
+            }
         });
     }
+}
+
+async fn serve_http<S>(
+    shared: Arc<fleet::Shared>,
+    permit: ConnectionPermit,
+    stream: S,
+    via: http::Via,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let service = service_fn({
+        let shared = shared.clone();
+        let permit = permit.clone();
+        move |mut request: hyper::Request<hyper::body::Incoming>| {
+            request.extensions_mut().insert(permit.clone());
+            http::handle_via(shared.clone(), request, via.clone())
+        }
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(64 * 1024)
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = connection.as_mut() => {}
+        () = shared.shutdown.cancelled() => {}
+    }
+    drop(permit);
 }
 
 #[cfg(test)]
@@ -481,6 +673,8 @@ mod tests {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            settings: Default::default(),
+            operations: Default::default(),
         }
     }
 

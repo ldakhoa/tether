@@ -32,6 +32,8 @@ public struct RemoteToolCall: Sendable, Hashable {
     public internal(set) var recordingCleanup: URL?
     /// Filled by the host even when the browser gives up before the recorder or proxy answers.
     public internal(set) var startReceipt: RemoteStartReceipt?
+    /// How long the host lets this call run; nil is the usual time for its tool.
+    public internal(set) var limit: Duration?
     /// On a Mac that keeps device sessions, when the caller's session on the device began: the
     /// lower bound for network requests, log lines and crash reports. Nil shows all history.
     public var sessionSince: Date?
@@ -205,9 +207,10 @@ public enum RemoteToolLimits {
     /// page reads whether it still runs from `describe_simulator`.
     public static let sharedCacheTimeout: Duration = .seconds(30 * 60)
 
-    /// How long the call to `tool` may run, `asks` being whether the person is asked about it.
-    public static func limit(for tool: String, asks: Bool) -> Duration {
-        if bootingTools.contains(tool) { return bootTimeout }
+    /// How long the call to `tool` may run, `asks` being whether the person is asked about it and
+    /// `start` how long a device may take to start on this Mac, when that is known.
+    public static func limit(for tool: String, asks: Bool, start: TimeInterval? = nil) -> Duration {
+        if bootingTools.contains(tool) { return max(bootTimeout, .seconds(start ?? 0)) }
         if tool == "build_shared_cache" { return sharedCacheTimeout }
         return asks ? askingTimeout : timeout
     }

@@ -1216,7 +1216,9 @@ function readingText(sample, step) {
 function stepReading(index, key, count) {
   if (count === 0) return undefined;
   switch (key) {
+    case 'ArrowDown':
     case 'ArrowLeft': return index === undefined ? count - 1 : Math.max(0, index - 1);
+    case 'ArrowUp':
     case 'ArrowRight': return index === undefined ? count - 1 : Math.min(count - 1, index + 1);
     case 'Home': return 0;
     case 'End': return count - 1;
@@ -1251,7 +1253,7 @@ function chart(host, data, boxWidth) {
     role: 'group',
     tabindex: 0,
     'aria-label': host.samples.length
-      ? `${label}. Left and Right move between readings, Home and End go to the oldest and latest, Escape hides the reading.`
+      ? `${label}. Left and Right or Down and Up move between readings, Home and End go to the oldest and latest, Escape hides the reading.`
       : `${label}: no readings in this range.`,
   });
   focusable(drawing, `chart:${host.id}`);
@@ -1309,7 +1311,8 @@ function chart(host, data, boxWidth) {
     reading.textContent = readingText(point.sample, step);
   };
   drawing.addEventListener('keydown', (event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Escape'].includes(event.key)) return;
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'].includes(event.key)) return;
     event.preventDefault();
     show(stepReading(indexOf(), event.key, model.points.length));
   });

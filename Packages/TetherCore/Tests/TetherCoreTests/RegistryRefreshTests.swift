@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TetherCore
+import TetherCoreTesting
 
 private actor Inventory: DeviceBackend {
     nonisolated let id: String
@@ -41,6 +42,54 @@ private actor Inventory: DeviceBackend {
 }
 
 @Suite struct RegistryRefreshTests {
+    @Test func onlyTheOriginalBackendCanConfirmRemoval() async throws {
+        let original = FakeBackend.sampleDevices(backendID: "one")[0]
+        let unrelated = FakeBackend(id: "two", devices: [])
+        let source = FakeBackend(id: "one", devices: [original])
+        let registry = DeviceRegistry(backends: [source, unrelated])
+        await registry.refresh()
+        source.setDevices([])
+        await registry.refresh()
+        source.failListings(true)
+        #expect(await registry.confirmedMissing([original]).isEmpty)
+        source.failListings(false)
+        unrelated.failListings(true)
+        #expect(await registry.confirmedMissing([original]) == [original.id])
+
+        var second = original
+        second.backendID = "two"
+        unrelated.failListings(false)
+        unrelated.setDevices([second])
+        source.setDevices([original])
+        #expect(await registry.refresh().isEmpty)
+        #expect(await registry.confirmedMissing([original]).isEmpty)
+    }
+
+    @Test func reusingAnEmulatorNameRetiresAnOpenSession() async throws {
+        var device = FakeBackend.sampleDevices()[0]
+        device.kind = .emulator
+        device.platform = .android
+        device.emulatorGeneration = "original"
+        let backend = FakeBackend(devices: [device])
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+        let before = try #require(await registry.registeredDevices().first)
+        _ = try await registry.session(for: device.id)
+        device.name = "Renamed"
+        backend.setDevices([device])
+        await registry.refresh()
+        #expect(before.current())
+        #expect(await registry.openedSession(for: device.id) != nil)
+        device.emulatorGeneration = "replacement"
+        backend.setDevices([device])
+        await registry.refresh()
+        #expect(!before.current())
+        #expect(await registry.openedSession(for: device.id) == nil)
+        let after = try #require(await registry.registeredDevices().first)
+        #expect(after.token != before.token)
+        #expect(after.current())
+    }
+
     /// Only bound the time to unlock a failed test. No assertions depend on a speed threshold.
     private func reached(_ predicate: () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(3)

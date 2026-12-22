@@ -104,6 +104,170 @@ private func failure(_ body: () async throws -> Void) async -> RemoteError? {
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct RemoteToolTests {
+    @Test func reviewRegistrationFollowsTheGuestThroughOrderingAndRename() async throws {
+        var phone = FakeBackend.sampleDevices()[0]
+        phone.kind = .emulator
+        phone.platform = .android
+        phone.emulatorGeneration = "first"
+        let other = FakeBackend.sampleDevices()[1]
+        let backend = FakeBackend(devices: [phone, other])
+        let runner = FakeToolRunner(deviceTools: ["save_review"])
+        let loop = try await BrowserLoopback(toolRunner: runner, backend: backend)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+        let id = phone.id
+        let entries = await loop.registry.reviewDevices()
+        let initial = try #require(entries.first { $0.device.id == id })
+        let neighbour = try #require(entries.first { $0.device.id == other.id })
+        let internalEntries = await loop.registry.registeredDevices()
+        #expect(!internalEntries.contains { $0.token.uuidString == initial.registration })
+        #expect(initial.registration != phone.emulatorGeneration)
+        backend.failListings(true)
+        await loop.registry.refresh()
+        backend.failListings(false)
+        #expect(initial.current())
+        phone.name = "Renamed"
+        backend.setDevices([phone, other])
+        await loop.registry.refresh()
+        let oldArgs = #"{"device_registration":"\#(initial.registration)"}"#
+        _ = try await browser.callTool("save_review", on: id.rawValue, argumentsJSON: oldArgs)
+        let wrong = await failure { _ = try await browser.callTool("save_review", on: other.id.rawValue, argumentsJSON: oldArgs) }
+        #expect(wrong?.code == .failed)
+
+        // Retire the first guest while the host is ordering the initial reply.
+        var next = phone
+        next.name = "New guest"
+        next.emulatorGeneration = "second"
+        let replacement = next
+        let first = Mutex(true)
+        loop.server.setDeviceOrder { devices in
+            if first.withLock({ seen in defer { seen = false }; return seen }) {
+                backend.setDevices([replacement, other])
+                await loop.registry.refresh()
+            }
+            return devices.reversed()
+        }
+        var updates = browser.deviceUpdates().makeAsyncIterator()
+        let firstList = await updates.next()
+        #expect(firstList?.first(where: { $0.id == id.rawValue })?.name == replacement.name)
+        #expect(!initial.current())
+        #expect(neighbour.current())
+        let stale = await failure { _ = try await browser.callTool("save_review", on: id.rawValue, argumentsJSON: oldArgs) }
+        #expect(stale?.code == .failed)
+        let fresh = await loop.registry.reviewDevices()
+        let now = try #require(fresh.first { $0.device.id == id })
+        #expect(now.registration != initial.registration)
+        let args = #"{"device_registration":"\#(now.registration)"}"#
+        _ = try await browser.callTool("save_review", on: id.rawValue, argumentsJSON: args)
+        #expect(runner.calls.map(\.argumentsJSON) == [oldArgs, args])
+    }
+
+    @Test func theFirstInventoryCannotRetireAStreamOpenedWhileSorting() async throws {
+        let phone = FakeBackend.sampleDevices()[0]
+        let other = FakeBackend.sampleDevices()[1]
+        let backend = FakeBackend(devices: [other])
+        let loop = try await BrowserLoopback(backend: backend)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+
+        // Delay the list that does not yet include the phone. The page can still
+        // ask for a picture directly, for example when opened on a device link.
+        let ordering = Mutex(false)
+        let (wait, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        loop.server.setDeviceOrder { list in
+            if !list.contains(where: { $0.id == phone.id }) {
+                ordering.withLock { $0 = true }
+                for await _ in wait { break }
+            }
+            return list
+        }
+        var updates = browser.deviceUpdates().makeAsyncIterator()
+        try await eventually("the old list to reach sorting") { ordering.withLock { $0 } }
+        backend.setDevices([phone, other])
+        await loop.registry.refresh()
+        let picture = try await browser.startStream(deviceID: phone.id.rawValue, maxFPS: 5, maxLongSide: 320)
+        defer { browser.stopStream(picture) }
+        #expect(!picture.isEnded)
+        resume.finish()
+
+        var lists = 0
+        while let list = await updates.next() {
+            lists += 1
+            if list.contains(where: { $0.id == phone.id.rawValue }) { break }
+        }
+        #expect(lists == 1)
+        #expect(!picture.isEnded)
+        let session = try #require(backend.fakeSession(for: phone.id))
+        #expect(!session.isInvalidated)
+        browser.press(.home, on: phone.id.rawValue)
+        try await eventually("Home on the same phone") { session.events.contains(.button(.home)) }
+    }
+
+    @Test func retiringADeviceEndsItsPictureEvenWhileTheListIsDelayed() async throws {
+        let phone = FakeBackend.sampleDevices()[0]
+        let other = FakeBackend.sampleDevices()[1]
+        let backend = FakeBackend(devices: [phone, other])
+        let loop = try await BrowserLoopback(backend: backend)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+
+        // The old stream must retire on close. Sorting the next list may
+        // take long enough that the page never receives an empty row.
+        let sorting = Mutex(false)
+        let (wait, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        loop.server.setDeviceOrder { list in
+            if !list.contains(where: { $0.id == phone.id }) {
+                sorting.withLock { $0 = true }
+                for await _ in wait { break }
+            }
+            return list
+        }
+        var lists = browser.deviceUpdates().makeAsyncIterator()
+        try #require(await lists.next()?.contains { $0.id == phone.id.rawValue } == true)
+        let picture = try await browser.startStream(deviceID: phone.id.rawValue, maxFPS: 5, maxLongSide: 320)
+        defer { browser.stopStream(picture) }
+        let old = try #require(backend.fakeSession(for: phone.id))
+        backend.setDevices([other])
+        await loop.registry.refresh()
+        try await eventually("the closed device and delayed inventory") {
+            old.isInvalidated && sorting.withLock { $0 }
+        }
+        try await eventually("the old stream to end without waiting for the next list") { picture.isEnded }
+
+        backend.setDevices([phone, other])
+        await loop.registry.refresh()
+        let replacement = try await browser.startStream(deviceID: phone.id.rawValue, maxFPS: 5, maxLongSide: 320)
+        defer { browser.stopStream(replacement) }
+        resume.finish()
+        try #require(await lists.next()?.contains { $0.id == phone.id.rawValue } == true)
+        let current = try #require(backend.fakeSession(for: phone.id))
+        #expect(old !== current)
+        #expect(!replacement.isEnded)
+        browser.press(.home, on: phone.id.rawValue)
+        try await eventually("Home on the replacement") { current.events.contains(.button(.home)) }
+        #expect(!old.events.contains(.button(.home)))
+    }
+
+    @Test func browserReviewNeedsTheSelectedRegistration() async throws {
+        let runner = FakeToolRunner(deviceTools: ["save_review"])
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+        for arguments in ["{}", #"{"device_registration":null}"#, #"{"device_registration":"retired"}"#] {
+            let refused = await failure {
+                _ = try await browser.callTool("save_review", on: "FAKE-IPHONE", argumentsJSON: arguments)
+            }
+            #expect(refused?.code == .failed)
+        }
+        #expect(runner.calls.isEmpty)
+    }
+
     @Test(arguments: [LogRunner(), LogRunner(listApps: true), LogRunner(listApps: true, askForApps: true)])
     private func lifecycleRequiresAppListingWithoutApproval(_ runner: LogRunner) async throws {
         let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: DeviceSessions { _ in })
@@ -383,7 +547,11 @@ struct RemoteToolTests {
         for tool in ["boot_device", "restart_device", "erase_device"] {
             #expect(RemoteToolLimits.limit(for: tool, asks: false) == RemoteToolLimits.bootTimeout)
             #expect(RemoteToolLimits.limit(for: tool, asks: true) == RemoteToolLimits.bootTimeout)
+            // A Mac with a longer start timeout gives the page's call that long too.
+            #expect(RemoteToolLimits.limit(for: tool, asks: false, start: 960) == .seconds(960))
+            #expect(RemoteToolLimits.limit(for: tool, asks: false, start: 90) == RemoteToolLimits.bootTimeout)
         }
+        #expect(RemoteToolLimits.limit(for: "list_apps", asks: false, start: 960) == RemoteToolLimits.timeout)
         #expect(RemoteToolLimits.limit(for: "install_app", asks: true) == RemoteToolLimits.askingTimeout)
         #expect(RemoteToolLimits.limit(for: "list_apps", asks: false) == RemoteToolLimits.timeout)
     }

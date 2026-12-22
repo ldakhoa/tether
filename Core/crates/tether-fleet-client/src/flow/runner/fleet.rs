@@ -2,6 +2,7 @@
 mod admission_tests;
 mod external;
 pub use external::external;
+pub(in crate::flow) use external::supervise_at_interval;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,21 +12,22 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tether_core::tools::{Tool, reach};
 use tether_hub_link::agent::services::ServiceTier;
-use tether_hub_link::agent::{
-    ACTIVITY, ClaimError, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP,
-};
+use tether_hub_link::agent::{ACTIVITY, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP};
+use tether_hub_link::metadata;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{Case, Driver, Flow, Options, Problem, Recording, Runner, Step};
+use super::{Case, Driver, Flow, Launches, Options, Problem, Recording, Runner, Step};
 use crate::devices::Row;
-use crate::fleet_mcp::devices::{Connection, QueueWait, valid_image};
+use crate::fleet_mcp::devices::{Connection, OpenError, QueueWait, valid_image};
 use crate::flow::{
     fleet::{Fleet, Selection, group_queued},
     live, replay,
     video::{Capture, Publisher},
 };
+use crate::problem::exit_status;
+use crate::session::exit;
 
 const LOST: &str = "Fleet connection lost. Check the device state before repeating any input.";
 const CANCELLED: &str = "Fleet run cancelled. Check the device state before repeating any input.";
@@ -33,10 +35,31 @@ const EXPIRED: &str = "Fleet admission timed out. Check the Mac's load and devic
 const BOOT_FAILED: &str =
     "The Mac could not boot the held device. Check Mac approval and fleet support.";
 const BOOT_UNKNOWN: &str = "Boot result unknown. Release was not confirmed.";
+const QUEUE_FULL: &str = "Fleet queue is full.";
+const TAKEN: &str = "This device is in use, or its Mac has no room or is away. Try again later, or choose another device.";
+const UNREACHED: &str = "Cannot reach the Fleet hub. No device was held.";
+/// The hub's own sentence is printed beside this one.
+const DECIDED: &str = "The hub did not admit this device request. No device was held.";
+/// How long a claim may take apart from its wait in a queue: the hub's decision, then the Mac's.
+const CLAIM: Duration = Duration::from_secs(25).saturating_add(metadata::LONGEST_DECISION);
 const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
 const INSTALL_NEEDS_APPROVAL: &str = "Build installation needs approval on the Mac, and nobody there could give it. Start that Mac's host with --allow install_app (for example tether serve --hub <origin> --fleet-agent-access --detached --allow install_app, or the same options on tether hub serve --join), or have someone at the Mac approve the install in Tether and choose Always.";
 const INSTALL_DECLINED: &str = "The Mac declined the build installation, or the device hold ended. Ask the person at the Mac, or start its host with --allow install_app.";
 const INSTALL_FAILED: &str = "Build installation failed on the Mac. Check that the build is for this device (platform, architecture and minimum OS), and that the Mac allows installs: --allow install_app on a standalone host, or an approval in the Tether app.";
+
+/// What to say about a device that the hub or the Mac did not give. The hub's own sentence, when
+/// it decided against the claim, is printed first.
+fn refused(error: &OpenError, label: &str) -> &'static str {
+    if let Some(sentence) = error.decision() {
+        diagnostic!("{label}: {sentence}");
+        return DECIDED;
+    }
+    match error.refusal().code().map(exit_status) {
+        Some(exit::NO_DEVICE) => TAKEN,
+        Some(exit::UNREACHABLE) => UNREACHED,
+        _ => REFUSED,
+    }
+}
 
 /// Why the Mac did not install the build, with what to do about it, or `None` when it did.
 fn install_problem(reply: &Reply) -> Option<&'static str> {
@@ -129,8 +152,9 @@ impl Alternates {
                     Some(pair)
                 },
             ).await.map_err(|error| match error {
-                ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
-                ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",
+                OpenError::Refused(message, _) if message == tether_hub_link::agent::QUEUE_EXPIRED => EXPIRED,
+                OpenError::Refused(message, _) if message == tether_hub_link::agent::QUEUE_FULL => QUEUE_FULL,
+                error if error.decision().is_some() => refused(&error, label),
                 _ => "Fleet grant unconfirmed. Check device state, revisions and hub support before retrying.",
             })?;
             if let Some((connection, index, cold)) = grant {
@@ -245,6 +269,10 @@ struct Device {
     watch_id: Option<String>,
     video: Option<Capture>,
     flow: usize,
+    /// False on an Android emulator, which takes no launch variables.
+    takes_environment: bool,
+    /// The longest one start may take on the device's Mac, in seconds.
+    start_seconds: u64,
 }
 
 impl Device {
@@ -272,6 +300,8 @@ impl Device {
             watch_id: None,
             video: None,
             flow: 0,
+            takes_environment: true,
+            start_seconds: selection.start_seconds,
         };
         let started = alternates
             .and_then(|pool| pool.queued_at)
@@ -291,7 +321,7 @@ impl Device {
                     _ = drained.cancelled() => Ok(None),
                     // A request dispatched before queue expiry can still be
                     // awaiting the Mac. Discovery never uses this extra time.
-                    _ = sleep_until(deadline.min(expires + Duration::from_secs(25))) => Err(EXPIRED),
+                    _ = sleep_until(deadline.min(expires + CLAIM)) => Err(EXPIRED),
                     result = pool.queue(fleet, selection, expires, label) => result.map(Some),
                 }
             })?;
@@ -321,10 +351,7 @@ impl Device {
                             &row.id,
                             selection.revision.as_deref(),
                         );
-                        timeout(Duration::from_secs(25), open)
-                            .await
-                            .map(Some)
-                            .map_err(|_| REFUSED)
+                        timeout(CLAIM, open).await.map(Some).map_err(|_| REFUSED)
                     };
                     tokio::select! {
                         biased;
@@ -338,8 +365,8 @@ impl Device {
             // Only explicit admission responses may redirect a worker. A lost
             // connection or a boot attempt permanently rules out reselection.
             let available_elsewhere = match &claim {
-                Some(Err(ClaimError::Waiting(_))) => true,
-                Some(Err(ClaimError::Refused(message))) => {
+                Some(Err(OpenError::Waiting(_))) => true,
+                Some(Err(OpenError::Refused(message, _))) => {
                     message == tether_hub_link::agent::RESERVED
                 }
                 _ => false,
@@ -367,9 +394,10 @@ impl Device {
             }
             let reason = match claim {
                 None => return Ok(None),
-                Some(Err(ClaimError::Refused(_))) => return Err(REFUSED),
-                Some(Err(ClaimError::Waiting(reason))) => reason,
+                Some(Err(error @ OpenError::Refused(..))) => return Err(refused(&error, label)),
+                Some(Err(OpenError::Waiting(reason))) => reason,
                 Some(Ok(connection)) => {
+                    fleet.note_metadata();
                     device.timing.grants += 1;
                     device.timing.to_grant = started.elapsed();
                     granted = true;
@@ -383,6 +411,15 @@ impl Device {
                     let tier = fleet.service_tier.as_ref().filter(|_| {
                         row.kind == "simulator" && ServiceTier::supported(&row.platform, &row.os)
                     });
+                    if tier.is_none()
+                        && let Some(asked) = &fleet.service_tier
+                        && asked.name() != "stock"
+                    {
+                        diagnostic!(
+                            "{label}: this device has the stock service tier only, so the run uses it instead of {}. Pass --strict-tier to leave such devices out.",
+                            asked.name()
+                        );
+                    }
                     if !row.is_shut_down() && tier.is_none() {
                         return Ok(Some(device));
                     }
@@ -394,6 +431,8 @@ impl Device {
                     if drained.is_cancelled() {
                         return Ok(None);
                     }
+                    // Another device may have been selected since.
+                    device.start_seconds = selection.start_seconds;
                     let mut boot = request("boot_device", json!({"admission":"immediate"}));
                     if let Some(tier) = tier {
                         boot.arguments.insert("serviceTier".into(), json!(tier));
@@ -421,6 +460,11 @@ impl Device {
                         {
                             return Err(tether_hub_link::agent::START_STORAGE_FAILURE);
                         }
+                        Reply::Failed { message }
+                            if message == tether_hub_link::agent::SERVICE_TIER_UNAVAILABLE =>
+                        {
+                            return Err(tether_hub_link::agent::SERVICE_TIER_UNAVAILABLE);
+                        }
                         _ => return Err(BOOT_FAILED),
                     }
                 }
@@ -439,7 +483,7 @@ impl Device {
         let connection = self.connection.as_mut().ok_or(LOST)?;
         let seconds = match request.tool.as_str() {
             "install_app" => 325,
-            "boot_device" => request.boot_client_limit().as_secs(),
+            "boot_device" => request.boot_client_limit(self.start_seconds).as_secs(),
             _ => 205,
         };
         let time = self.video.as_ref().map(Capture::elapsed);
@@ -497,13 +541,35 @@ impl Device {
     }
 
     fn prepare(&mut self, fleet: &Fleet, drained: &CancellationToken) -> Result<(), &'static str> {
-        let args = fleet.build.as_ref().map_or_else(
+        let mut args = fleet.build.as_ref().map_or_else(
             || json!({}),
             |build| json!({"buildId":build.id, "bundle_id":build.bundle}),
         );
-        if !matches!(self.exchange(&request("check_flow", args))?, Reply::Done { text } if text == "flow-ready")
-        {
-            return Err("Fleet readiness check failed. Check the hold, build and platform.");
+        if fleet.requires_ios {
+            args["requiresIos"] = json!(true);
+        }
+        if !fleet.app_control.is_empty() {
+            args["appControl"] = json!(true);
+        }
+        match self.exchange(&request("check_flow", args))? {
+            Reply::Done { text } if text == "flow-ready" => {}
+            Reply::Failed { message } => {
+                if let Some(sentence) = crate::flow::replay::known_refusal("check_flow", &message) {
+                    return Err(sentence);
+                }
+                if !fleet.app_control.is_empty() {
+                    // A hub that does not know the steps refuses the check as an unknown build.
+                    diagnostic!(
+                        "This flow uses {}. The hub and the Mac must both be new enough for them.",
+                        fleet.app_control.join(", ")
+                    );
+                    return Err(
+                        "Fleet readiness check failed. The hub or the Mac may be too old for the steps named above: update them or remove those steps.",
+                    );
+                }
+                return Err("Fleet readiness check failed. Check the hold, build and platform.");
+            }
+            _ => return Err("Fleet readiness check failed. Check the hold, build and platform."),
         }
         if let Some(build) = &fleet.build
             && build.install
@@ -512,6 +578,12 @@ impl Device {
             let reply = self.exchange(&request("install_app", json!({"buildId":build.id})))?;
             if let Some(problem) = install_problem(&reply) {
                 return Err(problem);
+            }
+            let proof = Request::check_installation(build.id, &build.bundle);
+            if !matches!(self.exchange(&proof)?, Reply::Done { text } if text == "build-ready") {
+                return Err(
+                    "Cannot confirm the installed build on this hold. Check the device and Mac host version. No flow steps ran.",
+                );
             }
         }
         Ok(())
@@ -524,7 +596,7 @@ impl Device {
             &self.stop,
             Duration::from_secs(15),
             LOST,
-            connection.share(&fleet.dialer),
+            connection.share(&fleet.dialer, false),
         )
         .map_err(|_| {
             self.release_unconfirmed.store(true, Ordering::Relaxed);
@@ -556,6 +628,22 @@ impl Device {
     }
 }
 
+/// What the Mac's failure means for a step. Only a reason this client knows says that nothing
+/// was sent; after any other one an action may have reached the device.
+fn failed_reply(tool: Tool, message: &str) -> Problem {
+    if let Some(reason) = reach::refusal(message) {
+        return Problem::before_touch(reason);
+    }
+    let unexplained = if tool.annotations().read_only {
+        "Fleet operation failed. Check Mac approval and the device hold."
+    } else {
+        "Fleet operation failed, and the action may have reached the device. Check the device, Mac approval and the hold before repeating it."
+    };
+    Problem::environment(
+        crate::flow::replay::known_refusal(tool.name(), message).unwrap_or(unexplained),
+    )
+}
+
 impl Drop for Device {
     fn drop(&mut self) {
         if let Err(message) = self.release() {
@@ -566,6 +654,10 @@ impl Drop for Device {
 
 impl Driver for Device {
     const CAN_BATCH: bool = false;
+
+    fn takes_launch_environment(&self) -> bool {
+        self.takes_environment
+    }
 
     fn connection_loss(&self) -> Option<&'static str> {
         (self.connection.is_none() && !self.stop.is_cancelled()).then_some(LOST)
@@ -583,14 +675,7 @@ impl Driver for Device {
             {
                 Ok(json!({"content":[{"type":"image","mimeType":mime,"data":data}]}))
             }
-            Reply::Failed { message } => Err(match reach::refusal(&message) {
-                Some(reason) => Problem::before_touch(reason),
-                None => Problem::environment(
-                    tether_core::flow::paste_warning(tool.name(), &message).unwrap_or(
-                        "Fleet operation failed. Check Mac approval and the device hold.",
-                    ),
-                ),
-            }),
+            Reply::Failed { message } => Err(failed_reply(tool, &message)),
             _ => Err(Problem::environment(
                 "Unexpected response from the fleet device.",
             )),
@@ -636,7 +721,7 @@ fn discover(
     started: Option<Instant>,
 ) -> Result<Vec<Selection>, String> {
     let Some((start, seconds)) = started.zip(fleet.queue_seconds) else {
-        return fleet.devices(count);
+        return fleet.devices(count).map_err(String::from);
     };
     let deadline = start + Duration::from_secs(seconds);
     let runtime = Builder::new_current_thread()
@@ -757,7 +842,11 @@ pub(in crate::flow) fn run_fleet(
                     Ok::<_, &'static str>(Some(device))
                 };
                 let driver = match prepare() {
-                    Ok(Some(device)) => device,
+                    Ok(Some(mut device)) => {
+                        device.takes_environment =
+                            !selection.row.platform.eq_ignore_ascii_case("android");
+                        device
+                    }
                     Ok(None) => return,
                     Err(message) => {
                         diagnostic!("{label}: {message}");
@@ -771,8 +860,10 @@ pub(in crate::flow) fn run_fleet(
                     watch: None,
                     within: options.within,
                     private: options.private,
+                    typing: options.typing,
                     cancelled: Some(&fleet.stop),
                     secrets: options.secrets,
+                    launches: Launches::default(),
                 };
                 recording
                     .lock()
@@ -798,15 +889,16 @@ pub(in crate::flow) fn run_fleet(
                         report.start(index, slot, row);
                         (report.capture_screen(), report.video())
                     };
-                    if row.is_emulator()
-                        && let Err(reason) =
-                            replay::prepare_network(&fleet.stop, &mut |request| match runner
-                                .driver
-                                .exchange(&request)?
-                            {
+                    let clean = flow.clear_targets().next().is_some();
+                    if (row.is_emulator() || clean)
+                        && let Err(reason) = replay::prepare_device(
+                            &fleet.stop,
+                            &mut |request| match runner.driver.exchange(&request)? {
                                 Reply::Done { text } => Ok(text),
                                 _ => Err(replay::NETWORK_FAILURE),
-                            })
+                            },
+                            clean,
+                        )
                     {
                         let reason = runner.driver.connection_loss().unwrap_or(reason);
                         case.fail(Problem::environment(reason));
@@ -863,5 +955,35 @@ pub(in crate::flow) fn run_fleet(
     for (index, _, case) in queue.into_inner().unwrap() {
         case.fail(Problem::environment(reason));
         recording.result(index, case, None, None);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_reason_reads_as_may_have_landed_for_an_action_and_never_as_unsent() {
+        let problem = failed_reply(Tool::Tap, "ack_lost_later: nothing this client knows.");
+        assert!(!problem.before_touch);
+        assert_eq!(problem.kind, "environment");
+        assert!(
+            problem.message.contains("may have reached the device"),
+            "{}",
+            problem.message
+        );
+        assert!(!problem.message.contains("ack_lost_later"));
+        assert!(!problem.message.contains("reconnect"));
+        // A read sends nothing to the device.
+        let read = failed_reply(
+            Tool::DescribeUi,
+            "ack_lost_later: nothing this client knows.",
+        );
+        assert!(
+            !read.message.contains("may have reached"),
+            "{}",
+            read.message
+        );
+        assert!(failed_reply(Tool::Tap, reach::COVERED).before_touch);
     }
 }

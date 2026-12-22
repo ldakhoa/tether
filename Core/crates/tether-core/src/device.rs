@@ -133,10 +133,28 @@ pub enum TapDecision {
     RateLimited,
 }
 
+/// How text is put into the focused field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TypingRoute {
+    /// Keystrokes, and whatever else the device needs for text they cannot make.
+    #[default]
+    Auto,
+    /// Inserted from inside the app, on a simulator whose operator listed the app.
+    Direct,
+    /// Keystrokes only.
+    Keys,
+}
+
 /// An open connection to one running device.
 #[async_trait]
 pub trait DeviceSession: Send + Sync {
     fn device(&self) -> DeviceDescriptor;
+
+    /// Local identity of the AVD directory for an emulator. Never shown in tool output.
+    fn emulator_generation(&self) -> Option<String> {
+        None
+    }
+
     fn capabilities(&self) -> Capabilities;
 
     /// Display geometry, when the device has a display stream.
@@ -357,6 +375,17 @@ pub trait DeviceSession: Send + Sync {
             self.press(stroke).await?;
         }
         Ok(())
+    }
+
+    /// Types with the route a caller asked for. A device without a route of its own types
+    /// normally unless direct typing was asked for.
+    async fn type_text_routed(&self, text: &str, route: TypingRoute) -> DeviceResult<()> {
+        match route {
+            TypingRoute::Direct => Err(DeviceError::Unsupported(
+                "direct typing outside an iOS or iPadOS simulator".into(),
+            )),
+            TypingRoute::Auto | TypingRoute::Keys => self.type_text(text).await,
+        }
     }
 
     async fn replace_text(&self, _text: &str) -> DeviceResult<()> {
@@ -1035,6 +1064,12 @@ pub trait DeviceBackend: Send + Sync {
     /// Current devices. With `refresh`, ask the platform now instead of answering from a cache.
     async fn devices(&self, refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>>;
 
+    /// How much runs on this Mac and what stops the next start, for `tether status`. None when
+    /// the backend does not count it.
+    async fn capacity(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Returns once the device is booted and ready for `open_session`.
     async fn boot(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("booting".into()))
@@ -1067,6 +1102,31 @@ pub trait DeviceBackend: Send + Sync {
     /// same device (the app's mirror window and the agent drive one connection), so a backend
     /// caches what it opens.
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>>;
+
+    /// A registration narrows a paired browser's target to one device presence.
+    /// It never replaces the usual device, approval or session checks.
+    async fn review_check(&self, _id: &str, _registration: &str) -> Option<ReviewCheck> {
+        None
+    }
+
+    /// Check the registration again inside the backend before opening the device.
+    async fn open_review_session(
+        &self,
+        id: &str,
+        _registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        Err(DeviceError::DeviceNotFound(id.into()))
+    }
+
+    /// Only open the emulator that created a saved review. A backend unable to
+    /// check its installation before connecting must decline the request.
+    async fn open_emulator_session(
+        &self,
+        id: &str,
+        _generation: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        Err(DeviceError::DeviceNotFound(id.into()))
+    }
 
     /// Creates a simulator called `name` of the device type `model` (a name such as
     /// "iPhone 17 Pro" or an identifier) on the runtime `os_version` names ("26.3"), or the
@@ -1117,6 +1177,12 @@ pub trait DeviceBackend: Send + Sync {
     /// person chose it (in the browser page), not an agent.
     async fn boot_as(&self, id: &str, _slim: Option<bool>, _remember: bool) -> DeviceResult<()> {
         self.boot(id).await
+    }
+
+    /// Refuses what `boot_as` would refuse because of `slim`, for a caller about to shut the
+    /// simulator down first.
+    async fn check_boot_as(&self, _id: &str, _slim: Option<bool>) -> DeviceResult<()> {
+        Ok(())
     }
 
     /// The installed simulator runtime images and whether each has a shared cache on this Mac.
@@ -1181,6 +1247,16 @@ impl DeviceRegistry {
         all
     }
 
+    /// The first backend's answer to [`DeviceBackend::capacity`].
+    pub async fn capacity(&self) -> Option<serde_json::Value> {
+        for backend in &self.backends {
+            if let Some(capacity) = backend.capacity().await {
+                return Some(capacity);
+            }
+        }
+        None
+    }
+
     // Discovery tolerates incomplete inventories. A pinned action cannot
     // prove uniqueness if one of the providers failed to report.
     async fn unique_owner(
@@ -1214,6 +1290,14 @@ impl DeviceRegistry {
             all = self.devices(true).await;
         }
         resolve_in(&all, query)
+    }
+
+    /// The device registered under exactly `id`, of any kind. Only for a caller that checks the
+    /// kind itself: [`crate::tools::ToolSession`]'s pinned device lets a real phone through only
+    /// while this Mac's lab says the session's lease holds it.
+    pub async fn exact_device(&self, id: &str) -> Option<DeviceDescriptor> {
+        let (_, device) = self.unique_owner(id, false).await.ok()??;
+        Some(device)
     }
 
     pub async fn exact_virtual_device(&self, id: &str) -> Option<DeviceDescriptor> {
@@ -1254,6 +1338,36 @@ impl DeviceRegistry {
 
     pub async fn session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
         self.backend_owning(id).await?.open_session(id).await
+    }
+
+    pub(crate) async fn review_check(&self, id: &str, registration: &str) -> Option<ReviewCheck> {
+        self.backend_owning(id)
+            .await
+            .ok()?
+            .review_check(id, registration)
+            .await
+    }
+
+    pub(crate) async fn review_session(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.backend_owning(id)
+            .await?
+            .open_review_session(id, registration)
+            .await
+    }
+
+    pub(crate) async fn emulator_session(
+        &self,
+        id: &str,
+        generation: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.backend_owning(id)
+            .await?
+            .open_emulator_session(id, generation)
+            .await
     }
 
     /// Creates a simulator with the first backend that makes them.
@@ -1333,6 +1447,10 @@ impl DeviceRegistry {
             .await
     }
 
+    pub(crate) async fn check_boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {
+        self.backend_owning(id).await?.check_boot_as(id, slim).await
+    }
+
     /// The runtime images of every backend that has simulators.
     pub async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
         let mut all = Vec::new();
@@ -1395,6 +1513,9 @@ impl DeviceRegistry {
         Err(DeviceError::DeviceNotFound(id.to_owned()))
     }
 }
+
+/// Synchronously recheck a registration after an operation that could have outlived it.
+pub type ReviewCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 fn conflicting_id() -> DeviceError {
     DeviceError::OperationFailed(

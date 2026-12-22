@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::app_files::{AppContainer, AppFileEntry};
 use tether_core::camera::{CameraFeedReport, CameraSource, MacCamera};
-use tether_core::device::{DeviceBackend, DeviceSession, TapDecision};
+use tether_core::device::{DeviceBackend, DeviceSession, TapDecision, TypingRoute};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
     ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest,
@@ -41,12 +41,31 @@ use crate::user_defaults::FfiDefaultsDomainContents;
 
 // MARK: Devices
 
+/// Lets the core check retirement without a new device lookup.
+#[uniffi::export(with_foreign)]
+pub trait FfiReviewRegistration: Send + Sync {
+    fn current(&self) -> bool;
+}
+
+// Use concrete records for the foreign objects returned by async callbacks.
+#[derive(uniffi::Record)]
+pub struct FfiReviewCheck {
+    pub registration: Arc<dyn FfiReviewRegistration>,
+}
+
+#[derive(uniffi::Record)]
+pub struct FfiOpenedSession {
+    pub session: Arc<dyn FfiSessionHost>,
+}
+
 /// The app's device registry, as one backend.
 #[uniffi::export(with_foreign)]
 #[async_trait]
 pub trait FfiDeviceHost: Send + Sync {
     /// Current devices. With `refresh`, ask the platform now.
     async fn devices(&self, refresh: bool) -> Result<Vec<FfiDevice>, FfiDeviceError>;
+    /// How much runs on this Mac, for `tether status`.
+    async fn capacity(&self) -> Option<crate::capacity::FfiMacCapacity>;
     /// Returns once the device is booted.
     async fn boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
     async fn services_match(
@@ -63,11 +82,18 @@ pub trait FfiDeviceHost: Send + Sync {
     /// Starts a stopped Android emulator without its saved state and returns once it is booted.
     async fn cold_boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
     async fn shutdown(&self, device_id: String) -> Result<(), FfiDeviceError>;
-    /// Opens (or finds) the registry's shared session for a booted device, so that `session`
-    /// returns it.
-    async fn open_session(&self, device_id: String) -> Result<(), FfiDeviceError>;
-    /// The session `open_session` opened, if it is still open.
-    fn session(&self, device_id: String) -> Option<Arc<dyn FfiSessionHost>>;
+    async fn review_registration(
+        &self,
+        device_id: String,
+        registration: String,
+    ) -> Option<FfiReviewCheck>;
+    /// Return the adapter for this exact open, even if another guest takes the ID later.
+    async fn open_session(
+        &self,
+        device_id: String,
+        expected_emulator_generation: Option<String>,
+        review_registration: Option<String>,
+    ) -> Result<FfiOpenedSession, FfiDeviceError>;
     /// Creates a shut-down simulator. `model` is a device type name or identifier; `os_version`
     /// names the runtime (`None` is the newest that fits). An unknown model or version fails
     /// with the choices there are. `temporary` is set when an agent made the simulator for its own
@@ -101,6 +127,13 @@ pub trait FfiDeviceHost: Send + Sync {
         device_id: String,
         slim: Option<bool>,
         remember: bool,
+    ) -> Result<(), FfiDeviceError>;
+    /// Refuses a start `boot_as` would refuse because of the way it asks for, for a caller about
+    /// to shut the simulator down first.
+    async fn check_boot_as(
+        &self,
+        device_id: String,
+        slim: Option<bool>,
     ) -> Result<(), FfiDeviceError>;
     /// The installed simulator runtime images and their shared caches. Reads only.
     async fn simulator_runtimes(&self) -> Result<Vec<FfiSimulatorRuntimeCache>, FfiDeviceError>;
@@ -263,6 +296,7 @@ impl From<FfiSimulatorCatalog> for SimulatorCatalog {
 #[async_trait]
 pub trait FfiSessionHost: Send + Sync {
     fn device(&self) -> FfiDevice;
+    fn emulator_generation(&self) -> Option<String>;
     /// `DeviceCapabilities` raw value.
     fn capabilities(&self) -> u32;
     fn display_info(&self) -> Option<FfiDisplayInfo>;
@@ -299,6 +333,11 @@ pub trait FfiSessionHost: Send + Sync {
     async fn send_key(&self, key: u16, phase: FfiKeyPhase) -> Result<(), FfiDeviceError>;
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
+    async fn type_text_routed(
+        &self,
+        text: String,
+        route: FfiTypingRoute,
+    ) -> Result<(), FfiDeviceError>;
     async fn replace_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn ime_action(&self) -> Result<(), FfiDeviceError>;
     async fn ime_layout(&self) -> Result<FfiKeyboardLayout, FfiDeviceError>;
@@ -512,6 +551,21 @@ pub trait FfiSessionHost: Send + Sync {
 
 pub struct DeviceHostBackend(pub Arc<dyn FfiDeviceHost>);
 
+impl DeviceHostBackend {
+    async fn open(
+        &self,
+        id: &str,
+        generation: Option<String>,
+        registration: Option<String>,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        let session = self
+            .0
+            .open_session(id.to_owned(), generation, registration)
+            .await?;
+        Ok(Arc::new(SessionAdapter(session.session)))
+    }
+}
+
 #[async_trait]
 impl DeviceBackend for DeviceHostBackend {
     async fn devices(&self, refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
@@ -522,6 +576,11 @@ impl DeviceBackend for DeviceHostBackend {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    async fn capacity(&self) -> Option<serde_json::Value> {
+        let report = tether_hub_link::capacity::MacCapacity::from(self.0.capacity().await?);
+        serde_json::to_value(report).ok()
     }
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
@@ -548,12 +607,35 @@ impl DeviceBackend for DeviceHostBackend {
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
-        self.0.open_session(id.to_owned()).await?;
-        let session = self
+        self.open(id, None, None).await
+    }
+
+    async fn open_emulator_session(
+        &self,
+        id: &str,
+        generation: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.open(id, Some(generation.into()), None).await
+    }
+
+    async fn review_check(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> Option<tether_core::device::ReviewCheck> {
+        let check = self
             .0
-            .session(id.to_owned())
-            .ok_or_else(|| DeviceError::NotBooted(id.to_owned()))?;
-        Ok(Arc::new(SessionAdapter(session)))
+            .review_registration(id.into(), registration.into())
+            .await?;
+        Some(Arc::new(move || check.registration.current()))
+    }
+
+    async fn open_review_session(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.open(id, None, Some(registration.into())).await
     }
 
     async fn create_simulator(
@@ -607,6 +689,10 @@ impl DeviceBackend for DeviceHostBackend {
         Ok(self.0.boot_as(id.to_owned(), slim, remember).await?)
     }
 
+    async fn check_boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {
+        Ok(self.0.check_boot_as(id.to_owned(), slim).await?)
+    }
+
     async fn simulator_runtimes(&self) -> DeviceResult<Vec<SimulatorRuntimeCache>> {
         Ok(self
             .0
@@ -656,6 +742,10 @@ pub struct SessionAdapter(pub Arc<dyn FfiSessionHost>);
 impl DeviceSession for SessionAdapter {
     fn device(&self) -> DeviceDescriptor {
         self.0.device().into()
+    }
+
+    fn emulator_generation(&self) -> Option<String> {
+        self.0.emulator_generation()
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -743,6 +833,16 @@ impl DeviceSession for SessionAdapter {
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         let _span = trace::span("input_dispatch");
         Ok(self.0.type_text(text.to_owned()).await?)
+    }
+
+    async fn type_text_routed(&self, text: &str, route: TypingRoute) -> DeviceResult<()> {
+        let route = match route {
+            TypingRoute::Auto => return self.type_text(text).await,
+            TypingRoute::Direct => FfiTypingRoute::Direct,
+            TypingRoute::Keys => FfiTypingRoute::Keys,
+        };
+        let _span = trace::span("input_dispatch");
+        Ok(self.0.type_text_routed(text.to_owned(), route).await?)
     }
 
     async fn replace_text(&self, text: &str) -> DeviceResult<()> {

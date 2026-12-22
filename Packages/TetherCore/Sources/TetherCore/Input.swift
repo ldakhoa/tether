@@ -8,6 +8,14 @@ public enum TouchPhase: String, Sendable, Codable {
     case cancelled
 }
 
+/// How a caller asked for text to be put into the focused field, when not the ordinary way.
+public enum TypingRoute: String, Sendable, Codable {
+    /// Inserted from inside the app, on a simulator whose operator listed the app.
+    case direct
+    /// Keystrokes only.
+    case keys
+}
+
 public enum KeyPhase: String, Sendable, Codable {
     case down
     case up

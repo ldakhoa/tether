@@ -2,6 +2,7 @@ import Darwin
 import FleetFileOperations
 import Foundation
 import Synchronization
+import TetherHubLink
 
 /// One new Android home per worker. Existence alone blocks another worker
 /// after a crash. A pre-existing directory is never opened for cleanup.
@@ -86,6 +87,8 @@ final class FleetAVDHome: Sendable {
         private let generatedConfig: Data
         private let generatedPointer: Data
         private let launched = Mutex(false)
+        /// The entries copied from a saved device, beside `config.ini`.
+        private let copied = Mutex<[String]?>(nil)
 
         fileprivate init(_ home: FleetAVDHome, config: Data, pointer: Data) throws {
             try home.verifyFiles()
@@ -121,6 +124,28 @@ final class FleetAVDHome: Sendable {
         // A failed launch must leave retirement on the restrictive path.
         func didLaunch() { launched.withLock { $0 = true } }
 
+        /// Puts a saved device's files into the folder, once, before the first launch. The
+        /// configuration stays the one generated for this worker.
+        func fill(_ copy: (URL) throws -> FleetBaseline.Copy) throws {
+            try verify()
+            guard !launched.withLock({ $0 }), copied.withLock({ $0 }) == nil else {
+                throw DaemonOptionError(message: "The Fleet AVD was already used.")
+            }
+            let names = try copy(owner.directory.appending(path: owner.name + ".avd", directoryHint: .isDirectory)).names
+            guard !names.contains("config.ini") else {
+                throw DaemonOptionError(message: "Unexpected contents in the saved device.")
+            }
+            copied.withLock { $0 = names }
+            try verify()
+        }
+
+        private func holdsOnlyExpectedFiles() -> Bool {
+            guard let names = copied.withLock({ $0 }) else { return FleetHasOnlyConfig(folder) == 1 }
+            let path = owner.directory.appending(path: owner.name + ".avd").path
+            guard let found = try? FileManager.default.contentsOfDirectory(atPath: path) else { return false }
+            return found.count == names.count + 1 && Set(found) == Set(names + ["config.ini"])
+        }
+
         func verify() throws {
             try verifyBindings()
             if !launched.withLock({ $0 }) { try verifyPristine() }
@@ -129,7 +154,7 @@ final class FleetAVDHome: Sendable {
         private func verifyPristine() throws {
             var held = stat()
             var current = stat()
-            guard FleetHasOnlyConfig(folder) == 1,
+            guard holdsOnlyExpectedFiles(),
                   fstat(config, &held) == 0, held.st_mode & S_IFMT == S_IFREG,
                   held.st_nlink == 1, held.st_uid == geteuid(),
                   fstatat(folder, "config.ini", &current, AT_SYMLINK_NOFOLLOW) == 0,
@@ -169,7 +194,8 @@ final class FleetAVDHome: Sendable {
             try verify()
             // Never recursively clear a never-launched home. A new file
             // racing this unlink must survive and block directory removal.
-            if launched.withLock({ $0 }) {
+            // The copied files of a saved device are this worker's own, checked just above.
+            if launched.withLock({ $0 }) || copied.withLock({ $0 }) != nil {
                 guard FleetRemoveContents(folder) == 0 else {
                     throw DaemonOptionError(message: "Could not retire Fleet AVD contents.")
                 }

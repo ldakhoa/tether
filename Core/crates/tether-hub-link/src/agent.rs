@@ -9,6 +9,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
+use crate::capacity::{MAX_START_SECONDS, REASONS_ARGUMENT, START_SECONDS};
+
 pub mod build;
 pub mod local;
 pub mod services;
@@ -18,14 +20,82 @@ mod tests;
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_REPLY: usize = 12 * 1024 * 1024;
 pub const IDLE: Duration = Duration::from_secs(300);
+/// The shortest and longest idle limit a hub may ask for (its `lease-idle` setting).
+pub const MIN_IDLE: Duration = Duration::from_secs(30);
+pub const MAX_IDLE: Duration = Duration::from_secs(3600);
 /// Exact public refusal from DeviceSessions. Keep other host errors private.
 pub const START_STORAGE_FAILURE: &str =
     "The Mac could not record this start. Check Fleet storage before retrying.";
+/// The Mac's answer to a start with a service tier its owner does not allow (`tether serve
+/// --service-tiers`). It starts with the reason a program can match, and nothing was started or
+/// stopped.
+pub const SERVICE_TIER_UNAVAILABLE: &str = "service_tier_unavailable: This Mac does not accept the requested service tier. Nothing was started.";
+/// The part of it the Mac's own device code says (`SimulatorServicePolicy.refusal` in Swift).
+pub const SERVICE_TIER_REFUSAL: &str = "This Mac does not accept the requested service tier.";
+/// The Mac's answer to a live view when its owner turned them off (`tether serve --watching off`).
+pub const WATCHING_OFF: &str = "Live views are turned off on this Mac.";
 /// The Mac's answer to `install_app` when nobody there could approve the install. The fleet client
 /// matches it to say which option or setting on the Mac allows installs.
 pub const INSTALL_NEEDS_APPROVAL: &str = "Nobody at the Mac could approve the install.";
 /// The Mac's answer to `install_app` when the person there declined it, or the hold ended.
 pub const INSTALL_DECLINED: &str = "The Mac denied the install or the hold ended.";
+/// The hub's answers to `install_app` when it sent no build to the Mac.
+pub const INSTALL_NOT_SENT: &[&str] = &[
+    "No Fleet builds are supported on this platform.",
+    "Use only a positive buildId from list_builds.",
+    "Choose an existing build whose review is not Done.",
+    "No such build.",
+    "Choose a build matching this virtual device.",
+    "Choose a build no larger than 500 MiB.",
+    "Cannot check the build digest.",
+    "The build library is unavailable.",
+    "The hub is busy. Try again later.",
+    "The build file is unavailable.",
+    "The build file has changed.",
+];
+
+/// Whether a failed `install_app` is known to have installed nothing. Any other failure leaves
+/// that open.
+pub fn nothing_installed(sentence: &str) -> bool {
+    matches!(
+        sentence,
+        INSTALL_NEEDS_APPROVAL | INSTALL_DECLINED | build::TOO_MANY_BUILDS
+    ) || INSTALL_NOT_SENT.contains(&sentence)
+}
+
+/// The Mac's answers to `open_url` and `terminate_app` on a held device. Only these fixed
+/// sentences leave the Mac.
+pub const APP_CONTROL_DECLINED: &str =
+    "The person at the Mac declined this step. Nothing was changed on the device.";
+pub const APP_CONTROL_NOBODY: &str = "Nobody at the Mac could be asked to approve this step, so it did not run. On the Mac, run `tether serve` in a terminal someone watches, or start it with `--allow open_url`.";
+pub const APP_CONTROL_HOLD_ENDED: &str =
+    "The hold ended before this step ran. Nothing was changed on the device.";
+pub const APP_CONTROL_FILE_URL: &str = "A held device does not open a file: address, because it can name a file on the Mac. Use another address.";
+pub const APP_CONTROL_NOT_INSTALLED: &str = "Only an app a person installed can be ended. This one is a system app, is not installed on the device, or its app list could not be read. Nothing was ended.";
+/// What a client says when a Mac refuses a typing choice it does not know.
+pub const TYPING_CHOICE_TOO_OLD: &str = "This Mac's Tether is too old to take a typing choice. Update it, or connect without one. Nothing was typed.";
+/// How long the Mac waits for a person to approve a step before it answers, which is less than
+/// the circuit's limit for a call, so the answer arrives and is not a timeout.
+pub const APP_CONTROL_APPROVAL_LIMIT: Duration = Duration::from_secs(170);
+/// Restart a held device with the library build this hold installed: restart it, install the
+/// same bytes again, clear that app's data and launch it. A Mac takes it only when it lists
+/// [`crate::protocol::FEATURE_RESTART_WITH_BUILD`]. The client names only `buildId`; the hub adds
+/// the build's `bundle_id` and sends the build again, and the Mac checks that the bytes are those
+/// this hold installed.
+pub const RESTART_WITH_BUILD: &str = "restart_with_build";
+/// The Mac's answer when this hold has no installation of that build to restart with.
+pub const RESTART_NOT_INSTALLED: &str = "This hold has not installed that build. Install it with install_app first. Nothing was restarted.";
+/// The Mac's answer when the bytes the hub sent are not those this hold installed.
+pub const RESTART_OTHER_BYTES: &str = "The build differs from the one this hold installed. Install it again first. Nothing was restarted.";
+/// The answer from a Mac whose Tether cannot restart with a build.
+pub const RESTART_UNSUPPORTED: &str =
+    "This Mac's Tether cannot restart with a build. Update Tether on the Mac.";
+/// The Mac's answers to a restart that stopped before it touched the device.
+pub const RESTART_NEEDS_APPROVAL: &str = "Restarting with the build needs approval on the Mac, and nobody there could give it. Have someone at the Mac approve it in Tether, or run tether serve in a terminal someone watches. Nothing was restarted.";
+pub const RESTART_UNANSWERED: &str = "Nobody at the Mac answered the request to restart with the build in time. Nothing was restarted.";
+pub const RESTART_DECLINED: &str =
+    "The Mac declined the restart with the build, or the hold ended. Nothing was restarted.";
+pub const RESTART_NO_TURN: &str = "The Mac would not start the device now: it may be cleaning up, at its load or agent device limit, or starting another device. Nothing was restarted.";
 pub const SHARE: &str = "share_live";
 pub const FRAME: &str = "watch_frame";
 pub const ACTIVITY: &str = "watch_activity";
@@ -62,30 +132,152 @@ pub struct Request {
     pub arguments: Map<String, Value>,
 }
 
+/// A reset names one bundle or package, with no prefix matching.
+pub fn exact_app_id(app: &str) -> bool {
+    app.len() <= 255
+        && app.contains('.')
+        && app.split('.').all(|segment| {
+            segment
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
+}
+
+/// An address with a scheme, of a length a device can take. The Mac parses it again with the
+/// local tool's own rules.
+fn link_with_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    url.len() <= 2048
+        && !url.chars().any(char::is_control)
+        && scheme
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || "+.-".contains(letter))
+}
+
+/// Whether `url` is a `file:` address, in any letter case. On a simulator it can name a file of
+/// the Mac, so a held device never opens one.
+pub fn is_file_url(url: &str) -> bool {
+    url.split_once(':')
+        .is_some_and(|(scheme, _)| scheme.trim().eq_ignore_ascii_case("file"))
+}
+
+// Fleet accepts app-scoped test settings only. Never expose the host
+// environment or a subprocess environment through the remote launcher.
+pub fn launch_variables(args: &Map<String, Value>) -> bool {
+    let Some(env) = args.get("environment") else {
+        return true;
+    };
+    args.get("terminate_running") == Some(&Value::Bool(true))
+        && env.as_object().is_some_and(|fields| {
+            (1..=32).contains(&fields.len())
+                && fields.iter().all(|(name, value)| {
+                    let suffix = name
+                        .strip_prefix("APP_")
+                        .or_else(|| name.strip_prefix("QA_"));
+                    name.len() <= 64
+                        && suffix.is_some_and(|s| {
+                            !s.is_empty()
+                                && s.bytes().all(|c| {
+                                    c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'
+                                })
+                        })
+                        && match value {
+                            Value::String(text) => text.len() <= 4096 && !text.contains('\0'),
+                            Value::Number(_) | Value::Bool(_) => true,
+                            _ => false,
+                        }
+                })
+        })
+}
+
 impl Request {
+    /// Removes the flag a flow check carries for the hub alone, and answers a request that needs a
+    /// Mac with app control (opening a link, ending an app, a place inside an element, a launch
+    /// wait, or a flow that uses them) when `supported` is false. The answer is the sentence to
+    /// show; the request never reaches the Mac.
+    pub fn app_control_refusal(&mut self, supported: bool) -> Option<&'static str> {
+        let flow = self.tool == "check_flow"
+            && self.arguments.remove("appControl") == Some(Value::Bool(true));
+        let needed = flow
+            || matches!(self.tool.as_str(), "open_url" | "terminate_app")
+            || (matches!(self.tool.as_str(), "tap" | "double_tap")
+                && self.arguments.contains_key("at"))
+            || (self.tool == "launch_app" && self.arguments.contains_key("wait_seconds"));
+        if !needed || supported {
+            return None;
+        }
+        Some(if flow {
+            crate::protocol::APP_CONTROL_FLOW_REFUSED
+        } else {
+            crate::protocol::APP_CONTROL_STEP_REFUSED
+        })
+    }
+
+    /// The hub resolves the library digest. Callers cannot nominate one.
+    pub fn check_installation(build: i64, app: &str) -> Self {
+        Self {
+            tool: "check_flow".into(),
+            arguments: Map::from_iter([
+                ("buildId".into(), Value::from(build)),
+                ("bundle_id".into(), Value::from(app)),
+                ("requireInstalled".into(), Value::Bool(true)),
+            ]),
+        }
+    }
+
     // Cold CoreSimulator bootstatus alone can take 300s. Bound the entire
     // boot, including startup, while the independent renewal loop runs.
-    fn operation_limit(&self) -> Duration {
-        Duration::from_secs(if self.tool == "boot_device" { 360 } else { 180 })
+    // `start` is what the Mac says its longest start takes.
+    fn operation_limit(&self, start: u64) -> Duration {
+        let start = start.clamp(START_SECONDS, MAX_START_SECONDS);
+        Duration::from_secs(match self.tool.as_str() {
+            "boot_device" => start,
+            // The question to a person (up to 120 seconds), a restart (a cold boot alone can take
+            // 300), an install of up to 120 seconds, a clear and a launch. The hub's transfer of
+            // up to 120 seconds comes before it.
+            RESTART_WITH_BUILD => 630 + (start - START_SECONDS),
+            _ => 180,
+        })
     }
 
-    pub fn host_reply_limit(&self) -> Duration {
-        self.operation_limit() + Duration::from_secs(15)
+    /// How long a hub waits for the Mac's answer, when a start there takes up to `start` seconds
+    /// ([`crate::capacity::MacCapacity::longest_start`]).
+    pub fn host_reply_limit(&self, start: u64) -> Duration {
+        self.operation_limit(start) + Duration::from_secs(15)
     }
 
-    pub fn boot_client_limit(&self) -> Duration {
-        self.host_reply_limit() + Duration::from_secs(25)
+    /// How long a client waits for the hub's answer.
+    pub fn boot_client_limit(&self, start: u64) -> Duration {
+        self.host_reply_limit(start) + Duration::from_secs(25)
+    }
+
+    /// Whether the hub says that the client of this start knows the reasons that came with a
+    /// Mac's limits.
+    pub fn knows_limits(&self) -> bool {
+        self.tool == "boot_device"
+            && self.arguments.get(REASONS_ARGUMENT) == Some(&Value::Bool(true))
     }
 
     pub fn immediate_start(&self) -> bool {
         self.tool == "boot_device"
             && self.arguments.get("admission").and_then(Value::as_str) == Some("immediate")
-            && (self.arguments.len() == 1 || self.service_tier().is_some())
+            && (self.arguments.len() == 1 + usize::from(self.knows_limits())
+                || self.service_tier().is_some())
     }
 
     pub fn service_tier(&self) -> Option<services::ServiceTier> {
         if self.tool != "boot_device"
-            || self.arguments.len() != 2
+            || self.arguments.len() != 2 + usize::from(self.knows_limits())
             || self.arguments.get("admission")?.as_str()? != "immediate"
         {
             return None;
@@ -94,11 +286,48 @@ impl Request {
     }
 
     pub fn build_id(&self) -> Option<i64> {
-        if !matches!(self.tool.as_str(), "install_app" | "launch_app") || self.arguments.len() != 1
-        {
-            return None;
+        let id = self
+            .arguments
+            .get("buildId")?
+            .as_i64()
+            .filter(|id| *id > 0)?;
+        match self.tool.as_str() {
+            "install_app" if self.arguments.len() == 1 => Some(id),
+            // From a client only `buildId`; from the hub also the build's own app ID.
+            RESTART_WITH_BUILD
+                if self
+                    .arguments
+                    .keys()
+                    .all(|key| key == "buildId" || key == "bundle_id")
+                    && self
+                        .arguments
+                        .get("bundle_id")
+                        .is_none_or(|app| app.as_str().is_some_and(exact_app_id)) =>
+            {
+                Some(id)
+            }
+            "launch_app"
+                if !self.arguments.contains_key("bundle_id")
+                    && self.arguments.keys().all(|key| {
+                        matches!(
+                            key.as_str(),
+                            "buildId"
+                                | "environment"
+                                | "terminate_running"
+                                | "arguments"
+                                | "wait_seconds"
+                        )
+                    })
+                    && self
+                        .arguments
+                        .get("terminate_running")
+                        .is_none_or(Value::is_boolean)
+                    && launch_variables(&self.arguments) =>
+            {
+                Some(id)
+            }
+            _ => None,
         }
-        self.arguments.get("buildId")?.as_i64().filter(|id| *id > 0)
     }
 
     pub fn operation(&self) -> Option<(&'static str, Map<String, Value>)> {
@@ -117,7 +346,7 @@ impl Request {
             }
             "screenshot" => ("screenshot", &["format"]),
             "tap" => {
-                let target = &["x", "y", "label", "identifier", "ref"];
+                let target = &["x", "y", "label", "identifier", "ref", "at"];
                 if let Some(hold) = args.remove("holdMs") {
                     if !matches!(hold.as_u64(), Some(1..=60_000))
                         || args.keys().any(|key| !target.contains(&key.as_str()))
@@ -133,7 +362,7 @@ impl Request {
                 "swipe",
                 &["from_x", "from_y", "to_x", "to_y", "duration_ms"],
             ),
-            "double_tap" => ("double_tap", &["x", "y", "ref"]),
+            "double_tap" => ("double_tap", &["x", "y", "ref", "at"]),
             "pinch" => ("pinch", &["x", "y", "ref", "scale", "duration_ms"]),
             "scroll" => ("scroll", &["direction", "distance", "stop_before_lift"]),
             "settle" => ("settle", &["timeout_ms", "format"]),
@@ -156,25 +385,27 @@ impl Request {
             "press_button" => ("press_button", &["button"]),
             "type_text" => {
                 args.get("text")?.as_str()?;
-                if args.get("clear").is_some_and(|clear| !clear.is_boolean()) {
+                if args.get("clear").is_some_and(|clear| !clear.is_boolean())
+                    || args.get("typing").is_some_and(|typing| {
+                        !matches!(typing.as_str(), Some("auto" | "direct" | "keys"))
+                    })
+                {
                     return None;
                 }
-                ("type_text", &["text", "clear"])
+                ("type_text", &["text", "clear", "typing"])
+            }
+            RESTART_WITH_BUILD => {
+                // Runs on the staged build in `serve`, never as a plain tool call.
+                self.build_id()?;
+                let app = args.remove("bundle_id")?;
+                return Some((
+                    RESTART_WITH_BUILD,
+                    Map::from_iter([("bundle_id".into(), app)]),
+                ));
             }
             "clear_app_data" => {
                 let app = args.get("bundle_id")?.as_str()?;
-                if app.len() > 255
-                    || !app.contains('.')
-                    || !app.split('.').all(|segment| {
-                        segment
-                            .as_bytes()
-                            .first()
-                            .is_some_and(u8::is_ascii_alphanumeric)
-                            && segment
-                                .bytes()
-                                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-                    })
-                {
+                if !exact_app_id(app) {
                     return None;
                 }
                 ("clear_app_data", &["bundle_id"])
@@ -189,9 +420,13 @@ impl Request {
                 {
                     return None;
                 }
-                if args
-                    .get("arguments")
-                    .is_some_and(|value| !value.is_object())
+                if !launch_variables(&args)
+                    || args
+                        .get("wait_seconds")
+                        .is_some_and(|wait| !matches!(wait.as_u64(), Some(1..=120)))
+                    || args
+                        .get("arguments")
+                        .is_some_and(|value| !value.is_object())
                     || args
                         .get("terminate_running")
                         .is_some_and(|value| !value.is_boolean())
@@ -200,8 +435,27 @@ impl Request {
                 }
                 (
                     "launch_app",
-                    &["bundle_id", "arguments", "terminate_running"],
+                    &[
+                        "bundle_id",
+                        "arguments",
+                        "environment",
+                        "terminate_running",
+                        "wait_seconds",
+                    ],
                 )
+            }
+            "terminate_app" => {
+                if !exact_app_id(args.get("bundle_id")?.as_str()?) {
+                    return None;
+                }
+                ("terminate_app", &["bundle_id"])
+            }
+            "open_url" => {
+                let url = args.get("url")?.as_str()?;
+                if !link_with_scheme(url) || is_file_url(url) {
+                    return None;
+                }
+                ("open_url", &["url"])
             }
             _ => return None,
         };
@@ -226,10 +480,27 @@ pub enum Admission {
     LowMemory,
     #[error("The Mac has reached its limit for agent devices.")]
     Capacity,
+    // Only for a client that says it knows them ([`crate::capacity::REASONS_HEADER`]). Everyone
+    // else reads `Capacity` instead.
+    #[error("The Mac already runs as many simulators as it allows.")]
+    IosLimit,
+    #[error("The Mac already runs as many Android emulators as it allows.")]
+    AndroidLimit,
+    #[error("The Mac already runs as many simulators and emulators as it allows.")]
+    RunningLimit,
+    #[error("What runs on the Mac leaves too little of its memory for this device.")]
+    MemoryBudget,
 }
 
 /// Definitive pre-grant response from the hub. No request reached the Mac.
 pub const RESERVED: &str = "Device already in use.";
+/// The hub's answer when no device was free before the wait ended.
+pub const QUEUE_EXPIRED: &str = "Device queue wait expired.";
+/// The hub's answer when the queue, or the account's part of it, is full.
+pub const QUEUE_FULL: &str = "Device queue is full.";
+/// The hub's answer to an account that holds as many devices as `devices-per-account` allows.
+pub const ACCOUNT_FULL: &str =
+    "Your account already holds as many devices as this hub allows at once. Let one go, or wait.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClaimError {
@@ -336,6 +607,13 @@ pub async fn receive<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&data)?)
 }
 
+/// What a restart with a build answered, and whether it may have changed the device. A refusal
+/// before the restart touched the device changed nothing, so the hold's installation stands.
+pub struct Rebuilt {
+    pub reply: Reply,
+    pub changed: bool,
+}
+
 #[async_trait::async_trait]
 pub trait DeviceAgent: Send + Sync + 'static {
     async fn claim(&self) -> Result<(), ClaimError>;
@@ -344,11 +622,57 @@ pub trait DeviceAgent: Send + Sync + 'static {
     /// The last nonempty frame was flushed to the Watch circuit. Called
     /// before the next capture or tool call, never for local video samples.
     fn frame_sent(&self) {}
+    /// Whether this Mac lets anyone watch the device live.
+    fn allows_watching(&self) -> bool {
+        true
+    }
+    /// The longest one start may take on this Mac, in seconds.
+    fn start_seconds(&self) -> u64 {
+        crate::capacity::START_SECONDS
+    }
     async fn call(&self, request: Request, cancel: CancellationToken) -> Reply;
+    /// Install `build` on the held device. An install that may go on after the answer is
+    /// reported with [`build::Staged::ended`].
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply;
+    /// Restart the held device with `build`, which `serve` checked is the build this hold
+    /// installed: one approval, then restart, install, clear `app`'s data and launch it. A step
+    /// that may go on after the answer is reported with [`build::Staged::ended`].
+    async fn restart_with_build(
+        &self,
+        _build: &build::Staged,
+        _app: &str,
+        _cancel: CancellationToken,
+    ) -> Rebuilt {
+        Rebuilt {
+            reply: Reply::Failed {
+                message: RESTART_UNSUPPORTED.into(),
+            },
+            changed: false,
+        }
+    }
+    /// Read only the selected app's presence. An older provider cannot prove it.
+    async fn installed(&self, _app: &str, _cancel: CancellationToken) -> bool {
+        false
+    }
     /// Relinquish only this circuit's owner. This can follow a refused or
     /// interrupted claim. Finish cleanup independently of client lifetime.
     async fn release(&self);
+    /// What the held device does for the lease's files ([`crate::lease`]). None for a device
+    /// that does nothing for them, such as a physical one, and for a provider from before.
+    fn lease_device(&self) -> Option<Arc<dyn crate::lease::server::LeaseDevice>> {
+        None
+    }
+    /// How many installs the hold's lease channel has sent to the device. Any of them makes an
+    /// installation receipt of this circuit uncertain.
+    fn lease_installs(&self) -> u64 {
+        0
+    }
+
+    /// When the hold last did something through its lease channel, which keeps it from going
+    /// idle.
+    fn lease_activity(&self) -> Option<crate::lease::activity::Activity> {
+        None
+    }
 }
 
 struct Lease(Option<Arc<dyn DeviceAgent>>);
@@ -439,10 +763,21 @@ enum SessionEnd {
     SessionIo,
 }
 
+#[cfg(test)]
 pub(crate) async fn serve(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    agent: Arc<dyn DeviceAgent>,
+    library_transfers: bool,
+) {
+    serve_idle(stream, agent, library_transfers, IDLE).await;
+}
+
+/// [`serve`] with a hold that ends after `idle` without a request.
+pub(crate) async fn serve_idle(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     agent: Arc<dyn DeviceAgent>,
     library_transfers: bool,
+    idle_limit: Duration,
 ) {
     // Schedule cleanup before any debug trace output, including on cancellation.
     let mut trace;
@@ -467,7 +802,14 @@ pub(crate) async fn serve(
         Err(_) => return,
     }
     trace = local::LeaseTrace::new();
-    let end = run_claimed(&mut stream, agent.as_ref(), library_transfers, &mut trace).await;
+    let end = run_claimed(
+        &mut stream,
+        agent.as_ref(),
+        library_transfers,
+        idle_limit,
+        &mut trace,
+    )
+    .await;
     trace.end = Some(end);
     // Stop renewal first. A provider may revoke access immediately and
     // still need time to close its streams. Never confirm a timed-out release.
@@ -490,6 +832,7 @@ async fn run_claimed(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     agent: &dyn DeviceAgent,
     library_transfers: bool,
+    idle_limit: Duration,
     trace: &mut local::LeaseTrace,
 ) -> SessionEnd {
     let refresh = async {
@@ -505,14 +848,34 @@ async fn run_claimed(
     let session = async {
         timeout(CONTROL_WRITE, send(stream, &Reply::Ready, MAX_REPLY)).await??;
         let mut sharing = false;
-        let mut idle = Instant::now() + IDLE;
+        // Only this claimed circuit can create or consume an installation receipt.
+        let mut installed: Option<String> = None;
+        let mut lease_installs = agent.lease_installs();
+        let mut idle = Instant::now() + idle_limit;
         loop {
-            let request: Request = timeout_at(idle, receive(stream, MAX_REQUEST)).await??;
+            let request: Request = crate::lease::activity::until(
+                &mut idle,
+                idle_limit,
+                agent.lease_activity().as_ref(),
+                receive(stream, MAX_REQUEST),
+            )
+            .await??;
             let timer = local::ProofTimer::start(&request.tool);
             // timeout_at polls a ready request before its timer. A buffered
             // command must not restart the idle budget at the boundary.
             if Instant::now() >= idle {
                 return Ok(SessionEnd::Idle);
+            }
+            if request.tool == SHARE && !agent.allows_watching() {
+                let refused = Reply::Failed {
+                    message: WATCHING_OFF.into(),
+                };
+                timeout_at(
+                    idle.min(Instant::now() + CONTROL_WRITE),
+                    send(stream, &refused, MAX_REPLY),
+                )
+                .await??;
+                continue;
             }
             if request.tool == SHARE && request.arguments.is_empty() && !sharing {
                 sharing = true;
@@ -573,28 +936,115 @@ async fn run_claimed(
             if request.disconnect() {
                 return Ok::<_, io::Error>(SessionEnd::Disconnect);
             }
+            // An attempted replacement makes any earlier installation uncertain, also one
+            // through the lease channel.
+            let installs = agent.lease_installs();
+            let before = (installs == lease_installs)
+                .then(|| installed.clone())
+                .flatten();
+            if matches!(request.tool.as_str(), "install_app" | "shutdown_device")
+                || installs != lease_installs
+            {
+                installed = None;
+                lease_installs = installs;
+            }
+            let rebuild = request.tool == RESTART_WITH_BUILD;
+            if rebuild {
+                // Only the build this circuit installed, and only on a link that carries builds.
+                let installed_here = request.build_id().is_some_and(|id| {
+                    installed
+                        .as_deref()
+                        .and_then(|receipt| receipt.split_once(':'))
+                        .is_some_and(|(build, _)| build == id.to_string())
+                });
+                if !library_transfers || request.operation().is_none() || !installed_here {
+                    let failed = Reply::Failed {
+                        message: RESTART_NOT_INSTALLED.into(),
+                    };
+                    timeout(REPLY_WRITE, send(stream, &failed, MAX_REPLY)).await??;
+                    idle = Instant::now() + idle_limit;
+                    continue;
+                }
+            }
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
             let staged = if library_transfers
-                && request.tool == "install_app"
+                && (request.tool == "install_app" || rebuild)
                 && let Some(id) = request.build_id()
             {
-                Some(with_deadline(Duration::from_secs(120), build::stage(stream, id)).await??)
+                let staged = with_deadline(Duration::from_secs(120), build::stage(stream, id));
+                let Some(staged) = staged.await?? else {
+                    // Nothing was replaced, so what this circuit installed before still counts.
+                    installed = before;
+                    let busy = Reply::Failed {
+                        message: build::TOO_MANY_BUILDS.into(),
+                    };
+                    timeout(REPLY_WRITE, send(stream, &busy, MAX_REPLY)).await??;
+                    idle = Instant::now() + idle_limit;
+                    continue;
+                };
+                Some(staged)
             } else {
                 None
             };
-            let reading = matches!(
-                request.tool.as_str(),
-                "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
-            );
-            let limit = request.operation_limit();
+            let verify =
+                request.tool == "check_flow" && request.arguments.contains_key("installation");
+            let reading = verify
+                || matches!(
+                    request.tool.as_str(),
+                    "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
+                );
+            let limit = request.operation_limit(agent.start_seconds());
             let fence_by = Instant::now() + limit + READ_FENCE_AFTER_LIMIT;
             let operation = async {
                 timer.mark("provider");
-                match staged {
-                    Some(file) => agent.install(&file, cancel).await,
-                    None => agent.call(request, cancel).await,
+                if rebuild && let Some(file) = staged.as_ref() {
+                    if installed.as_deref() != Some(file.receipt.as_str()) {
+                        return Reply::Failed {
+                            message: RESTART_OTHER_BYTES.into(),
+                        };
+                    }
+                    let app = request
+                        .operation()
+                        .and_then(|(_, args)| args.get("bundle_id")?.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let Rebuilt { reply, changed } =
+                        agent.restart_with_build(file, &app, cancel).await;
+                    // A step that failed may have left another installation or none. A refusal
+                    // before the restart left the installation as it was.
+                    if changed && !matches!(reply, Reply::Done { .. }) {
+                        installed = None;
+                    }
+                    return reply;
                 }
+                if let Some(file) = staged {
+                    let reply = agent.install(&file, cancel).await;
+                    if matches!(reply, Reply::Done { .. }) {
+                        installed = Some(file.receipt);
+                    }
+                    return reply;
+                }
+                if verify {
+                    if request.arguments.len() == 2
+                        && let Some(receipt) = installed.as_deref()
+                        && request.arguments["installation"].as_str() == Some(receipt)
+                        && let Some(app) =
+                            request.arguments.get("bundle_id").and_then(Value::as_str)
+                        && !app.is_empty()
+                        && app.len() <= 255
+                    {
+                        if agent.installed(app, cancel).await {
+                            return Reply::Done {
+                                text: "build-ready".into(),
+                            };
+                        }
+                        installed = None;
+                    }
+                    return Reply::Failed {
+                        message: "Cannot verify this installation on the held device.".into(),
+                    };
+                }
+                agent.call(request, cancel).await
             };
             let reply = tokio::select! {
                 biased;
@@ -619,7 +1069,7 @@ async fn run_claimed(
             }
             timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;
             timer.mark("replied");
-            idle = Instant::now() + IDLE;
+            idle = Instant::now() + idle_limit;
         }
     };
     tokio::select! {

@@ -4,7 +4,25 @@ import { drill, sustainedSeconds } from './fixtures/fleet-sustained.mjs'
 import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
-import { bootStageCount, confirmBootInterrupted, confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
+import { launchAndroidHost } from './fixtures/android-announcement.mjs'
+import { launchSimulatorHost } from './fixtures/fleet-simulator.mjs'
+import {
+    assertBootInventory,
+    assertFreshAndroidBoot,
+    assertHeldBrowserSession,
+    bootMarkerPresent,
+    observeBootMarker,
+    bootStageCount,
+    cleanupFleetDirectory,
+    confirmBootInterrupted,
+    confirmNativeShutdown,
+    fleetDeviceSessionId,
+    interruptShutdown,
+    resolvePinnedBootTarget,
+    verifyQuarantine,
+    waitForNativeBoot,
+} from './fixtures/fleet-shutdown.mjs'
+import { assertShutdownComplete, readMcpReply, checkedMcpText } from './fixtures/fleet-diagnostics.mjs'
 import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -41,7 +59,9 @@ test('credential check rejects a token split across writes without printing it',
     assert.equal(checkedText([token], 'test stream', 'safe'), 'safe')
 })
 
-async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false, demoInstall = false, disposableDemo = false } = {}) {
+    if (demoInstall) assert.ok(!liveName && !deviceSet && !privateIOS && !suite, 'install approval fixture is demo only')
+    if (disposableDemo) assert.ok(demoInstall && leaseLimit && !android, 'only the isolated iPad fixture can opt in')
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -144,6 +164,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const hubState = videoRoot ? mkdtempSync(join(realpathSync(videoRoot), 'tf-video-')) : join(directory, 'hub')
     const children = []
     let daemon
+    let markerAdmitted = false
+    let observedBootPid
     const tokens = new Set()
     context.after(async () => {
         for (const child of children.reverse()) {
@@ -161,16 +183,29 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         if (privateIOS && existsSync(privateSet) && !ios.emptySet(privateSet)) {
             throw new Error('Unconfirmed simulator retirement. Inspect ' + directory)
         }
-        if (videoRoot) rmSync(hubState, { recursive: true, force: true })
-        rmSync(directory, { recursive: true, force: true })
+        let cleanupError
+        try {
+            cleanupFleetDirectory({
+                directory,
+                videoRoot,
+                hubState,
+                retainQuarantine: android && browserBootLoss && (markerAdmitted || Boolean(process.env.ANDROID_AVD_HOME)),
+                requireQuarantine: markerAdmitted,
+                avdHome: process.env.ANDROID_AVD_HOME,
+                markerKey: liveName ? createHash('sha256').update(liveName).digest('hex') : undefined,
+            })
+        } catch (error) {
+            cleanupError = error
+        }
         for (const child of children) {
             if (child.output !== undefined) checkedText(tokens, 'process stdout', child.output)
             if (child.errors !== undefined) checkedText(tokens, 'process stderr', child.errors)
         }
+        if (cleanupError) throw cleanupError
     })
     function start(binary, args, variables = {}) {
         const binaries = binary === 'tether-fleet' ? 'build/fleet/bin' : 'build/standalone/bin'
-        const child = spawn(resolve(binaries, binary), args, {
+        const launch = () => spawn(resolve(binaries, binary), args, {
             cwd: directory,
             stdio: [args[0] === 'mcp' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
             env: {
@@ -178,6 +213,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 PATH: process.env.PATH, TETHER_MCP_SOCKET: socket, TETHER_MCP_NO_LAUNCH: '1', ...variables,
             },
         })
+        // Recheck immediately before every browser drill daemon launch,
+        // including after waiting for the build lock and after host loss.
+        const liveHost = binary === 'tether-daemon' && liveName
+        const child = liveHost && !android ? launchSimulatorHost(launch)
+            : liveHost && browserBootLoss ? launchAndroidHost(launch, { expectedPid: observedBootPid })
+            : launch()
         child.output = ''
         child.errors = ''
         child.stdout.on('data', data => { child.output += data })
@@ -319,6 +360,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(hub.exitCode, 0)
         writeFileSync(join(hubState, 'device-pools.json'), JSON.stringify([{
             mac, mode: 'shared', tokens: [token], max_lease_seconds: leaseLimit,
+            ...(disposableDemo ? { profiles: [{
+                session_id: fleetDeviceSessionId('demo', 'FAKE-IPAD'), model: 'iPad (A16)',
+                os_version: '26.3', traits: 'form=tablet', disposable_qa: true,
+            }] } : {}),
         }]), { flag: 'wx' })
         hub = serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })
         assert.equal(await listening(hub), address)
@@ -399,7 +444,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             'com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-' + process.env.FLOW_IOS] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
         ...(replenish ? ['--fleet-worker-limit', '3'] : []),
-        ...(action ? ['--allow', 'install_app'] : []),
+        ...(action || demoInstall ? ['--allow', 'install_app'] : []),
         ...(pooled ? ['--fleet-worker-pool', workerPool] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
@@ -546,7 +591,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         assert.ok(!target.capabilities.includes(android ? 'app_data' : 'emulator_events'))
         if (pooled) assert.ok(existsSync(poolMarker), 'ready worker lacks a pool reservation')
+        if (!worker && !privateIOS) assert.equal(target.workerImage, undefined)
         if (worker || privateIOS) {
+            const image = worker
+                ? `android-${process.env.FLOW_ANDROID_API || '35'}.google_apis.arm64-v8a`
+                : 'com.apple.CoreSimulator.SimRuntime.iOS-' + process.env.FLOW_IOS
+            assert.equal(target.workerImage, image)
             assert.equal((await devices()).length, 1)
             if (warm) {
                 const times = daemon.output.split('\n').filter(line => line.includes('"warmed"')).map(line => JSON.parse(line).boot_ms)
@@ -690,6 +740,50 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 daemon = startDaemon()
                 await interruptRetirement(await liveTarget())
             }
+            if (process.env.TETHER_TEST_WORKER_DRAIN === '1') {
+                assert.ok(replenish, 'maintenance requires a replenishing pooled worker')
+                const pool = async (action, draining, occupied) => {
+                    const cli = start('tether-fleet', ['pool', action, workerPool, '--json'])
+                    await cli.done
+                    assert.equal(cli.exitCode, 0)
+                    assert.deepEqual(JSON.parse(cli.output), { draining, occupied, slots: 1 })
+                }
+                daemon = startDaemon()
+                const current = await liveTarget()
+                const { agent, call } = await captureAgent({ pulseScreenshots: true })
+                const lease = await call(current.sessionId, 'connect_device', { revision: current.revision })
+                await pool('drain', true, [1])
+                assert.ok(await watchFrame(lease.watchUrl))
+                assert.ok(await call(current.sessionId, 'screenshot'))
+                // A newly booted launcher can still be animating. Only repeat
+                // this read, and only for an explicit device operation failure.
+                await until('first settled worker UI tree', async () => {
+                    try {
+                        return await call(current.sessionId, 'query_ui_tree')
+                    } catch (error) {
+                        if (!error.message.startsWith('query_ui_tree reported device operation failed after ')) throw error
+                        progress('Worker UI tree unavailable during startup')
+                        await delay(1500)
+                        return false
+                    }
+                }, 7)
+                await call(current.sessionId, 'disconnect_device')
+                agent.stdin.end()
+                await confirmRetirement()
+                await assertWatchEnded(lease.watchUrl)
+                assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
+                assert.match(daemon.output, /"event"\s*:\s*"worker_drained"/)
+                await pool('status', true, [])
+                daemon = startDaemon()
+                await until('drained worker startup', () => daemon.exitCode !== null)
+                await daemon.done
+                assert.equal(daemon.exitCode, 0)
+                assert.match(daemon.output, /"event"\s*:\s*"worker_drained"/)
+                assert.doesNotMatch(daemon.output, /"event"\s*:\s*"(pool_reserved|provisioned|warmed|started)"/)
+                assert.ok(!existsSync(privateAVDs))
+                await pool('resume', false, [])
+                progress('Active worker finished under drain, stale Watch ended and no fresh guest started')
+            }
             if (replenish) {
                 daemon = startDaemon()
                 const interrupted = await liveTarget()
@@ -706,6 +800,32 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             daemon = startDaemon()
         }
         const target = await liveTarget()
+        if (worker || privateIOS) {
+            const { sessionId, revision, workerImage } = target
+            const require = 'image=' + workerImage
+            const image = start('tether-fleet', ['devices', 'explain', '--hub', origin, '--json',
+                '--session', sessionId, '--revision', revision, '--require', require],
+            { TETHER_HUB_API_TOKEN: control.token })
+            await image.done
+            assert.equal(image.exitCode, 0)
+            const report = JSON.parse(checkedText(tokens, 'image', image.output))
+            assert.deepEqual(report.items[0].requirements.image, { actual: workerImage, source: 'connector' })
+            const { call, agent } = await captureAgent({ uploadBuild: false })
+            try {
+                const match = await call(sessionId, 'explain_devices', { revision, require })
+                assert.deepEqual(match.items[0].requirements, report.items[0].requirements)
+                const mismatch = await call(sessionId, 'explain_devices', { revision, require: 'image=other' })
+                assert.equal(mismatch.status, 'incompatible')
+                assert.deepEqual(mismatch.items[0].missing, ['image'])
+            } finally {
+                agent.stdin.end()
+            }
+            const unchanged = (await devices()).find(row => row.sessionId === sessionId)
+            assert.equal(unchanged.revision, revision)
+            assert.equal(unchanged.state, target.state)
+            assert.equal(unchanged.busy, false)
+            progress('CLI and MCP verified the catalog image without claiming and refused a mismatch')
+        }
         async function checkSuite() {
             const first = await externalSuite(target)
             if (privateLoss) return
@@ -918,10 +1038,18 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.ok(response.ok, 'upload: ' + response.status)
         return (await response.json()).id
     }
-    async function captureAgent({ uploadBuild = true, newToken = false, credential = control, pulseScreenshots = false } = {}) {
+    async function sharedPreviews() {
+        const reply = await request('Live Grid', origin + '/api/account/live', { headers: { cookie }, redirect: 'error' })
+        assert.equal(reply.status, 200)
+        return (await reply.json()).items
+    }
+    async function captureAgent({ grid = false, uploadBuild = true, newToken = false, credential = control, pulseScreenshots = false, installs = false } = {}) {
+        if (installs) assert.ok(!liveName, 'demo install agent only')
         const buildId = !liveName && uploadBuild ? await uploadFixture() : undefined
         if (newToken) credential = await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
         const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
+            ...(installs ? ['--allow-installs'] : []),
+            ...(grid ? ['--live-grid'] : []),
             ...(pulseScreenshots ? ['--allow-screenshots'] : []),
             ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
             TETHER_HUB_API_TOKEN: credential.token,
@@ -935,12 +1063,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             const signal = AbortSignal.timeout(timeout)
             let reply
             while (!reply) {
-                assert.equal(agent.exitCode, null, agent.errors)
-                assert.equal(agent.signalCode, null)
-                reply = agent.output.split('\n').slice(0, -1).map(line => JSON.parse(line)).find(line => line.id === id)
+                reply = readMcpReply(agent, id)
                 if (!reply) await once(agent.stdout, 'data', { signal })
             }
-            assert.equal(reply.error, undefined)
             return reply.result
         }
         await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'demo', version: '1' } })
@@ -965,9 +1090,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 assert.ok(image.length <= 8 * 1024 * 1024)
                 return image.length
             }
-            const text = reply.content[0].text
-            assert.equal(Boolean(reply.isError), failure, pulseScreenshots ? name : `${name}: ${text}`)
-            return text.startsWith('{') ? JSON.parse(text) : text
+            return checkedMcpText(reply, failure)
         }
         const claim = (sessionId, revision) => ask('tools/call', {
             name: 'connect_device', arguments: { sessionId, revision },
@@ -1209,38 +1332,104 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     }
     async function interruptQueuedBoot(target) {
         const native = android ? target.name : process.env.TETHER_SIM_UDIDS
-        assert.equal(target.name, liveName)
+        assert.ok(target.name === liveName, 'boot device name changed')
         assert.ok(native && existsSync(socket))
         const key = createHash('sha256').update(native).digest('hex')
         const marker = join(directory, 'daemon', 'FleetShutdown', key)
         assert.ok(!existsSync(marker), 'first boot did not retire')
         const challenger = await captureAgent({ newToken: true })
-        const boot = { android, since: bootStageCount(daemon) }
-        async function interrupt(child) {
+        const trackAndroidBrowserBoot = android && browserBootLoss
+        const receiptPath = trackAndroidBrowserBoot
+            ? join(process.env.ANDROID_AVD_HOME, 'browser-boot-loss.json')
+            : undefined
+        const boot = {
+            android,
+            since: bootStageCount(daemon),
+            ...(trackAndroidBrowserBoot && {
+                requireReceipt: true,
+                expectedAvd: target.name,
+                checkRow: async () => (await inventoryRows()).find(item => item.sessionId === target.sessionId),
+            }),
+        }
+        const fleetHosts = async () => {
+            const response = await request('boot holder', origin + '/api/fleet', { headers: { cookie }, redirect: 'error' })
+            assert.ok(response.ok)
+            const { hosts } = await response.json()
+            assert.ok(Array.isArray(hosts))
+            return hosts
+        }
+        let pinned
+        async function interrupt(child, browserSession) {
             await until('boot admission', () => {
                 if (child) assert.equal(child.exitCode, null, 'local CLI exited before boot admission')
-                return existsSync(marker)
+                const present = bootMarkerPresent(marker)
+                if (present && trackAndroidBrowserBoot) markerAdmitted = true
+                if (present) boot.checkMarker = observeBootMarker(marker)
+                return present
             })
-            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until, progress, since: boot.since })
+            if (browserBootLoss) {
+                assert.ok(pinned && browserSession, 'missing browser boot target')
+                assert.ok(browserSession.hostId === pinned.hostId, 'browser boot host changed')
+                assert.ok(browserSession.deviceId === pinned.deviceId, 'browser boot device changed')
+                assert.ok(fleetDeviceSessionId(pinned.hostId, pinned.deviceId) === target.sessionId, 'boot target mismatch')
+                boot.checkHeld = async () => {
+                    assertBootInventory(await inventoryRows(), target, android)
+                    assert.equal(assertHeldBrowserSession(await fleetHosts(), {
+                        hostId: pinned.hostId,
+                        host: target.host,
+                        deviceId: pinned.deviceId,
+                        inventorySessionId: target.sessionId,
+                        allowBooted: !android,
+                        ...browserSession,
+                    }), true, 'boot session not held')
+                }
+            }
+            const observed = await waitForNativeBoot({
+                android, daemon, target, deviceSet, liveName, until, progress, since: boot.since,
+                ...(trackAndroidBrowserBoot && { receiptPath, inventoryRows, fleetHosts, expectedSession: browserSession }),
+            })
+            if (trackAndroidBrowserBoot) {
+                boot.receipt = observed
+                observedBootPid = observed.pid
+                boot.recheckBeforeKill = () => assertFreshAndroidBoot({
+                    daemon,
+                    pid: observed.pid,
+                    avd: target.name,
+                    announcementDir: observed.announcementDir,
+                    env: process.env,
+                })
+            }
             if (child) assert.equal(child.exitCode, null)
             await verifyQuarantine({
                 start, daemon, marker, pending: target, challenger, inventoryRows, until, progress, boot,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
-            assert.ok(existsSync(marker))
+            boot.checkMarker()
         }
         if (browserBootLoss) {
+            pinned = resolvePinnedBootTarget(await fleetHosts(), {
+                hostName: target.host,
+                deviceId: native,
+                inventorySessionId: target.sessionId,
+            })
             const { checkBrowserBoot } = await import('./fixtures/fleet-browser.mjs')
             const invitation = await account({ action: 'invite', role: 'qa', email: 'boot@example.com' })
-            await checkBrowserBoot({ origin, invite: invitation.link.split('#')[1], until, liveName, interrupt })
-            progress('QA browser boot interrupted, replacement denied the device and retained its marker')
+            await checkBrowserBoot({
+                origin, invite: invitation.link.split('#')[1], until, liveName,
+                hostId: pinned.hostId,
+                deviceId: pinned.deviceId,
+                interrupt: browserSession => interrupt(undefined, browserSession),
+            })
+            progress(android
+                ? 'QA browser boot interrupted (last observed hub state was booting; native Android boot completion is not directly reported), replacement denied the device and retained its marker'
+                : 'QA browser boot interrupted, replacement denied the device and retained its marker')
             return
         }
         if (mcpBootLoss) {
             const { agent, call } = await captureAgent({ uploadBuild: false })
             const { sessionId, revision } = await liveTarget()
-            assert.equal(sessionId, target.sessionId)
+            assert.ok(sessionId === target.sessionId, 'boot target mismatch')
             const { watchUrl } = await call(sessionId, 'connect_device', { revision })
             await Promise.all([call(sessionId, 'boot_device', {}, true), interrupt(agent)])
             await assertWatchEnded(watchUrl)
@@ -1726,7 +1915,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             }, 1200)
             // The Mac has advertised a reusable device. Check the same guest independently
             // before the harness teardown can mask an incomplete shutdown.
-            assert.deepEqual(readdirSync(join(directory, 'daemon', 'FleetShutdown')), [])
+            assertShutdownComplete(join(directory, 'daemon', 'FleetShutdown'))
             confirmNativeShutdown({ guest, pid, deviceSet, liveName })
             progress(phase + ' confirmed by ' + (guest ? 'Android guest exit' : 'CoreSimulator') + ' with no pending shutdown markers')
         }
@@ -1878,7 +2067,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, replaceAgent, query, stopAgent, queueCI })
     }
-    return { directory, archive, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => checkedText(tokens, 'JUnit', readFileSync(join(directory, 'report.xml'), 'utf8')) }
+    return { directory, archive, sharedPreviews, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => checkedText(tokens, 'JUnit', readFileSync(join(directory, 'report.xml'), 'utf8')) }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -2332,9 +2521,9 @@ test('standalone CLI uses the hub exclusively, separates scopes and records a pa
     assert.equal((await invoke(['login', origin])).origin, origin)
     const list = await invoke(['devices', 'list'])
     assert.ok(list.items.some(item => item.sessionId === cold.sessionId))
-    assert.match(await invoke(['devices', 'list'], { write: true, expected: 2 }), /403/)
+    assert.match(await invoke(['devices', 'list'], { write: true, expected: 10 }), /403/)
     const upload = ['builds', 'upload', 'Notes.app.zip', '--label', 'smoke', '--comment', 'Test run']
-    assert.match(await invoke(upload, { expected: 2 }), /403/)
+    assert.match(await invoke(upload, { expected: 10 }), /403/)
     const build = await invoke(upload, { write: true })
     assert.equal(build.bundle_id, 'com.example.Notes')
     const builds = await invoke(['builds', 'list', '--platform', 'ios', '--app-id', String(build.app_id)])
@@ -2556,6 +2745,24 @@ test('reconnecting a Mac fences old MCP actions and preserves its neighbor', asy
         return [fresh, right].every(target => rows.some(row =>
             row.sessionId === target.sessionId && row.revision === target.revision && !row.busy))
     })
+})
+
+test('MCP warm routing needs explicit alternatives and preserves the primary by default', async context => {
+    const { devices, cold, captureAgent, addDemoMac } = await fleet(context)
+    const warm = await addDemoMac()
+    assert.equal(warm.state, 'booted')
+    const { call } = await captureAgent({ uploadBuild: false })
+    const options = { revision: cold.revision, waitSeconds: 5,
+        alternatives: [{ sessionId: warm.sessionId, revision: warm.revision }] }
+    for (const [policy, expected] of [[{ routing: 'warm' }, warm], [{}, cold]]) {
+        const granted = await call(cold.sessionId, 'connect_device', { ...options, ...policy })
+        assert.equal(granted.sessionId, expected.sessionId)
+        const inventory = await devices()
+        assert.deepEqual(inventory.filter(row => row.busy).map(row => row.sessionId), [expected.sessionId])
+        assert.equal(inventory.find(row => row.sessionId === cold.sessionId).state, 'shutdown')
+        await call(expected.sessionId, 'disconnect_device')
+        await until('one reservation released', async () => !(await devices()).some(row => row.busy))
+    }
 })
 
 test('one MCP queue request takes only the first released candidate across two Macs', async context => {
@@ -3039,6 +3246,33 @@ test('QA demotion invalidates queued alternatives even after immediate role rest
     })
 })
 
+test('Live Grid requires separate consent for each held device and never lists a private Watch link', async context => {
+    const { devices, captureAgent, sharedPreviews, addDemoMac, assertWatchEnded } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    const right = await addDemoMac()
+    const privateAgent = await captureAgent({ uploadBuild: false })
+    const listed = await captureAgent({ uploadBuild: false, grid: true })
+    const hold = (agent, target) => agent.call(target.sessionId, 'connect_device', { revision: target.revision })
+    const original = await hold(privateAgent, left)
+    assert.ok(!original.liveGrid)
+    assert.equal((await sharedPreviews()).length, 0)
+    const shared = await hold(listed, right)
+    assert.equal(shared.liveGrid, true)
+    await listed.call(right.sessionId, 'query_ui_tree')
+    const records = await sharedPreviews()
+    assert.equal(records.length, 1)
+    assert.equal(records[0].host, right.host)
+    assert.equal(records[0].latest.action, 'query')
+    for (const result of [original, shared]) {
+        assert.ok(!JSON.stringify(records).includes(new URL(result.watchUrl).hash.slice(1)))
+    }
+    await listed.call(right.sessionId, 'disconnect_device')
+    await assertWatchEnded(shared.watchUrl)
+    assert.equal((await sharedPreviews()).length, 0)
+    await privateAgent.call(left.sessionId, 'query_ui_tree')
+    await privateAgent.call(left.sessionId, 'disconnect_device')
+})
+
 test('MCP queue limits an account across tokens and recovers after expiry', async context => {
     const { devices, captureAgent } = await fleet(context)
     const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
@@ -3055,18 +3289,60 @@ test('MCP queue limits an account across tokens and recovers after expiry', asyn
     await agents[4].call(sessionId, 'disconnect_device')
 })
 
+test('clean MCP capture needs a disposable hold, installed build and separate Mac approval', async context => {
+    const { devices, cold, captureAgent } = await fleet(context, {
+        demoInstall: true, disposableDemo: true, leaseLimit: 120,
+    })
+    const { call, buildId } = await captureAgent({ installs: true })
+    const reset = { capture: true, reset: true, buildId }
+    const other = (await devices()).find(device => device.state === 'booted')
+    await call(other.sessionId, 'connect_device', { revision: other.revision })
+    await call(other.sessionId, 'install_app', { buildId })
+    assert.match(await call(other.sessionId, 'connect_device', reset, true), /disposable profile/)
+    await call(other.sessionId, 'disconnect_device')
+
+    const { sessionId, revision } = cold
+    assert.match(await call(sessionId, 'connect_device', reset, true), /boot_device/)
+    assert.ok((await devices()).some(d => d.sessionId === sessionId && d.state === 'shutdown' && !d.busy))
+    await call(sessionId, 'connect_device', { revision })
+    assert.match(await call(sessionId, 'connect_device', reset, true), /boot_device/)
+    await call(sessionId, 'boot_device')
+    await until('booted demo hold', async () =>
+        (await devices()).some(d => d.sessionId === sessionId && d.state === 'booted' && d.busy))
+    assert.match(await call(sessionId, 'connect_device', reset, true), /installation/)
+    await call(sessionId, 'install_app', { buildId })
+    const blocked = await call(sessionId, 'connect_device', reset, true)
+    assert.ok(blocked.problem)
+    assert.deepEqual(blocked.steps.map(step => step.name), ['clear_state'])
+    await call(sessionId, 'list_captured_steps', {}, true)
+    await call(sessionId, 'disconnect_device')
+})
+
+test('an agent with install permission still needs Mac approval to verify a captured build', async context => {
+    const { devices, captureAgent } = await fleet(context)
+    const { sessionId } = (await devices()).find(device => device.state === 'booted')
+    const { call, buildId } = await captureAgent({ installs: true })
+    await call(sessionId, 'connect_device', { capture: true })
+    await call(sessionId, 'install_app', { buildId }, true)
+    await call(sessionId, 'launch_app', { buildId }, true)
+    assert.equal((await call(sessionId, 'list_captured_steps')).count, 0)
+    await call(sessionId, 'disconnect_device')
+})
+
 test('MCP captures only successful device actions and a headless Mac never silently approves the reset', async context => {
-    const { devices, captureAgent } = await fleet(context, { mixed: true })
+    const { devices, captureAgent } = await fleet(context, { mixed: true, demoInstall: true })
     const list = await devices()
     const phone = list.find(device => device.kind === 'simulator' && device.state === 'booted').sessionId
     const android = list.find(device => device.kind === 'emulator' && device.state === 'booted').sessionId
-    const { agent, call, buildId } = await captureAgent()
+    const { agent, call, buildId } = await captureAgent({ installs: true })
     const input = 'private-demo-entry'
     const initial = await call(phone, 'connect_device', { capture: true })
     assert.equal(initial.capture, true)
     assert.equal(initial.sharingVerifiedFlows, true)
     assert.equal(new URL(initial.watchUrl).pathname, '/watch')
     await call(phone, 'launch_app', { buildId: buildId + 100 }, true)
+    await call(phone, 'launch_app', { buildId }, true)
+    await call(phone, 'install_app', { buildId })
     await call(phone, 'launch_app', { buildId })
     await call(phone, 'query_ui_tree')
     await call(phone, 'press_key', { key: 'X' }, true)
@@ -3091,6 +3367,11 @@ test('MCP captures only successful device actions and a headless Mac never silen
     assert.equal(resumed.capture, true)
     assert.equal(resumed.sharingVerifiedFlows, true)
     assert.notEqual(resumed.watchUrl, initial.watchUrl)
+    const unverified = await call(phone, 'capture_flow', { secrets: [{ step: 3, name: 'TEST_INPUT' }] })
+    assert.equal(unverified.verified, false)
+    assert.match(unverified.reason, /Install the chosen build/)
+    assert.equal(unverified.yaml, undefined)
+    await call(phone, 'install_app', { buildId })
     const denied = await call(phone, 'capture_flow', { secrets: [{ step: 3, name: 'TEST_INPUT' }] })
     assert.equal(denied.verified, false)
     assert.match(denied.reason, /reset failed/)
@@ -3105,6 +3386,22 @@ test('MCP captures only successful device actions and a headless Mac never silen
     await call(phone, 'list_captured_steps', {}, true)
     await call(phone, 'disconnect_device')
     assert.ok(!agent.output.includes(input) && !agent.errors.includes(input))
+})
+
+test('restart with the build refuses before restarting, and a headless Mac never approves it', async context => {
+    const { devices, captureAgent } = await fleet(context, { mixed: true, demoInstall: true })
+    const phone = (await devices()).find(device => device.kind === 'simulator' && device.state === 'booted').sessionId
+    const { call, buildId } = await captureAgent({ installs: true })
+    await call(phone, 'connect_device')
+    // The hold has not installed the build yet: refused before anything restarts.
+    assert.match(await call(phone, 'restart_with_build', { buildId }, true), /has not installed that build.*Nothing was restarted/)
+    assert.match(await call(phone, 'restart_with_build', { buildId: buildId + 100 }, true), /build/)
+    await call(phone, 'install_app', { buildId })
+    // The clear erases data, so it is asked every time; a detached Mac has nobody to ask.
+    assert.match(await call(phone, 'restart_with_build', { buildId }, true), /needs approval on the Mac.*Nothing was restarted/)
+    // The hold survives the refusal: the device still answers to its holder.
+    await call(phone, 'launch_app', { buildId })
+    await call(phone, 'disconnect_device')
 })
 
 test('automation-only host denies browser pairing and local MCP but accepts a Fleet flow', async context => {

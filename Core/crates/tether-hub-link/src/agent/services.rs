@@ -70,6 +70,28 @@ impl ServiceTier {
         Self::new(&fields.name, fields.keep)
     }
 
+    /// Reads a list of feature names separated by commas, as `--keep` takes it.
+    pub fn parse_keep(text: &str, option: &str) -> Result<Vec<String>, String> {
+        let mut keep: Vec<String> = Vec::new();
+        for name in text.split(',').map(str::trim) {
+            if !FEATURES.contains(&name) {
+                return Err(format!(
+                    "{option} expects feature names separated by commas, such as push,photos: {}",
+                    FEATURES.join(", ")
+                ));
+            }
+            if keep.iter().any(|other| other == name) {
+                return Err(format!("{option} names {name} twice"));
+            }
+            keep.push(name.to_owned());
+        }
+        Ok(keep)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn supported(platform: &str, version: &str) -> bool {
         if !matches!(platform, "iOS" | "iPadOS") {
             return false;

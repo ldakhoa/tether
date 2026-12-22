@@ -11,8 +11,9 @@ use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ContentBlock,
-    DiscoverResult, Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, ToolAnnotations,
+    CustomRequest, CustomResult, DiscoverResult, ErrorCode, Implementation,
+    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::device::with_cancellation;
 use crate::host::AgentClient;
 use crate::tools::catalog::{self, Tool};
+use crate::tools::reach;
 use crate::tools::{Content, ToolFailure, ToolHost, ToolOutput, ToolSession};
 
 /// Lines longer than this (a runaway client) close the connection.
@@ -34,6 +36,10 @@ const CANCEL_GRACE: Duration = Duration::from_secs(1);
 const UNKNOWN_AGENT: &str = "Unknown agent";
 
 pub const SERVER_NAME: &str = "tether";
+
+/// What `tether status` asks for the counts behind its lines. Not a tool: agents have no use for
+/// it. A server that cannot answer says "Method not found", as one from before it does.
+pub const CAPACITY_METHOD: &str = "tether/capacity";
 
 /// Cancels `token` when the peer closes its end, so that calls still running (an approval
 /// waiting for the user, say) stop at once instead of when rmcp's drain timer runs out.
@@ -292,6 +298,23 @@ impl ServerHandler for Connection {
         ))
     }
 
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, McpError> {
+        if request.method == CAPACITY_METHOD
+            && let Some(capacity) = self.session.host().registry.capacity().await
+        {
+            return Ok(CustomResult::new(capacity));
+        }
+        Err(McpError::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            request.method,
+            None,
+        ))
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -317,9 +340,18 @@ impl ServerHandler for Connection {
             Ok(output) => Ok(CallToolResponse::Complete(result(output))),
             Err(ToolFailure::Invalid(message)) => Err(McpError::invalid_params(message, None)),
             Err(failure @ (ToolFailure::Failed(_) | ToolFailure::Denied(_))) => {
-                Ok(CallToolResponse::Complete(CallToolResult::error(vec![
-                    ContentBlock::text(failure.to_string()),
-                ])))
+                let message = failure.to_string();
+                let input = reach::missing_input(&message);
+                let mut result = CallToolResult::error(vec![ContentBlock::text(message)]);
+                // The input was missing and nothing was sent, so a script may call again.
+                result.structured_content = input.map(|input| {
+                    serde_json::json!({
+                        "code": "input_unavailable",
+                        "input": input.path,
+                        "retryable": true,
+                    })
+                });
+                Ok(CallToolResponse::Complete(result))
             }
             // rmcp drops the response to a cancelled request; this only reaches a peer that hung up.
             Err(ToolFailure::Cancelled) => Err(McpError::internal_error("Cancelled.", None)),

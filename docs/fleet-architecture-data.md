@@ -54,6 +54,7 @@ erDiagram
         INTEGER id PK
         INTEGER build_id FK
         TEXT author_id
+        TEXT session_id
         INTEGER expires_at
         TEXT file UK
     }
@@ -237,6 +238,10 @@ transaction. A database from a newer release is refused.
 | 8–9 | Build process name and package digest | Existing builds may lack either value. |
 | 10 | Report deadline and partial index | Older reports may have no negotiated deadline. |
 | 11 | Build uploader and recording author IDs | Preserve unknown legacy authorship. |
+| 12 | Interrupted booking requests | Only enough to recognize a request again. |
+| 13 | Digest of the repacked archive | Distinct from the digest of what was downloaded. |
+| 14 | Operational history, usage and alerts | Has its own retention. |
+| 15 | The device session of a recording | Older recordings name none. |
 
 For a new column, append a migration, define the meaning of missing values and
 exercise an old populated database. Reopening at the current version must preserve

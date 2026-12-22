@@ -82,9 +82,13 @@ fn anchor(tree: &Snapshot, item: &Element) -> Option<Value> {
     })
 }
 
+/// The control a tap at `point` lands on: the smallest one there. A picker wheel holds no other
+/// control, so when one is there too and is not the smallest, the two overlap and nothing in the
+/// tree says which is in front. The step then keeps the position and takes neither name.
 fn at_point(tree: &Snapshot, point: [f64; 2]) -> Option<&Element> {
-    let mut hit = None;
+    let mut hit: Option<&Element> = None;
     let mut area = f64::INFINITY;
+    let mut wheel = false;
     for item in &tree.elements {
         let Some(frame) = item.visible_frame.or(item.frame) else {
             continue;
@@ -101,6 +105,7 @@ fn at_point(tree: &Snapshot, point: [f64; 2]) -> Option<&Element> {
         {
             continue;
         }
+        wheel |= role_key(&item.role) == "pickerwheel";
         let size = frame.width * frame.height;
         if size < area {
             area = size;
@@ -109,7 +114,7 @@ fn at_point(tree: &Snapshot, point: [f64; 2]) -> Option<&Element> {
             hit = None;
         }
     }
-    hit
+    hit.filter(|item| !wheel || role_key(&item.role) == "pickerwheel")
 }
 
 fn fraction(tree: &Snapshot, point: [f64; 2]) -> Option<Value> {

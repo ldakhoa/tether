@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::net::IpAddr;
 
 use http::header::{self, HeaderMap, HeaderName};
@@ -13,16 +14,64 @@ const FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 /// trusted proxies after it.
 const MAX_CHAIN_ADDRESSES: usize = 16;
 
+/// Who sent a request, as log lines name them: the client, also behind a trusted proxy, and not
+/// the hub's own machine for what came through its tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sender {
+    /// None when a proxy in front of the hub did not say whose the request is.
+    client: Option<IpAddr>,
+    /// The trusted proxy that passed the request on, or the tunnel's end.
+    address: IpAddr,
+    tunnel: bool,
+}
+
+impl fmt::Display for Sender {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.client, self.tunnel) {
+            (Some(client), false) => write!(formatter, "{client}"),
+            (Some(client), true) => write!(formatter, "{client} through the tunnel"),
+            (None, true) => write!(formatter, "an unknown client through the tunnel"),
+            (None, false) => write!(
+                formatter,
+                "an unknown client behind the trusted proxy {}",
+                self.address
+            ),
+        }
+    }
+}
+
 pub(super) struct Peer<'a> {
     address: IpAddr,
     proxies: Option<&'a HashSet<IpAddr>>,
+    /// The hub's SSH tunnel: a proxy on another machine whose clients are never on this network.
+    tunnel: bool,
 }
 
 impl<'a> Peer<'a> {
+    pub(super) fn direct(address: IpAddr) -> Self {
+        Self {
+            address,
+            proxies: None,
+            tunnel: false,
+        }
+    }
+
+    /// A request through the hub's SSH tunnel. The HTTPS proxy on the tunnel's server is trusted
+    /// like one on loopback: it names the client in `X-Forwarded-For` (after the proxies in
+    /// `trusted`, if a chain has more), and the client is unknown when it does not.
+    pub(super) fn tunnel(trusted: &'a HashSet<IpAddr>) -> Self {
+        Self {
+            address: IpAddr::from([127, 0, 0, 1]),
+            proxies: Some(trusted),
+            tunnel: true,
+        }
+    }
+
     pub(super) fn new(address: IpAddr, trusted: &'a HashSet<IpAddr>) -> Self {
         Self {
             address,
             proxies: trusted.contains(&address).then_some(trusted),
+            tunnel: false,
         }
     }
 
@@ -32,6 +81,22 @@ impl<'a> Peer<'a> {
 
     pub(super) fn address(&self) -> IpAddr {
         self.address
+    }
+
+    pub(super) fn through_tunnel(&self) -> bool {
+        self.tunnel
+    }
+
+    /// Who sent the request with `headers`, for log lines.
+    pub(super) fn sender(&self, headers: &HeaderMap) -> Sender {
+        Sender {
+            client: match self.proxies {
+                Some(_) => self.forwarded_client(headers),
+                None => Some(self.address),
+            },
+            address: self.address,
+            tunnel: self.tunnel,
+        }
     }
 
     pub(super) fn client_ip(&self, headers: &HeaderMap) -> IpAddr {
@@ -50,6 +115,9 @@ impl<'a> Peer<'a> {
     }
 
     pub(super) fn video_link(&self, headers: &HeaderMap, https: bool) -> &'static str {
+        if self.tunnel {
+            return "external";
+        }
         let client = if self.proxies.is_some() {
             let Some(client) = self.forwarded_client(headers) else {
                 return "external";
@@ -348,5 +416,70 @@ mod tests {
         headers.insert(FORWARDED_HOST, "fleet.example.com:443".parse().unwrap());
         assert_eq!(peer.validate_host(&policy, &mut headers), Ok(()));
         assert_eq!(headers[header::HOST], "fleet.example.com:443");
+    }
+
+    #[test]
+    fn log_lines_name_the_client_and_never_the_hub_for_the_tunnel() {
+        let trusted = HashSet::from([ip("192.0.2.4")]);
+        let said = |peer: Peer, sent: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(sent) = sent {
+                headers.insert(FORWARDED_FOR, sent.parse().unwrap());
+            }
+            peer.sender(&headers).to_string()
+        };
+        let client = Some("127.0.0.1, 198.51.100.7");
+        assert_eq!(
+            said(Peer::tunnel(&trusted), client),
+            "198.51.100.7 through the tunnel"
+        );
+        assert_eq!(
+            said(Peer::tunnel(&trusted), None),
+            "an unknown client through the tunnel"
+        );
+        let proxy = || Peer::new(ip("192.0.2.4"), &trusted);
+        assert_eq!(said(proxy(), client), "198.51.100.7");
+        for unknown in [None, Some("not an address")] {
+            assert_eq!(
+                said(proxy(), unknown),
+                "an unknown client behind the trusted proxy 192.0.2.4"
+            );
+        }
+        // Nobody else can name another client.
+        let stranger = Peer::new(ip("192.0.2.5"), &trusted);
+        assert_eq!(said(stranger, client), "192.0.2.5");
+        assert_eq!(said(Peer::direct(ip("192.0.2.4")), client), "192.0.2.4");
+    }
+
+    #[test]
+    fn the_tunnel_is_a_trusted_proxy_that_is_never_local() {
+        let trusted = HashSet::new();
+        let peer = Peer::tunnel(&trusted);
+        let mut headers = HeaderMap::new();
+        assert!(!peer.direct_loopback());
+        assert_eq!(peer.client(&headers), Client::Unknown);
+        assert_eq!(peer.video_link(&headers, true), "external");
+        headers.insert(FORWARDED_FOR, "127.0.0.1, 198.51.100.7".parse().unwrap());
+        assert_eq!(peer.client(&headers), Client::from(ip("198.51.100.7")));
+        // Even a client on the server's own network or loopback gets the external video link.
+        for client in ["127.0.0.1", "192.168.1.4", "10.0.0.2"] {
+            headers.insert(FORWARDED_FOR, client.parse().unwrap());
+            assert_eq!(peer.video_link(&headers, true), "external", "{client}");
+            assert!(!peer.direct_loopback());
+        }
+        // Only the public host, even for a loopback name.
+        let policy = OriginPolicy::new(Origin::parse("https://fleet.example.com"));
+        for host in ["localhost", "127.0.0.1:48640", "other.example.com"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, host.parse().unwrap());
+            assert_eq!(
+                peer.validate_host(&policy, &mut headers),
+                Err(header::HOST),
+                "{host}"
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "fleet.example.com".parse().unwrap());
+        assert_eq!(peer.validate_host(&policy, &mut headers), Ok(()));
     }
 }

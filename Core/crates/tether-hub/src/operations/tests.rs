@@ -1,0 +1,988 @@
+//! Tests of the event history, the usage figures and the writer that keeps them.
+
+use std::collections::HashSet;
+
+use rusqlite::Connection;
+
+use super::bookings::{Ending, Facts};
+use super::usage::{self, Grant, GroupBy};
+use super::{LogLevel, Settings, events};
+use crate::fleet::Shared;
+use crate::history::{History, MIGRATIONS, migrate};
+use crate::journal::{
+    CSV_HEADER, Detail, EXPIRED_CURSOR, Event, FOREIGN_CURSOR, Journal, Options, QUEUE_LIMIT,
+    Record, csv_line,
+};
+use crate::origin::OriginPolicy;
+use crate::store::StateDir;
+
+fn database() -> Connection {
+    let mut database = Connection::open_in_memory().unwrap();
+    migrate(&mut database).unwrap();
+    database
+}
+
+fn record(at: i64, event: Event, detail: Detail) -> Record {
+    Record {
+        at,
+        event,
+        connection: None,
+        detail,
+        repeated: 0,
+    }
+}
+
+fn stream(database: &Connection) -> String {
+    database
+        .query_row("SELECT stream FROM ops_stream", [], |row| row.get(0))
+        .unwrap()
+}
+
+fn options(after: Option<String>) -> Options {
+    Options::parse(Some("2"), None, after.as_deref(), false).unwrap()
+}
+
+#[test]
+fn journal_collapses_repeats_within_a_minute_into_one_row() {
+    let journal = Journal::default();
+    for _ in 0..5 {
+        journal.record_detail(
+            Event::Refused,
+            None,
+            Detail::mac("mac-1", None).reason("removed"),
+        );
+    }
+    journal.record_detail(
+        Event::Refused,
+        None,
+        Detail::mac("mac-2", None).reason("removed"),
+    );
+    // Before the minute is over only the first of each is written.
+    let now = crate::fleet::now();
+    let first = journal.take(Some(now));
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(first.iter().all(|record| record.repeated == 0));
+    // Once it is over, one row says how many more times it happened.
+    let summary = journal.take(Some(now + super::super::journal::COLLAPSE_SECONDS));
+    assert_eq!(summary.len(), 1, "{summary:?}");
+    assert_eq!(summary[0].repeated, 4);
+    assert_eq!(summary[0].detail.mac.as_deref(), Some("mac-1"));
+    // As the hub stops, nothing is held back.
+    journal.record_detail(
+        Event::Refused,
+        None,
+        Detail::mac("mac-1", None).reason("removed"),
+    );
+    journal.record_detail(
+        Event::Refused,
+        None,
+        Detail::mac("mac-1", None).reason("removed"),
+    );
+    let last = journal.take(None);
+    assert_eq!(last.iter().map(|r| r.repeated).collect::<Vec<_>>(), [0, 1]);
+}
+
+#[test]
+fn journal_queue_is_bounded_and_counts_what_did_not_fit() {
+    let journal = Journal::default();
+    for n in 0..QUEUE_LIMIT as i64 + 10 {
+        journal.record_detail(Event::Connected, None, Detail::default().number(n));
+    }
+    let records = journal.take(Some(crate::fleet::now()));
+    assert_eq!(records.len(), QUEUE_LIMIT + 1);
+    let dropped = records.last().unwrap();
+    assert_eq!(dropped.event, Event::Dropped);
+    assert_eq!(dropped.detail.number, Some(10));
+    // What could not be written goes back ahead of newer events, within the bound.
+    journal.record_detail(Event::Stopping, None, Detail::default());
+    journal.restore(records);
+    let again = journal.take(Some(crate::fleet::now()));
+    assert_eq!(again.len(), QUEUE_LIMIT + 1);
+    assert_eq!(again[0].detail.number, Some(0));
+    assert_eq!(again.last().unwrap().event, Event::Dropped);
+    assert_eq!(again.last().unwrap().detail.number, Some(11));
+}
+
+#[test]
+fn events_page_by_cursor_and_refuse_foreign_and_expired_cursors() {
+    let database = database();
+    let records: Vec<Record> = (0..5)
+        .map(|n| {
+            record(
+                1_000 + n,
+                Event::Connected,
+                Detail::mac("mac-1", Some("Studio")).number(n),
+            )
+        })
+        .collect();
+    events::insert(&database, &records).unwrap();
+    let (page, stream_id) = events::select(&database, &options(None)).unwrap();
+    assert_eq!(stream_id, stream(&database));
+    assert_eq!(page.entries.len(), 2);
+    assert!(page.truncated);
+    assert_eq!(page.cursor, format!("{stream_id}:5"));
+
+    let (first, _) = events::select(&database, &options(Some(format!("{stream_id}:0")))).unwrap();
+    assert_eq!(
+        first
+            .entries
+            .iter()
+            .map(|e| e.sequence())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(first.more);
+    let (next, _) = events::select(&database, &options(Some(first.cursor.clone()))).unwrap();
+    assert_eq!(
+        next.entries
+            .iter()
+            .map(|e| e.sequence())
+            .collect::<Vec<_>>(),
+        [3, 4]
+    );
+
+    let foreign = format!("{}:1", "0".repeat(16));
+    assert_eq!(
+        events::select(&database, &options(Some(foreign))).unwrap_err(),
+        events::SelectError::Cursor(FOREIGN_CURSOR)
+    );
+    let ahead = format!("{stream_id}:99");
+    assert_eq!(
+        events::select(&database, &options(Some(ahead))).unwrap_err(),
+        events::SelectError::Cursor(FOREIGN_CURSOR)
+    );
+    // Retention by age removes the first rows; a cursor before them has expired.
+    events::prune(&database, 1_003 + 86_400, 1).unwrap();
+    assert_eq!(
+        events::select(&database, &options(Some(format!("{stream_id}:1")))).unwrap_err(),
+        events::SelectError::Cursor(EXPIRED_CURSOR)
+    );
+    let (rest, _) = events::select(&database, &options(Some(format!("{stream_id}:3")))).unwrap();
+    assert_eq!(rest.entries[0].sequence(), 4);
+}
+
+#[test]
+fn events_filter_by_event_and_by_mac_id_or_label() {
+    let database = database();
+    events::insert(
+        &database,
+        &[
+            record(10, Event::Connected, Detail::mac("mac-1", Some("Studio"))),
+            record(
+                11,
+                Event::Disconnected,
+                Detail::mac("mac-1", Some("Studio")),
+            ),
+            record(12, Event::Connected, Detail::mac("mac-2", Some("Desk"))),
+            record(13, Event::Started, Detail::default()),
+        ],
+    )
+    .unwrap();
+    let select = |event: Option<&str>, host: Option<&str>| {
+        let query = Options::default().filters(event, host, false).unwrap();
+        events::select(&database, &query)
+            .unwrap()
+            .0
+            .entries
+            .iter()
+            .map(|entry| entry.sequence())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(select(Some("worker.connected"), None), [1, 3]);
+    assert_eq!(select(None, Some("mac-1")), [1, 2]);
+    assert_eq!(select(None, Some("Desk")), [3]);
+    assert_eq!(select(Some("worker.connected"), Some("Studio")), [1]);
+    assert!(
+        Options::default()
+            .filters(Some("no.such"), None, false)
+            .is_err()
+    );
+    assert!(
+        Options::default()
+            .filters(Some("unknown"), None, false)
+            .is_err()
+    );
+}
+
+#[test]
+fn events_keep_at_most_the_row_limit() {
+    let database = database();
+    let batch: Vec<Record> = (0..1000)
+        .map(|n| record(n, Event::Connected, Detail::default()))
+        .collect();
+    for _ in 0..(events::MAX_ROWS / 1000 + 2) {
+        events::insert(&database, &batch).unwrap();
+    }
+    let count: i64 = database
+        .query_row("SELECT count(*) FROM ops_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, events::MAX_ROWS);
+    let oldest: i64 = database
+        .query_row("SELECT min(id) FROM ops_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(oldest, 2001);
+}
+
+#[test]
+fn the_migration_keeps_older_data_and_starts_an_empty_history() {
+    let mut database = Connection::open_in_memory().unwrap();
+    let previous = MIGRATIONS
+        .iter()
+        .position(|step| step.contains("CREATE TABLE ops_stream"))
+        .unwrap();
+    for migration in &MIGRATIONS[..previous] {
+        database.execute_batch(migration).unwrap();
+    }
+    database
+        .pragma_update(None, "user_version", previous as i64)
+        .unwrap();
+    database
+        .execute_batch("INSERT INTO apps(name, created_at) VALUES('Lakeside', 10);")
+        .unwrap();
+    migrate(&mut database).unwrap();
+    migrate(&mut database).unwrap();
+    let apps: i64 = database
+        .query_row("SELECT count(*) FROM apps", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(apps, 1);
+    assert!(crate::journal::valid_stream(&stream(&database)));
+    let (page, _) = events::select(&database, &Options::default()).unwrap();
+    assert!(page.entries.is_empty());
+    assert!(!page.truncated);
+}
+
+#[test]
+fn csv_cells_cannot_become_formulas() {
+    let line = csv_line(&[
+        "=SUM(A1)",
+        "+1",
+        "-2",
+        "@cmd",
+        "\tx",
+        "\u{1b}]0;x\u{7}\u{9b}\n",
+        "a,b",
+        "say \"hi\"",
+        "plain",
+    ]);
+    assert_eq!(
+        line,
+        "'=SUM(A1),'+1,'-2,'@cmd,?x,?]0;x???,\"a,b\",\"say \"\"hi\"\"\",plain"
+    );
+    assert_eq!(csv_line(CSV_HEADER).split(',').count(), CSV_HEADER.len());
+}
+
+fn grant(ended: i64, host: &str, token: &str, queue: u64, ready: u64) -> Grant {
+    Grant {
+        started: ended - 60,
+        ended,
+        facts: Facts {
+            booking: format!("{ended}-booking"),
+            host: host.into(),
+            device: "device-1".into(),
+            model: Some("iPhone 17".into()),
+            platform: Some("ios".into()),
+            token: Some(token.into()),
+            member: Some("member-1".into()),
+            ..Facts::default()
+        },
+        outcome: "ended",
+        reason: "ended",
+        ending: Ending {
+            outcome: "ended",
+            queue_ms: Some(queue),
+            ready_ms: Some(ready),
+            ..Ending::default()
+        },
+        held_ms: 60_000,
+    }
+}
+
+#[test]
+fn percentiles_need_five_samples() {
+    assert_eq!(usage::percentiles(vec![1, 2, 3, 4]).p50, None);
+    let figures = usage::percentiles(vec![10, 50, 20, 40, 30, 60, 70, 80, 90, 100]);
+    assert_eq!(
+        (figures.samples, figures.p50, figures.p90),
+        (10, Some(50), Some(90))
+    );
+}
+
+#[test]
+fn usage_groups_bookings_device_time_and_refusals() {
+    let database = database();
+    let grants: Vec<Grant> = (0..6)
+        .map(|n| {
+            grant(
+                1_000 + n,
+                if n < 5 { "mac-1" } else { "mac-2" },
+                "token-1",
+                n as u64 * 100,
+                2_000,
+            )
+        })
+        .collect();
+    usage::insert(
+        &database,
+        &grants,
+        &[
+            ((0, "token-1".into(), "busy"), 3),
+            ((0, "-".into(), "no-token"), 1),
+        ],
+    )
+    .unwrap();
+    let summary = usage::summary(&database, 0, GroupBy::Mac).unwrap();
+    assert_eq!(summary["total"]["bookings"], 6);
+    assert_eq!(summary["total"]["device_ms"], 360_000);
+    assert_eq!(summary["total"]["refusals"], 4);
+    assert_eq!(summary["refusalReasons"]["busy"], 3);
+    // The total is nobody's: it names no Mac.
+    assert_eq!(summary["total"]["key"], serde_json::Value::Null);
+    let groups = summary["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["key"], "mac-1");
+    assert_eq!(groups[0]["connect_ms"]["p50"], 2_000);
+    // One sample is too few to say anything about.
+    assert_eq!(groups[1]["connect_ms"]["p50"], serde_json::Value::Null);
+    let csv = usage::csv(&summary, GroupBy::Mac);
+    let row = csv.lines().nth(2).unwrap();
+    assert!(row.ends_with(",,"), "an unknown figure is empty: {row}");
+
+    let by_token = usage::summary(&database, 0, GroupBy::Token).unwrap();
+    let keys: Vec<_> = by_token["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| (group["key"].clone(), group["refusals"].clone()))
+        .collect();
+    assert!(keys.contains(&(serde_json::json!("token-1"), serde_json::json!(3))));
+    assert!(keys.contains(&(serde_json::Value::Null, serde_json::json!(1))));
+
+    let history = usage::token_history(&database, "token-1", 0).unwrap();
+    assert_eq!(history["grants"], 6);
+    assert_eq!(history["refusals"]["busy"], 3);
+
+    // Retention by age.
+    usage::prune(&database, 1_003 + 86_400, 1).unwrap();
+    assert_eq!(
+        usage::summary(&database, 0, GroupBy::Mac).unwrap()["total"]["bookings"],
+        3
+    );
+}
+
+#[test]
+fn usage_queue_and_refusal_keys_are_bounded() {
+    let mut pending = usage::Pending::default();
+    for n in 0..1100 {
+        pending.grant(grant(n, "mac-1", "token-1", 1, 1));
+        pending.refusal(n, Some("token-1"), "busy");
+    }
+    let (grants, refusals) = pending.take();
+    assert_eq!(grants.len(), 1024);
+    assert_eq!(refusals.len(), 1024);
+    assert_eq!(pending.dropped, 76 + 76);
+}
+
+#[test]
+fn durations_and_settings_are_checked() {
+    assert_eq!(usage::parse_since("90m"), Ok(5_400));
+    assert_eq!(usage::parse_since("7d"), Ok(604_800));
+    for bad in ["", "7", "0d", "401d", "1w", "-1h", "1.5h", "7д", "д"] {
+        assert!(usage::parse_since(bad).is_err(), "{bad}");
+    }
+    assert!(Settings::parse(Some("0"), None, None).is_err());
+    assert!(Settings::parse(Some("366"), None, None).is_err());
+    assert!(Settings::parse(None, Some("401"), None).is_err());
+    assert!(Settings::parse(None, None, Some("verbose")).is_err());
+    let settings = Settings::parse(Some("365"), Some("400"), Some("debug")).unwrap();
+    assert_eq!((settings.event_days, settings.usage_days), (365, 400));
+}
+
+fn shared(folder: &std::path::Path) -> Shared {
+    Shared::new(
+        StateDir::open(folder).unwrap(),
+        History::open(folder, crate::fleet::now()).unwrap(),
+        OriginPolicy::new(None),
+        HashSet::new(),
+        None,
+        crate::fleet::FleetRules::default(),
+    )
+    .unwrap()
+}
+
+fn rows(shared: &Shared) -> Vec<String> {
+    let database = shared.history.database();
+    let mut query = database
+        .prepare("SELECT event FROM ops_events ORDER BY id")
+        .unwrap();
+    query
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn a_failing_database_keeps_events_in_memory_and_says_so_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    let journal = &shared.notices.events;
+    journal.record(Event::Started, None);
+    super::write(&shared, Some(crate::fleet::now()), false);
+    assert_eq!(rows(&shared), ["hub.started"]);
+
+    shared
+        .history
+        .database()
+        .execute_batch("ALTER TABLE ops_events RENAME TO ops_events_away")
+        .unwrap();
+    journal.record(Event::Connected, None);
+    let (_, lines) = crate::capture_log(|| {
+        super::write(&shared, Some(crate::fleet::now()), false);
+        journal.record(Event::Disconnected, None);
+        super::write(&shared, Some(crate::fleet::now()), false);
+    });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("could not write the event history"),
+        "{lines:?}"
+    );
+
+    shared
+        .history
+        .database()
+        .execute_batch("ALTER TABLE ops_events_away RENAME TO ops_events")
+        .unwrap();
+    let (_, lines) = crate::capture_log(|| {
+        super::write(&shared, Some(crate::fleet::now()), false);
+        super::write(&shared, Some(crate::fleet::now()), false);
+    });
+    assert_eq!(lines, ["writing the event history works again"]);
+    assert_eq!(
+        rows(&shared),
+        [
+            "hub.started",
+            "worker.connected",
+            "events.failed",
+            "worker.disconnected",
+            "events.recovered"
+        ]
+    );
+}
+
+/// `--log-level error` hides what the hub does, never what went wrong.
+#[test]
+fn failures_are_logged_at_every_level() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    let (_, lines) = crate::capture_log_at(LogLevel::Error, || {
+        crate::log("the hub did something");
+        std::fs::write(folder.path().join("hub.json"), "{").unwrap();
+        shared.refresh();
+        let _ = crate::library::Error::from(std::io::Error::other("disk full"));
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("could not read the fleet"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("Could not access a library file"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn events_and_usage_outlive_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let cursor = {
+        let shared = shared(folder.path());
+        shared.notices.events.record(Event::Started, None);
+        shared.operations.refused(Some("token-1"), "busy");
+        super::write(&shared, None, false);
+        let (page, _) = events::select(&shared.history.database(), &Options::default()).unwrap();
+        page.cursor
+    };
+    let shared = shared(folder.path());
+    shared.notices.events.record(Event::Stopping, None);
+    super::write(&shared, None, false);
+    let query = Options::parse(None, None, Some(&cursor), false).unwrap();
+    let (page, _) = events::select(&shared.history.database(), &query).unwrap();
+    assert_eq!(page.entries.len(), 1);
+    let summary = usage::summary(&shared.history.database(), 0, GroupBy::Token).unwrap();
+    assert_eq!(summary["total"]["refusals"], 1);
+}
+
+#[test]
+fn events_and_usage_are_saved_together_and_never_twice() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    shared.notices.events.record(Event::Started, None);
+    shared.operations.refused(Some("token-1"), "busy");
+    let rename = |from: &str, to: &str| {
+        shared
+            .history
+            .database()
+            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .unwrap();
+    };
+    // The usage rows cannot be saved, after the events could have been.
+    rename("usage_refusals", "usage_refusals_away");
+    crate::capture_log(|| super::write(&shared, None, false));
+    assert!(rows(&shared).is_empty());
+    assert!(shared.operations.failing());
+    rename("usage_refusals_away", "usage_refusals");
+    crate::capture_log(|| {
+        super::write(&shared, None, false);
+        super::write(&shared, None, false);
+    });
+    assert_eq!(
+        rows(&shared),
+        ["hub.started", "events.failed", "events.recovered"]
+    );
+    let summary = usage::summary(&shared.history.database(), 0, GroupBy::Token).unwrap();
+    assert_eq!(summary["total"]["refusals"], 1);
+}
+
+#[test]
+fn a_failed_prune_is_reported_and_puts_nothing_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    shared.notices.events.record(Event::Started, None);
+    shared.operations.refused(Some("token-1"), "busy");
+    shared
+        .history
+        .database()
+        .execute_batch(
+            "CREATE TRIGGER refuse_delete BEFORE DELETE ON usage_grants
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;
+             INSERT INTO usage_grants (started, ended, host_id, outcome, reason)
+                 VALUES (0, 0, 'mac-1', 'ended', 'ended');",
+        )
+        .unwrap();
+    let (_, lines) = crate::capture_log(|| super::write(&shared, None, true));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(shared.operations.failing());
+    shared
+        .history
+        .database()
+        .execute_batch("DROP TRIGGER refuse_delete")
+        .unwrap();
+    crate::capture_log(|| {
+        super::write(&shared, None, true);
+        super::write(&shared, None, true);
+    });
+    assert_eq!(
+        rows(&shared),
+        ["hub.started", "events.failed", "events.recovered"]
+    );
+    let summary = usage::summary(&shared.history.database(), 0, GroupBy::Token).unwrap();
+    assert_eq!(summary["total"]["refusals"], 1);
+}
+
+#[test]
+fn refusals_with_ever_new_booking_ids_collapse_into_one_row() {
+    let journal = Journal::default();
+    for n in 0..3000 {
+        journal.record_detail(
+            Event::BookingRejected,
+            None,
+            Detail::default()
+                .booking(&format!("1700000000-{n:08}"))
+                .actor(Some("token-1"))
+                .reason("limit-reached"),
+        );
+    }
+    for seconds in [60, 120, 180] {
+        journal.record_detail(
+            Event::BookingRenewed,
+            None,
+            Detail::default().booking("1700000000-a").number(seconds),
+        );
+    }
+    let now = crate::fleet::now();
+    let first = journal.take(Some(now));
+    assert_eq!(first.len(), 2, "{first:?}");
+    // The first row keeps the ID and the number.
+    assert_eq!(
+        first[0].detail.booking.as_deref(),
+        Some("1700000000-00000000")
+    );
+    assert_eq!(first[1].detail.number, Some(60));
+    let summary = journal.take(Some(now + crate::journal::COLLAPSE_SECONDS));
+    assert_eq!(summary.len(), 2, "{summary:?}");
+    let rejected = summary
+        .iter()
+        .find(|record| record.event == Event::BookingRejected)
+        .unwrap();
+    assert_eq!(rejected.repeated, 2999);
+    assert_eq!(rejected.detail.booking, None);
+    assert_eq!(rejected.detail.actor.as_deref(), Some("token-1"));
+    let renewed = summary
+        .iter()
+        .find(|record| record.event == Event::BookingRenewed)
+        .unwrap();
+    assert_eq!((renewed.repeated, renewed.detail.number), (2, None));
+}
+
+#[test]
+fn recent_figures_and_token_history_read_the_newest_rows() {
+    let database = database();
+    // More rows than either query reads, the newest of them slow.
+    let grants: Vec<Grant> = (0..10_005)
+        .map(|n| {
+            grant(
+                n,
+                "mac-1",
+                "token-1",
+                1,
+                if n >= 10_000 { 9_000 } else { 1_000 },
+            )
+        })
+        .collect();
+    usage::insert(&database, &grants, &[]).unwrap();
+    let (values, last) = usage::connect_times(&database, "mac-1", "iPhone 17", 0).unwrap();
+    assert_eq!(values.len(), 10_000);
+    assert_eq!(last, Some(9_000));
+    assert_eq!(values.iter().filter(|value| **value == 9_000).count(), 5);
+}
+
+#[test]
+fn status_says_when_the_event_history_is_failing() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    assert_eq!(super::history_warning(&serde_json::json!({})), None);
+    shared
+        .history
+        .database()
+        .execute_batch("ALTER TABLE ops_events RENAME TO ops_events_away")
+        .unwrap();
+    shared.notices.events.record(Event::Started, None);
+    crate::capture_log(|| super::write(&shared, None, false));
+    let status = serde_json::json!({"eventHistory": {"failing": shared.operations.failing()}});
+    assert_eq!(
+        super::history_warning(&status),
+        Some(super::HISTORY_FAILING)
+    );
+}
+
+#[test]
+fn a_macs_event_keeps_its_own_time_within_the_time_it_was_away() {
+    use super::host_events::dated;
+    let now = 1_800_000_000;
+    // Kept while away: its own time stands, from the end of the last connection on.
+    assert_eq!(dated(now - 600, Some(now - 3600), now), now - 600);
+    // Not before the last connection ended, nor in the future.
+    assert_eq!(dated(now - 7200, Some(now - 3600), now), now - 3600);
+    assert_eq!(dated(now + 60, Some(now - 3600), now), now);
+    // At most a day back, and a Mac the hub never saw before gets now.
+    assert_eq!(
+        dated(now - 3 * 86_400, Some(now - 2 * 86_400), now),
+        now - 86_400
+    );
+    assert_eq!(dated(now - 600, None, now), now);
+}
+
+/// Fills a history at its row limits: `events::MAX_ROWS` events, a few of them disconnections,
+/// and `usage::MAX_GRANT_ROWS` bookings under one token.
+fn full_history(folder: &std::path::Path) -> History {
+    let history = History::open(folder, crate::fleet::now()).unwrap();
+    {
+        let mut database = history.database();
+        let transaction = database.transaction().unwrap();
+        for batch in 0..events::MAX_ROWS / 1000 {
+            let records: Vec<Record> = (0..1000)
+                .map(|n| {
+                    let event = if n == 0 {
+                        Event::Disconnected
+                    } else {
+                        Event::Connected
+                    };
+                    record(
+                        batch * 1000 + n,
+                        event,
+                        Detail::mac("mac-1", Some("Studio")),
+                    )
+                })
+                .collect();
+            events::insert(&transaction, &records).unwrap();
+        }
+        for batch in 0..usage::MAX_GRANT_ROWS / 1000 {
+            let grants: Vec<Grant> = (0..1000)
+                .map(|n| grant(100 + batch * 1000 + n, "mac-1", "token-1", 10, 20))
+                .collect();
+            usage::insert(&transaction, &grants, &[]).unwrap();
+        }
+        transaction.commit().unwrap();
+    }
+    history
+}
+
+#[test]
+fn a_long_read_leaves_the_database_free_for_bookings() {
+    let folder = tempfile::tempdir().unwrap();
+    let history = History::open(folder.path(), crate::fleet::now()).unwrap();
+    let reader = history.reader();
+    assert!(matches!(reader, crate::history::Reader::Own(_)));
+    // The read holds its snapshot open the way a long page does.
+    let _read = reader.unchecked_transaction().unwrap();
+    let count: i64 = reader
+        .query_row("SELECT count(*) FROM usage_grants", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    // A booking ending meanwhile is written at once, on the connection bookings use.
+    let history = &history;
+    std::thread::scope(|scope| {
+        let (done, finished) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            usage::insert(
+                &history.database(),
+                &[grant(500, "mac-1", "token-1", 1, 1)],
+                &[],
+            )
+            .unwrap();
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the booking waited for the read");
+    });
+    // The long-read connection cannot write.
+    assert!(reader.execute("DELETE FROM usage_grants", []).is_err());
+}
+
+#[tokio::test]
+async fn a_long_read_waits_for_the_one_before_it_without_a_thread() {
+    use std::time::Duration;
+    let folder = tempfile::tempdir().unwrap();
+    let history = History::open(folder.path(), crate::fleet::now()).unwrap();
+    let first = history.turn().await;
+    let waiting = history.turn();
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+            .await
+            .is_err()
+    );
+    drop(first);
+    let second = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    assert!(second.is_ok_and(|turn| turn.is_some()));
+}
+
+/// Measures the long reads at the row limits, and a booking written while each runs, through
+/// the connection bookings use and through the separate reader. Run with
+/// `cargo test -p tether-hub -- --ignored --nocapture long_reads_at_the_row_limits`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn long_reads_at_the_row_limits() {
+    use std::time::{Duration, Instant};
+    let folder = tempfile::tempdir().unwrap();
+    let history = full_history(folder.path());
+    let filtered = Options::default()
+        .filters(Some("worker.disconnected"), None, false)
+        .unwrap();
+    type Read = Box<dyn Fn(&Connection) + Sync>;
+    let reads: [(&str, Read); 3] = [
+        (
+            "events::select, filter worker.disconnected",
+            Box::new(move |database: &Connection| {
+                events::select(database, &filtered).unwrap();
+            }),
+        ),
+        (
+            "usage::summary, all rows by token",
+            Box::new(|database: &Connection| {
+                usage::summary(database, 0, GroupBy::Token).unwrap();
+            }),
+        ),
+        (
+            "usage::token_history, all rows",
+            Box::new(|database: &Connection| {
+                usage::token_history(database, "token-1", 0).unwrap();
+            }),
+        ),
+    ];
+    let history = &history;
+    let mut ended = 1_000_000;
+    for (name, read) in &reads {
+        for separate in [false, true] {
+            ended += 1;
+            let booking = grant(ended, "mac-2", "token-2", 1, 1);
+            let (read_time, write_time) = std::thread::scope(|scope| {
+                let started = Instant::now();
+                let reading = scope.spawn(move || {
+                    if separate {
+                        read(&history.reader());
+                    } else {
+                        read(&history.database());
+                    }
+                    started.elapsed()
+                });
+                std::thread::sleep(Duration::from_millis(5));
+                let writing = Instant::now();
+                usage::insert(&history.database(), std::slice::from_ref(&booking), &[]).unwrap();
+                let write_time = writing.elapsed();
+                (reading.join().unwrap(), write_time)
+            });
+            println!(
+                "{name} | {} | read {:.1} ms | booking written during it {:.1} ms",
+                if separate {
+                    "separate reader"
+                } else {
+                    "shared connection"
+                },
+                read_time.as_secs_f64() * 1000.0,
+                write_time.as_secs_f64() * 1000.0,
+            );
+        }
+    }
+}
+
+/// Reports of `mac`, as its connections number `connection` and up would send them.
+fn sender(mac: &str, connection: u64) -> super::host_events::Sender<'_> {
+    super::host_events::Sender {
+        mac,
+        label: "Studio Mac",
+        connection,
+        previous_end: None,
+    }
+}
+
+fn numbers(journal: &Journal, wanted: Event) -> Vec<Option<i64>> {
+    journal
+        .kept()
+        .into_iter()
+        .filter(|(event, ..)| *event == wanted)
+        .map(|(_, _, detail)| detail.number)
+        .collect()
+}
+
+#[test]
+fn a_mac_that_reports_dropped_events_all_the_time_makes_two_events_a_minute() {
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let start = tokio::time::Instant::now();
+    // A new connection every thousand reports, each report with a number of its own.
+    for n in 0..10_000_u32 {
+        let from = sender("mac-1", u64::from(n / 1000));
+        reports.receive(&journal, &from, Vec::new(), n + 1, start);
+    }
+    assert_eq!(numbers(&journal, Event::WorkerDropped), [Some(1)]);
+    reports.close(&journal, Some(start + std::time::Duration::from_secs(59)));
+    assert_eq!(numbers(&journal, Event::WorkerDropped).len(), 1);
+    // The rest of the minute is added up: 2 + 3 + … + 10,000.
+    let over = start + std::time::Duration::from_secs(60);
+    reports.close(&journal, Some(over));
+    assert_eq!(
+        numbers(&journal, Event::WorkerDropped),
+        [Some(1), Some(50_004_999)]
+    );
+    // The next minute starts again, and a hub that stops writes what it counted so far.
+    for _ in 0..3 {
+        reports.receive(&journal, &sender("mac-1", 11), Vec::new(), 4, over);
+    }
+    reports.close(&journal, None);
+    assert_eq!(
+        numbers(&journal, Event::WorkerDropped)[2..],
+        [Some(4), Some(8)]
+    );
+}
+
+#[test]
+fn connecting_again_does_not_let_a_mac_report_more_events_a_minute() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let start = tokio::time::Instant::now();
+    let report = |count: usize| -> Vec<HostEvent> {
+        let event = HostEvent {
+            event: HostEventKind::WorkerPressure,
+            at: crate::fleet::now(),
+            device: None,
+            reason: Some("critical".into()),
+            count: None,
+        };
+        vec![event; count]
+    };
+    for connection in 0..4 {
+        reports.receive(&journal, &sender("mac-1", connection), report(50), 0, start);
+    }
+    // Another Mac has a minute of its own.
+    reports.receive(&journal, &sender("mac-2", 9), report(50), 0, start);
+    let taken = |mac: &str| {
+        let kept = journal.kept();
+        let of_mac = kept.iter().filter(|(event, _, detail)| {
+            *event == Event::MemoryPressure && detail.mac.as_deref() == Some(mac)
+        });
+        of_mac.count()
+    };
+    assert_eq!((taken("mac-1"), taken("mac-2")), (120, 50));
+    assert!(numbers(&journal, Event::WorkerLimited).is_empty());
+    // The next report after the minute closes it, if the writer did not.
+    let later = start + std::time::Duration::from_secs(61);
+    reports.receive(&journal, &sender("mac-1", 5), report(1), 0, later);
+    assert_eq!(numbers(&journal, Event::WorkerLimited), [Some(80)]);
+    assert_eq!(taken("mac-1"), 121);
+}
+
+#[test]
+fn connect_figures_do_not_count_the_bookings_below_the_minimum() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    let now = crate::fleet::now();
+    let read = |mac: &str, bookings: i64| {
+        let grants: Vec<_> = (0..bookings)
+            .map(|n| grant(now - n, mac, "token-1", 100, 1000))
+            .collect();
+        usage::insert(&shared.history.database(), &grants, &[]).unwrap();
+        usage::connect_figures(&shared, mac, "iPhone 17")
+    };
+    // None and four look the same.
+    let none = read("mac-0", 0);
+    assert_eq!(none, read("mac-4", 4));
+    assert!(none["recent"]["samples"].is_null() && none["week"]["samples"].is_null());
+    assert_eq!(none["minimumSamples"], 5);
+    let five = read("mac-5", 5);
+    assert_eq!(five["recent"]["samples"], 5, "{five}");
+    assert_eq!(five["week"]["samples"], 5, "{five}");
+    assert!(five["week"]["p50"].is_number(), "{five}");
+}
+
+#[test]
+fn a_baseline_event_keeps_the_name_and_version_and_no_other_event_may_carry_one() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+    let journal = Journal::default();
+    let reports = super::host_events::Reports::default();
+    let long = format!("{}@4294967295", "a".repeat(48));
+    let event = |event, reason: &str, count| HostEvent {
+        event,
+        at: crate::fleet::now(),
+        device: None,
+        reason: Some(reason.into()),
+        count,
+    };
+    let sent = vec![
+        event(HostEventKind::BaselineSaved, &long, None),
+        event(HostEventKind::SettleEnded, "shop@1", Some(42)),
+        event(HostEventKind::BaselineStale, "/Users/someone", None),
+        event(HostEventKind::Crashed, "shop@1", None),
+    ];
+    let now = tokio::time::Instant::now();
+    reports.receive(&journal, &sender("mac-1", 1), sent, 0, now);
+    let kept: Vec<_> = journal
+        .kept()
+        .into_iter()
+        .map(|(event, _, detail)| (event.name(), detail.reason, detail.number))
+        .collect();
+    let row = |name: &str, reason: Option<&str>, number| {
+        (name.to_owned(), reason.map(str::to_owned), number)
+    };
+    assert_eq!(
+        kept,
+        [
+            row("baseline.saved", Some(&long), None),
+            row("seed.settle_ended", Some("shop@1"), Some(42)),
+            row("baseline.stale", None, None),
+            row("device.crash-detected", None, None),
+        ]
+    );
+}

@@ -498,6 +498,8 @@ async fn passes_on_only_its_own_copy_of_a_macs_settings() {
     assert!(settings.get("fleetQA").is_none());
     assert!(settings.get("fleetCapture").is_none());
     assert_eq!(settings["fleetVideoLink"], "local");
+    // The default `recording-limit`, 512 MiB.
+    assert_eq!(settings["fleetMaxRecordingBytes"], 512 * 1024 * 1024);
     assert_eq!(answer.body, settings.to_string().as_bytes());
     assert_eq!(answer.header("content-type").unwrap(), "application/json");
     assert_eq!(answer.header("x-content-type-options").unwrap(), "nosniff");
@@ -709,6 +711,8 @@ async fn says_so_when_started_without_the_page() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        settings: Default::default(),
+        operations: Default::default(),
     })
     .await;
     match refused {
@@ -776,18 +780,24 @@ async fn holds_back_a_mac_that_sends_faster_than_the_browser_reads() {
         .unwrap();
     socket.next().await.unwrap().unwrap();
     // The browser stops reading. What the Mac managed to send stalls at what the sockets on the
-    // way hold, instead of growing in the hub's or the connector's memory.
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let stalled = page.flooded.load(std::sync::atomic::Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let later = page.flooded.load(std::sync::atomic::Ordering::Relaxed);
+    // way hold, instead of growing in the hub's or the connector's memory. How long the sockets
+    // take to fill depends on how busy the machine is, so wait until two seconds add little.
+    let sent = || page.flooded.load(std::sync::atomic::Ordering::Relaxed);
+    let mut stalled = sent();
+    let mut windows = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let later = sent();
+        if later > 0 && later - stalled <= 1 << 20 {
+            break;
+        }
+        windows += 1;
+        assert!(windows < 10, "still sending: {stalled} then {later}");
+        stalled = later;
+    }
     println!(
         "slow reader: the Mac sent {:.1} MiB before stalling",
         stalled as f64 / (1 << 20) as f64
-    );
-    assert!(
-        later - stalled <= 1 << 20,
-        "still sending: {stalled} then {later}"
     );
     assert!(stalled < 64 << 20, "{stalled} bytes in flight");
     // A separate circuit on the very same link can answer while this one
@@ -1450,6 +1460,7 @@ fn device(id: u32, name: &str, kind: &str, state: &str) -> tether_hub_link::Devi
         kind: kind.into(),
         platform: "iOS".into(),
         os_version: Some("26.0".into()),
+        worker_image: None,
         service_tier: None,
         capabilities: Default::default(),
         state: state.into(),
@@ -1457,6 +1468,8 @@ fn device(id: u32, name: &str, kind: &str, state: &str) -> tether_hub_link::Devi
         start: None,
         model: None,
         unavailable_reason: None,
+        lab: None,
+        tags: Vec::new(),
     }
 }
 
@@ -1657,6 +1670,102 @@ async fn lists_a_mac_from_before_load_reports_and_tolerates_newer_messages() {
 }
 
 #[tokio::test]
+async fn local_hub_logs_are_bounded_read_only_and_outlive_the_hub() {
+    let mut fleet = Fleet::start("local-log").await;
+    let page = PageServer::start("log-worker").await;
+    let token = fleet.add_mac("Private Worker Label");
+    let connector = fleet
+        .connect_reporting(&token, &page, busy_mac(), None)
+        .await;
+    let directory = fleet.state_dir.clone();
+    let run = async |args: &[&str]| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_tether-hub"));
+        child
+            .env_clear()
+            .arg("--state-dir")
+            .arg(&directory)
+            .args(args);
+        tokio::task::spawn_blocking(move || child.output().unwrap())
+            .await
+            .unwrap()
+    };
+    // The hub saves its events once a second, and the command reads what is saved.
+    let mut page = serde_json::Value::Null;
+    eventually("the connection is in the saved history", async || {
+        let result = run(&["logs", "--json", "--lines", "1"]).await;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let body = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            !body.contains(&token) && !body.contains("127.0.0.1"),
+            "{body}"
+        );
+        page = serde_json::from_str(&body).unwrap();
+        page["entries"][0]["event"] == "worker.connected"
+    })
+    .await;
+    let last = page["entries"].as_array().unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["label"], "Private Worker Label");
+    let cursor = page["cursor"].as_str().unwrap();
+    for path in ["/v1/logs", "/api/v1/logs"] {
+        assert_eq!(fleet.get(path, "").await.status, StatusCode::NOT_FOUND);
+    }
+    let ask = async || {
+        let answer = run(&["events", "--json", "--after", cursor]).await;
+        assert!(answer.status.success());
+        serde_json::from_slice::<serde_json::Value>(&answer.stdout).unwrap()
+    };
+    assert_eq!(ask().await["entries"], serde_json::json!([]));
+    connector.stop().await;
+    eventually("disconnect follows cursor exactly once", async || {
+        ask().await["entries"][0]["event"] == "worker.disconnected"
+    })
+    .await;
+    let next = ask().await;
+    assert_eq!(next["entries"].as_array().unwrap().len(), 1);
+    assert_ne!(next["cursor"], cursor);
+    assert!(run(&["logs", "--lines=2"]).await.status.success());
+    assert_eq!(run(&["logs", "--lines=0"]).await.status.code(), Some(2));
+    assert_eq!(
+        run(&["logs", "--lines", "513"]).await.status.code(),
+        Some(2)
+    );
+    assert_eq!(run(&["status", "--lines=1"]).await.status.code(), Some(2));
+    assert_eq!(
+        run(&["events", "--since", "yesterday"]).await.status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["logs", "--after", "invalid"]).await.status.code(),
+        Some(2)
+    );
+    fleet.restart().await;
+    // The cursor still works after a restart, and with no hub running.
+    let events = |page: serde_json::Value| -> Vec<String> {
+        page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["event"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    eventually("the restart follows the cursor", async || {
+        let after = events(ask().await);
+        after[0] == "worker.disconnected"
+            && after.contains(&"hub.stopping".to_owned())
+            && after.last().is_some_and(|event| event != "hub.stopping")
+    })
+    .await;
+    fleet.stop().await;
+    assert_eq!(events(ask().await).last().unwrap(), "hub.stopping");
+    assert!(!directory.join("hub.sock").exists());
+}
+
+#[tokio::test]
 async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
     use tether_hub::command::{Command, Settings, run};
     let mut fleet = Fleet::start("status").await;
@@ -1666,10 +1775,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
     let connector = fleet
         .connect_reporting(&token, &page, busy_mac(), Some(SteadyLoad::new(20, 30)))
         .await;
-    let settings = Settings {
-        state_dir: Some(fleet.state_dir.clone()),
-        ..Default::default()
-    };
+    let settings = Settings::for_folder(fleet.state_dir.clone());
     let socket = fleet.state_dir.join("hub.sock");
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     let metadata = std::fs::metadata(&socket).unwrap();
@@ -1724,6 +1830,8 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        settings: Default::default(),
+        operations: Default::default(),
     })
     .await;
     let error = second.err().expect("a second hub is refused").to_string();
@@ -1759,10 +1867,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
 
     let missing = run(
         &Command::Status { json: false },
-        &Settings {
-            state_dir: Some(scratch("status-none")),
-            ..Default::default()
-        },
+        &Settings::for_folder(scratch("status-none")),
         "tether-hub",
         &mut Vec::new(),
     )
@@ -1873,16 +1978,11 @@ async fn answers_the_health_check_a_container_runs() {
     let response = fleet.get("/healthz", "").await;
     assert_eq!(response.header("x-tether-hub").as_deref(), Some("ok"));
     assert_eq!(response.text(), "ok\n");
-    let settings = tether_hub::command::Settings {
-        listen: Some(fleet.host()),
-        ..Default::default()
-    };
+    let settings = tether_hub::command::Settings::default().with_option("listen", fleet.host());
     tether_hub::command::health(&settings).await.unwrap();
     // A hub on every address is checked over loopback.
-    let everywhere = tether_hub::command::Settings {
-        listen: Some(format!("0.0.0.0:{}", fleet.address.port())),
-        ..Default::default()
-    };
+    let everywhere = tether_hub::command::Settings::default()
+        .with_option("listen", format!("0.0.0.0:{}", fleet.address.port()));
     tether_hub::command::health(&everywhere).await.unwrap();
     fleet.stop().await;
     let error = tether_hub::command::health(&settings).await.unwrap_err();
@@ -1894,10 +1994,7 @@ async fn counts_an_upgraded_socket_against_the_connection_limit() {
     let mut fleet = Fleet::start_with_connection_limit("limit", 1).await;
     let token = fleet.add_mac("Studio Mac");
     let mac = HandMac::connect(&fleet, &token).await;
-    let settings = tether_hub::command::Settings {
-        listen: Some(fleet.host()),
-        ..Default::default()
-    };
+    let settings = tether_hub::command::Settings::default().with_option("listen", fleet.host());
     // The Mac's link, upgraded from a request, still holds the one place: nothing else is served.
     assert!(tether_hub::command::health(&settings).await.is_err());
     // Its place is free once it closes.
@@ -1918,10 +2015,7 @@ async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_
     use std::os::unix::fs::PermissionsExt;
     use tether_hub::command::{Command, Settings, run};
     let folder = scratch("read-only-state");
-    let settings = Settings {
-        state_dir: Some(folder.clone()),
-        ..Default::default()
-    };
+    let settings = Settings::for_folder(folder.clone());
     let config = tether_hub::HubConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         state_dir: folder.clone(),
@@ -1931,6 +2025,8 @@ async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        settings: Default::default(),
+        operations: Default::default(),
     };
     run(
         &Command::HostAdd("Build Mac".into()),
@@ -2008,10 +2104,7 @@ async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_
 async fn runs_the_same_commands_under_either_program_name() {
     use tether_hub::command::{Command, Settings, run};
     let folder = scratch("commands");
-    let settings = Settings {
-        state_dir: Some(folder.clone()),
-        ..Default::default()
-    };
+    let settings = Settings::for_folder(folder.clone());
     let mut out = Vec::new();
     run(&Command::HostList, &settings, "tether hub", &mut out)
         .await
@@ -2103,6 +2196,8 @@ async fn a_hub_that_cannot_start_says_which_folder_or_address_is_the_problem() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        settings: Default::default(),
+        operations: Default::default(),
     };
 
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

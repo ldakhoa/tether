@@ -2,6 +2,7 @@
 //! across HTTP requests, including when a proxy uses a different upstream connection each time.
 
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -18,8 +19,12 @@ use tokio::runtime::{Builder, Runtime};
 use tokio_rustls::TlsConnector;
 use tokio_util::io::ReaderStream;
 
+use tether_hub_link::client::{CLIENT_HEADER, THIS_CLIENT};
+use tether_hub_link::refusal::{Code, Refusal};
+use tether_hub_link::service_headers::{self, HeaderFile, ServiceHeaders};
 use tether_hub_link::tls;
 
+use crate::problem::Problem;
 use crate::remote_connect::{RemoteUrl, authorization};
 
 #[derive(Debug)]
@@ -39,32 +44,23 @@ pub enum RpcError {
     Protocol(String),
 }
 
-/// A request to the hub's API that did not get the expected answer: the HTTP status when the hub
-/// answered, and one sentence about it that names no token and repeats nothing the hub sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HubError {
-    pub status: Option<u16>,
-    message: String,
-}
-
-impl std::fmt::Display for HubError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl From<HubError> for String {
-    fn from(error: HubError) -> Self {
-        error.message
-    }
-}
-
 pub const SESSION_HEADER: &str = "mcp-session-id";
 pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
 /// How long a screenshot, a video chunk or another small upload to the hub may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest refusal whose reason is shown.
+const MAX_REFUSAL: usize = 4096;
+/// The most of a refusal that is read, and how long its body may take. A decision about a new
+/// claim can list what the token holds.
+const MAX_DECISION: usize = 16 * 1024;
+/// How long a new booking waits for the hub's answer, with its admission program's time.
+pub(crate) const BOOKING_TIMEOUT: Duration =
+    UPLOAD_TIMEOUT.saturating_add(tether_hub_link::metadata::LONGEST_DECISION);
+/// How long a renewal waits.
+pub(crate) const RENEWAL_TIMEOUT: Duration = UPLOAD_TIMEOUT;
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many more times a request is sent when the hub had no turn for it. The hub says so with
 /// 503, `Retry-After` and its own mark only before it has done anything with the request, so
 /// sending it again cannot store anything twice. A 503 without the mark comes from something in
@@ -104,19 +100,29 @@ struct Reply {
     /// When the hub asks for the request again later, having done nothing with it: the
     /// `Retry-After`, in whole seconds, of an answer that carries the hub's mark for that.
     retry_after: Option<Duration>,
+    /// What to say when the answer came from an access proxy asking for a sign-in rather than
+    /// from the hub.
+    sign_in: Option<String>,
+    /// Why the hub refused, when the status is not a success.
+    refusal: Refusal,
     body: Bytes,
 }
 
 /// Check only the explicitly selected origin. No profile, bearer, session,
-/// redirect handling or server-provided text enters the diagnostic.
-pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), String> {
+/// redirect handling or server-provided text enters the diagnostic. The service headers go with
+/// it, as with every request to the hub, so that it passes an access proxy that wants them.
+pub fn probe_hub_health(
+    address: &tether_hub_link::HubAddress,
+    headers: &ServiceHeaders,
+) -> Result<(), String> {
     let url = RemoteUrl::origin(&address.origin(), "--hub").map_err(|_| "Invalid hub origin.")?;
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "Cannot start the health check.")?;
     let probe = async {
-        let request = Request::get("/healthz")
+        let request = headers
+            .apply_to(Request::get("/healthz"))
             .header(HOST, url.authority())
             .header(CONNECTION, "close")
             .body(full(Bytes::new()))
@@ -132,14 +138,20 @@ pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), Str
                 .connect(name, stream)
                 .await
                 .map_err(|error| tls::describe_handshake_failure(&error, url.host()))?;
-            exchange(stream, request, 4096).await
+            exchange(stream, request, 4096, url.tls(), url.authority()).await
         } else {
             if !stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback()) {
                 return Err("Plain HTTP requires a loopback peer.".into());
             }
-            exchange(stream, request, 4096).await
+            exchange(stream, request, 4096, url.tls(), url.authority()).await
         }
         .map_err(|_| "Invalid or oversized /healthz response.")?;
+        if reply.sign_in.is_some() {
+            return Err(format!(
+                "An access proxy in front of the hub asks for a sign-in at /healthz. Let /healthz through the proxy, or give the proxy's service headers in a file named by {} (see docs/fleet-proxy.md).",
+                service_headers::FLEET_VARIABLE
+            ));
+        }
         if reply.status.is_redirection() {
             return Err(
                 "The hub redirected /healthz. Use the final origin and check proxy routing.".into(),
@@ -159,13 +171,24 @@ pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), Str
     result.map_err(|_| "The hub health check timed out.")?
 }
 
+/// What proves who asks, with the token itself where it may come from a file.
+struct Authorization {
+    token: Option<String>,
+    header: HeaderValue,
+}
+
 pub struct HttpClient {
     runtime: Runtime,
     url: RemoteUrl,
-    authorization: HeaderValue,
+    authorization: Mutex<Authorization>,
     tls: Option<TlsConnector>,
     session: Option<HeaderValue>,
     protocol: Option<HeaderValue>,
+    /// Headers for an access proxy in front of the hub ([`ServiceHeaders::fleet`]); empty for
+    /// anything but a hub.
+    headers: Arc<HeaderFile>,
+    /// Ask the hub's device-control API for real devices instead of virtual ones.
+    real_devices: bool,
 }
 
 impl HttpClient {
@@ -184,7 +207,12 @@ impl HttpClient {
             .filter(|value| value.len() <= 4096)
             .and_then(|value| authorization(value).ok())
             .ok_or_else(|| format!("{option} requires a valid TETHER_HUB_API_TOKEN"))?;
-        Self::new(url, auth).map_err(|_| "could not initialize hub transport".into())
+        let headers = service_headers::fleet()?;
+        let mut client =
+            Self::new(url, auth).map_err(|_| String::from("could not initialize hub transport"))?;
+        client.headers = headers;
+        client.authorization().token = token.map(str::to_owned);
+        Ok(client)
     }
 
     pub fn new(url: RemoteUrl, authorization: HeaderValue) -> Result<Self, RpcError> {
@@ -196,11 +224,50 @@ impl HttpClient {
         Ok(Self {
             runtime,
             url,
-            authorization,
+            authorization: Mutex::new(Authorization {
+                token: None,
+                header: authorization,
+            }),
             tls,
             session: None,
             protocol: None,
+            headers: HeaderFile::none(),
+            real_devices: false,
         })
+    }
+
+    fn authorization(&self) -> std::sync::MutexGuard<'_, Authorization> {
+        self.authorization
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the token file again after the hub refused the token that came from it. True when
+    /// the file holds another token now, which the next request sends.
+    fn renew_token(&self) -> bool {
+        let mut authorization = self.authorization();
+        let Some(token) = authorization
+            .token
+            .as_deref()
+            .and_then(crate::token::replacement)
+        else {
+            return false;
+        };
+        let Ok(header) = crate::remote_connect::authorization(&token) else {
+            return false;
+        };
+        *authorization = Authorization {
+            token: Some(token),
+            header,
+        };
+        true
+    }
+
+    /// Device listings and explanations from the hub list only the enrolled lab phones the
+    /// token's device pool names (`tether mcp fleet --physical`).
+    pub fn with_real_devices(mut self) -> Self {
+        self.real_devices = true;
+        self
     }
 
     pub fn post(&mut self, body: Vec<u8>, timeout: Duration) -> Result<Bytes, RpcError> {
@@ -229,27 +296,13 @@ impl HttpClient {
         path: &str,
         body: Vec<u8>,
         expected: StatusCode,
-    ) -> Result<Bytes, String> {
-        self.post_hub_checked(path, body, expected)
-            .map_err(String::from)
-    }
-
-    /// As [`Self::post_hub`], keeping the hub's HTTP status for callers that act on it.
-    pub(crate) fn post_hub_checked(
-        &self,
-        path: &str,
-        body: Vec<u8>,
-        expected: StatusCode,
-    ) -> Result<Bytes, HubError> {
+    ) -> Result<Bytes, Problem> {
         if body.len() > 1_048_576 {
-            return Err(HubError {
-                status: None,
-                message: "request exceeds 1 MiB".into(),
-            });
+            return Err("request exceeds 1 MiB".into());
         }
         self.request_hub(
             Method::POST,
-            full(Bytes::from(body)),
+            Bytes::from(body),
             expected,
             HubRequest {
                 path,
@@ -262,13 +315,54 @@ impl HttpClient {
         )
     }
 
+    /// As [`Self::post_hub`] for a booking request: when the hub refuses it with a code, or with
+    /// HTTP 400, 409 or 422, its one-sentence reason is part of the error, because it names the
+    /// limit that applies (the longest booking the hub allows, say). So is the hub's decision
+    /// about a new claim, as its operator wrote it. Nothing else the hub sent is repeated.
+    pub(crate) fn post_booking(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        expected: StatusCode,
+        limit: Duration,
+    ) -> Result<Bytes, Problem> {
+        let request = HubRequest {
+            path,
+            mime: "application/json",
+            accept: "application/json",
+            limit: 16 * 1024,
+            upload_length: None,
+            video_chunk: None,
+        };
+        let reply = self
+            .runtime
+            .block_on(self.ask(Method::POST, Bytes::from(body), limit, request))
+            .map_err(|error| describe(error, limit))?;
+        let status = reply.status.as_u16();
+        // Which token to use, and a needed update, are said better here than by the hub.
+        if reply.status != expected
+            && reply.sign_in.is_none()
+            && (matches!(status, 400 | 409 | 422)
+                || reply.refusal.named && !matches!(status, 401 | 426))
+            && let Some(sentence) =
+                decision(&reply.refusal, &reply.body).or_else(|| refusal_sentence(&reply.body))
+        {
+            return Err(Problem::answered(
+                status,
+                reply.refusal,
+                format!("the hub refused the request (HTTP {status}): {sentence}"),
+            ));
+        }
+        expect(reply, expected)
+    }
+
     pub(crate) fn post_hub_bytes(
         &self,
         path: &str,
         body: Vec<u8>,
         mime: &'static str,
         expected: StatusCode,
-    ) -> Result<Bytes, String> {
+    ) -> Result<Bytes, Problem> {
         if body.len() > SCREENSHOT_LIMIT {
             return Err("request exceeds 5 MiB".into());
         }
@@ -285,7 +379,7 @@ impl HttpClient {
                 },
             )
             .map_err(|error| describe(error, UPLOAD_TIMEOUT))?;
-        expect(reply, expected).map_err(String::from)
+        expect(reply, expected)
     }
 
     pub(crate) fn post_video_chunk(
@@ -321,14 +415,19 @@ impl HttpClient {
         self.url.url()
     }
 
-    pub fn get_hub(&self, path: &str, accept: &'static str, limit: usize) -> Result<Bytes, String> {
+    pub fn get_hub(
+        &self,
+        path: &str,
+        accept: &'static str,
+        limit: usize,
+    ) -> Result<Bytes, Problem> {
         self.runtime
             .block_on(self.get_hub_async(path, accept, limit))
     }
 
     /// Asks the hub once for its device list, to learn whether the token may control devices. The
-    /// sentence the hub's answer deserves when it refuses the token (HTTP 401 or 403), and
-    /// nothing for any other outcome: an unreachable or busy hub is not a verdict on the token.
+    /// sentence the hub's answer deserves when it refuses the token (HTTP 401 or 403) or this
+    /// version (426), and nothing for any other outcome: an unreachable or busy hub is not a verdict on the token.
     pub fn device_token_refusal(&self) -> Option<String> {
         let request = HubRequest {
             path: "/api/v1/devices",
@@ -338,13 +437,13 @@ impl HttpClient {
             upload_length: None,
             video_chunk: None,
         };
-        match self.request_hub(Method::GET, full(Bytes::new()), StatusCode::OK, request) {
-            Err(HubError {
-                status: Some(401 | 403),
-                message,
-            }) => Some(message),
-            _ => None,
-        }
+        let problem = self
+            .request_hub(Method::GET, Bytes::new(), StatusCode::OK, request)
+            .err()?;
+        // An access proxy asking for a sign-in is a verdict on the setup, not the hub.
+        let sign_in = service_headers::sign_in_sentence(service_headers::FLEET_VARIABLE);
+        (matches!(problem.status, Some(401 | 403 | 426)) || problem.message().starts_with(&sign_in))
+            .then(|| problem.message().to_owned())
     }
 
     pub(crate) async fn get_hub_async(
@@ -352,10 +451,10 @@ impl HttpClient {
         path: &str,
         accept: &'static str,
         limit: usize,
-    ) -> Result<Bytes, String> {
+    ) -> Result<Bytes, Problem> {
         self.request_hub_async(
             Method::GET,
-            full(Bytes::new()),
+            Bytes::new(),
             StatusCode::OK,
             HubRequest {
                 path,
@@ -367,7 +466,6 @@ impl HttpClient {
             },
         )
         .await
-        .map_err(String::from)
     }
 
     pub(crate) fn upload_build(
@@ -376,36 +474,40 @@ impl HttpClient {
         size: u64,
         prefix: String,
         boundary: &str,
-    ) -> Result<Bytes, String> {
+    ) -> Result<Bytes, Problem> {
         let suffix = format!("\r\n--{boundary}--\r\n");
         let length = size + (prefix.len() + suffix.len()) as u64;
         let reader = std::io::Cursor::new(prefix.into_bytes())
             .chain(tokio::fs::File::from_std(file).take(size))
             .chain(std::io::Cursor::new(suffix.into_bytes()));
         let stream = ReaderStream::with_capacity(reader, 64 * 1024).map_ok(Frame::data);
-        self.request_hub(
-            Method::POST,
-            StreamBody::new(stream).boxed_unsync(),
-            StatusCode::CREATED,
-            HubRequest {
-                path: "/api/v1/builds",
-                mime: &format!("multipart/form-data; boundary={boundary}"),
-                accept: "application/json",
-                limit: 1024 * 1024,
-                upload_length: Some(length),
-                video_chunk: None,
-            },
-        )
-        .map_err(String::from)
+        let timeout = Duration::from_secs(600);
+        // The body is read from the file once, so this request is not repeated.
+        let reply = self
+            .send(
+                Method::POST,
+                StreamBody::new(stream).boxed_unsync(),
+                timeout,
+                Some(HubRequest {
+                    path: "/api/v1/builds",
+                    mime: &format!("multipart/form-data; boundary={boundary}"),
+                    accept: "application/json",
+                    limit: 1024 * 1024,
+                    upload_length: Some(length),
+                    video_chunk: None,
+                }),
+            )
+            .map_err(|error| describe(error, timeout))?;
+        expect(reply, StatusCode::CREATED)
     }
 
     fn request_hub(
         &self,
         method: Method,
-        body: Payload,
+        body: Bytes,
         expected: StatusCode,
         request: HubRequest<'_>,
-    ) -> Result<Bytes, HubError> {
+    ) -> Result<Bytes, Problem> {
         self.runtime
             .block_on(self.request_hub_async(method, body, expected, request))
     }
@@ -413,20 +515,38 @@ impl HttpClient {
     async fn request_hub_async(
         &self,
         method: Method,
-        body: Payload,
+        body: Bytes,
         expected: StatusCode,
         request: HubRequest<'_>,
-    ) -> Result<Bytes, HubError> {
-        let timeout = if request.upload_length.is_some() {
-            Duration::from_secs(600)
-        } else {
-            UPLOAD_TIMEOUT
-        };
+    ) -> Result<Bytes, Problem> {
         let reply = self
-            .send_async(method, body, timeout, Some(request))
+            .ask(method, body, UPLOAD_TIMEOUT, request)
             .await
-            .map_err(|error| describe(error, timeout))?;
+            .map_err(|error| describe(error, UPLOAD_TIMEOUT))?;
         expect(reply, expected)
+    }
+
+    /// Sends one request to the hub. A refused token that came from a file is read again and,
+    /// when the file holds another, the request is sent once more: the hub did nothing with it.
+    async fn ask(
+        &self,
+        method: Method,
+        body: Bytes,
+        timeout: Duration,
+        request: HubRequest<'_>,
+    ) -> Result<Reply, RpcError> {
+        let reply = self
+            .send_async(method.clone(), full(body.clone()), timeout, Some(request))
+            .await?;
+        if matches!(reply.status.as_u16(), 401 | 403)
+            && reply.sign_in.is_none()
+            && self.renew_token()
+        {
+            return self
+                .send_async(method, full(body), timeout, Some(request))
+                .await;
+        }
+        Ok(reply)
     }
 
     /// POSTs `body`, and sends it again, after the wait the hub asks for, while the hub answers
@@ -434,12 +554,12 @@ impl HttpClient {
     fn send_upload(&self, body: Bytes, request: HubRequest<'_>) -> Result<Reply, RpcError> {
         let mut retries = 0;
         loop {
-            let reply = self.send(
+            let reply = self.runtime.block_on(self.ask(
                 Method::POST,
-                full(body.clone()),
+                body.clone(),
                 UPLOAD_TIMEOUT,
-                Some(request),
-            )?;
+                request,
+            ))?;
             match reply.retry_after {
                 Some(wait)
                     if reply.status == StatusCode::SERVICE_UNAVAILABLE
@@ -477,6 +597,7 @@ impl HttpClient {
         timeout: Duration,
         hub: Option<HubRequest<'_>>,
     ) -> Result<Reply, RpcError> {
+        let authorization = self.authorization().header.clone();
         let request = async {
             let mut request = Request::builder()
                 .method(method)
@@ -485,7 +606,7 @@ impl HttpClient {
                         .map_or_else(|| self.url.mcp_path(), |request| request.path),
                 )
                 .header(HOST, self.url.authority())
-                .header(AUTHORIZATION, &self.authorization)
+                .header(AUTHORIZATION, authorization)
                 .header(CONNECTION, "close")
                 .header(
                     CONTENT_TYPE,
@@ -493,7 +614,12 @@ impl HttpClient {
                         .map_or("application/json", |request| request.mime),
                 );
             let limit = if let Some(hub) = &hub {
-                request = request.header(ACCEPT, hub.accept);
+                request = request
+                    .header(ACCEPT, hub.accept)
+                    .header(CLIENT_HEADER, THIS_CLIENT);
+                if self.real_devices && hub.path.starts_with("/api/v1/devices") {
+                    request = request.header(tether_hub_link::lab::REAL_DEVICES_HEADER, "1");
+                }
                 if let Some(sequence) = hub.video_chunk {
                     request = request.header("x-start-ms", "0");
                     if sequence == 0 {
@@ -514,7 +640,13 @@ impl HttpClient {
                 }
                 MAX_RESPONSE
             };
-            let request = request.body(body).map_err(io)?;
+            // Read again when the file changed, so that a replaced service token is used.
+            let request = self
+                .headers
+                .current()
+                .apply_to(request)
+                .body(body)
+                .map_err(io)?;
             let stream = TcpStream::connect((self.url.host(), self.url.port()))
                 .await
                 .map_err(|error| {
@@ -528,17 +660,24 @@ impl HttpClient {
                 let stream = tls.connect(name, stream).await.map_err(|error| {
                     RpcError::Unreachable(tls::describe_handshake_failure(&error, self.url.host()))
                 })?;
-                exchange(stream, request, limit).await
+                exchange(stream, request, limit, self.url.tls(), self.url.authority()).await
             } else {
                 if hub.is_some() && !stream.peer_addr().map_err(io)?.ip().is_loopback() {
                     return Err(io("plain HTTP requires a loopback connection"));
                 }
-                exchange(stream, request, limit).await
+                exchange(stream, request, limit, self.url.tls(), self.url.authority()).await
             }
         };
-        tokio::time::timeout(timeout, request)
+        let mut reply = tokio::time::timeout(timeout, request)
             .await
-            .unwrap_or(Err(RpcError::TimedOut))
+            .unwrap_or(Err(RpcError::TimedOut))?;
+        if reply.sign_in.is_some() {
+            reply.sign_in = Some(
+                self.headers
+                    .sign_in_sentence(service_headers::FLEET_VARIABLE),
+            );
+        }
+        Ok(reply)
     }
 }
 
@@ -559,7 +698,10 @@ async fn exchange(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     request: Request<Payload>,
     limit: usize,
+    secure: bool,
+    authority: &str,
 ) -> Result<Reply, RpcError> {
+    let asked = request.uri().path().to_owned();
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(io)?;
@@ -567,6 +709,9 @@ async fn exchange(
     tasks.spawn(connection);
     let response = sender.send_request(request).await.map_err(io)?;
     let status = response.status();
+    let sign_in =
+        service_headers::asks_for_sign_in(status, response.headers(), secure, authority, &asked)
+            .then(|| service_headers::sign_in_sentence(service_headers::FLEET_VARIABLE));
     if !status.is_success() {
         let headers = response.headers();
         let untouched = headers
@@ -577,12 +722,26 @@ async fn exchange(
             .filter(|_| untouched)
             .and_then(|value| value.to_str().ok()?.parse().ok())
             .map(Duration::from_secs);
+        // The reason of the refusal. The status is the answer: a body that is too long, broken or
+        // slow leaves it without a reason.
+        let body = Limited::new(response.into_body(), MAX_DECISION).collect();
+        let body = match tokio::time::timeout(REFUSAL_TIMEOUT, body).await {
+            Ok(Ok(body)) => body.to_bytes(),
+            _ => Bytes::new(),
+        };
+        let mut refusal = Refusal::read(status.as_u16(), &body);
+        if untouched && !refusal.named {
+            refusal = Code::HubBusy.into();
+            refusal.retry_after = retry_after.map(|wait| wait.as_secs());
+        }
         return Ok(Reply {
             hub_marker: false,
             status,
             session: None,
             retry_after,
-            body: Bytes::new(),
+            sign_in,
+            refusal,
+            body,
         });
     }
     let mut markers = response
@@ -601,33 +760,49 @@ async fn exchange(
         status,
         session,
         retry_after: None,
+        sign_in,
+        refusal: Code::for_status(status.as_u16()).into(),
         body,
     })
 }
 
 /// What a request that got no answer from the hub means, in one sentence.
-fn describe(error: RpcError, timeout: Duration) -> HubError {
-    HubError {
-        status: None,
-        message: match error {
-            RpcError::TimedOut => {
-                format!(
-                    "the hub did not answer within {} seconds",
-                    timeout.as_secs()
-                )
-            }
-            RpcError::Unreachable(sentence) => sentence,
-            _ => "the connection to the hub broke, or its answer was not valid".into(),
-        },
+pub(crate) fn describe(error: RpcError, timeout: Duration) -> Problem {
+    match error {
+        RpcError::TimedOut => Problem::new(
+            Code::ConnectionLost,
+            format!(
+                "the hub did not answer within {} seconds",
+                timeout.as_secs()
+            ),
+        ),
+        RpcError::Unreachable(sentence) => Problem::new(Code::HubUnreachable, sentence),
+        _ => Problem::new(
+            Code::ConnectionLost,
+            "the connection to the hub broke, or its answer was not valid",
+        ),
     }
 }
 
-fn expect(reply: Reply, expected: StatusCode) -> Result<Bytes, HubError> {
+fn expect(reply: Reply, expected: StatusCode) -> Result<Bytes, Problem> {
+    let status = reply.status.as_u16();
+    if let Some(message) = reply.sign_in {
+        return Err(Problem::answered(
+            status,
+            reply.refusal,
+            format!("{message} The answer was HTTP {status}."),
+        ));
+    }
     if reply.status != expected {
-        return Err(HubError {
-            status: Some(reply.status.as_u16()),
-            message: status_problem(reply.status),
-        });
+        let message = match &reply.refusal.required_version {
+            Some(version) => format!(
+                "the hub needs {} {version} or newer (HTTP {status}); this is {}. Update it",
+                crate::command_name(),
+                env!("CARGO_PKG_VERSION")
+            ),
+            None => status_problem(reply.status),
+        };
+        return Err(Problem::answered(status, reply.refusal, message));
     }
     Ok(reply.body)
 }
@@ -638,6 +813,52 @@ fn io(error: impl std::fmt::Display) -> RpcError {
 
 fn tls_connector() -> Result<TlsConnector, RpcError> {
     tls::connector().map_err(io)
+}
+
+/// The reason in a hub's `{"error": "..."}` answer, when it is one short plain sentence. A body
+/// that is anything else, or that holds a path or a control character, yields nothing.
+pub(crate) fn refusal_sentence(body: &[u8]) -> Option<String> {
+    if body.len() > MAX_REFUSAL {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let text = value.get("error")?.as_str()?;
+    let plain = !text.is_empty()
+        && text.chars().count() <= 240
+        && text
+            .chars()
+            .all(|c| !c.is_control() && c != '/' && c != '\\');
+    plain.then(|| text.to_owned())
+}
+
+/// The hub's decision about a new claim, as the hub's operator wrote it, with what the token
+/// already holds when that is the reason.
+fn decision(refusal: &Refusal, body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let sentence = refusal.decision(value["error"].as_str()?)?;
+    let clean = |text: &str, most: usize| {
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(most)
+            .collect::<String>()
+    };
+    let held = value["held"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(16)
+        .filter_map(|claim| {
+            let id = clean(claim["id"].as_str()?, 64);
+            Some(match claim["label"].as_str() {
+                Some(label) => format!("{} ({id})", clean(label, 128)),
+                None => id,
+            })
+        })
+        .collect::<Vec<_>>();
+    Some(match held.is_empty() {
+        true => sentence,
+        false => format!("{sentence} In use: {}.", held.join(", ")),
+    })
 }
 
 /// What an unexpected answer from the hub means for the token or request that got it. Names no
@@ -678,6 +899,50 @@ mod tests {
     use rcgen::{CertificateParams, KeyPair};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn a_hubs_reason_is_repeated_only_when_it_is_one_short_plain_sentence() {
+        assert_eq!(
+            refusal_sentence(br#"{"error":"A booking may last 1h at most here."}"#).as_deref(),
+            Some("A booking may last 1h at most here.")
+        );
+        for body in [
+            &br#"{"error":"Failed at /Users/someone/hub."}"#[..],
+            br#"{"error":"two\nlines"}"#,
+            br#"{"error":""}"#,
+            br#"{"error":7}"#,
+            b"not json",
+        ] {
+            assert_eq!(refusal_sentence(body), None);
+        }
+        let long = format!(r#"{{"error":"{}"}}"#, "a".repeat(241));
+        assert_eq!(refusal_sentence(long.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_hubs_decision_is_shown_as_its_operator_wrote_it() {
+        let decision = |body: &[u8]| super::decision(&Refusal::read(403, body), body);
+        // The operator's own sentence may hold a slash; control characters never reach a terminal.
+        assert_eq!(
+            decision(br#"{"error":"Ask in /help\u001b[2J first.","code":"admission_refused","retryable":false}"#)
+                .as_deref(),
+            Some("Ask in /help[2J first.")
+        );
+        let held = br#"{"error":"One at once.","code":"holder_limit","retryable":true,"held":[{"id":"a1","label":"Test iPhone"},{"id":"b2","label":null},{"label":"no id"}]}"#;
+        assert_eq!(
+            decision(held).as_deref(),
+            Some("One at once. In use: Test iPhone (a1), b2.")
+        );
+        for body in [
+            &br#"{"error":"Something else.","code":"changed","retryable":false}"#[..],
+            br#"{"error":"No code."}"#,
+            br#"{"error":"","code":"admission_refused","retryable":false}"#,
+            br#"{"code":"admission_refused","retryable":false}"#,
+            b"not json",
+        ] {
+            assert_eq!(decision(body), None);
+        }
+    }
 
     const TOKEN: &str = "test-only-private-token";
 
@@ -723,11 +988,12 @@ mod tests {
         let (port, server) = untrusted_hub();
         let origin = format!("https://localhost:{port}");
         let address = tether_hub_link::HubAddress::parse(&origin).unwrap();
-        let doctor = probe_hub_health(&address).unwrap_err();
+        let doctor = probe_hub_health(&address, &ServiceHeaders::default()).unwrap_err();
         let client = HttpClient::hub(&origin, "--hub", Some(TOKEN)).unwrap();
         let request = client
             .get_hub("/api/v1/devices", "application/json", 1024)
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         server.join().unwrap();
         for message in [&doctor, &request] {
             assert!(message.contains("certificate authority"), "{message}");
@@ -748,7 +1014,8 @@ mod tests {
             HttpClient::hub(&format!("http://127.0.0.1:{port}"), "--hub", Some(TOKEN)).unwrap();
         let message = client
             .get_hub("/api/v1/devices", "application/json", 1024)
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(message.starts_with("Cannot reach 127.0.0.1:"), "{message}");
         assert!(!message.contains("certificate") && !message.contains(TOKEN));
     }
@@ -877,5 +1144,141 @@ mod busy_tests {
         );
         assert!(reply.unwrap_err().to_string().contains("HTTP 503"));
         no_more_requests(server);
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// An access proxy on loopback: answers one request with `answer` and returns the request's
+    /// header lines, in lowercase.
+    fn proxy(answer: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                request.push_str(&line.to_ascii_lowercase());
+            }
+            reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            request
+        });
+        (origin, seen)
+    }
+
+    #[test]
+    fn service_headers_reach_the_hub_and_a_sign_in_page_names_the_setting() {
+        let (origin, seen) = proxy(
+            "HTTP/1.1 302 Found\r\nLocation: https://sso.example.com/login?return=%2F\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let mut client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+        client.headers = HeaderFile::fixed(
+            ServiceHeaders::parse(br#"{"X-Access-Client-Id": "id-example"}"#).unwrap(),
+        );
+        let message = client
+            .get_hub("/api/v1/devices", "application/json", 1024)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains(service_headers::FLEET_VARIABLE) && message.contains("sign-in"),
+            "{message}"
+        );
+        assert!(message.contains("HTTP 302"), "{message}");
+        assert!(!message.contains("id-example") && !message.contains("sso.example.com"));
+        let request = seen.join().unwrap();
+        assert!(
+            request.contains("x-access-client-id: id-example"),
+            "{request}"
+        );
+
+        // A page instead of the hub's JSON, without the headers: the same sentence.
+        let (origin, seen) = proxy(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\nConnection: close\r\n\r\n<p/>\n",
+        );
+        let client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+        let message = client
+            .get_hub("/api/v1/devices", "application/json", 1024)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains(service_headers::FLEET_VARIABLE),
+            "{message}"
+        );
+        assert!(!seen.join().unwrap().contains("x-access"));
+
+        // A sign-in path on the hub's own host, as self-hosted access proxies send.
+        let (origin, _seen) = proxy(
+            "HTTP/1.1 302 Found\r\nLocation: /oauth2/sign_in?rd=%2Fapi%2Fv1%2Fdevices\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+        let message = client
+            .get_hub("/api/v1/devices", "application/json", 1024)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains(service_headers::FLEET_VARIABLE),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_proxy_error_page_keeps_its_status_and_the_sentence_it_had() {
+        for (answer, status) in [
+            (
+                "HTTP/1.1 502 Bad Gateway\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: 20\r\nConnection: close\r\n\r\n<h1>Bad Gateway</h1>",
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                "HTTP/1.1 413 Request Entity Too Large\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\n<h1>",
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let (origin, _seen) = proxy(answer);
+            let client = HttpClient::hub(&origin, "--hub", Some("example-token")).unwrap();
+            let error = client
+                .request_hub(
+                    Method::GET,
+                    Bytes::new(),
+                    StatusCode::OK,
+                    HubRequest {
+                        path: "/api/v1/devices",
+                        mime: "application/json",
+                        accept: "application/json",
+                        limit: 1024,
+                        upload_length: None,
+                        video_chunk: None,
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(error.status, Some(status.as_u16()));
+            assert_eq!(error.to_string(), status_problem(status));
+        }
+    }
+
+    #[test]
+    fn the_health_check_sends_the_service_headers() {
+        let (origin, seen) = proxy(
+            "HTTP/1.1 200 OK\r\nX-Tether-Hub: ok\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n",
+        );
+        let headers = ServiceHeaders::parse(br#"{"X-Access-Client-Id": "id-example"}"#).unwrap();
+        let address = tether_hub_link::HubAddress::parse(&origin).unwrap();
+        probe_hub_health(&address, &headers).unwrap();
+        let request = seen.join().unwrap();
+        assert!(
+            request.contains("x-access-client-id: id-example"),
+            "{request}"
+        );
+        assert!(!request.contains("authorization"), "{request}");
     }
 }

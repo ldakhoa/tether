@@ -10,25 +10,39 @@ use serde_json::{Value, json};
 use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::capacity::{REASONS_ARGUMENT, REASONS_HEADER, START_SECONDS};
 use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES};
 use tether_hub_link::dial::{
     AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
     QUEUE_REMAINING_HEADER, QueueMode,
 };
+use tether_hub_link::lab::REAL_DEVICES_HEADER;
 use tether_hub_link::protocol::websocket_config;
+use tether_hub_link::refusal::Code;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::{
-    Body, ConnectionPermit, Shared, bearer, error, json_response, switching, websocket_accept,
+    Body, ConnectionPermit, Shared, bearer, error, json_response, refuse, switching,
+    websocket_accept,
 };
 use crate::{fleet::CircuitError, library, secrets};
 
+mod admitting;
+mod booking;
+pub(crate) use booking::Bookings;
+mod channel;
+pub(crate) use channel::LeaseKeys;
+mod baselines;
+mod explain;
 mod inspect;
 mod live;
 mod outbound;
+mod slots;
+pub(crate) use slots::DirectHolds;
+mod token;
 
 type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
 
@@ -38,6 +52,8 @@ struct Target {
     device: String,
     summary: Value,
     lease_limit: Option<Duration>,
+    /// Its Mac also serves people while `agents-only-macs` is on: listed apart, never claimed.
+    excluded: bool,
 }
 
 impl Target {
@@ -46,7 +62,36 @@ impl Target {
     }
 }
 
-fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
+/// Whether the request asks for real devices ([`REAL_DEVICES_HEADER`] is `1`); None for any
+/// other value, or the header given twice.
+fn real_devices(headers: &http::HeaderMap) -> Option<bool> {
+    let mut values = headers.get_all(REAL_DEVICES_HEADER).iter();
+    match (values.next(), values.next()) {
+        (None, _) => Some(false),
+        (Some(value), None) if value == "1" => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether the client knows the reasons that came with a Mac's own limits. Everyone else reads
+/// the older `capacity` for them.
+fn knows_limits(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(REASONS_HEADER)
+        .is_some_and(|value| value == "1")
+}
+
+/// The devices `hash` may claim: with `real`, only enrolled lab phones its device pool names;
+/// otherwise only simulators and emulators. One answer never holds both.
+fn targets_of(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
+    let mut targets = visible(shared, hash, real)?;
+    targets.retain(|target| !target.excluded);
+    Some(targets)
+}
+
+/// [`targets_of`] with the devices `agents-only-macs` leaves out, marked as `excluded`. They can
+/// be read and explained, not claimed.
+fn visible(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
     let mut hosts = shared.agent_listing(hash);
     let fleet = shared.fleet();
     fleet
@@ -64,15 +109,38 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
             let Some(revision) = entry["revision"].as_str() else {
                 continue;
             };
-            if !matches!(entry["kind"].as_str(), Some("simulator" | "emulator"))
-                || !tether_hub_link::protocol::agent_device_id(device)
-            {
+            let wanted = if real {
+                entry["kind"] == "physical" && entry["lab"].is_object()
+            } else {
+                matches!(entry["kind"].as_str(), Some("simulator" | "emulator"))
+                    && entry["lab"].is_null()
+            };
+            if !wanted || !tether_hub_link::protocol::agent_device_id(device) {
                 continue;
             }
             let mut capabilities = host_capabilities.clone();
             if let Some(confirmed) = entry["capabilities"].as_array() {
-                capabilities.extend(confirmed.iter().filter_map(Value::as_str));
+                // Lease features come from the hub's own view below, never from the Mac's row.
+                capabilities.extend(confirmed.iter().filter_map(Value::as_str).filter(|name| {
+                    !tether_hub_link::device_filter::LEASE_CAPABILITIES.contains(name)
+                }));
             }
+            // What a lease channel can do here: the Mac's offer narrowed by the token's pool.
+            // Adb is Android's alone, and a lab phone's hold has no channel.
+            capabilities.extend(
+                host["lease_allow"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|_| !real)
+                    .filter(|&name| {
+                        name != "adb"
+                            || entry["platform"]
+                                .as_str()
+                                .is_some_and(|p| p.eq_ignore_ascii_case("android"))
+                    }),
+            );
             let mut summary = json!({
                 "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
                 "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
@@ -83,15 +151,72 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
                 "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
             });
+            // What the Mac says of its devices, left out when it says nothing.
+            if let Some(tags) = entry.get("tags") {
+                summary["tags"] = tags.clone();
+            }
+            if entry["kind"] == "simulator"
+                && let Some(tiers) = host.get("service_tiers")
+            {
+                summary["serviceTiers"] = tiers.clone();
+            }
+            if host["watching"] == false {
+                summary["watching"] = false.into();
+            }
+            // Left out at the usual six minutes.
+            if !real && let Some(seconds) = host["capacity"]["start_seconds"].as_u64() {
+                summary["startSeconds"] = seconds.into();
+            }
+            if !real && host["restart_with_build"] == true {
+                summary["restartWithBuild"] = true.into();
+            }
+            if host["agent_draining"] == true {
+                summary["busy"] = true.into();
+                summary["agentDraining"] = true.into();
+                summary["agentHeld"] = (entry["agent_held"] == true).into();
+            }
+            if host["single_use"] == true
+                && let Some(image) = entry["worker_image"].as_str()
+            {
+                summary["workerImage"] = image.into();
+            }
+            // How many requests wait for the device, and the highest priority among them.
+            if let Some(queue) = entry.get("queue") {
+                summary["queue"] = queue.clone();
+            }
+            if host["single_use"] == true && host["baselines"]["device"].is_object() {
+                summary["baseline"] = host["baselines"]["device"].clone();
+            }
+            if let Some(declared) = entry.get("declared") {
+                summary["declared"] = declared.clone();
+            }
+            if real {
+                // Tags, lab state and why the phone is absent; nothing that identifies it.
+                summary["lab"] = entry["lab"].clone();
+            }
+            // Left out at the usual five minutes.
+            if let Some(idle) = host.get("agent_idle_seconds") {
+                summary["idleTimeoutSeconds"] = idle.clone();
+            }
+            // What a booking on this device can last: the Mac's pool cap, if any, under the
+            // hub's `lease-max`. Left out when neither differs from the usual hour.
+            let ceiling = shared.limits().lease_max;
             let lease_limit = match host.get("agent_max_lease_seconds") {
                 Some(value) => {
-                    summary["maxLeaseSeconds"] = value.clone();
-                    Some(Duration::from_secs(value.as_u64()?))
+                    let cap = value.as_u64()?;
+                    summary["maxLeaseSeconds"] = cap.min(ceiling).into();
+                    Some(Duration::from_secs(cap))
                 }
-                None => None,
+                None => {
+                    if ceiling != crate::settings::Limits::default().lease_max {
+                        summary["maxLeaseSeconds"] = ceiling.into();
+                    }
+                    None
+                }
             };
             targets.push(Target {
                 lease_limit,
+                excluded: host["agents_excluded"] == true,
                 host: id.to_owned(),
                 revision: revision.to_owned(),
                 device: device.to_owned(),
@@ -132,21 +257,44 @@ fn wait_duration(field: &str) -> Option<Duration> {
         .then(|| Duration::from_secs(seconds))
 }
 
+struct Choices {
+    targets: Vec<Target>,
+    wait: Duration,
+    seen: HashSet<String>,
+    prefer_warm: bool,
+}
+
 /// The order is the caller's preference. Never expand the candidate set
 /// beyond explicit, currently authorized discovery revisions.
 fn choices(
     mut devices: Vec<Target>,
     query: &str,
     mode: QueueMode,
-) -> Option<(Vec<Target>, Duration, HashSet<String>)> {
-    let mut fields = query.split('&');
-    let wait = wait_duration(fields.next()?)?;
+    pool: bool,
+) -> Result<Choices, Code> {
+    let limit = if pool {
+        if mode != QueueMode::Explicit {
+            return Err(Code::Conflict);
+        }
+        tether_hub_link::dial::MAX_POOL_TARGETS
+    } else {
+        4
+    };
+    let mut fields = query.split('&').peekable();
+    let wait = fields
+        .next()
+        .and_then(wait_duration)
+        .ok_or(Code::Conflict)?;
+    let prefer_warm = pool && fields.next_if_eq(&"routing=warm").is_some();
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
     for field in fields {
-        let (session, revision) = field.strip_prefix("candidate=")?.split_once('.')?;
-        if seen.len() >= 4 || !seen.insert(session.to_owned()) {
-            return None;
+        let (session, revision) = field
+            .strip_prefix("candidate=")
+            .and_then(|pair| pair.split_once('.'))
+            .ok_or(Code::Conflict)?;
+        if seen.len() >= limit || !seen.insert(session.to_owned()) {
+            return Err(Code::Conflict);
         }
         // Even discarded candidates count towards the limit. Never accept
         // malformed fields or allow the same session at two revisions.
@@ -155,19 +303,27 @@ fn choices(
                 .iter()
                 .all(|id| id.len() == 43 && secrets::well_formed(id))
         {
-            return None;
+            return Err(Code::Conflict);
         }
         if let Some(index) = devices.iter().position(|device| {
             device.summary["sessionId"] == session && device.revision == revision
         }) {
             targets.push(devices.swap_remove(index));
         } else if mode == QueueMode::Explicit {
-            return None;
+            return Err(Code::StaleRevision);
         }
     }
     // A nonempty, well-formed automatic request may have lost all matches
     // since discovery. wait_any will return NotConnected without dispatch.
-    (!seen.is_empty()).then_some((targets, wait, seen))
+    if seen.len() < if prefer_warm { 2 } else { 1 } {
+        return Err(Code::Conflict);
+    }
+    Ok(Choices {
+        targets,
+        wait,
+        seen,
+        prefer_warm,
+    })
 }
 
 // The second opt-in is separate so older clients never receive a fifth
@@ -182,7 +338,10 @@ fn refresh_slots(headers: &http::HeaderMap, mode: QueueMode, submitted: usize) -
         }
     };
     // Count stale submissions too, even if they never received tickets.
-    let available = 4usize.checked_sub(submitted)?;
+    let available = 4usize.saturating_sub(submitted);
+    if submitted > 4 && mode == QueueMode::Automatic {
+        return None;
+    }
     match (enabled(QUEUE_REFRESH_HEADER)?, enabled(QUEUE_IDLE_HEADER)?) {
         (false, false) => Some(0),
         (false, true) => None,
@@ -212,6 +371,65 @@ fn remaining_wait(headers: &http::HeaderMap, mode: QueueMode, wait: Duration) ->
         .then(|| wait.min(Duration::from_millis(ms)))
 }
 
+/// Dashboard users may inspect the scope of their own active device tokens.
+/// Only a public token ID reaches the page. This route cannot open a circuit.
+pub(super) async fn dashboard_readiness(
+    shared: &Arc<Shared>,
+    request: &Request<Incoming>,
+) -> Response<Body> {
+    let Some(member) = super::member(shared, request.headers()) else {
+        return super::not_member(shared);
+    };
+    let Some(mut fields) = explain::fields(request.uri()) else {
+        return error(shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
+    };
+    let id = fields.remove("tokenId");
+    let fleet = shared.fleet();
+    let Some(devices) = id
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(|id| fleet.team.own_device_token(&member.key, id))
+        .and_then(|hash| visible(shared, hash, false))
+    else {
+        return error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "Device control is not allowed.",
+        );
+    };
+    explain::report(
+        shared,
+        devices,
+        fields,
+        fleet
+            .team
+            .own_device_token(
+                &member.key,
+                id.as_ref().and_then(Value::as_str).unwrap_or_default(),
+            )
+            .unwrap_or_default(),
+        Some(&secrets::member_id(&member.key)),
+    )
+    .await
+}
+
+/// The refusal of a token that may not control devices: one made for something else, or one the
+/// hub does not know (any more). A token for the operational history counts as unknown here, as
+/// it does on every other route.
+fn not_allowed(shared: &Shared, hash: &str) -> Response<Body> {
+    refuse(
+        shared,
+        StatusCode::FORBIDDEN,
+        if shared.allows_api_key(hash) {
+            Code::WrongScope
+        } else {
+            Code::TokenRevoked
+        },
+        "Device control is not allowed.",
+        None,
+    )
+}
+
 pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
     let received = tokio::time::Instant::now();
     let headers = request.headers();
@@ -229,41 +447,76 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         );
     };
     let hash = secrets::hash(token);
-    if !shared.allows_device_agent(&hash) {
-        return error(
-            &shared,
-            StatusCode::FORBIDDEN,
-            "Device control is not allowed.",
-        );
+    // Any token may ask about itself.
+    if request.uri().path() == token::TOKEN_PATH {
+        return token::describe(&shared, &hash);
     }
-    let Some(devices) = targets(&shared, &hash) else {
+    if !shared.allows_device_agent(&hash) {
+        return not_allowed(&shared, &hash);
+    }
+    if request.uri().path() == token::STATUS_PATH {
+        return token::fleet_status(&shared, &hash);
+    }
+    if request.uri().path().starts_with("/api/v1/bookings/") {
+        return booking::handle(shared, hash, request).await;
+    }
+    if request.uri().path() == tether_hub_link::lease::CHANNEL_PATH {
+        return channel::open(shared, hash, request).await;
+    }
+    if request.uri().path() == "/api/v1/baselines" {
+        return baselines::list(&shared, &hash);
+    }
+    let Some(real) = real_devices(headers) else {
         return error(
             &shared,
-            StatusCode::FORBIDDEN,
-            "Device control is not allowed.",
+            StatusCode::BAD_REQUEST,
+            "Invalid real device request.",
         );
     };
+    if real && !shared.has_device_pools() {
+        return refuse(
+            &shared,
+            StatusCode::FORBIDDEN,
+            Code::PoolRefused,
+            "Real devices go only to tokens a device pool names. Ask the hub's operator to add the phone to your token's pool.",
+            None,
+        );
+    }
+    let Some(mut devices) = visible(&shared, &hash, real) else {
+        return not_allowed(&shared, &hash);
+    };
     let path = request.uri().path();
-    if path == "/api/v1/devices" {
-        let mut fields = serde_json::Map::new();
-        for (key, value) in form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()) {
-            if fields
-                .insert(key.into_owned(), Value::String(value.into_owned()))
-                .is_some()
-            {
-                return error(&shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
-            }
+    if matches!(path, "/api/v1/devices" | "/api/v1/devices/explain") {
+        let Some(fields) = explain::fields(request.uri()) else {
+            return error(&shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
+        };
+        if path.ends_with("/explain") {
+            let owner = shared.device_principal(&hash);
+            return explain::report(&shared, devices, fields, &hash, owner.as_deref()).await;
         }
         let filter = match DeviceFilter::parse(&fields) {
             Ok(filter) => filter,
             Err(message) => return error(&shared, StatusCode::BAD_REQUEST, message),
         };
-        let items: Vec<_> = devices
-            .into_iter()
-            .map(|target| target.summary)
-            .filter(|row| filter.matches(row))
+        devices.retain(|target| filter.matches(&target.summary));
+        let excluded: Vec<Value> = devices
+            .extract_if(.., |target| target.excluded)
+            .map(|target| {
+                let mut row = target.summary;
+                row["reason"] = Code::MacNotForAgents.word().into();
+                row
+            })
             .collect();
-        return json_response(&shared, StatusCode::OK, json!({"items": items}));
+        let rows: Vec<_> = devices
+            .into_iter()
+            .map(|target| (target.host, target.summary))
+            .collect();
+        let items = crate::operations::usage::with_connect_figures(&shared, rows).await;
+        let mut answer = json!({"items": items});
+        if !excluded.is_empty() {
+            answer["excluded"] = excluded.into();
+        }
+        return json_response(&shared, StatusCode::OK, answer);
     }
     let (session, inspection) = if let Some(session) = path.strip_prefix("/api/v1/devices/") {
         (session, None)
@@ -275,7 +528,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     } else {
         return error(&shared, StatusCode::NOT_FOUND, "No such device operation.");
     };
-    let flexible = inspection.is_none() && session == "any";
+    let pool = inspection.is_none() && session == "pool";
+    let flexible = pool || (inspection.is_none() && session == "any");
+    let excluded: HashSet<String> = if inspection.is_none() {
+        devices
+            .extract_if(.., |target| target.excluded)
+            .filter_map(|target| target.summary["sessionId"].as_str().map(str::to_owned))
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let (targets, wait, mode, mut seen) = if flexible {
         let mut modes = headers.get_all(AUTOMATIC_QUEUE_HEADER).iter();
         let mode = match (modes.next(), modes.next()) {
@@ -283,31 +545,73 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             (Some(value), None) if value == "1" => QueueMode::Automatic,
             _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue mode."),
         };
-        let Some((targets, wait, seen)) =
-            choices(devices, request.uri().query().unwrap_or_default(), mode)
-        else {
-            return error(
-                &shared,
-                StatusCode::CONFLICT,
-                "Check candidates and wait. List devices again.",
-            );
+        let query = request.uri().query().unwrap_or_default();
+        let Choices {
+            mut targets,
+            wait,
+            seen,
+            prefer_warm,
+        } = match choices(devices, query, mode, pool) {
+            Ok(choices) => choices,
+            Err(code) => {
+                let asked = |field: &str| {
+                    field
+                        .strip_prefix("candidate=")
+                        .and_then(|field| field.split_once('.'))
+                        .is_some_and(|(session, _)| excluded.contains(session))
+                };
+                if query.split('&').any(asked) {
+                    return admitting::not_for_agents(&shared);
+                }
+                return refuse(
+                    &shared,
+                    StatusCode::CONFLICT,
+                    code,
+                    "Check candidates and wait. List devices again.",
+                    None,
+                );
+            }
         };
+        if prefer_warm {
+            booking::prefer_warm(&shared, &hash, &mut targets);
+        }
         (targets, wait, mode, seen)
     } else {
         let Some(target) = devices
             .into_iter()
             .find(|target| target.summary["sessionId"] == session)
         else {
-            return error(&shared, StatusCode::NOT_FOUND, "No such virtual device.");
+            if excluded.contains(session) {
+                return admitting::not_for_agents(&shared);
+            }
+            return refuse(
+                &shared,
+                StatusCode::NOT_FOUND,
+                Code::NoSuchDevice,
+                "No such virtual device.",
+                None,
+            );
         };
         if let Some(action) = inspection {
             return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
         }
         let Some(wait) = wait_budget(request.uri().query(), &target.revision) else {
-            return error(
+            let stale = request.uri().query().is_some_and(|query| {
+                let first = query.split('&').next().unwrap_or_default();
+                first
+                    .strip_prefix("revision=")
+                    .is_some_and(|revision| revision != target.revision)
+            });
+            return refuse(
                 &shared,
                 StatusCode::CONFLICT,
+                if stale {
+                    Code::StaleRevision
+                } else {
+                    Code::Conflict
+                },
                 "Check the revision and queue wait. List devices again.",
+                None,
             );
         };
         (vec![target], wait, QueueMode::Explicit, HashSet::new())
@@ -322,6 +626,23 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     let Some(accept) = websocket_accept(headers) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
     };
+    // The operator's program decides before the connection is accepted, while nothing is held or
+    // waited for. The client's wait starts when it is done.
+    let requirements = json!({
+        "sessions": targets.iter().map(|target| &target.summary["sessionId"]).collect::<Vec<_>>(),
+        "waitSeconds": wait.as_secs(),
+    });
+    let asked = tokio::time::Instant::now();
+    let admitting::Admitted {
+        priority,
+        holding,
+        metadata,
+    } = match admitting::connect(&shared, &hash, headers, flexible, requirements, &targets).await {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refusal,
+    };
+    let deadline = deadline.map(|deadline| deadline + asked.elapsed());
+    let knows_limits = knows_limits(headers);
     tokio::spawn(async move {
         let _permit = request.extensions().get::<ConnectionPermit>().cloned();
         let Ok(Ok(upgraded)) = timeout(Duration::from_secs(5), hyper::upgrade::on(request)).await
@@ -349,12 +670,15 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 .chain(extra.iter().filter_map(|slot| slot.get()))
         };
         let candidates = || all().map(Target::identity);
+        let slot = shared.direct_holds.enter(&hash, deadline.is_some());
         let admission = if let Some(until) = deadline {
             // One wait budget per account, even when CI rotates credentials.
             let Some(principal) = shared.device_principal(&hash) else {
                 return;
             };
-            let mut waiting = shared.wait_any(candidates(), &principal, until);
+            let mut waiting = shared
+                .wait_any(candidates(), &principal, until)
+                .with_priority(priority);
             let mut remaining = extra.iter().peekable();
             loop {
                 let refresh = remaining.peek().is_some()
@@ -393,7 +717,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 {
                     return;
                 }
-                let Some(current) = self::targets(&shared, &hash) else {
+                let Some(current) = self::targets_of(&shared, &hash, real) else {
                     return;
                 };
                 if let Some(target) = current.into_iter().find(|target| {
@@ -409,15 +733,24 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             }
         } else {
             let target = &targets[0];
+            let principal = shared.device_principal(&hash);
             shared
-                .reserve_agent(&target.host, &target.device, &target.revision)
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    principal.as_deref(),
+                )
                 .map(|lease| (0, lease))
         };
         if !shared.allows_device_agent(&hash) {
             return;
         }
         let (index, lease) = match admission {
-            Ok(lease) => lease,
+            Ok(lease) => {
+                slot.holds();
+                lease
+            }
             // Only wait_any is guaranteed not to have opened a circuit.
             // The same error from open_selected may follow a sent request.
             Err(CircuitError::NotConnected) if mode == QueueMode::Automatic => {
@@ -429,7 +762,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 return;
             }
             Err(reason) => {
-                refuse_admission(&mut client, reason, !wait.is_zero()).await;
+                refuse_admission(&mut client, reason, !wait.is_zero(), knows_limits).await;
                 return;
             }
         };
@@ -447,9 +780,13 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 // pre-dispatch failures may prompt another attempt.
                 if matches!(
                     reason,
-                    CircuitError::Busy | CircuitError::Overloaded | CircuitError::QueueExpired
+                    CircuitError::Busy
+                        | CircuitError::AccountFull
+                        | CircuitError::Overloaded
+                        | CircuitError::Limit(_)
+                        | CircuitError::QueueExpired
                 ) {
-                    refuse_admission(&mut client, reason, false).await;
+                    refuse_admission(&mut client, reason, false, knows_limits).await;
                 }
                 return;
             }
@@ -457,6 +794,9 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         let Some(target) = all().nth(index) else {
             return;
         };
+        if let Some(holding) = &holding {
+            holding.granted(target.summary["name"].as_str());
+        }
         let _host_permit = circuit.permit;
         // Charge the selected host only, after queueing and any safe
         // reselection. Expiry drops both streams, even during an action.
@@ -473,23 +813,41 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             _ = lease.disconnected.cancelled() => {}
             _ = expiry => {}
             _ = revoked(&shared, &hash) => {}
-            _ = relay(&shared, &hash, target, cold, &lease, client, Circuit::new(circuit.socket)) => {}
+            _ = relay(&shared, &hash, target, RelayMode::Direct(cold, knows_limits), &lease, client, Circuit::new(circuit.socket)) => {}
         }
     });
-    switching(accept)
+    let mut response = switching(accept);
+    if let Some(word) = metadata {
+        response.headers_mut().insert(
+            tether_hub_link::metadata::HEADER,
+            http::HeaderValue::from_static(word),
+        );
+    }
+    response
 }
 
-async fn refuse_admission(client: &mut Circuit, reason: CircuitError, queued: bool) {
+async fn refuse_admission(
+    client: &mut Circuit,
+    reason: CircuitError,
+    queued: bool,
+    knows_limits: bool,
+) {
     let reply = match reason {
         CircuitError::Overloaded => Reply::Waiting {
             reason: agent::Admission::Load,
         },
+        CircuitError::Limit(limit) => Reply::Waiting {
+            reason: limit.admission(knows_limits),
+        },
         CircuitError::QueueExpired => Reply::Failed {
-            message: "Device queue wait expired.".into(),
+            message: agent::QUEUE_EXPIRED.into(),
+        },
+        CircuitError::AccountFull => Reply::Failed {
+            message: agent::ACCOUNT_FULL.into(),
         },
         CircuitError::Busy => Reply::Failed {
             message: if queued {
-                "Device queue is full."
+                agent::QUEUE_FULL
             } else {
                 agent::RESERVED
             }
@@ -506,11 +864,17 @@ async fn revoked(shared: &Shared, hash: &str) {
     }
 }
 
+/// Both with whether the client knows the reasons of a Mac's limits ([`knows_limits`]).
+enum RelayMode<'a> {
+    Direct(Option<bool>, bool),
+    Booking(&'a booking::Measurements, bool),
+}
+
 async fn relay(
     shared: &Arc<Shared>,
     hash: &str,
     target: &Target,
-    cold: Option<bool>,
+    mode: RelayMode<'_>,
     lease: &crate::fleet::AgentLease<'_>,
     mut client: Circuit,
     mut host: Circuit,
@@ -519,7 +883,12 @@ async fn relay(
     if std::env::var_os("TETHER_TEST_FLEET_WIRE").as_deref() == Some("1".as_ref()) {
         Circuit::trace_agent_pair(&mut client, &mut host);
     }
+    let (cold, measurements, knows_limits) = match mode {
+        RelayMode::Direct(cold, knows) => (cold, None, knows),
+        RelayMode::Booking(sample, knows) => (None, Some(sample), knows),
+    };
     let platform = build_platform(&target.summary);
+    let restarts = target.summary["restartWithBuild"] == true;
     let owner = shared.device_owner(hash).unwrap_or_default();
     // A claim can be in progress on the Mac. Propagate an abandoned
     // client immediately, before accepting any input or publishing Ready.
@@ -529,7 +898,10 @@ async fn relay(
         result = agent::with_deadline(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)) => result??,
     };
     let permitted = || {
-        shared.allows_device_agent(hash) && !lease.expired() && !lease.disconnected.is_cancelled()
+        measurements.is_none_or(|m| !m.stop.is_cancelled())
+            && shared.allows_device_agent(hash)
+            && !lease.expired()
+            && !lease.disconnected.is_cancelled()
     };
     // The Mac can finish a pending claim between revocation polls. Check
     // again before publishing a grant or a refusal that could prompt retry.
@@ -564,20 +936,84 @@ async fn relay(
         ),
     )
     .await??;
+    if let Some(m) = measurements {
+        let status = match reply {
+            Reply::Ready => "ready",
+            Reply::Waiting { .. } => "waiting",
+            Reply::Failed { .. } => "refused",
+            _ => return Ok(()),
+        };
+        let _ = m.grant.set((status, m.elapsed()));
+    }
     if !ready {
         return Ok(());
     }
+    // A booking keeps its own record. This one is for a device taken without one.
+    let _hold = measurements.is_none().then(|| {
+        let mut facts = crate::operations::bookings::Facts::new(
+            shared,
+            hash,
+            "",
+            (&target.host, &target.device, &target.summary),
+            None,
+        );
+        facts.kind = crate::operations::bookings::Kind::Agent;
+        crate::sessions::direct(shared, facts, lease.expires_at, || {
+            if shared.shutdown.is_cancelled() {
+                "ended"
+            } else if !shared.allows_device_agent(hash) {
+                "revoked"
+            } else if lease.expired() {
+                "lease-expired"
+            } else if lease.disconnected.is_cancelled() {
+                if lease.host_gone() {
+                    "mac-lost"
+                } else {
+                    "unavailable"
+                }
+            } else {
+                "ended"
+            }
+        })
+    });
     let mut watch = live::Watch::default();
+    // Taken when the hold starts: lowering `lease-idle` never ends a hold that runs.
+    let idle_limit = Duration::from_secs(shared.limits().lease_idle);
+    // Forgets this hold's channel key and ends its channel when the relay ends, however it ends.
+    let channel_scope = channel::Scope::new(shared);
     loop {
-        let (request, timer) =
-            agent::with_deadline(agent::IDLE, watch.next(&mut client, &mut host, permitted))
-                .await??;
+        // What the Mac reports of the hold's lease channel counts as activity, as it does there.
+        let mut idle = tokio::time::Instant::now() + idle_limit;
+        let (mut request, timer) = tether_hub_link::lease::activity::until(
+            &mut idle,
+            idle_limit,
+            Some(channel_scope.activity()),
+            watch.next(&mut client, &mut host, permitted, measurements),
+        )
+        .await??;
+        if tokio::time::Instant::now() >= idle {
+            return Ok(());
+        }
         timer.mark("dequeued");
         if !permitted() {
             return Ok(());
         }
         if let Some(reply) = watch
-            .handle(shared, hash, session, &request, &mut host, permitted)
+            .handle(
+                shared,
+                hash,
+                &target.summary,
+                &request,
+                &mut host,
+                || super::watch::Hold {
+                    host: target.host.clone(),
+                    device: target.device.clone(),
+                    owner: owner.clone(),
+                    cap: lease.expires_at,
+                    deadline: lease.booking_deadline.clone(),
+                },
+                permitted,
+            )
             .await?
         {
             agent::with_deadline(
@@ -591,8 +1027,32 @@ async fn relay(
             .await??;
             continue;
         }
+        if request.tool == tether_hub_link::lease::TOOL && request.arguments.is_empty() {
+            let reply = channel::grant(&channel_scope, hash, &target.summary, lease);
+            agent::with_deadline(
+                Duration::from_secs(5),
+                send(
+                    &mut outbound::Writer::new(&mut client, permitted),
+                    &reply,
+                    MAX_REQUEST,
+                ),
+            )
+            .await??;
+            continue;
+        }
         timer.mark("authorized");
+        if request.tool == "boot_device" {
+            // The hub's word, never the client's: a Mac from before the limits does not know it.
+            request.arguments.remove(REASONS_ARGUMENT);
+            if knows_limits && request.immediate_start() && lease.longest_start().is_some() {
+                request
+                    .arguments
+                    .insert(REASONS_ARGUMENT.into(), Value::Bool(true));
+            }
+        }
         let disconnect = request.disconnect();
+        let boot = (measurements.is_some() && request.tool == "boot_device")
+            .then(tokio::time::Instant::now);
         if disconnect {
             watch.end();
             if !lease.begin_release() {
@@ -602,17 +1062,36 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, &owner, platform, request, &mut host, &timer, permitted) => result?,
+            result = ask_device(shared, &owner, (platform, lease, restarts), request, &mut host, &timer, permitted) => result?,
         };
+        let host_reply = matches!(reply, Answer::Host(_));
         agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
                 Answer::Local(reason) => send(&mut writer, &reason, MAX_REQUEST).await,
+                // The answer to a disconnect is short, and says whether the Mac cleaned up.
+                Answer::Host(size) if disconnect && size as usize <= MAX_REQUEST => {
+                    let mut answer = vec![0; size as usize];
+                    host.read_exact(&mut answer).await?;
+                    if matches!(serde_json::from_slice(&answer), Ok(Reply::Released)) {
+                        lease.confirm_release();
+                    }
+                    writer.forward_reply(&mut answer.as_slice(), size).await
+                }
                 Answer::Host(size) => writer.forward_reply(&mut host, size).await,
             }
         })
         .await??;
         timer.mark("forwarded");
+        if let Some(m) = measurements
+            && host_reply
+            && !disconnect
+        {
+            let _ = m.first_reply.set(m.elapsed());
+            if let Some(start) = boot {
+                let _ = m.boot_reply.set(start.elapsed().as_millis() as u64);
+            }
+        }
         if disconnect {
             return Ok(());
         }
@@ -622,11 +1101,7 @@ async fn relay(
 // Other Apple simulators can still use Watch and device controls.
 // An iOS build is not evidence of compatibility with those runtimes.
 fn build_platform(summary: &Value) -> Option<Platform> {
-    match (summary["kind"].as_str()?, summary["platform"].as_str()?) {
-        ("simulator", "iOS" | "iPadOS") => Some(Platform::Ios),
-        ("emulator", "android" | "Android") => Some(Platform::Android),
-        _ => None,
-    }
+    Platform::for_device(summary["kind"].as_str()?, summary["platform"].as_str()?)
 }
 
 enum Answer {
@@ -637,12 +1112,30 @@ enum Answer {
 async fn ask_device(
     shared: &Arc<Shared>,
     owner: &str,
-    platform: Option<Platform>,
+    (platform, lease, restarts): (Option<Platform>, &crate::fleet::AgentLease<'_>, bool),
     mut request: agent::Request,
     host: &mut Circuit,
     timer: &agent::local::ProofTimer,
     permitted: impl Fn() -> bool + Unpin,
 ) -> io::Result<Answer> {
+    // Only a Mac that lists the feature takes these. A flow asks before its first step
+    // (`check_flow` with `appControl`), a direct tool call is refused on its own.
+    if let Some(message) = request.app_control_refusal(lease.app_control()) {
+        return Ok(Answer::Local(Reply::Failed {
+            message: message.into(),
+        }));
+    }
+    let variables = request.tool == "launch_app" && request.arguments.contains_key("environment");
+    let requires_ios = request.tool == "check_flow"
+        && request.arguments.get("requiresIos") == Some(&Value::Bool(true));
+    if (variables || requires_ios) && platform != Some(Platform::Ios) {
+        return Ok(Answer::Local(Reply::Failed {
+            message: "Launch variables require an iOS simulator. No app was launched.".into(),
+        }));
+    }
+    if requires_ios {
+        request.arguments.remove("requiresIos");
+    }
     let resolve = request.tool == "resolve_flow_build";
     if resolve || (request.tool == "check_flow" && !request.arguments.is_empty()) {
         let refusal = || {
@@ -659,6 +1152,17 @@ async fn ask_device(
             return Ok(refusal());
         };
         let app = request.arguments.remove("bundle_id");
+        if resolve
+            && let Some(required) = request.arguments.remove("requireDisposable")
+            && (required != Value::Bool(true) || !lease.disposable_qa())
+        {
+            return Ok(refusal());
+        }
+        let verify =
+            !resolve && request.arguments.get("requireInstalled") == Some(&Value::Bool(true));
+        if verify {
+            request.arguments.remove("requireInstalled");
+        }
         if !request.arguments.is_empty() || app.as_ref().is_some_and(|value| !value.is_string()) {
             return Ok(refusal());
         }
@@ -669,10 +1173,23 @@ async fn ask_device(
             return Ok(refusal());
         };
         if (resolve && app.is_some())
-            || app.is_some_and(|value| value.as_str() != item.bundle.as_deref())
+            || app
+                .as_ref()
+                .is_some_and(|value| value.as_str() != item.bundle.as_deref())
             || !permitted()
         {
             return Ok(refusal());
+        }
+        if verify {
+            let (Some(app), Some(digest)) = (app, item.digest) else {
+                return Ok(refusal());
+            };
+            // Only the hub can bind a request to the pinned archive. The
+            // external check_flow grammar rejects user-supplied receipts.
+            request.arguments.insert("bundle_id".into(), app);
+            request
+                .arguments
+                .insert("installation".into(), json!(format!("{id}:{digest}")));
         }
         if resolve {
             return Ok(match item.bundle {
@@ -686,11 +1203,40 @@ async fn ask_device(
             message: "No Fleet builds are supported on this platform.".into(),
         })
     };
-    if request.tool == "install_app" {
+    if request.tool == agent::RESTART_WITH_BUILD {
+        let refuse = |reason: &str| {
+            Ok(Answer::Local(Reply::Failed {
+                message: reason.to_owned(),
+            }))
+        };
+        if !restarts {
+            return refuse(agent::RESTART_UNSUPPORTED);
+        }
+        // The client names the build only. The hub adds the build's own app.
+        let Some(id) = request.build_id().filter(|_| request.arguments.len() == 1) else {
+            return refuse("Use only a positive buildId from list_builds.");
+        };
         let Some(platform) = platform else {
             return Ok(unsupported());
         };
-        let result = transfer_build(shared, owner, platform, &request, host, permitted);
+        let item = match library_file(shared, id, platform).await {
+            Ok(item) => item,
+            Err(reason) => return refuse(reason),
+        };
+        let Some(app) = item.bundle.filter(|app| agent::exact_app_id(app)) else {
+            return refuse("No valid bundle ID for this build.");
+        };
+        request.arguments.insert("bundle_id".into(), json!(app));
+    }
+    if matches!(
+        request.tool.as_str(),
+        "install_app" | agent::RESTART_WITH_BUILD
+    ) {
+        let Some(platform) = platform else {
+            return Ok(unsupported());
+        };
+        let arm64 = lease.arm64_only();
+        let result = transfer_build(shared, owner, (platform, arm64), &request, host, permitted);
         if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
@@ -707,7 +1253,7 @@ async fn ask_device(
                     }));
                 }
             };
-            request.arguments.clear();
+            request.arguments.remove("buildId");
             request.arguments.insert("bundle_id".into(), json!(bundle));
             if request.operation().is_none() {
                 return Ok(Answer::Local(Reply::Failed {
@@ -723,19 +1269,33 @@ async fn ask_device(
         .await??;
     }
     timer.mark("sent");
-    let size = agent::with_deadline(request.host_reply_limit(), host.read_u32()).await??;
+    let limit = request.host_reply_limit(lease.longest_start().unwrap_or(START_SECONDS));
+    let size = agent::with_deadline(limit, host.read_u32()).await??;
     timer.mark("header");
     Ok(Answer::Host(size))
 }
 
 #[derive(PartialEq)]
-struct LibraryFile {
-    name: String,
+pub(super) struct LibraryFile {
+    pub(super) name: String,
     bytes: u64,
-    bundle: Option<String>,
+    pub(super) bundle: Option<String>,
+    pub(super) digest: Option<String>,
+    /// The ABIs of an APK's native libraries, comma separated.
+    abis: Option<String>,
 }
 
-async fn library_file(
+impl LibraryFile {
+    /// Why a device cannot run this build, when the hub knows.
+    pub(super) fn refusal(&self, arm64_only: bool) -> Option<String> {
+        let abis = self.abis.as_deref().filter(|list| !list.is_empty())?;
+        (arm64_only && !abis.split(',').any(|abi| abi == "arm64-v8a")).then(|| {
+            format!("This APK has native code for {abis} only, and this device needs arm64-v8a.")
+        })
+    }
+}
+
+pub(super) async fn library_file(
     shared: &Arc<Shared>,
     id: i64,
     platform: Platform,
@@ -760,8 +1320,14 @@ async fn library_file(
             .ok_or("Choose a build no larger than 500 MiB.")?;
         Ok(LibraryFile {
             name: download.file,
+            digest: library::archive_digest(&database, id)
+                .map_err(|_| "Cannot check the build digest.")?,
             bytes: size,
             bundle: info["bundle_id"].as_str().map(str::to_owned),
+            abis: info["abis"].as_array().map(|list| {
+                let names: Vec<_> = list.iter().filter_map(Value::as_str).collect();
+                names.join(",")
+            }),
         })
     })
     .await
@@ -772,7 +1338,7 @@ async fn library_file(
 async fn transfer_build(
     shared: &Arc<Shared>,
     owner: &str,
-    platform: Platform,
+    (platform, arm64_only): (Platform, bool),
     request: &agent::Request,
     host: &mut Circuit,
     permitted: impl Fn() -> bool + Unpin,
@@ -796,6 +1362,9 @@ async fn transfer_build(
         Ok(item) => item,
         Err(reason) => return refuse(reason),
     };
+    if let Some(reason) = item.refusal(arm64_only) {
+        return refuse(&reason);
+    }
     let bytes = item.bytes;
     let path = library::folder(&shared.history).join(&item.name);
     let Ok(mut file) = tokio::fs::OpenOptions::new()
@@ -833,6 +1402,30 @@ async fn transfer_build(
     )
     .await?;
     let digest = build::transfer(&mut file, &mut writer, bytes).await?;
+    // Do not send the final digest (which lets the Mac install) unless
+    // these exact bytes match the pinned build and the review is still open.
+    let expected = build::sha256_hex(&digest);
+    if item.digest.as_ref().is_some_and(|value| value != &expected) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    if item.digest.is_none() {
+        // Legacy upload with no previous download. Pin it on its first transfer.
+        let worker = shared.clone();
+        let file = item.name.clone();
+        let value = expected.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            library::remember_package(&worker.history.database(), &file, &value, false)
+        })
+        .await?
+        .map_err(io::Error::other)?;
+        if !saved {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+    }
+    let item = LibraryFile {
+        digest: Some(expected),
+        ..item
+    };
     if library_file(shared, id, platform).await != Ok(item) {
         return Err(ErrorKind::PermissionDenied.into());
     }
@@ -872,16 +1465,22 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
             .map(|i| Target {
                 host: format!("host{i}"),
                 lease_limit: None,
+                excluded: false,
                 device: "same".into(),
                 revision: "rev".into(),
                 summary: json!({"sessionId":i.to_string()}),
             })
             .collect()
     };
-    let (rows, wait, _) = choices(
+    let Choices {
+        targets: rows,
+        wait,
+        ..
+    } = choices(
         devices(),
         "wait=5&candidate=2.rev&candidate=0.rev",
         QueueMode::Explicit,
+        false,
     )
     .unwrap();
     assert_eq!(rows[0].host, "host2");
@@ -896,7 +1495,7 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
         "wait=1&candidate=1.rev&wait=2",
         "wait=1&candidate=1.rev&candidate=2.rev&candidate=3.rev&candidate=4.rev&candidate=0.rev",
     ] {
-        assert!(choices(devices(), query, QueueMode::Explicit).is_none());
+        assert!(choices(devices(), query, QueueMode::Explicit, false).is_err());
     }
 }
 
@@ -910,12 +1509,13 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
             .map(|i| Target {
                 host: format!("host{i}"),
                 lease_limit: None,
+                excluded: false,
                 device: "same".into(),
                 revision: rev.clone(),
                 summary: json!({"sessionId":ids[i]}),
             })
             .collect();
-        choices(devices, query, QueueMode::Automatic)
+        choices(devices, query, QueueMode::Automatic, false)
     };
     let candidate = |i: usize| format!("&candidate={}.{rev}", ids[i]);
     let old = format!("&candidate={}.{stale}", ids[0]);
@@ -925,7 +1525,12 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
         candidate(3),
         candidate(1)
     );
-    let (rows, wait, seen) = pick(&query).unwrap();
+    let Choices {
+        targets: rows,
+        wait,
+        seen,
+        ..
+    } = pick(&query).unwrap();
     assert_eq!(seen.len(), 4);
     assert!(seen.contains(&ids[0]));
     assert_eq!(wait, Duration::from_secs(3));
@@ -935,10 +1540,10 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
     assert!(
         pick(&format!("wait=3{old}{}", candidate(3)))
             .unwrap()
-            .0
+            .targets
             .is_empty()
     );
-    assert!(pick("wait=3").is_none());
+    assert!(pick("wait=3").is_err());
     for invalid in [
         format!("wait=3{old}{}", candidate(0)),
         format!("wait=3{old}{old}{}", candidate(1)),
@@ -947,7 +1552,7 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
         format!("wait=3&candidate={}.bad{}", ids[0], candidate(1)),
         format!("wait=3{}&wait=4", candidate(1)),
     ] {
-        assert!(pick(&invalid).is_none());
+        assert!(pick(&invalid).is_err());
     }
 }
 
@@ -1007,4 +1612,30 @@ fn library_builds_require_a_matching_mobile_platform_and_kind() {
     }
     assert!(platform("physical", "iOS").is_none());
     assert!(build_platform(&json!({"kind":"simulator"})).is_none());
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::LibraryFile;
+
+    #[test]
+    fn refuses_native_code_only_where_the_device_is_known_to_need_arm64() {
+        let item = |abis: Option<&str>| LibraryFile {
+            name: "file".into(),
+            bytes: 1,
+            bundle: None,
+            digest: None,
+            abis: abis.map(str::to_owned),
+        };
+        assert_eq!(
+            item(Some("armeabi-v7a,x86_64")).refusal(true).as_deref(),
+            Some(
+                "This APK has native code for armeabi-v7a,x86_64 only, and this device needs arm64-v8a."
+            )
+        );
+        for runs in [None, Some(""), Some("arm64-v8a"), Some("arm64-v8a,x86_64")] {
+            assert_eq!(item(runs).refusal(true), None, "{runs:?}");
+        }
+        assert_eq!(item(Some("x86_64")).refusal(false), None);
+    }
 }

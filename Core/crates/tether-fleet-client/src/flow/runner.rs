@@ -22,6 +22,7 @@ use tether_core::flow::selector::Snapshot;
 mod fleet;
 pub use fleet::external;
 pub(super) use fleet::run_fleet;
+pub(super) use fleet::supervise_at_interval;
 
 #[cfg(test)]
 mod motion_tests;
@@ -43,6 +44,12 @@ trait Driver {
 
     fn perform(&mut self, tool: Tool, args: Value, private: bool) -> Result<Value, Problem>;
 
+    /// Whether this device takes launch variables: an iOS simulator does, an Android emulator
+    /// does not.
+    fn takes_launch_environment(&self) -> bool {
+        true
+    }
+
     fn activity(&mut self, _: usize, _: &Step, _: Option<bool>) -> Result<(), Problem> {
         Ok(())
     }
@@ -53,8 +60,17 @@ struct Runner<'a, Control = Local> {
     driver: Control,
     within: Duration,
     private: bool,
+    typing: Option<&'static str>,
     cancelled: Option<&'a CancellationToken>,
     secrets: &'a Bindings,
+    launches: Launches,
+}
+
+/// The launch defaults of the flow being run, and the apps whose variables a device went without.
+#[derive(Default)]
+struct Launches {
+    defaults: Option<std::sync::Arc<super::launch_defaults::Applied>>,
+    noted: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +78,8 @@ pub struct Options<'a> {
     pub retries: usize,
     pub within: Duration,
     pub private: bool,
+    /// The typing choice of this run, sent with each `type_text`. None keeps the default.
+    pub typing: Option<&'static str>,
     pub secrets: &'a Bindings,
     pub artifacts: &'a Path,
     pub devices: &'a [String],
@@ -195,10 +213,12 @@ fn replay_with(
     let mut runner = Runner {
         watch,
         driver,
-        within: Duration::from_secs(10),
+        within: Duration::from_secs(crate::defaults::WITHIN_SECONDS),
         private: true,
+        typing: None,
         cancelled: Some(cancelled),
         secrets,
+        launches: Launches::default(),
     };
     let mut case = Case::new(flow);
     runner.run_steps(0, flow, &mut case);
@@ -261,6 +281,7 @@ impl<Control: Driver> Runner<'_, Control> {
 
     fn run_steps(&mut self, index: usize, flow: &Flow, case: &mut Case) {
         self.share_frame(true);
+        self.launches.defaults.clone_from(&flow.launch_defaults);
         let start = Instant::now();
         case.status = "passed";
         for (number, step) in flow.steps.iter().enumerate() {
@@ -281,6 +302,11 @@ impl<Control: Driver> Runner<'_, Control> {
             .perform(step, step.viewport.or(flow.viewport), &mut evidence);
             if outcome.is_err() && evidence.message.is_none() {
                 evidence.message = self.driver.connection_loss();
+            }
+            if outcome.is_err()
+                && let Some(lines) = flow.expect_lines.get(number)
+            {
+                super::report::locate_failed_checks(&mut evidence, lines);
             }
             case.record(&step.name, step_start.elapsed(), outcome.is_ok(), evidence);
             let reported = self.driver.activity(number, step, Some(outcome.is_ok()));
@@ -438,8 +464,10 @@ impl<'a> Runner<'a> {
                     driver: Local { session, device },
                     within: run.within,
                     private: run.private,
+                    typing: run.typing,
                     cancelled: None,
                     secrets: run.secrets,
+                    launches: Launches::default(),
                 })
             })
             .collect()
@@ -473,6 +501,10 @@ impl<'a> Runner<'a> {
 
 impl Driver for Local {
     const CAN_BATCH: bool = true;
+
+    fn takes_launch_environment(&self) -> bool {
+        !self.device.platform.eq_ignore_ascii_case("android")
+    }
 
     fn perform(&mut self, tool: Tool, mut args: Value, private: bool) -> Result<Value, Problem> {
         let name = tool.name();
@@ -524,6 +556,28 @@ impl<Control: Driver> Runner<'_, Control> {
     fn call(&mut self, tool: Tool, args: Value) -> Result<Value, Problem> {
         if self.cancelled.is_some_and(CancellationToken::is_cancelled) {
             return Err(Problem::environment("Replay cancelled."));
+        }
+        let mut args = args;
+        if tool == Tool::TypeText
+            && let Some(typing) = self.typing
+        {
+            args["typing"] = json!(typing);
+        }
+        if tool == Tool::LaunchApp
+            && let Some(defaults) = &self.launches.defaults
+        {
+            let left_out = defaults.merge(&mut args, self.driver.takes_launch_environment());
+            if !left_out.is_empty()
+                && let Some(app) = args["bundle_id"].as_str()
+                && !self.launches.noted.iter().any(|noted| noted == app)
+            {
+                diagnostic!(
+                    "{app}: the launch defaults set {} for an iOS simulator only; this device \
+                     got the arguments without them",
+                    left_out.join(", ")
+                );
+                self.launches.noted.push(app.to_owned());
+            }
         }
         self.driver.perform(tool, args, self.private)
     }

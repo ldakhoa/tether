@@ -3,7 +3,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::doctor::Check;
+use crate::doctor::{Check, Status};
 
 pub struct Sdk {
     pub root: Option<PathBuf>,
@@ -84,33 +84,12 @@ pub fn avd_config(ini: &Path) -> bool {
 }
 
 pub fn abi() -> Option<&'static str> {
-    match std::env::consts::ARCH {
-        "aarch64" => Some("arm64-v8a"),
-        "x86_64" => Some("x86_64"),
-        _ => None,
-    }
+    tether_android_host::sdk::host_abi()
 }
 
 impl Sdk {
     pub fn locate() -> Self {
         let home = directory("HOME");
-        let default = if cfg!(target_os = "macos") {
-            "Library/Android/sdk"
-        } else {
-            "Android/Sdk"
-        };
-        let roots = [
-            directory("ANDROID_HOME"),
-            directory("ANDROID_SDK_ROOT"),
-            home.as_ref().map(|folder| folder.join(default)),
-        ];
-        let mut candidates = roots.iter().flatten();
-        let root = candidates
-            .clone()
-            .find(|root| executable(&root.join("emulator/emulator")))
-            .or_else(|| candidates.clone().find(|root| root.is_dir()))
-            .or_else(|| candidates.next())
-            .cloned();
         let avds = directory("ANDROID_AVD_HOME")
             .or_else(|| {
                 directory("ANDROID_EMULATOR_HOME")
@@ -119,7 +98,7 @@ impl Sdk {
             })
             .or_else(|| home.map(|folder| folder.join(".android/avd")));
         Self {
-            root,
+            root: tether_android_host::sdk::Sdk::usual_root(),
             avds,
             java: java_home(),
         }
@@ -131,29 +110,46 @@ impl Sdk {
             .is_some_and(|root| executable(&root.join(tool)))
     }
 
+    /// The newest phone image installed for this processor, as an SDK package path. Reads the
+    /// images the way the Android worker does, so `android-36.1` and `android-35-ext19` count.
     pub fn phone_image(&self) -> Option<String> {
         let arch = abi()?;
-        let images = self.root.as_ref()?.join("system-images");
-        let tags = ["default", "google_apis_playstore", "google_apis"];
-        children(&images)
-            .filter_map(|folder| {
-                let api = folder
-                    .file_name()?
-                    .to_str()?
-                    .strip_prefix("android-")?
-                    .parse::<u32>()
-                    .ok()?;
-                if folder != images.join(format!("android-{api}")) {
-                    return None;
-                }
-                let tag = tags
-                    .iter()
-                    .rev()
-                    .find(|tag| folder.join(tag).join(arch).join("system.img").is_file())?;
-                Some((api, format!("system-images;android-{api};{tag};{arch}")))
+        let sdk = tether_android_host::sdk::Sdk {
+            root: self.root.clone()?,
+        };
+        let tags = ["google_apis", "google_apis_playstore", "default"];
+        sdk.images(arch)
+            .into_iter()
+            .filter_map(|image| {
+                let rank = tags.iter().position(|tag| *tag == image.tag)?;
+                let package = image.package();
+                Some((image.api, std::cmp::Reverse(rank), image.platform, package))
             })
-            .max_by_key(|(api, _)| *api)
-            .map(|(_, package)| package)
+            // By platform last, so `android-36.1` comes before `android-36`.
+            .max()
+            .map(|(_, _, _, package)| package)
+    }
+
+    /// The lines of `doctor android --serve`: the SDK, adb and emulator, then whether this
+    /// machine can run the emulator a hub leases. A worker writes its virtual devices itself and
+    /// builds nothing, so the JDK, the command-line tools, aapt and the devices of this user are
+    /// left out: a machine without them is ready. Disk space is measured in `folder`.
+    pub fn serve_checks(&self, folder: &Path) -> Vec<Check> {
+        use tether_android_host::check;
+        let inputs = check::CheckInputs::new(self.root.clone(), folder);
+        let worker = check::run(&inputs).into_iter().map(|line| {
+            let status = match line.status {
+                check::Status::Ok => Status::Ok,
+                check::Status::Warning => Status::Warning,
+                check::Status::Fail => Status::Fail,
+            };
+            Check::new(line.id, status, line.message)
+        });
+        self.checks()
+            .into_iter()
+            .filter(|check| matches!(check.id, "sdk" | "adb" | "emulator"))
+            .chain(worker)
+            .collect()
     }
 
     pub fn checks(&self) -> Vec<Check> {
@@ -227,7 +223,6 @@ impl Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doctor::Status;
 
     #[test]
     fn checks_require_executables_and_do_not_credit_dangling_device_files() {

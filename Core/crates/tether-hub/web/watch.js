@@ -18,7 +18,7 @@ const connectWatchDashboard = (() => {
     tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch', swipe: 'Swipe',
     scroll: 'Scroll', key: 'Press key', button: 'Press button', launch: 'Launch app', terminate: 'Terminate app',
     open_url: 'Open URL', rotate: 'Rotate', fold: 'Change posture', back: 'Go back', visible: 'Check visible',
-    absent: 'Check absent', settle: 'Wait for idle', wait_for: 'Wait for element', type: 'Type', clear_state: 'Clear app data',
+    absent: 'Check absent', field_value: 'Check focused field', settle: 'Wait for idle', wait_for: 'Wait for element', type: 'Type', clear_state: 'Clear app data',
     ime_action: 'Press keyboard action',
   };
   const messages = {

@@ -29,6 +29,10 @@ public protocol AgentDeviceHolds: Sendable {
     /// A later start or stop must reserve that same session and return its ticket
     /// with the result even if the caller has gone away.
     func claimWork(deviceID: String) async -> AgentWorkAdmission
+
+    /// How much runs on the Mac, with what the agents keep started. Nil when these sessions
+    /// cannot say; the device registry then answers without the agents.
+    func capacity() async -> MacCapacityReport?
 }
 
 /// Whether an agent may start a device now.
@@ -44,6 +48,8 @@ extension AgentDeviceHolds {
     public func beginStart(deviceID: String) async -> AgentStartAnswer { .go(note: nil) }
 
     public func endStart(deviceID: String) async {}
+
+    public func capacity() async -> MacCapacityReport? { nil }
 }
 
 /// `AgentDeviceHolds` as the core's device holds. What an agent's call leaves running on a device

@@ -3,21 +3,20 @@ import Testing
 import TetherCore
 import TetherCoreTesting
 
-/// Polls `condition` on the main actor until it holds or `timeout` passes.
+/// Polls `condition` on the main actor until it holds or `timeout` passes. The limit counts
+/// polls, so the time other tests keep the actor busy does not use it up.
 @MainActor
 func waitUntil(
     timeout: Duration = .seconds(5),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: () -> Bool
 ) async {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() {
-        if ContinuousClock.now > deadline {
-            Issue.record("Timed out waiting for a condition", sourceLocation: sourceLocation)
-            return
-        }
-        try? await Task.sleep(for: .milliseconds(5))
+    let pause = Duration.milliseconds(5)
+    for _ in 0..<Int(timeout / pause) {
+        if condition() { return }
+        try? await Task.sleep(for: pause)
     }
+    if !condition() { Issue.record("Timed out waiting for a condition", sourceLocation: sourceLocation) }
 }
 
 func makeFakeSession() -> FakeSession {

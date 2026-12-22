@@ -1,24 +1,13 @@
 //! Snapshot the same on-disk fences used by FleetAVDHome, FleetDeviceSet and SessionShutdownStore.
 //! Never take the daemon's lock, open AVD pointers or remove anything.
 use super::{Check, Status};
-use rustix::fs::{AtFlags, Dir, Mode, OFlags, fstat, openat, statat};
+use rustix::fs::{AtFlags, Dir, fstat, statat};
 use rustix::io::Errno;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::Path;
+use tether_fleet_client::worker::{Baseline, private_dir};
 
-fn private_dir(parent: impl AsFd, path: &Path) -> rustix::io::Result<OwnedFd> {
-    let fd = openat(
-        parent,
-        path,
-        OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
-        Mode::empty(),
-    )?;
-    let info = fstat(&fd)?;
-    if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o077 != 0 {
-        return Err(Errno::ACCESS);
-    }
-    Ok(fd)
-}
+use crate::workers::{host, now_ms};
 
 fn shared_cleanup(state: &OwnedFd) -> Check {
     let id = "shared_cleanup";
@@ -35,6 +24,46 @@ fn shared_cleanup(state: &OwnedFd) -> Check {
             "Cannot verify FleetShutdown. Check directory ownership and mode 0700.",
         ),
     }
+}
+
+/// Whether the pool's baselines still fit this Mac. Nothing for a pool without any.
+fn baselines(pool: &Path) -> Option<Check> {
+    let id = "baselines";
+    let list = match Baseline::list(pool) {
+        Ok(list) if list.is_empty() => return None,
+        // The slot's own check already says that the pool is not private.
+        Err(_) if private_dir(rustix::fs::CWD, pool).is_err() => return None,
+        Ok(list) => list,
+        Err(_) => {
+            return Some(Check::new(
+                id,
+                Status::Warning,
+                "Cannot read the pool's baselines. Run tether-fleet baseline list.",
+            ));
+        }
+    };
+    let installed = host::installed();
+    let now = now_ms() / 1000;
+    let stale = list
+        .iter()
+        .filter_map(|one| Some((one.id(), installed.stale(one, None, now)?)))
+        .collect::<Vec<_>>();
+    Some(match stale.as_slice() {
+        [] => Check::new(id, Status::Ok, "Every baseline of this pool fits this Mac."),
+        [(name, reason), rest @ ..] => Check::new(
+            id,
+            Status::Warning,
+            format!(
+                "{name} is stale. {}{}",
+                reason.sentence(),
+                if rest.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {} more: see tether-fleet baseline check.", rest.len())
+                }
+            ),
+        ),
+    })
 }
 
 fn shutdown_pending(state: &OwnedFd) -> rustix::io::Result<bool> {
@@ -77,6 +106,16 @@ fn simulator(state: &OwnedFd) -> Check {
             "Cannot verify the private FleetDevices directory. Check ownership and permissions.",
         )
     };
+    if !matches!(
+        statat(state, "FleetSeed", AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    ) {
+        return Check::new(
+            id,
+            Status::Fail,
+            "FleetSeed holds an unfinished copy of a saved device. Check for an active worker, then use tether-fleet worker recover.",
+        );
+    }
     let set = match private_dir(state, Path::new("FleetDevices")) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return clear(),
@@ -126,6 +165,7 @@ pub(super) fn checks(path: &Path, slot: Option<&Path>) -> Option<Vec<Check>> {
     if let Ok(fd) = &state {
         results.push(shared_cleanup(fd));
     }
+    results.extend(slot.and_then(Path::parent).and_then(baselines));
     Some(results)
 }
 

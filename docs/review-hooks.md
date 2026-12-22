@@ -25,6 +25,25 @@ The hub resolves the name for each attempt. It rejects nonpublic addresses, conn
 to a checked address on port 443, verifies the server certificate for the approved name and
 doesn't follow redirects. No hub cookie, access token or signing key travels with the request.
 
+### A receiver inside your network
+
+A CI server or a chat bot on your own network has a private address, which the hub refuses
+unless you mark that destination. Write it as an object and make the file readable only by the
+hub's user; the hub does not start if a marked file is open to others.
+
+```json
+["https://hooks.example.com/reviews", {"url": "https://ci.example.com/reviews", "private": true}]
+```
+
+```sh
+chmod 600 <state folder>/review-hooks.json
+```
+
+The mark allows that destination to resolve to a private or loopback address. Everything else
+stays as above: HTTPS on port 443, a certificate the hub's machine trusts for that name (your own
+certificate authority must be in its trust store), and a name that does not end in `.local`,
+`.internal`, `.localhost` or `.arpa`. It is the same word as in [alerts](fleet-alerts.md).
+
 ## Register a webhook
 
 Administrators, developers and QA members can manage the team's registrations. In **Settings ▸
@@ -61,8 +80,12 @@ it on creation or send `"secret":null` on an edit for **unsigned** notifications
 The hub sends an `application/json` POST like this. Times are Unix seconds.
 
 ```json
-{"id":"74e061905cdc2c2d0d5a5a8f198ac002","event":"build.reviewed","occurred_at":1700000000,"build":{"id":42,"app_id":3,"status_label":"Done"}}
+{"id":"74e061905cdc2c2d0d5a5a8f198ac002","event":"build.reviewed","occurred_at":1700000000,"build":{"id":42,"app_id":3,"status_label":"Done","platform":"android","version_name":"2.1.0","build_number":"57"}}
 ```
+
+`platform` is `ios` or `android`. `version_name` and `build_number` are those the build had when
+its review changed, and `null` when it has none. Retries send the same body. A notification that
+a hub from before these fields had queued is sent without them.
 
 1. Read `X-Tether-Timestamp`, the time of this attempt. Reject stale requests, for example
    those more than five minutes from the receiver's clock.

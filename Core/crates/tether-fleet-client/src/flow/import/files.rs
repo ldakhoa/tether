@@ -1,4 +1,4 @@
-use super::{FORMAT, Outcome};
+use super::{Action, FORMAT, Outcome};
 use ring::digest::{SHA256, digest};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, linkat, mkdirat, openat, renameat, unlinkat};
 use rustix::io::Errno;
@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-const FLOWS: &str = ".tether/flows";
+const FLOWS: &str = crate::defaults::FLOWS_FOLDER;
 const REPORTS: &str = ".tether/import";
 const MAX_REPORT: usize = 16 * 1024 * 1024;
 const READ: OFlags = OFlags::RDONLY
@@ -128,7 +128,7 @@ pub(super) fn read(path: &Path) -> Option<String> {
     String::from_utf8(contents(&parent, path, super::super::replay::MAX_SOURCE).ok()?).ok()
 }
 
-fn accepts(path: &Path, format: &str) -> bool {
+pub(super) fn accepts(path: &Path, format: &str) -> bool {
     let extension = path.extension().and_then(|part| part.to_str());
     match format {
         FORMAT => yaml(path) && path.file_stem().is_some_and(|stem| stem != "config"),
@@ -226,7 +226,7 @@ pub(super) fn discover(
     Ok(paths)
 }
 
-fn checksum(bytes: &[u8]) -> String {
+pub(super) fn checksum(bytes: &[u8]) -> String {
     digest(&SHA256, bytes)
         .as_ref()
         .iter()
@@ -234,7 +234,7 @@ fn checksum(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match directory(path.parent().unwrap(), false)
         .and_then(|parent| contents(&parent, path, MAX_REPORT))
     {
@@ -279,6 +279,16 @@ impl PendingWrite {
     }
 }
 
+pub(super) fn save_verified(path: &Path, yaml: String) -> Result<(), String> {
+    PendingWrite {
+        path: path.to_owned(),
+        data: yaml.into_bytes(),
+        before: None,
+    }
+    .save()
+    .map_err(|_| "Cannot save a new verified copy. Check the path and permissions.".into())
+}
+
 pub(crate) fn save_draft(name: &str, yaml: String) -> Result<String, &'static str> {
     if !(1..=80).contains(&name.len())
         || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -300,7 +310,13 @@ pub(crate) fn save_draft(name: &str, yaml: String) -> Result<String, &'static st
     Ok(path)
 }
 
-pub(super) fn publish(outcomes: &mut [Outcome], overwrite: bool) -> Result<(), String> {
+pub(super) fn publish(
+    outcomes: &mut [Outcome],
+    overwrite: bool,
+    resume: bool,
+    mut remaining: usize,
+    agent: Option<&super::repair::Agent<'_>>,
+) -> Result<(), String> {
     let sources: HashSet<_> = outcomes
         .iter()
         .flat_map(|item| item.files.iter().map(|file| path_key(file)))
@@ -321,13 +337,14 @@ pub(super) fn publish(outcomes: &mut [Outcome], overwrite: bool) -> Result<(), S
         }
         let flow = existing(&paths.flow)?;
         let report = existing(&paths.report)?;
-        if !overwrite && (report.is_some() || flow.is_some()) {
+        if !overwrite && !resume && (report.is_some() || flow.is_some()) {
             return Err(format!(
                 "Output for {} already exists. Review it before using --overwrite.",
                 paths.source.display()
             ));
         }
         let before = flow.as_deref().map(checksum);
+        let mut previous_repair = None;
         if let Some(data) = &report {
             let mut previous: Value = serde_json::from_slice(data).map_err(|_| refuse())?;
             if serde_json::to_vec_pretty(&previous).map_err(|_| refuse())? != *data {
@@ -346,6 +363,7 @@ pub(super) fn publish(outcomes: &mut [Outcome], overwrite: bool) -> Result<(), S
             {
                 return Err(refuse());
             }
+            previous_repair = previous.as_object_mut().and_then(|o| o.remove("repair"));
         } else if flow.is_some() {
             return Err(refuse());
         }
@@ -356,25 +374,68 @@ pub(super) fn publish(outcomes: &mut [Outcome], overwrite: bool) -> Result<(), S
             .map(|yaml| checksum(yaml.as_bytes()))
             .or_else(|| before.clone());
         item.report["output"] = json!({"path":paths.flow,"sha256":hash,"retained":item.retained});
+        if resume && let Some(review) = previous_repair {
+            item.report["repair"] = review;
+        }
         item.report["checksum"] = json!(checksum(item.report.to_string().as_bytes()));
         let data = serde_json::to_vec_pretty(&item.report).map_err(|error| error.to_string())?;
         if data.len() > MAX_REPORT {
             return Err("Import report exceeds 16 MiB.".into());
         }
-        if let Some(yaml) = item.yaml.take() {
-            writes.push(PendingWrite {
-                path: paths.flow.clone(),
-                data: yaml.into_bytes(),
-                before,
-            });
+        if resume && let Some(saved) = &report {
+            if *saved != data
+                || (item.yaml.is_some() && flow.is_none())
+                || item.retained
+                || (agent.is_some() && item.yaml.is_none() && item.report["repair"].is_null())
+            {
+                return Err(format!(
+                    "Source or output changed for {}. Review the existing import before continuing.",
+                    paths.source.display()
+                ));
+            }
+            item.action = Action::Unchanged;
+            continue;
         }
-        writes.push(PendingWrite {
-            path: paths.report.clone(),
-            data,
-            before: report.as_deref().map(checksum),
-        });
+        if remaining == 0 {
+            item.action = Action::Deferred;
+            continue;
+        }
+        remaining -= 1;
+        item.action = Action::Written;
+        if let Some(yaml) = item.yaml.take() {
+            writes.push((
+                PendingWrite {
+                    path: paths.flow.clone(),
+                    data: yaml.into_bytes(),
+                    before,
+                },
+                false,
+            ));
+        }
+        writes.push((
+            PendingWrite {
+                path: paths.report.clone(),
+                data,
+                before: report.as_deref().map(checksum),
+            },
+            item.report["complete"] == false,
+        ));
     }
-    for write in writes {
+    // Preflight the entire batch before invoking an agent or publishing any
+    // output. Each completed review is a checkpoint for the next attempt.
+    for (mut write, incomplete) in writes {
+        if incomplete && let Some(agent) = agent {
+            let mut report: Value =
+                serde_json::from_slice(&write.data).map_err(|_| "Invalid import report.")?;
+            report.as_object_mut().unwrap().remove("checksum");
+            report["repair"] = agent.review(&report)?;
+            report["checksum"] = json!(checksum(report.to_string().as_bytes()));
+            write.data =
+                serde_json::to_vec_pretty(&report).map_err(|_| "Invalid import review.")?;
+            if write.data.len() > MAX_REPORT {
+                return Err("Import report exceeds 16 MiB.".into());
+            }
+        }
         let path = write.path.clone();
         write
             .save()

@@ -14,9 +14,9 @@ const PAGE = 'docs/fleet-configuration.md'
 const NAME = /\bTETHER_(?:HUB|FLEET)_[A-Z0-9_]+\b/g
 const SOURCE = [/^Core\/crates\/[^/]+\/src\/.+\.rs$/, /^Packages\/[^/]+\/Sources\/.+\.swift$/]
 
-// Names the page leaves out on purpose, each with the reason. Empty: nothing is left out.
+// Names the page leaves out on purpose, each with the reason an operator never sets it.
 const ALLOWED = new Map([
-    // ['TETHER_HUB_EXAMPLE', 'why an operator never sets it'],
+    ['TETHER_FLEET_WORKER_PAST', 'the worker supervisor sets it for a process it starts'],
 ])
 
 /** The tracked Rust and Swift files of the products, without files that only hold tests. */

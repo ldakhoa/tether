@@ -1,0 +1,485 @@
+//! The lease channel: files and ports, and later adb, of one device a client holds through the
+//! hub.
+//!
+//! A client that holds a device asks for a channel on its attach circuit with the request
+//! [`TOOL`]. The hub answers it itself, with a [`Grant`] as the text of a `done` reply, and
+//! keeps only the key's hash, bound to that grant. The client then opens a WebSocket at
+//! [`CHANNEL_PATH`] with the same token and the key in [`KEY_HEADER`]; the hub asks the Mac to
+//! dial a circuit for it (`HubMessage::OpenLeaseChannel`) and splices the two byte streams. TLS
+//! ends at the hub, which forwards the bytes without reading or keeping them; nothing here
+//! encrypts them from end to end.
+//!
+//! Inside, client and Mac speak yamux ([`mux`]): each stream starts with one length-prefixed
+//! JSON [`Head`] from the client, at most [`MAX_HEAD`] bytes, and one [`Answer`] from the Mac with
+//! a stable [`Code`] and a sentence. Data follows in chunks ([`data`]) that end with the SHA-256
+//! of everything sent, so nothing is taken for complete until it matched. A port rule ([`ports`])
+//! is a stream that stays open as long as the rule; the connections it carries are streams of
+//! their own, which the Mac opens for a reversed port, and hold raw bytes after their head.
+//!
+//! The Mac keeps everything a channel made under the agent circuit's own scope
+//! ([`scope`]): when the hold ends for any reason it ends the streams, deletes the lease's folder
+//! and only then releases the device.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub mod activity;
+pub mod archive;
+pub mod data;
+pub mod markers;
+pub mod mux;
+pub mod names;
+pub mod ports;
+pub mod scope;
+pub mod server;
+pub mod store;
+#[cfg(test)]
+mod tests;
+
+/// The request a client sends on its attach circuit to get a channel key.
+pub const TOOL: &str = "lease_channel";
+/// The channel's WebSocket path on the hub.
+pub const CHANNEL_PATH: &str = "/api/v1/lease/channel";
+/// The header that carries the channel key. Never put the key in a URL.
+pub const KEY_HEADER: &str = "tether-lease-key";
+/// The most streams for files a channel has open at once.
+pub const MAX_STREAMS: usize = 128;
+/// The most connections all port rules of a hold carry at once. They have their own bound, so
+/// that a busy port never keeps a file from moving, and the other way round.
+pub const MAX_CONNECTIONS: usize = 64;
+/// The most port rules, forwarded and reversed together, one hold has at once.
+pub const MAX_RULES: usize = 8;
+/// The lowest port on a device a rule can name.
+pub const MIN_DEVICE_PORT: u16 = 1024;
+/// The largest request or answer that starts a stream.
+pub const MAX_HEAD: usize = 64 * 1024;
+/// The largest data chunk inside a stream.
+pub const MAX_CHUNK: usize = 64 * 1024;
+/// A transfer that receives no byte for this long ends.
+pub const STALL: Duration = Duration::from_secs(30);
+/// While an operation on the device runs, the Mac answers [`Code::Working`] this often, so the
+/// client knows it goes on and the hold does not go idle.
+pub const WORKING_INTERVAL: Duration = Duration::from_secs(10);
+/// The longest a client waits for an operation on the device: a person's approval (two minutes
+/// at most) and the longest copy or install. After that its outcome is unknown.
+pub const OPERATION_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// The largest file or folder one lease keeps.
+pub const MAX_ENTRY_BYTES: u64 = 2 * GIB;
+/// What all entries of one lease may take together.
+pub const MAX_LEASE_BYTES: u64 = 4 * GIB;
+/// The most entries one lease keeps.
+pub const MAX_ENTRIES: usize = 200;
+/// The most files, folders and links one folder entry holds.
+pub const MAX_MEMBERS: usize = 20_000;
+/// The free space a device start needs on the Mac. A write that would leave less is refused.
+pub const MIN_FREE_BYTES: u64 = 4 * GIB;
+/// How long the Mac waits for a channel's streams to stop when the hold ends, before it deletes
+/// the lease's files. The release that follows still fits the five seconds the agent circuit
+/// waits to confirm it.
+pub const CLEANUP_LIMIT: Duration = Duration::from_secs(3);
+/// What all copies of one hold to its device (`push_app` and `add_media`) may take together,
+/// however often the same entry is copied. The device's data is on the Mac's volume.
+pub const MAX_COPIED_BYTES: u64 = 8 * GIB;
+/// The largest `.apk` entry an emulator installs. The whole file is read into memory.
+pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
+/// How long a stopping Tether waits for its holds to delete their files and release their
+/// devices. What is left then is marked, and the next start finishes it.
+pub const STOP_LIMIT: Duration = Duration::from_secs(6);
+/// What a quarantined device says when its last hold's files could not be deleted. A restart
+/// tries again, and frees the device only if that works.
+pub const QUARANTINED: &str = "Tether could not delete the files of the last hold on this device. Restart Tether on this Mac to try again; the device comes back once they are deleted.";
+/// What a quarantined device says after an operation was cut off, or Tether restarted while one
+/// ran: the Mac's own tools may still finish it.
+pub const QUARANTINED_UNSURE: &str = "An operation of the last hold may still be running on this device. It comes back after a few minutes, or once the device was shut down.";
+/// What a quarantined device says after an operation met its own time limit, so nothing says
+/// when it ends.
+pub const QUARANTINED_TIMED_OUT: &str = "An operation of the last hold did not end in time and may still be running on this device. Shut the device down to use it again.";
+/// What a quarantined device says after a restart of it was cut off, or Tether restarted during
+/// one. The device passes through a shutdown of the restart's own, so shutting it down does not
+/// help.
+pub const QUARANTINED_RESTART: &str = "A restart from the last hold may still be running on this device. It comes back after a few minutes.";
+/// What a quarantined device says after a restart met its own time limit.
+pub const QUARANTINED_RESTART_TIMED_OUT: &str = "A restart from the last hold did not end in time and may still be running on this device. Start the device if it is off, then shut it down to use it again.";
+/// What a quarantined device says while an operation of its last hold still runs. It comes back
+/// by itself once the operation ended and its files are deleted.
+pub const QUARANTINED_RUNNING: &str = "An operation of the last hold is still running on this device. It comes back when the operation ends.";
+/// What a quarantined device says when the last hold's port rules could not be ended.
+pub const QUARANTINED_PORTS: &str = "Tether could not make sure that the ports of the last hold on this device are closed. It tries again for a minute; if this stays, shut the device down to use it again.";
+/// What a client hears when the hub forwarded [`TOOL`] to the Mac instead of answering it.
+pub const OLD_HUB: &str = "This hub cannot open files or ports of a held device. Update the hub to the current Tether version.";
+/// What the hub answers when the Mac did not say it offers a lease feature.
+pub const OLD_OR_CLOSED_MAC: &str = "The Mac holding this device offers neither files nor ports. Its owner can turn them on with --fleet-agent-files and --fleet-agent-ports, on a current Tether version.";
+/// What a client hears when it may use the channel, but not for files.
+pub const NO_FILES: &str = "This hold does not allow files. The Mac's owner can turn them on with --fleet-agent-files, and the hub's operator can allow them for the pool.";
+/// What a client hears when it may use the channel, but not for ports.
+pub const NO_PORTS: &str = "This hold does not allow ports. The Mac's owner can turn them on with --fleet-agent-ports, and the hub's operator can allow them for the pool.";
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// What a lease channel can do. Each needs its own opt-in on the Mac, and a pool can narrow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feature {
+    Files,
+    Ports,
+    Adb,
+}
+
+impl Feature {
+    pub const ALL: [Self; 3] = [Self::Files, Self::Ports, Self::Adb];
+
+    /// The name in a pool's `allow` list and in a channel grant.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Ports => "ports",
+            Self::Adb => "adb",
+        }
+    }
+
+    /// The feature the Mac lists in its hello when its owner turned this on.
+    pub fn hello(self) -> &'static str {
+        match self {
+            Self::Files => crate::protocol::FEATURE_LEASE_FILES,
+            Self::Ports => crate::protocol::FEATURE_LEASE_PORTS,
+            Self::Adb => crate::protocol::FEATURE_LEASE_ADB,
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|feature| feature.name() == name)
+    }
+}
+
+/// A stable answer code. A client matches the code, never the sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    Ok,
+    /// The Mac waits for the data of a `put`.
+    Ready,
+    /// The operation on the device goes on; its answer follows.
+    Working,
+    InvalidRequest,
+    InvalidName,
+    NotFound,
+    Exists,
+    Busy,
+    TooLarge,
+    LeaseFull,
+    TooManyEntries,
+    TooManyMembers,
+    VolumeFull,
+    Stalled,
+    ChecksumMismatch,
+    BadArchive,
+    NotAllowed,
+    Unsupported,
+    NeedsApproval,
+    Declined,
+    DeviceFailed,
+    /// The app has no file at the path a pull named.
+    NoAppFile,
+    /// The device takes less than the file holds (an Android emulator: 64 MiB for a file, more
+    /// for an app).
+    DeviceLimit,
+    /// The hold copied as much to the device as one hold may.
+    CopyLimit,
+    /// Something else has the port a reverse asked for.
+    PortInUse,
+    /// The port belongs to the adb daemon of the emulator.
+    AdbPort,
+    /// The hold has this rule already.
+    RuleExists,
+    /// The hold has as many rules as one hold may.
+    TooManyRules,
+    /// No open rule names this port.
+    NoRule,
+    /// No app or service of the device listens on the port.
+    NothingListening,
+    /// The device ended the rule by itself.
+    RuleEnded,
+    Ended,
+    Internal,
+    /// A code of a later version.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Code {
+    /// The sentence the Mac sends with the code. Fixed, so that no path, name or provider output
+    /// leaves the Mac in it.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::Ok => "Done.",
+            Self::Ready => "Send the data.",
+            Self::Working => "The Mac is still working on this.",
+            Self::InvalidRequest => "Check the request and its fields.",
+            Self::InvalidName => {
+                "Use a name of 1 to 128 letters, digits, spaces and . _ + @ - that does not start with . or -."
+            }
+            Self::NotFound => "No such entry in this lease's files.",
+            Self::Exists => "An entry has this name. Ask to replace it.",
+            Self::Busy => "Another transfer uses this entry. Try again when it ends.",
+            Self::TooLarge => "An entry can hold at most 2 GiB.",
+            Self::LeaseFull => "This lease's files can hold at most 4 GiB. Delete an entry first.",
+            Self::TooManyEntries => "This lease keeps at most 200 entries. Delete one first.",
+            Self::TooManyMembers => "A folder can hold at most 20,000 files, folders and links.",
+            Self::VolumeFull => {
+                "The Mac needs its free space to start devices. Ask its owner to free space."
+            }
+            Self::Stalled => "No data arrived for 30 seconds. Send it again.",
+            Self::ChecksumMismatch => "The data did not match its checksum. Send it again.",
+            Self::BadArchive => {
+                "The folder holds something Tether does not unpack: only files, folders and links that stay inside."
+            }
+            Self::NotAllowed => "This lease does not allow that. Ask the hub's operator.",
+            Self::Unsupported => "This device cannot do that. Use a simulator or emulator.",
+            Self::NeedsApproval => {
+                "Nobody at the Mac could approve this. Its owner can allow it with --allow."
+            }
+            Self::Declined => "The Mac declined this or the hold ended.",
+            Self::DeviceFailed => {
+                "The device could not do this. Check the app, the path and the device."
+            }
+            Self::NoAppFile => "The app has no file at that path.",
+            Self::DeviceLimit => {
+                "Tether copies files of at most 64 MiB to or from an Android emulator, and installs apps of at most 512 MiB."
+            }
+            Self::CopyLimit => {
+                "One hold copies at most 8 GiB to its device. Release the device and take it again."
+            }
+            Self::PortInUse => {
+                "Something else uses this port for the device. Choose another port, or end what uses it."
+            }
+            Self::AdbPort => {
+                "This port belongs to the emulator's adb, which port rules do not open. Choose the port of an app or service."
+            }
+            Self::RuleExists => "This hold has a rule for this port already. End it first.",
+            Self::TooManyRules => "One hold has at most 8 port rules. End one first.",
+            Self::NoRule => "This hold has no open rule for this port.",
+            Self::NothingListening => {
+                "Nothing on the device listens on this port. Start the app or service that does."
+            }
+            Self::RuleEnded => {
+                "The device ended this rule, as when it restarts. Ask for the rule again."
+            }
+            Self::Ended => "The hold ended.",
+            Self::Internal => "The Mac could not do this. Try again.",
+            Self::Unknown => "The Mac answered with a code this client does not know.",
+        }
+    }
+}
+
+/// A file or a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    Folder,
+}
+
+/// The request that starts a stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Head {
+    /// Store `size` bytes under `name`: a file's bytes, or a folder as a tar stream.
+    Put {
+        name: String,
+        kind: EntryKind,
+        size: u64,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Send an entry: a file's bytes from `offset`, at most `length` of them, or a folder as a tar
+    /// stream.
+    Get {
+        name: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<u64>,
+    },
+    List {},
+    Delete {
+        name: String,
+    },
+    /// Copy file entry `name` to `path` inside app `app`'s data folder on the device.
+    PushApp {
+        name: String,
+        app: String,
+        path: String,
+    },
+    /// Copy the file at `path` inside app `app`'s data folder to entry `name`.
+    PullApp {
+        app: String,
+        path: String,
+        name: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Add a photo or video entry to the device's library.
+    AddMedia {
+        name: String,
+    },
+    /// Install an `.app` folder or `.apk` entry, with the Mac's approval.
+    Install {
+        name: String,
+    },
+    /// Hand what the device's apps send to `localhost:port` to the client, each connection as a
+    /// stream the Mac opens with an [`Arrival`]. The rule lasts as long as this stream: a client
+    /// that ends its side is answered once the rule is gone.
+    Reverse {
+        port: u16,
+    },
+    /// Let the client connect to `localhost:port` on the device. Lasts like [`Head::Reverse`].
+    Forward {
+        port: u16,
+    },
+    /// One connection through an open [`Head::Forward`] rule. Raw bytes follow the answer.
+    Connect {
+        port: u16,
+    },
+}
+
+impl Head {
+    /// What a channel must allow for this request.
+    pub fn feature(&self) -> Feature {
+        match self {
+            Self::Put { .. }
+            | Self::Get { .. }
+            | Self::List {}
+            | Self::Delete { .. }
+            | Self::PushApp { .. }
+            | Self::PullApp { .. }
+            | Self::AddMedia { .. }
+            | Self::Install { .. } => Feature::Files,
+            Self::Reverse { .. } | Self::Forward { .. } | Self::Connect { .. } => Feature::Ports,
+        }
+    }
+}
+
+/// What starts a stream the Mac opens: a connection an app of the device made to a reversed
+/// port. Raw bytes follow it both ways, without an answer; a client that cannot take the
+/// connection drops the stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arrival {
+    /// The port on the device.
+    pub port: u16,
+}
+
+/// One entry of a lease's files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+}
+
+/// The answer that follows a [`Head`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub code: Code,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<EntryKind>,
+    /// The bytes that follow (a file's range), or an entry's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<Entry>>,
+    /// What all entries take together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u64>,
+}
+
+impl Answer {
+    pub fn code(code: Code) -> Self {
+        Self {
+            code,
+            message: code.sentence().into(),
+            kind: None,
+            size: None,
+            entries: None,
+            used: None,
+        }
+    }
+}
+
+impl From<Code> for Answer {
+    fn from(code: Code) -> Self {
+        Self::code(code)
+    }
+}
+
+/// What a device does for a lease's files. Each runs on the held device, under the hold and the
+/// Mac's approval rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceOperation {
+    /// Copy the file at `source` (in the lease's folder) to `path` in app `app`'s data folder.
+    PushAppFile {
+        app: String,
+        path: String,
+        source: std::path::PathBuf,
+    },
+    /// Copy the file at `path` in app `app`'s data folder to `destination`, which does not exist
+    /// yet, in the lease's folder. A file larger than `limit` bytes is not copied, or not past
+    /// `limit`, and answers [`Code::TooLarge`].
+    PullAppFile {
+        app: String,
+        path: String,
+        /// The entry's name, which the Mac's question shows.
+        name: String,
+        destination: std::path::PathBuf,
+        limit: u64,
+    },
+    /// Add the photo or video at `file` to the device's library.
+    AddMedia { file: std::path::PathBuf },
+    /// Install the `.app` folder or `.apk` at `bundle`.
+    Install { bundle: std::path::PathBuf },
+}
+
+impl DeviceOperation {
+    /// The most any operation takes on the device.
+    pub const LONGEST_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+    /// The most this operation takes on the device, once approved: the limit the Mac's own tools
+    /// have for it.
+    pub fn limit(&self) -> Duration {
+        match self {
+            Self::Install { .. } => Self::LONGEST_LIMIT,
+            Self::PushAppFile { .. } | Self::PullAppFile { .. } | Self::AddMedia { .. } => {
+                Duration::from_secs(3 * 60)
+            }
+        }
+    }
+}
+
+/// The grant the hub gives a client for its channel. Its `Debug` leaves the key out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub key: String,
+    /// What the channel may do. A feature this build does not know, from a newer hub, is left
+    /// out rather than refusing the grant.
+    #[serde(deserialize_with = "known_features")]
+    pub allow: Vec<Feature>,
+}
+
+impl std::fmt::Debug for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grant")
+            .field("allow", &self.allow)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn known_features<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Feature>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    Ok(names
+        .iter()
+        .filter_map(|name| Feature::parse(name))
+        .collect())
+}

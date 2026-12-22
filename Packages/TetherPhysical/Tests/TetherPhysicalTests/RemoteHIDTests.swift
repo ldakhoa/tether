@@ -411,7 +411,8 @@ struct LiveInputSessionTests {
 
     private func setup(
         consents: Bool = true, team: String? = nil, opener: FakeHIDOpener = FakeHIDOpener(),
-        locator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }), channel: FixtureChannel? = nil
+        locator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }), channel: FixtureChannel? = nil,
+        driverStarted: @escaping @Sendable (DeviceID, PhysicalBackendOptions.DriverBackend) -> Void = { _, _ in }
     ) async throws -> Setup {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LiveInputTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         let consent = DeviceControlConsent(
@@ -425,7 +426,7 @@ struct LiveInputSessionTests {
                 driverPolicy: .consented(consent), // A project that is not there, so a runner build fails at once instead of
                 // running xcodebuild.
                 driverConfiguration: { consent.configuration(projectURL: Self.missingProject, environment: [:]) },
-                pollInterval: .seconds(3600), mirror: .screenshots
+                pollInterval: .seconds(3600), mirror: .screenshots, driverStarted: driverStarted
             ),
             deviceCtl: DeviceCtl(runner: fake.runner),
             remoteHIDOpener: { _, _ in try opener.open() },
@@ -457,6 +458,18 @@ struct LiveInputSessionTests {
         #expect(await session.diagnostics().input?.contains("CoreDevice HID") == true)
         // Nothing is opened until the first input.
         #expect(setup.opener.attempts == 0)
+        await session.invalidate()
+    }
+
+    @Test func theStartOfLiveInputIsToldOnceItOpened() async throws {
+        let told = Mutex<[String]>([])
+        let setup = try await setup(driverStarted: { device, backend in
+            told.withLock { $0.append("\(device.rawValue) \(backend.rawValue)") }
+        })
+        let session = try await session(setup)
+        #expect(told.withLock { $0.isEmpty })
+        try await session.sendLiveTouches([TouchPoint(finger: 0, phase: .began, location: CGPoint(x: 10, y: 10))])
+        #expect(told.withLock { $0 } == ["\(Fixture.phoneID) hid"])
         await session.invalidate()
     }
 

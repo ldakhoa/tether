@@ -1,0 +1,855 @@
+//! One record per slot: what its worker process said, what the supervisor asked of it and what
+//! happens to the slot when the process ends. Pure functions, so the rules are tested alone.
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tether_fleet_client::worker::Platform;
+
+use super::learn::Phase;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    #[default]
+    Free,
+    Provisioning,
+    Starting,
+    Ready,
+    Held,
+    Retiring,
+    Parked,
+    Unknown,
+}
+
+impl State {
+    pub fn busy(self) -> bool {
+        !matches!(self, State::Free)
+    }
+}
+
+/// How the worker's link to the hub stands, as its last hub event said. A device whose worker the
+/// hub refused, or could not reach, exists on this Mac but nobody can book it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HubLink {
+    Connecting,
+    Connected,
+    Reconnecting,
+    Refused,
+    Failed,
+}
+
+/// Why an unclaimed device left, as the worker said.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Cause {
+    Released,
+    Crashed,
+    Pressure,
+    Drained,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Seen {
+    pub supervision: bool,
+    pub reserved: bool,
+    pub provisioned: bool,
+    pub started: bool,
+    pub claimed: bool,
+    pub retired: bool,
+    pub stopped: bool,
+    pub unconfirmed: bool,
+    pub cause: Option<Cause>,
+    /// Lines that were not a worker event: not JSON, not an object or too long.
+    pub garbage: u32,
+}
+
+/// Something that happened to a slot while no worker had a link to tell the hub about it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PastEvent {
+    /// The Mac restarted, and what the last worker left was removed.
+    Recovered,
+    RecoveryFailed,
+    /// `worker recover` or `worker empty` removed the slot's device.
+    Purged,
+    PurgeFailed,
+    /// A worker's device took much longer to start than usual, before the worker had a link.
+    BootStalled,
+    /// Written by a later version.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PastEvent {
+    fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Recovered => "recovered",
+            Self::RecoveryFailed => "recovery_failed",
+            Self::Purged => "purged",
+            Self::PurgeFailed => "purge_failed",
+            Self::BootStalled => "boot_stalled",
+            Self::Unknown => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Past {
+    pub event: PastEvent,
+    /// Seconds since 1970.
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The most of them a slot keeps; the oldest go first.
+pub const PAST_LIMIT: usize = 8;
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct SlotRecord {
+    pub version: u32,
+    pub state: State,
+    /// Milliseconds since 1970 when `state` began.
+    pub since: u64,
+    /// The last typed reason, such as `cleanup_unconfirmed`. Never a message from the worker.
+    pub reason: Option<String>,
+    pub baseline: Option<String>,
+    pub platform: Option<Platform>,
+    pub warm: bool,
+    pub pid: Option<i32>,
+    pub generation: Option<String>,
+    pub device: Option<String>,
+    pub pool_slot: Option<String>,
+    /// How far the supervisor has read the current log.
+    pub offset: u64,
+    pub seen: Seen,
+    pub spawned_at: Option<u64>,
+    pub provisioned_at: Option<u64>,
+    pub started_at: Option<u64>,
+    pub retiring_at: Option<u64>,
+    pub release_at: Option<u64>,
+    pub term_at: Option<u64>,
+    /// This slot's worker state already holds a private simulator set, so it serves iOS only.
+    pub ios_storage: bool,
+    /// The baseline exactly as the workers file named it when this worker started, digest
+    /// included. A device whose recipe the file no longer names is surplus.
+    pub recipe: Option<String>,
+    /// macOS's boot session when this worker started. A different one at startup means the
+    /// Mac restarted and nothing of this generation can still run.
+    pub boot: Option<String>,
+    /// The worker's link to the hub; `None` until it says.
+    pub hub: Option<HubLink>,
+    /// What the hub has not heard yet. The slot's next worker tells it, as only a worker has the
+    /// slot's link.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<Past>,
+    /// Whether the started device became quiet: `None` until its worker says.
+    pub quiet: Option<bool>,
+}
+
+impl SlotRecord {
+    /// A started device whose worker the hub accepted, so someone can book it now.
+    pub fn bookable(&self) -> bool {
+        self.state == State::Ready && self.hub == Some(HubLink::Connected)
+    }
+
+    /// Keeps `event` for the slot's next worker. The same event about the same device again only
+    /// moves its time, so asking again and again fills nothing.
+    pub fn note(
+        &mut self,
+        event: PastEvent,
+        now: u64,
+        device: Option<String>,
+        reason: Option<String>,
+    ) {
+        self.past
+            .retain(|past| past.event != event || past.device != device);
+        if self.past.len() >= PAST_LIMIT {
+            self.past.remove(0);
+        }
+        self.past.push(Past {
+            event,
+            at: now / 1000,
+            device,
+            reason,
+        });
+    }
+
+    /// What [`Self::past`] is for a new worker: `event:seconds:device:reason`, separated by
+    /// commas. Every part is a word or a number, checked when it was read.
+    pub fn past_text(&self) -> Option<String> {
+        let words: Vec<_> = self
+            .past
+            .iter()
+            .filter_map(|past| {
+                let name = past.event.name()?;
+                let device = past.device.as_deref().unwrap_or_default();
+                let reason = past.reason.as_deref().unwrap_or_default();
+                Some(format!("{name}:{}:{device}:{reason}", past.at))
+            })
+            .collect();
+        (!words.is_empty()).then(|| words.join(","))
+    }
+}
+
+/// What a new worker on a slot runs.
+pub struct Start<'a> {
+    pub id: &'a str,
+    pub recipe: &'a str,
+    pub platform: Platform,
+    pub warm: bool,
+    pub boot: Option<&'a str>,
+}
+
+/// What the supervisor does next with one slot while it drains or empties the pool.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DrainStep {
+    Wait,
+    /// Ask an unused device to retire (SIGUSR1).
+    Release,
+    /// End the worker and any lease it holds (SIGTERM).
+    Stop,
+    /// Stop waiting for it and report it as still running. Nothing is signalled.
+    Abandon,
+}
+
+/// How long a worker may take to finish after SIGTERM, or a retirement after the grace time,
+/// before a drain stops waiting for it.
+pub const ABANDON_MS: u64 = 5 * 60_000;
+pub const RELEASE_AGAIN_MS: u64 = 10_000;
+
+/// What a drain that began at `began`, with `grace` for held devices, does with this slot now.
+/// Every path ends: an unused device is asked to retire and is stopped at the end of the grace
+/// time if it ignores that; a retirement in progress is never interrupted, only abandoned.
+pub fn drain_step(record: &SlotRecord, began: u64, grace: u64, now: u64) -> DrainStep {
+    if let Some(term_at) = record.term_at {
+        return if now.saturating_sub(term_at) > ABANDON_MS {
+            DrainStep::Abandon
+        } else {
+            DrainStep::Wait
+        };
+    }
+    if record.state == State::Retiring {
+        return if now.saturating_sub(began) > grace.saturating_add(ABANDON_MS) {
+            DrainStep::Abandon
+        } else {
+            DrainStep::Wait
+        };
+    }
+    let unstarted =
+        !record.seen.started && matches!(record.state, State::Provisioning | State::Starting);
+    if unstarted || now.saturating_sub(began) >= grace {
+        return DrainStep::Stop;
+    }
+    let releasable = record.state == State::Ready && record.seen.supervision;
+    if releasable
+        && record
+            .release_at
+            .is_none_or(|at| now.saturating_sub(at) >= RELEASE_AGAIN_MS)
+    {
+        DrainStep::Release
+    } else {
+        DrainStep::Wait
+    }
+}
+
+/// How long a worker may take from its start until it holds its state lock.
+const START_WINDOW_MS: u64 = 60_000;
+
+/// True while a slot in `unknown` may hide a worker that just started and holds no lock yet, so
+/// finding nothing there proves nothing. A drain does not wait for a slot that was only in use by
+/// another process: no worker starts there once that process has ended.
+pub fn may_be_starting(record: &SlotRecord, draining: bool, now: u64) -> bool {
+    record.state == State::Unknown
+        && !(draining && record.reason.as_deref() == Some("state_in_use"))
+        && now.abs_diff(record.since) < START_WINDOW_MS
+}
+
+/// What a worker event means beyond the slot itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Note {
+    Claimed,
+    Took(Phase, u64),
+    /// The hub link changed to this.
+    Hub(HubLink),
+}
+
+/// How a slot ends up when its worker process is gone.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Retirement was confirmed, or the worker stopped before it reserved anything.
+    Freed {
+        used: bool,
+        failed: bool,
+        crashed: bool,
+        idle: bool,
+    },
+    Parked(&'static str),
+}
+
+fn token(value: Option<&Value>, max: usize, allowed: impl Fn(u8) -> bool) -> Option<String> {
+    let text = value?.as_str()?;
+    (!text.is_empty() && text.len() <= max && text.bytes().all(allowed)).then(|| text.to_owned())
+}
+
+impl SlotRecord {
+    pub fn set(&mut self, state: State, now: u64, reason: Option<&str>) {
+        if self.state != state {
+            self.since = now;
+        }
+        self.state = state;
+        if let Some(reason) = reason {
+            self.reason = Some(reason.to_owned());
+        }
+    }
+
+    /// A fresh record for a new worker on this slot, written before the process starts; its
+    /// process id is added once it runs. Storage facts carry over.
+    pub fn spawn(&mut self, start: Start<'_>, now: u64) {
+        let ios_storage = self.ios_storage || start.platform == Platform::Ios;
+        let past = std::mem::take(&mut self.past);
+        *self = Self {
+            version: 1,
+            baseline: Some(start.id.to_owned()),
+            recipe: Some(start.recipe.to_owned()),
+            platform: Some(start.platform),
+            warm: start.warm,
+            boot: start.boot.map(str::to_owned),
+            spawned_at: Some(now),
+            ios_storage,
+            past,
+            ..Self::default()
+        };
+        self.set(State::Provisioning, now, None);
+        self.since = now;
+    }
+
+    /// Reads one line of worker output. Unknown events are ignored, so newer workers can add them.
+    pub fn apply(&mut self, line: &[u8], now: u64) -> Option<Note> {
+        let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(line) else {
+            self.seen.garbage = self.seen.garbage.saturating_add(1);
+            return None;
+        };
+        let Some(event) = fields.get("event").and_then(Value::as_str) else {
+            self.seen.garbage = self.seen.garbage.saturating_add(1);
+            return None;
+        };
+        self.event(event, &fields, now)
+    }
+
+    fn event(&mut self, event: &str, fields: &Map<String, Value>, now: u64) -> Option<Note> {
+        let settled = matches!(self.state, State::Held | State::Retiring);
+        match event {
+            "supervision" => self.seen.supervision = true,
+            "pool_reserved" => {
+                self.seen.reserved = true;
+                self.generation = token(fields.get("worker_generation"), 64, |b| {
+                    b.is_ascii_hexdigit() || b == b'-'
+                });
+                self.pool_slot = token(fields.get("pool_slot"), 2, |b| b.is_ascii_digit());
+            }
+            "provisioned" => {
+                self.seen.provisioned = true;
+                self.device = token(fields.get("device"), 128, |b| {
+                    b.is_ascii_alphanumeric() || b == b'-'
+                });
+                self.provisioned_at = Some(now);
+                if !settled {
+                    self.set(State::Starting, now, None);
+                }
+                let spawned = self.spawned_at?;
+                return Some(Note::Took(Phase::Provisioning, now.saturating_sub(spawned)));
+            }
+            "started" => {
+                self.seen.started = true;
+                self.started_at = Some(now);
+                if !settled {
+                    self.set(State::Ready, now, None);
+                }
+                let provisioned = self.provisioned_at?;
+                return Some(Note::Took(Phase::Starting, now.saturating_sub(provisioned)));
+            }
+            "claimed" => {
+                self.seen.claimed = true;
+                // A release asked for at the moment of the claim no longer applies: the device
+                // is in use, and its end must not read as a requested stop.
+                self.release_at = None;
+                if self.state != State::Retiring {
+                    self.set(State::Held, now, None);
+                }
+                return Some(Note::Claimed);
+            }
+            "worker_released" | "worker_crashed" | "worker_pressure" | "worker_drained" => {
+                self.seen.cause = Some(match event {
+                    "worker_released" => Cause::Released,
+                    "worker_crashed" => Cause::Crashed,
+                    "worker_pressure" => Cause::Pressure,
+                    _ => Cause::Drained,
+                });
+                self.retiring(now, event.trim_start_matches("worker_"));
+            }
+            "retiring" => self.retiring(now, "retiring"),
+            "retired" => {
+                self.seen.retired = true;
+                let began = self.retiring_at?;
+                return Some(Note::Took(Phase::Retiring, now.saturating_sub(began)));
+            }
+            "hub_connecting" | "hub_connected" | "hub_reconnecting" | "hub_refused"
+            | "hub_failed" => {
+                let link = match event {
+                    "hub_connecting" => HubLink::Connecting,
+                    "hub_connected" => HubLink::Connected,
+                    "hub_reconnecting" => HubLink::Reconnecting,
+                    "hub_refused" => HubLink::Refused,
+                    _ => HubLink::Failed,
+                };
+                if link == HubLink::Connected {
+                    // This worker was given all of it, and says now what it saw itself.
+                    self.past.clear();
+                }
+                if self.hub != Some(link) {
+                    self.hub = Some(link);
+                    return Some(Note::Hub(link));
+                }
+            }
+            // A worker with a link tells the hub itself. One without may end before it has one.
+            "boot_stalled" if self.hub != Some(HubLink::Connected) => {
+                let stage = token(fields.get("stage"), 32, |b| {
+                    b.is_ascii_alphanumeric() || b == b'_'
+                });
+                self.note(PastEvent::BootStalled, now, self.device.clone(), stage);
+            }
+            "settle_ended" => {
+                self.quiet = match fields.get("quiet").and_then(Value::as_str) {
+                    Some("true") => Some(true),
+                    Some("false") => Some(false),
+                    _ => None,
+                }
+            }
+            "cleanup_unconfirmed" => self.seen.unconfirmed = true,
+            "stopped" => self.seen.stopped = true,
+            "error" => self.reason = Some("worker_error".into()),
+            _ => {}
+        }
+        None
+    }
+
+    fn retiring(&mut self, now: u64, reason: &str) {
+        if self.retiring_at.is_none() {
+            self.retiring_at = Some(now);
+        }
+        if self.state != State::Retiring {
+            self.set(State::Retiring, now, Some(reason));
+        }
+    }
+
+    /// Decides the slot once its worker is gone. `exit` is the status when this supervisor
+    /// started the process, and `None` for a process it only followed after a restart.
+    /// `marker_left` is true when the pool still holds an occupancy record for this slot's state.
+    pub fn finish(
+        &mut self,
+        exit: Option<i32>,
+        marker_left: bool,
+        stop_requested: bool,
+        now: u64,
+    ) -> Outcome {
+        let failed = exit.is_some_and(|code| code != 0);
+        let outcome = if marker_left {
+            Outcome::Parked(if self.seen.unconfirmed {
+                "cleanup_unconfirmed"
+            } else {
+                "occupancy_record_left"
+            })
+        } else if self.seen.retired {
+            Outcome::Freed {
+                used: self.seen.claimed,
+                failed,
+                crashed: self.seen.cause == Some(Cause::Crashed),
+                idle: !self.seen.claimed && self.seen.cause.is_none() && !stop_requested,
+            }
+        } else if !self.seen.reserved
+            && !self.seen.provisioned
+            && (exit.is_some() || self.seen.stopped)
+        {
+            // A worker reserves its pool slot before it changes anything for a guest. One that
+            // stopped earlier left nothing to clean up.
+            Outcome::Freed {
+                used: false,
+                failed,
+                crashed: false,
+                idle: false,
+            }
+        } else if self.seen.unconfirmed {
+            Outcome::Parked("cleanup_unconfirmed")
+        } else if exit.is_none() {
+            Outcome::Parked("lost_without_retirement")
+        } else {
+            Outcome::Parked("exited_without_retirement")
+        };
+        self.pid = None;
+        match &outcome {
+            Outcome::Freed { failed, .. } => {
+                let reason = if *failed {
+                    "worker_failed"
+                } else if self.seen.retired {
+                    "retired"
+                } else {
+                    "stopped_before_reserving"
+                };
+                self.set(State::Free, now, Some(reason));
+            }
+            Outcome::Parked(reason) => self.set(State::Parked, now, Some(reason)),
+        }
+        outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_hub_has_not_heard_waits_for_a_worker_with_a_link() {
+        let mut rec = record();
+        assert_eq!(rec.past_text(), None);
+        let device = r#""device":"00000000-0000-0000-0000-00000000A001""#;
+        let provisioned = format!(r#"{{"event":"provisioned",{device}}}"#);
+        rec.apply(provisioned.as_bytes(), 2_000);
+        rec.apply(br#"{"event":"boot_stalled","stage":"bootstatus"}"#, 122_000);
+        assert_eq!(
+            rec.past_text().as_deref(),
+            Some("boot_stalled:122:00000000-0000-0000-0000-00000000A001:bootstatus")
+        );
+        // It ends without a link; the slot's next worker is told, and so is the one after.
+        rec.note(PastEvent::Recovered, 200_000, None, None);
+        rec.spawn(
+            Start {
+                id: "phone@1",
+                recipe: "phone@1",
+                platform: Platform::Ios,
+                warm: true,
+                boot: None,
+            },
+            201_000,
+        );
+        assert!(rec.past_text().unwrap().ends_with(",recovered:200::"));
+        rec.apply(br#"{"event":"hub_connecting"}"#, 202_000);
+        assert_eq!(rec.past.len(), 2);
+        rec.apply(br#"{"event":"hub_connected"}"#, 203_000);
+        assert_eq!(rec.past_text(), None);
+        // With a link the worker tells the hub itself.
+        rec.apply(br#"{"event":"boot_stalled","stage":"state"}"#, 400_000);
+        assert_eq!(rec.past_text(), None);
+    }
+
+    #[test]
+    fn a_slot_keeps_few_past_events_and_reads_those_of_a_later_version() {
+        let mut rec = SlotRecord::default();
+        for n in 0..20 {
+            rec.note(PastEvent::PurgeFailed, 1_000 * n, None, None);
+        }
+        assert_eq!(rec.past.len(), 1);
+        assert_eq!(rec.past[0].at, 19);
+        for n in 0..20 {
+            rec.note(PastEvent::Purged, 1_000, Some(format!("Test-{n}")), None);
+        }
+        assert_eq!(rec.past.len(), PAST_LIMIT);
+        assert_eq!(rec.past[7].device.as_deref(), Some("Test-19"));
+        let later: SlotRecord =
+            serde_json::from_str(r#"{"past":[{"event":"moved","at":5}]}"#).unwrap();
+        assert_eq!(later.past[0].event, PastEvent::Unknown);
+        assert_eq!(later.past_text(), None);
+        let earlier = serde_json::to_string(&SlotRecord::default()).unwrap();
+        assert!(!earlier.contains("past"));
+    }
+
+    fn record() -> SlotRecord {
+        let mut rec = SlotRecord::default();
+        rec.spawn(
+            Start {
+                id: "phone@1",
+                recipe: "phone@1",
+                platform: Platform::Ios,
+                warm: true,
+                boot: None,
+            },
+            1_000,
+        );
+        rec.pid = Some(42);
+        rec
+    }
+
+    fn feed(rec: &mut SlotRecord, lines: &[&str], now: u64) -> Vec<Note> {
+        lines
+            .iter()
+            .filter_map(|line| rec.apply(line.as_bytes(), now))
+            .collect()
+    }
+
+    #[test]
+    fn a_device_that_did_not_become_quiet_is_marked_and_stays_usable() {
+        for (line, quiet) in [
+            (
+                r#"{"event":"settle_ended","seconds":"41","quiet":"true"}"#,
+                Some(true),
+            ),
+            (
+                r#"{"event":"settle_ended","seconds":"300","quiet":"false"}"#,
+                Some(false),
+            ),
+            (r#"{"event":"settle_ended"}"#, None),
+        ] {
+            let mut rec = record();
+            feed(
+                &mut rec,
+                &[r#"{"event":"provisioned"}"#, r#"{"event":"started"}"#, line],
+                4_000,
+            );
+            assert_eq!(rec.quiet, quiet, "{line}");
+            assert_eq!(rec.state, State::Ready);
+        }
+    }
+
+    #[test]
+    fn events_walk_a_slot_from_provisioning_to_free() {
+        let mut rec = record();
+        let notes = feed(
+            &mut rec,
+            &[
+                r#"{"event":"supervision","version":"1"}"#,
+                r#"{"event":"pool_reserved","worker_generation":"00000000-0000-0000-0000-00000000A001","pool_slot":"2"}"#,
+                r#"{"event":"provisioned","device":"00000000-0000-0000-0000-00000000A002","worker_generation":"x"}"#,
+            ],
+            4_000,
+        );
+        assert_eq!(notes, vec![Note::Took(Phase::Provisioning, 3_000)]);
+        assert_eq!(rec.state, State::Starting);
+        assert_eq!(rec.pool_slot.as_deref(), Some("2"));
+        feed(&mut rec, &[r#"{"event":"started"}"#], 9_000);
+        assert_eq!(rec.state, State::Ready);
+        assert_eq!(
+            feed(&mut rec, &[r#"{"event":"claimed"}"#], 10_000),
+            vec![Note::Claimed]
+        );
+        assert_eq!(rec.state, State::Held);
+        feed(
+            &mut rec,
+            &[
+                r#"{"event":"retiring"}"#,
+                r#"{"event":"retired"}"#,
+                r#"{"event":"stopped"}"#,
+            ],
+            12_000,
+        );
+        assert_eq!(rec.state, State::Retiring);
+        let outcome = rec.finish(Some(0), false, false, 13_000);
+        assert_eq!(
+            outcome,
+            Outcome::Freed {
+                used: true,
+                failed: false,
+                crashed: false,
+                idle: false
+            }
+        );
+        assert_eq!(rec.state, State::Free);
+    }
+
+    #[test]
+    fn only_a_confirmed_retirement_frees_a_slot_that_reserved_capacity() {
+        let reserved = r#"{"event":"pool_reserved","worker_generation":"ab","pool_slot":"1"}"#;
+        for (exit, lines, marker, expected) in [
+            (
+                Some(0),
+                vec![reserved],
+                false,
+                Outcome::Parked("exited_without_retirement"),
+            ),
+            (
+                Some(1),
+                vec![reserved, r#"{"event":"cleanup_unconfirmed"}"#],
+                false,
+                Outcome::Parked("cleanup_unconfirmed"),
+            ),
+            (
+                None,
+                vec![reserved],
+                false,
+                Outcome::Parked("lost_without_retirement"),
+            ),
+            (
+                Some(0),
+                vec![reserved, r#"{"event":"retired"}"#],
+                true,
+                Outcome::Parked("occupancy_record_left"),
+            ),
+            (
+                Some(1),
+                vec![r#"{"event":"stopped"}"#],
+                false,
+                Outcome::Freed {
+                    used: false,
+                    failed: true,
+                    crashed: false,
+                    idle: false,
+                },
+            ),
+            (
+                Some(0),
+                vec![
+                    reserved,
+                    r#"{"event":"worker_crashed"}"#,
+                    r#"{"event":"retired"}"#,
+                ],
+                false,
+                Outcome::Freed {
+                    used: false,
+                    failed: false,
+                    crashed: true,
+                    idle: false,
+                },
+            ),
+            (
+                Some(0),
+                vec![reserved, r#"{"event":"retired"}"#],
+                false,
+                Outcome::Freed {
+                    used: false,
+                    failed: false,
+                    crashed: false,
+                    idle: true,
+                },
+            ),
+        ] {
+            let mut rec = record();
+            feed(&mut rec, &lines, 2_000);
+            assert_eq!(
+                rec.finish(exit, marker, false, 3_000),
+                expected,
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn garbage_and_foreign_values_are_counted_not_trusted() {
+        let mut rec = record();
+        let long = format!(
+            r#"{{"event":"pool_reserved","worker_generation":"{}","pool_slot":"1/../2"}}"#,
+            "a".repeat(200)
+        );
+        feed(
+            &mut rec,
+            &[
+                "not json",
+                "[1,2]",
+                r#"{"no":"event"}"#,
+                &long,
+                r#"{"event":"surprise"}"#,
+            ],
+            2_000,
+        );
+        assert_eq!(rec.seen.garbage, 3);
+        assert!(rec.seen.reserved);
+        assert_eq!(rec.generation, None);
+        assert_eq!(rec.pool_slot, None);
+        assert_eq!(rec.state, State::Provisioning);
+    }
+
+    #[test]
+    fn a_claim_cancels_a_pending_release() {
+        let mut rec = record();
+        feed(&mut rec, &[r#"{"event":"started"}"#], 2_000);
+        rec.release_at = Some(2_500);
+        feed(&mut rec, &[r#"{"event":"claimed"}"#], 3_000);
+        assert_eq!(rec.release_at, None);
+        assert_eq!(rec.state, State::Held);
+    }
+
+    #[test]
+    fn a_drain_waits_a_minute_for_a_worker_that_may_have_just_started() {
+        let mut slot = record();
+        assert!(!may_be_starting(&slot, true, 1_000), "not unknown");
+        slot.set(State::Unknown, 1_000, Some("worker_unknown"));
+        for draining in [false, true] {
+            assert!(may_be_starting(&slot, draining, 60_999));
+            assert!(!may_be_starting(&slot, draining, 61_000));
+        }
+        // A clock that jumps back does not hold a drain up for as long as it jumped.
+        slot.since = 10_000_000;
+        assert!(!may_be_starting(&slot, true, 1_000));
+        // Another process held the state and ended: nothing starts there.
+        slot.set(State::Unknown, 1_000, Some("state_in_use"));
+        slot.since = 1_000;
+        assert!(!may_be_starting(&slot, true, 1_001));
+        assert!(may_be_starting(&slot, false, 1_001));
+    }
+
+    #[test]
+    fn every_drain_path_ends_and_a_retirement_is_never_interrupted() {
+        let mut ready = record();
+        feed(
+            &mut ready,
+            &[r#"{"event":"supervision"}"#, r#"{"event":"started"}"#],
+            1_000,
+        );
+        // An unused device is asked to retire, again every 10 s, and stopped after the grace.
+        assert_eq!(drain_step(&ready, 0, 60_000, 1_000), DrainStep::Release);
+        ready.release_at = Some(1_000);
+        assert_eq!(drain_step(&ready, 0, 60_000, 5_000), DrainStep::Wait);
+        assert_eq!(drain_step(&ready, 0, 60_000, 11_000), DrainStep::Release);
+        assert_eq!(drain_step(&ready, 0, 60_000, 60_000), DrainStep::Stop);
+        // A device that never started is stopped at once.
+        assert_eq!(drain_step(&record(), 0, 60_000, 1), DrainStep::Stop);
+        // A held one keeps its lease during the grace.
+        let mut held = ready.clone();
+        feed(&mut held, &[r#"{"event":"claimed"}"#], 2_000);
+        assert_eq!(drain_step(&held, 0, 60_000, 30_000), DrainStep::Wait);
+        assert_eq!(drain_step(&held, 0, 60_000, 60_000), DrainStep::Stop);
+        // After SIGTERM it gets five minutes, then the drain reports it and stops waiting.
+        held.term_at = Some(60_000);
+        assert_eq!(
+            drain_step(&held, 0, 60_000, 60_000 + ABANDON_MS),
+            DrainStep::Wait
+        );
+        assert_eq!(
+            drain_step(&held, 0, 60_000, 61_000 + ABANDON_MS),
+            DrainStep::Abandon
+        );
+        // A retirement that hangs is never signalled, only abandoned after grace and five minutes.
+        let mut retiring = ready.clone();
+        feed(&mut retiring, &[r#"{"event":"retiring"}"#], 2_000);
+        assert_eq!(drain_step(&retiring, 0, 60_000, 60_000), DrainStep::Wait);
+        assert_eq!(
+            drain_step(&retiring, 0, 60_000, 61_000 + ABANDON_MS),
+            DrainStep::Abandon
+        );
+    }
+
+    #[test]
+    fn a_started_device_is_bookable_only_while_the_hub_accepts_its_worker() {
+        let mut rec = SlotRecord::default();
+        feed(&mut rec, &[r#"{"event":"started"}"#], 1_000);
+        assert_eq!(rec.state, State::Ready);
+        assert!(!rec.bookable(), "no word from the hub yet");
+        assert_eq!(
+            feed(&mut rec, &[r#"{"event":"hub_connected"}"#], 2_000),
+            vec![Note::Hub(HubLink::Connected)]
+        );
+        assert!(rec.bookable());
+        assert_eq!(
+            feed(&mut rec, &[r#"{"event":"hub_refused"}"#], 3_000),
+            vec![Note::Hub(HubLink::Refused)]
+        );
+        assert!(!rec.bookable());
+        assert_eq!(
+            feed(&mut rec, &[r#"{"event":"hub_refused"}"#], 4_000),
+            vec![]
+        );
+        assert_eq!(rec.state, State::Ready, "the device itself is still there");
+    }
+}

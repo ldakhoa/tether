@@ -30,7 +30,14 @@ final class DaemonPhysicalDevices: Sendable {
     static let runnerHint =
         "it needs Tether's test runner, which is set up only with your Apple developer team: run `tether control on <device> --team <team ID>`"
 
-    init(state: URL, options: DaemonOptions, interactive: Bool, project: DriverProjectCopy? = DaemonPhysicalDevices.carriedProject()) {
+    /// - Parameter labUDIDs: with `--lab-devices`, the hardware UDIDs of the enrolled phones,
+    ///   read at every listing: no other device is listed, asked about or opened.
+    /// - Parameter driverStarted: told what input goes through each time it starts on a device.
+    init(
+        state: URL, options: DaemonOptions, interactive: Bool, project: DriverProjectCopy? = DaemonPhysicalDevices.carriedProject(),
+        labUDIDs: (@Sendable () -> Set<String>)? = nil,
+        driverStarted: @escaping @Sendable (DeviceID, PhysicalBackendOptions.DriverBackend) -> Void = { _, _ in }
+    ) {
         let consent = DeviceControlConsent(
             storage: DeviceControlFile(url: state.appending(path: "DeviceControl.json")), setupHint: Self.setupHint,
             runnerHint: Self.runnerHint
@@ -44,12 +51,16 @@ final class DaemonPhysicalDevices: Sendable {
         backend = PhysicalDeviceBackend(options: PhysicalBackendOptions(
             includeSimulators: !simulators.isEmpty,
             onlyUDIDs: simulators.isEmpty ? nil : Set(simulators),
+            listedUDIDs: labUDIDs,
             driverPolicy: .consented(consent),
             // Read when a session opens on a device with consent; copies the project then.
             driverConfiguration: { consent.configuration(projectURL: try? project?.prepare()) },
+            // A lab phone enrolled while the host runs is listed within one check.
+            pollInterval: labUDIDs == nil ? .seconds(30) : .seconds(10),
             mirror: .automatic,
             // The prompt is the terminal's, so only a daemon someone is watching shows it.
-            asksForCameraAccess: interactive
+            asksForCameraAccess: interactive,
+            driverStarted: driverStarted
         ))
     }
 

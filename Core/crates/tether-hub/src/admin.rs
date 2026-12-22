@@ -29,6 +29,7 @@ pub fn add_host(state: &StateDir, name: &str) -> Result<(HostRecord, String), Ad
     let id = slug(name).ok_or(AdminError::Name)?;
     let token = secrets::host_token();
     let record = HostRecord {
+        drain_agents: false,
         id: id.clone(),
         name: name.trim().to_owned(),
         token_hash: secrets::hash(&token),
@@ -42,6 +43,22 @@ pub fn add_host(state: &StateDir, name: &str) -> Result<(HostRecord, String), Ad
         Ok(())
     })?;
     Ok((record, token))
+}
+
+/// Pause admissions for this host registration. Removing and adding a
+/// host creates a new registration, even if its display name is reused.
+pub fn drain_agents(state: &StateDir, name: &str, drain: bool) -> Result<HostRecord, AdminError> {
+    state.update(|fleet| {
+        let index = find(&fleet.hosts, name, |host| (&host.id, &host.name)).ok_or_else(|| {
+            AdminError::Missing {
+                kind: "Mac",
+                name: name.to_owned(),
+            }
+        })?;
+        let record = &mut fleet.hosts[index];
+        record.drain_agents = drain;
+        Ok(record.clone())
+    })
 }
 
 /// Removes a Mac, by id or name; a connected one is disconnected.

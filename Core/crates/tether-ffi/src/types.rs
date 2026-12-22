@@ -492,6 +492,13 @@ impl From<&model::TouchPoint> for FfiTouch {
     }
 }
 
+/// `TetherCore.TypingRoute`, for the two routes that are not the ordinary one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTypingRoute {
+    Direct,
+    Keys,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiKeyPhase {
     Down,

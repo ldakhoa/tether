@@ -10,6 +10,7 @@ publish.workspace = true
 # Builds for Linux as well as macOS: nothing here may depend on tether-core or on Apple
 # frameworks.
 [dependencies]
+tether-service = { path = "../tether-service" }
 base64.workspace = true
 bytes = "=1.12.2"
 chrono.workspace = true
@@ -20,6 +21,8 @@ http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["client", "server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
 libc.workspace = true
 multer = "=3.1.0"
 plist = { workspace = true, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
@@ -31,12 +34,13 @@ rustls = { version = "=0.23.47", default-features = false, features = ["ring", "
 rustls-platform-verifier = "=0.7.1"
 # SQLite compiled in (the amalgamation, public domain), so the hub needs no system library.
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache"] }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tether-reach.workspace = true
 subtle = "=2.6.1"
 tar = { version = "=0.4.46", default-features = false }
 tempfile = "=3.27.0"
+tether-components = { path = "../tether-components" }
 tether-hub-link = { path = "../tether-hub-link" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["signal"] }
@@ -45,8 +49,11 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 tokio-util = { workspace = true, features = ["io"] }
 unicode-normalization.workspace = true
 uuid.workspace = true
+x509-parser = "=0.18.1"
 
 [dev-dependencies]
+tether-components = { path = "../tether-components", features = ["testing"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
 

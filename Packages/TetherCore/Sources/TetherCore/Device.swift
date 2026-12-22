@@ -98,6 +98,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// A conservative subset of session features the backend can announce
     /// without booting the device or opening a transport. Nil on older snapshots.
     public var inventoryCapabilities: DeviceCapabilities?
+    /// Local identity of an Android virtual device. Its name alone can be reused on deletion.
+    /// Omitted from the device descriptions sent to agents and paired browsers.
+    public var emulatorGeneration: String?
 
     public init(
         id: DeviceID,

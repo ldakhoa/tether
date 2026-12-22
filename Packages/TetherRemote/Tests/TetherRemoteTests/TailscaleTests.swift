@@ -163,7 +163,7 @@ enum TestTailnet {
         #expect(value == nil)
         #expect(ContinuousClock.now - started < .seconds(1.5))
         // A long limit: while the tests keep the Mac busy the work may wait for a thread to run on.
-        #expect(await TailnetNameResolver.withTimeout(30) { "soon" } == "soon")
+        #expect(await TailnetNameResolver.withTimeout(300) { "soon" } == "soon")
     }
 
     /// The limit must not wait for a thread of the shared queue the work runs on: while the Mac

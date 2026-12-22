@@ -1,0 +1,714 @@
+//! The private file that says what one Mac keeps ready. Strict on purpose: an unknown field, a
+//! loose permission or an oversized file is refused before anything starts.
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tether_fleet_client::worker::installed::Installed;
+use tether_fleet_client::worker::{Platform, auto};
+
+pub const MAX_FILE: u64 = 64 * 1024;
+pub const MAX_SLOTS: u8 = 16;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkersFile {
+    pub version: u32,
+    pub hub: String,
+    pub pool: PathBuf,
+    pub state: PathBuf,
+    pub tokens: PathBuf,
+    /// The `tether` command that starts each worker. Defaults to the one next to this program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon: Option<PathBuf>,
+    #[serde(default)]
+    pub limits: Limits,
+    pub targets: Vec<Target>,
+}
+
+/// Defaults fit a Mac with 16 GB: 6 GB kept for macOS and the supervisor leaves 10 GB, room for
+/// three iOS simulators at 3 GB each or two Android emulators at 4 GB each.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub total: u8,
+    pub ios: u8,
+    pub android: u8,
+    pub boots: u8,
+    pub reserve_gb: f64,
+    pub ios_gb: f64,
+    pub android_gb: f64,
+    pub free_disk_gb: f64,
+    pub on_demand: u8,
+    /// Slots kept for unstarted devices of one platform, beside `on_demand`.
+    pub on_demand_ios: u8,
+    pub on_demand_android: u8,
+    /// Grants a baseline needs in 30 days before a learned count is above 0.
+    pub learn_after: u32,
+    pub resume_after: String,
+    pub stalled_after: String,
+    pub stalled_factor: u32,
+    pub idle: String,
+    pub fill_delay: String,
+    pub drain_grace: String,
+    pub approve: Vec<String>,
+    /// Warn about a saved device older than this, such as `30d`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_max_age: Option<String>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            total: 3,
+            ios: 3,
+            android: 2,
+            boots: 1,
+            reserve_gb: 6.0,
+            ios_gb: 3.0,
+            android_gb: 4.0,
+            free_disk_gb: 30.0,
+            on_demand: 0,
+            on_demand_ios: 0,
+            on_demand_android: 0,
+            learn_after: 3,
+            resume_after: "60s".into(),
+            stalled_after: "2m".into(),
+            stalled_factor: 3,
+            idle: "15m".into(),
+            fill_delay: "10s".into(),
+            drain_grace: "10m".into(),
+            approve: Vec::new(),
+            baseline_max_age: None,
+        }
+    }
+}
+
+impl Limits {
+    /// All slots kept for unstarted devices.
+    pub fn on_demand_total(&self) -> u32 {
+        u32::from(self.on_demand)
+            + u32::from(self.on_demand_ios)
+            + u32::from(self.on_demand_android)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    /// The baseline as the file names it. Empty for a target that names a model and an OS version
+    /// instead, until [`WorkersFile::resolve`] fills in the automatic recipe.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub baseline: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    pub ready: u8,
+    #[serde(default)]
+    pub started: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Started {
+    Count(u8),
+    Learn { most: u8 },
+}
+
+impl Target {
+    pub fn started(&self) -> Started {
+        match (&self.started, self.most) {
+            (Value::String(word), Some(most)) if word == "learn" => Started::Learn { most },
+            (Value::Number(n), _) => Started::Count(n.as_u64().unwrap_or(0) as u8),
+            _ => Started::Count(0),
+        }
+    }
+
+    /// The name of the automatic recipe, without a version, for a target that names a kind.
+    pub fn automatic(&self) -> Option<String> {
+        auto::name(self.model.as_deref()?, self.os.as_deref()?)
+    }
+
+    /// Whether this target runs the baseline `id`, or any version of it for an automatic one.
+    pub fn uses(&self, id: &str) -> bool {
+        match self.automatic() {
+            Some(name) => id.split_once('@').is_some_and(|(found, _)| found == name),
+            None => self.id() == id,
+        }
+    }
+
+    /// The baseline's name and version, without the digest. Learned counts are kept by this.
+    pub fn id(&self) -> &str {
+        self.baseline
+            .split_once('#')
+            .map_or(self.baseline.as_str(), |(id, _)| id)
+    }
+}
+
+/// Parsed durations, checked once.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    pub idle: Duration,
+    pub fill_delay: Duration,
+    pub drain_grace: Duration,
+    pub resume_after: Duration,
+    pub stalled_after: Duration,
+}
+
+pub fn duration(text: &str, field: &str, min: u64, max: u64) -> Result<Duration, String> {
+    let (digits, unit) = match text.char_indices().last() {
+        Some((index, 's')) => (&text[..index], 1),
+        Some((index, 'm')) => (&text[..index], 60),
+        Some((index, 'h')) => (&text[..index], 3600),
+        _ => ("", 0),
+    };
+    let seconds =
+        (!digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse::<u64>().ok())
+            .flatten()
+            .map(|n| n * unit);
+    match seconds {
+        Some(s) if (min..=max).contains(&s) => Ok(Duration::from_secs(s)),
+        _ => Err(format!(
+            "limits.{field} needs a duration such as 90s, 15m or 1h, from {min} to {max} seconds."
+        )),
+    }
+}
+
+/// The age of a saved device, in days or hours.
+pub fn age(text: &str, field: &str) -> Result<Duration, String> {
+    let hours = match text.char_indices().last() {
+        Some((index, 'd')) => (&text[..index], 24),
+        Some((index, 'h')) => (&text[..index], 1),
+        _ => ("", 0),
+    };
+    let (digits, unit) = hours;
+    (!digits.is_empty() && digits.len() <= 5 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse::<u64>().ok())
+        .flatten()
+        .map(|n| n * unit)
+        .filter(|hours| (1..=3650 * 24).contains(hours))
+        .map(|hours| Duration::from_secs(hours * 3600))
+        .ok_or_else(|| format!("{field} needs an age such as 30d or 12h, up to 3650d."))
+}
+
+fn plain_absolute(path: &Path, field: &str) -> Result<(), String> {
+    let text = path.to_str().unwrap_or_default();
+    if !path.is_absolute()
+        || text.len() > 512
+        || text.chars().any(char::is_control)
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(format!(
+            "{field} needs an absolute path without . or .. parts."
+        ));
+    }
+    Ok(())
+}
+
+/// An `https://` origin, or `http://` to this Mac only. The host is compared whole, so a name
+/// such as `127.0.0.1.example.com` is not this Mac. No path, query, fragment or credentials.
+fn hub_origin(hub: &str) -> bool {
+    use tether_fleet_client::remote_connect::RemoteUrl;
+    if hub.len() > 2048 || hub.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Ok(url) = RemoteUrl::origin(hub, "hub") else {
+        return false;
+    };
+    // `origin` accepts a trailing slash as an empty path. Refuse it too, so the file names
+    // exactly the origin each worker is given.
+    if hub
+        .split_once("://")
+        .is_none_or(|(_, rest)| rest.contains('/'))
+    {
+        return false;
+    }
+    url.tls() || matches!(url.host(), "127.0.0.1" | "localhost" | "::1")
+}
+
+impl WorkersFile {
+    /// Opens without following a link and refuses anything group or others can read.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        if !path.is_absolute() {
+            return Err("Give the workers file as an absolute path.".into());
+        }
+        let fd: OwnedFd = open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| {
+            "Cannot open the workers file. Check the path and that it is not a link.".to_string()
+        })?;
+        let info = fstat(&fd).map_err(|_| "Cannot read the workers file.".to_string())?;
+        if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile
+            || info.st_uid != rustix::process::geteuid().as_raw()
+            || info.st_mode & 0o077 != 0
+        {
+            return Err(
+                "The workers file must be a regular file owned by this account with mode 0600."
+                    .into(),
+            );
+        }
+        if info.st_size as u64 > MAX_FILE {
+            return Err("The workers file is larger than 64 KiB.".into());
+        }
+        let mut bytes = Vec::new();
+        File::from(fd)
+            .take(MAX_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Cannot read the workers file.".to_string())?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err("The workers file is larger than 64 KiB.".into());
+        }
+        // serde_json reports the line and column only, never the file's text.
+        let file: Self = serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "The workers file is not valid: {}.",
+                error.to_string().replace('`', "")
+            )
+        })?;
+        file.validate()?;
+        Ok(file)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("This workers file needs \"version\": 1.".into());
+        }
+        if !hub_origin(&self.hub) {
+            return Err("hub needs an https:// origin, or http:// on this Mac.".into());
+        }
+        plain_absolute(&self.pool, "pool")?;
+        plain_absolute(&self.state, "state")?;
+        plain_absolute(&self.tokens, "tokens")?;
+        if let Some(daemon) = &self.daemon {
+            plain_absolute(daemon, "daemon")?;
+        }
+        let distinct = [&self.pool, &self.state, &self.tokens];
+        for (i, a) in distinct.iter().enumerate() {
+            for b in &distinct[i + 1..] {
+                if a.starts_with(b) || b.starts_with(a) {
+                    return Err("pool, state and tokens must be separate folders.".into());
+                }
+            }
+        }
+        let l = &self.limits;
+        if !(1..=MAX_SLOTS).contains(&l.total) {
+            return Err("limits.total must be from 1 to 16.".into());
+        }
+        if l.ios > MAX_SLOTS || l.android > MAX_SLOTS || l.ios + l.android == 0 {
+            return Err(
+                "limits.ios and limits.android must be from 0 to 16, and not both 0.".into(),
+            );
+        }
+        if !(1..=MAX_SLOTS).contains(&l.boots) {
+            return Err("limits.boots must be from 1 to 16.".into());
+        }
+        if l.on_demand >= l.total {
+            return Err("limits.on_demand must be less than limits.total.".into());
+        }
+        if l.on_demand_ios > l.ios {
+            return Err("limits.on_demand_ios must be from 0 to limits.ios.".into());
+        }
+        if l.on_demand_android > l.android {
+            return Err("limits.on_demand_android must be from 0 to limits.android.".into());
+        }
+        if l.on_demand_total() >= u32::from(l.total) {
+            return Err(
+                "limits.on_demand, on_demand_ios and on_demand_android together must be less \
+                 than limits.total."
+                    .into(),
+            );
+        }
+        if !(1..=100).contains(&l.learn_after) {
+            return Err("limits.learn_after must be from 1 to 100.".into());
+        }
+        if !(1..=20).contains(&l.stalled_factor) {
+            return Err("limits.stalled_factor must be from 1 to 20.".into());
+        }
+        let gb = |value: f64, min: f64, max: f64, field: &str| {
+            if value.is_finite() && value >= min && value <= max {
+                Ok(())
+            } else {
+                Err(format!("limits.{field} must be from {min} to {max}."))
+            }
+        };
+        gb(l.reserve_gb, 0.0, 1024.0, "reserve_gb")?;
+        gb(l.ios_gb, 0.5, 256.0, "ios_gb")?;
+        gb(l.android_gb, 0.5, 256.0, "android_gb")?;
+        gb(l.free_disk_gb, 4.0, 100_000.0, "free_disk_gb")?;
+        self.timing()?;
+        self.baseline_max_age()?;
+        if l.approve.len() > 64
+            || l.approve.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+            })
+        {
+            return Err(
+                "limits.approve lists up to 64 tool or action names, such as tap or all.".into(),
+            );
+        }
+        if self.targets.is_empty() || self.targets.len() > MAX_SLOTS as usize {
+            return Err("List from 1 to 16 targets.".into());
+        }
+        for (index, target) in self.targets.iter().enumerate() {
+            let at = format!("targets[{index}]");
+            let kind = [
+                target.platform.is_some(),
+                target.model.is_some(),
+                target.os.is_some(),
+            ];
+            if kind == [false; 3] {
+                if target.baseline.is_empty() || target.baseline.len() > 160 {
+                    return Err(format!("{at}.baseline needs a baseline such as phone@1."));
+                }
+            } else if !target.baseline.is_empty() || kind != [true; 3] {
+                return Err(format!(
+                    "{at} needs either a baseline, or platform, model and os together."
+                ));
+            } else if target.automatic().is_none() {
+                return Err(format!(
+                    "{at} needs a model and an os such as iPhone 17 and 27.0, or pixel-9 and 36."
+                ));
+            }
+            if self.targets[..index]
+                .iter()
+                .any(|t| t.id() == target.id() && t.automatic() == target.automatic())
+            {
+                return Err(format!("{at} repeats a baseline. List each baseline once."));
+            }
+            if !(1..=MAX_SLOTS).contains(&target.ready) {
+                return Err(format!("{at}.ready must be from 1 to 16."));
+            }
+            match (&target.started, target.most) {
+                (Value::Null, None) => {}
+                (Value::Number(n), None)
+                    if n.as_u64().is_some_and(|n| n <= target.ready as u64) => {}
+                (Value::String(word), Some(most))
+                    if word == "learn" && (1..=target.ready).contains(&most) => {}
+                (Value::String(word), _) if word == "learn" => {
+                    return Err(format!(
+                        "{at} with \"started\": \"learn\" needs \"most\" from 1 to ready."
+                    ));
+                }
+                (_, Some(_)) => return Err(format!("{at}.most goes with \"started\": \"learn\".")),
+                _ => {
+                    return Err(format!(
+                        "{at}.started must be a count up to ready, or \"learn\" with \"most\"."
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives every target that names a kind the automatic recipe for it, from what is installed.
+    /// With `create` a missing recipe is made; without it the target gets the name the recipe
+    /// will have. A file whose targets all name a baseline asks this Mac nothing.
+    pub fn resolve(
+        &mut self,
+        installed: impl FnOnce() -> Installed,
+        create: bool,
+    ) -> Result<(), String> {
+        if self.targets.iter().all(|t| t.automatic().is_none()) {
+            return Ok(());
+        }
+        let installed = installed();
+        for target in &mut self.targets {
+            let (Some(platform), Some(model), Some(os)) = (
+                target.platform,
+                target.model.as_deref(),
+                target.os.as_deref(),
+            ) else {
+                continue;
+            };
+            let missing = || {
+                format!(
+                    "No installed runtime or system image fits {model} with {os}. Nothing is downloaded for a target."
+                )
+            };
+            target.baseline = if create {
+                auto::recipe(&self.pool, platform, model, os, &installed)?
+                    .ok_or_else(missing)?
+                    .pin()
+            } else {
+                match auto::choose(&self.pool, platform, model, os, &installed)?
+                    .ok_or_else(missing)?
+                {
+                    auto::Choice::Made(one) => one.pin(),
+                    auto::Choice::New { id, .. } => id,
+                }
+            };
+        }
+        for (index, target) in self.targets.iter().enumerate() {
+            if self.targets[..index].iter().any(|t| t.id() == target.id()) {
+                return Err(format!(
+                    "targets[{index}] repeats a baseline. List each baseline once."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn baseline_max_age(&self) -> Result<Option<Duration>, String> {
+        self.limits
+            .baseline_max_age
+            .as_deref()
+            .map(|text| age(text, "limits.baseline_max_age"))
+            .transpose()
+    }
+
+    pub fn timing(&self) -> Result<Timing, String> {
+        Ok(Timing {
+            idle: duration(&self.limits.idle, "idle", 10, 86_400)?,
+            fill_delay: duration(&self.limits.fill_delay, "fill_delay", 0, 3600)?,
+            drain_grace: duration(&self.limits.drain_grace, "drain_grace", 0, 86_400)?,
+            resume_after: duration(&self.limits.resume_after, "resume_after", 0, 3600)?,
+            stalled_after: duration(&self.limits.stalled_after, "stalled_after", 10, 3600)?,
+        })
+    }
+
+    pub fn slot_dir(&self, slot: u8) -> PathBuf {
+        self.state.join("slots").join(slot.to_string())
+    }
+
+    /// The state folder the daemon of one slot locks and keeps its guest in.
+    pub fn daemon_state(&self, slot: u8) -> PathBuf {
+        self.slot_dir(slot).join("daemon")
+    }
+
+    pub fn token_file(&self, slot: u8) -> PathBuf {
+        self.tokens.join(slot.to_string())
+    }
+
+    pub fn daemon_program(&self) -> PathBuf {
+        self.daemon.clone().unwrap_or_else(default_program)
+    }
+}
+
+/// The `tether` command next to this program.
+pub fn default_program() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("tether")))
+        .unwrap_or_else(|| PathBuf::from("/usr/local/bin/tether"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn file(targets: Value, limits: Value) -> Result<WorkersFile, String> {
+        let value = json!({"version":1,"hub":"https://hub.example.com","pool":"/Users/someone/pool",
+            "state":"/Users/someone/state","tokens":"/Users/someone/tokens","limits":limits,"targets":targets});
+        let file: WorkersFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        file.validate()?;
+        Ok(file)
+    }
+
+    #[test]
+    fn targets_need_a_started_count_or_a_learned_one_with_a_ceiling() {
+        let ok = file(
+            json!([{"baseline":"phone@1","ready":2,"started":1},
+            {"baseline":"pixel@1","ready":2,"started":"learn","most":2}]),
+            json!({}),
+        )
+        .unwrap();
+        assert_eq!(ok.targets[0].started(), Started::Count(1));
+        assert_eq!(ok.targets[1].started(), Started::Learn { most: 2 });
+        for bad in [
+            json!([{"baseline":"phone@1","ready":1,"started":2}]),
+            json!([{"baseline":"phone@1","ready":1,"started":"learn"}]),
+            json!([{"baseline":"phone@1","ready":1,"started":1,"most":1}]),
+            json!([{"baseline":"phone@1","ready":0}]),
+            json!([{"baseline":"phone@1","ready":1},{"baseline":"phone@1#abc","ready":1}]),
+            json!([{"baseline":"phone@1","ready":1,"surprise":true}]),
+            json!([]),
+        ] {
+            assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_target_names_a_baseline_or_a_kind_of_device_completely() {
+        let ok = file(
+            json!([{"platform":"ios","model":"iPhone 17","os":"27.1","ready":1},
+            {"baseline":"shop@2","ready":1}]),
+            json!({"baseline_max_age":"30d"}),
+        )
+        .unwrap();
+        assert_eq!(
+            ok.targets[0].automatic().as_deref(),
+            Some("auto-iphone-17-27-1")
+        );
+        assert_eq!(ok.targets[1].automatic(), None);
+        assert!(ok.targets[1].uses("shop@2"));
+        assert!(!ok.targets[1].uses("shop@1"));
+        assert_eq!(
+            ok.baseline_max_age().unwrap(),
+            Some(Duration::from_secs(30 * 24 * 3600))
+        );
+        for bad in [
+            json!([{"ready":1}]),
+            json!([{"platform":"ios","model":"iPhone 17","ready":1}]),
+            json!([{"model":"iPhone 17","os":"27.1","ready":1}]),
+            json!([{"baseline":"shop@2","platform":"ios","model":"iPhone 17","os":"27.1","ready":1}]),
+        ] {
+            assert!(file(bad.clone(), json!({})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_age_is_a_whole_number_of_days_or_hours() {
+        assert_eq!(age("12h", "x").unwrap(), Duration::from_secs(12 * 3600));
+        assert_eq!(age("3650d", "x").unwrap().as_secs(), 3650 * 24 * 3600);
+        for bad in [
+            "",
+            "d",
+            "30",
+            "0d",
+            "3651d",
+            "-1d",
+            "1.5d",
+            "30m",
+            "99999999d",
+            "1é",
+        ] {
+            assert!(age(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn limits_are_bounded_and_durations_checked() {
+        let one = json!([{"baseline":"phone@1","ready":1}]);
+        for bad in [
+            json!({"total":0}),
+            json!({"total":17}),
+            json!({"ios":17}),
+            json!({"on_demand":3}),
+            json!({"boots":0}),
+            json!({"free_disk_gb":1}),
+            json!({"idle":"5s"}),
+            json!({"fill_delay":"10"}),
+            json!({"approve":["tap tap"]}),
+            json!({"unknown":1}),
+        ] {
+            assert!(file(one.clone(), bad.clone()).is_err(), "{bad}");
+        }
+        let timing = file(one, json!({"idle":"2m","fill_delay":"0s"}))
+            .unwrap()
+            .timing()
+            .unwrap();
+        assert_eq!(timing.idle, Duration::from_secs(120));
+        assert_eq!(timing.fill_delay, Duration::ZERO);
+    }
+
+    #[test]
+    fn the_hub_must_be_https_or_loopback() {
+        for hub in [
+            "http://hub.example.com",
+            "ftp://x",
+            "https://user@hub.example.com",
+            "https:// x",
+            "http://127.0.0.1.example.com",
+            "http://localhost.example.com",
+            "http://127.0.0.1:8080.example.com",
+            "http://[::1].example.com",
+            "https://hub.example.com/path",
+            "https://hub.example.com/",
+            "https://hub.example.com?x=1",
+            "https://hub.example.com#x",
+            "http://127.0.0.1@example.com",
+        ] {
+            assert!(!hub_origin(hub), "{hub}");
+        }
+        for hub in [
+            "https://hub.example.com",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:9",
+            "https://hub.example.com:8443",
+        ] {
+            assert!(hub_origin(hub), "{hub}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_the_newer_limits_keeps_what_was_fixed_before() {
+        let file = file(json!([{"baseline":"phone@1","ready":1}]), json!({})).unwrap();
+        let l = &file.limits;
+        assert_eq!((l.on_demand_ios, l.on_demand_android), (0, 0));
+        assert_eq!((l.learn_after, l.stalled_factor), (3, 3));
+        let timing = file.timing().unwrap();
+        assert_eq!(timing.resume_after, Duration::from_secs(60));
+        assert_eq!(timing.stalled_after, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn each_newer_limit_has_its_range() {
+        let one = json!([{"baseline":"phone@1","ready":1}]);
+        let ok = |limits: Value| file(one.clone(), limits).is_ok();
+        for (field, good, bad) in [
+            (
+                "learn_after",
+                [json!(1), json!(100)],
+                [json!(0), json!(101)],
+            ),
+            ("on_demand_ios", [json!(0), json!(2)], [json!(3), json!(-1)]),
+            (
+                "on_demand_android",
+                [json!(0), json!(2)],
+                [json!(3), json!(-1)],
+            ),
+            (
+                "resume_after",
+                [json!("0s"), json!("1h")],
+                [json!("2h"), json!(60)],
+            ),
+            (
+                "stalled_after",
+                [json!("10s"), json!("1h")],
+                [json!("9s"), json!("61m")],
+            ),
+            (
+                "stalled_factor",
+                [json!(1), json!(20)],
+                [json!(0), json!(21)],
+            ),
+        ] {
+            // Room for every good value: two slots of each platform and one more.
+            let limits = |value: &Value| json!({"total": 3, "ios": 2, "android": 2, field: value});
+            for value in &good {
+                assert!(ok(limits(value)), "{field} {value}");
+            }
+            for value in &bad {
+                assert!(!ok(limits(value)), "{field} {value}");
+            }
+        }
+        // Each within its platform's limit, but together they leave no slot.
+        assert!(!ok(
+            json!({"total":3,"on_demand":1,"on_demand_ios":1,"on_demand_android":1})
+        ));
+        assert!(ok(
+            json!({"total":4,"on_demand":1,"on_demand_ios":1,"on_demand_android":1})
+        ));
+    }
+}

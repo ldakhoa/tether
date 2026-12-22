@@ -17,15 +17,18 @@ use std::time::{Duration, Instant};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use tether_hub_link::admission;
+use tether_hub_link::capacity::{MacCapacity, StartLimit};
 use tether_hub_link::protocol::{
     CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_AGENT, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL,
     LoadReport, MemberRef,
 };
+use tether_hub_link::refusal::Code;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::history::{History, Reading};
+use crate::journal::Event;
 use crate::origin::OriginPolicy;
 use crate::secrets;
 use crate::store::{Fingerprint, Fleet, HostRecord, SessionRecord, StateDir};
@@ -40,6 +43,21 @@ pub type CircuitSocket = WebSocketStream<TokioIo<Upgraded>>;
 pub struct Circuit {
     pub socket: CircuitSocket,
     pub permit: Option<ConnectionPermit>,
+}
+
+/// How long after a hold ends its holder may still file a recording under it, in seconds.
+const HOLD_REMEMBERED: i64 = 60 * 60;
+
+/// Who holds each of `devices`, where a member does and the Mac names the session.
+fn member_holds(devices: &[DeviceSummary]) -> impl Iterator<Item = (&str, &str)> {
+    use tether_hub_link::protocol::HOLDER_MEMBER;
+    devices.iter().filter_map(|device| {
+        let session = device.session.as_ref()?;
+        if session.holder != HOLDER_MEMBER {
+            return None;
+        }
+        Some((session.member.as_ref()?.id.as_str(), session.id.as_deref()?))
+    })
 }
 
 /// How long a member's session lasts.
@@ -89,9 +107,15 @@ pub struct HostFeatures {
     pub disconnect_grace: bool,
     pub runtimes: bool,
     pub rescan: bool,
+    /// It names the baseline of its disposable device, and may list its pool's.
+    pub baselines: bool,
     pub device_agent: bool,
+    /// It opens links, ends apps and touches a place inside an element for a held device.
+    pub app_control: bool,
     pub agents_only: bool,
     pub single_use: bool,
+    /// It takes the hub's idle limit for an agent's hold.
+    pub lease_idle: bool,
     /// It keeps one person per device and says who holds each one.
     pub sessions: bool,
     pub confirm_sessions: bool,
@@ -102,6 +126,36 @@ pub struct HostFeatures {
     pub end_session: bool,
     pub transfer_session: bool,
     pub manage_devices: bool,
+    /// What a hold's lease channel can do on this Mac ([`tether_hub_link::lease`]).
+    pub lease_files: bool,
+    pub lease_ports: bool,
+    pub lease_adb: bool,
+    /// Its device agents restart a held device with the build its hold installed.
+    pub restart_with_build: bool,
+    /// It offers enrolled lab phones to agents (`--lab-devices`).
+    pub lab_devices: bool,
+    /// It installs iOS runtimes and Android images when its own settings allow that.
+    pub components: bool,
+    /// The service tiers it starts a simulator with. A Mac that says nothing takes all.
+    pub tiers: tether_hub_link::mac::Tiers,
+    /// Nobody may open a live view of its devices.
+    pub watching_off: bool,
+    /// It takes stills of devices no person holds (`--screen-previews`).
+    pub screen_previews: bool,
+    /// It reports events about itself and its devices.
+    pub events: bool,
+}
+
+/// Whether a Mac that said `features` in its hello offers lab phones the hub accepts: only a
+/// Mac that serves agents and nobody else, and never a single-use guest.
+pub fn lab_devices(features: &HostFeatures) -> bool {
+    features.lab_devices
+        && features.sessions
+        && features.admission
+        && features.device_agent
+        && features.agents_only
+        && !features.manage_devices
+        && !features.single_use
 }
 
 /// What the hub tells every Mac of the fleet that keeps sessions.
@@ -134,21 +188,48 @@ pub enum Rescan {
 
 /// A connected Mac.
 pub struct LiveHost {
+    drain_agents: bool,
     browser_disabled: bool,
     // Legacy Macs can end their own member's hold without an ID. Never downgrade
     // once this connection advertises exact holds or reports an ID.
     requires_session_id: bool,
     disconnect_grace: bool,
     pub device_agent: bool,
+    pub app_control: bool,
     pub agents_only: bool,
     pub single_use: bool,
+    /// Whether the Mac takes the hub's idle limit for an agent's hold.
+    pub lease_idle: bool,
+    /// The Mac takes `restart_with_build` on its device agents.
+    pub restart_with_build: bool,
+    /// The Mac offers enrolled lab phones, and only to agents: real devices get claim revisions
+    /// only from such a Mac.
+    pub lab_devices: bool,
+    tiers: tether_hub_link::mac::Tiers,
+    watching_off: bool,
+    /// Whether this connection's first devices were compared with the last tags known of them.
+    tags_compared: bool,
     /// Tells this connection from a later one of the same Mac.
     pub connection: u64,
+    /// The Mac's name when it connected, for the event history: a removed Mac is no longer in
+    /// the registry, and the hosts' lock must not wait for the registry's.
+    label: String,
+    /// Rotates even if a restarted hub or Mac reports the same session identifier.
+    browser_epoch: String,
+    qa: qa::Slots,
     pub token_hash: String,
     pub sender: mpsc::Sender<HubMessage>,
     pub devices: Vec<DeviceSummary>,
+    /// How much runs there and what stops its next start; none from a Mac before the limits.
+    capacity: Option<MacCapacity>,
     runtimes: Option<tether_hub_link::protocol::RuntimeInventory>,
     reports_runtimes: bool,
+    supports_components: bool,
+    /// What the Mac allows and runs of iOS runtimes and Android images, once it said so.
+    components: Option<tether_components::Report>,
+    /// What a disposable worker's device was made from, and its pool's baselines.
+    baselines: Option<tether_hub_link::baseline::report::Report>,
+    reports_baselines: bool,
     supports_rescan: bool,
     last_rescan: Option<Instant>,
     pub tether_version: String,
@@ -169,10 +250,22 @@ pub struct LiveHost {
     pairing: Arc<tokio::sync::Mutex<()>>,
     pairings: ControlReplies<String>,
     ends: ControlReplies<()>,
+    /// The person who held each listed device last, by the id Macs know them by.
+    last_members: HashMap<String, String>,
+    /// Since when each listed device is out of use.
+    unavailable: HashMap<String, i64>,
+    reports_events: bool,
+    /// The device a disposable worker said it keeps started.
+    warmed: Option<String>,
+    /// Whether the Mac takes stills for the fleet page.
+    screen_previews: bool,
+    previews: ControlReplies<Option<Vec<u8>>>,
     pending_circuits: usize,
     agent_leases: HashMap<String, AgentSlot>,
     queue: queue::Queue,
     agent_revisions: HashMap<String, String>,
+    /// What a hold's lease channel can do on this Mac: only on a Mac that serves agents.
+    pub lease_features: Vec<tether_hub_link::lease::Feature>,
 }
 
 enum AgentPhase {
@@ -193,8 +286,34 @@ enum AgentSlot {
         purpose: AgentPurpose,
         phase: AgentPhase,
         cancelled: CancellationToken,
+        /// Whose booking or queue ticket holds the device, for `devices-per-account`.
+        owner: Option<String>,
     },
-    Releasing,
+    /// Being let go: the Mac has not yet released the device, so it still counts for its account.
+    Releasing { owner: Option<String> },
+}
+
+impl AgentSlot {
+    fn owner(&self) -> Option<&String> {
+        match self {
+            Self::Active { owner, .. } | Self::Releasing { owner } => owner.as_ref(),
+        }
+    }
+}
+
+/// The accounts that held devices on a Mac whose connection is `gone` have room again: their
+/// requests waiting for any other Mac try again.
+fn wake_owners(hosts: &HashMap<String, LiveHost>, gone: &LiveHost) {
+    let owners: HashSet<&String> = gone
+        .agent_leases
+        .values()
+        .filter_map(AgentSlot::owner)
+        .collect();
+    for owner in owners {
+        for host in hosts.values() {
+            host.queue.wake_owner(owner);
+        }
+    }
 }
 
 /// Exclusive for the lifetime of one authenticated request, including the wait
@@ -208,8 +327,16 @@ pub(crate) struct AgentLease<'a> {
     connection: u64,
     pub disconnected: CancellationToken,
     pub(crate) expires_at: Option<tokio::time::Instant>,
+    /// Bookings may use a shorter renewable deadline within the hard limit.
+    pub(crate) booking_deadline: Option<tokio::sync::watch::Receiver<tokio::time::Instant>>,
+    /// The account the device was taken for, if any.
+    pub(crate) owner: Option<String>,
     /// Handed to a [`KeptLease`], which lets the device go instead.
     kept: AtomicBool,
+    /// The agent circuit the hold was dispatched on, which its lease channel joins.
+    agent_circuit: Mutex<Option<String>>,
+    /// Where a booking keeps what the Mac said about the hold's end.
+    pub(crate) release: Option<Arc<Release>>,
 }
 
 /// An [`AgentLease`] kept past the request that took it, while a task of its own ends the Mac's
@@ -230,9 +357,87 @@ impl Drop for KeptLease {
 }
 
 impl<'a> AgentLease<'a> {
+    /// Inspect the current Mac report, never the pre-boot discovery row.
+    /// A profile authorizes the target only. The Mac still verifies the
+    /// installation on this grant and asks before clearing app data.
+    pub(crate) fn disposable_qa(&self) -> bool {
+        let registry = lock(&self.shared.registry);
+        let fleet = &registry.fleet;
+        let hosts = lock(&self.shared.hosts);
+        let Some(host) = hosts.get(self.host) else {
+            return false;
+        };
+        if host.connection != self.connection
+            || !host_current(fleet, self.host, &host.token_hash)
+            || !host.matches_agent(self.device, &self.revision)
+            || self.expired()
+            || self.disconnected.is_cancelled()
+        {
+            return false;
+        }
+        let Some(AgentSlot::Active {
+            purpose: AgentPurpose::Automation,
+            phase: AgentPhase::Observed(grant),
+            revision,
+            ..
+        }) = host.agent_leases.get(self.device)
+        else {
+            return false;
+        };
+        let Some(row) = host.devices.iter().find(|row| row.id == self.device) else {
+            return false;
+        };
+        if revision != &self.revision
+            || row.state != "booted"
+            || row.start.is_some()
+            || row.unavailable_reason.is_some()
+            || !row.session.as_ref().is_some_and(|session| {
+                session.holder == HOLDER_AGENT
+                    && session.state == tether_hub_link::protocol::SESSION_HELD
+                    && session.id == *grant
+            })
+        {
+            return false;
+        }
+        let mac = fleet
+            .team
+            .mac_token_ids()
+            .find(|(hash, _)| *hash == host.token_hash)
+            .map(|(_, key)| key);
+        host.single_use || self.shared.pools.disposable_qa(mac, self.host, row)
+    }
+
+    /// Whether the held device runs `arm64-v8a` code and nothing else.
+    pub(crate) fn arm64_only(&self) -> bool {
+        self.shared.arm64_only(self.host, self.device)
+    }
+
+    /// Whether this Mac, on the connection that holds the lease, does the app control that the
+    /// request names. An older Mac cannot, and the person is told to update it.
+    pub(crate) fn app_control(&self) -> bool {
+        lock(&self.shared.hosts)
+            .get(self.host)
+            .is_some_and(|host| host.connection == self.connection && host.app_control)
+    }
+
+    /// The longest a start may take on this lease's Mac, in seconds; none when the Mac reports
+    /// no capacity, so that it knows nothing of the limits either.
+    pub(crate) fn longest_start(&self) -> Option<u64> {
+        lock(&self.shared.hosts)
+            .get(self.host)
+            .filter(|host| host.connection == self.connection)?
+            .capacity
+            .as_ref()
+            .map(MacCapacity::longest_start)
+    }
+
     pub(crate) fn expired(&self) -> bool {
         self.expires_at
             .is_some_and(|until| tokio::time::Instant::now() >= until)
+            || self
+                .booking_deadline
+                .as_ref()
+                .is_some_and(|deadline| tokio::time::Instant::now() >= *deadline.borrow())
     }
 
     /// A single-use Mac may withdraw its inventory before acknowledging
@@ -249,10 +454,18 @@ impl<'a> AgentLease<'a> {
         let Some(slot) = host.agent_leases.get_mut(self.device) else {
             return false;
         };
-        if !matches!(slot, AgentSlot::Active { revision, .. } if revision == &self.revision) {
+        let AgentSlot::Active {
+            revision, owner, ..
+        } = slot
+        else {
+            return false;
+        };
+        if revision != &self.revision {
             return false;
         }
-        *slot = AgentSlot::Releasing;
+        let owner = owner.take();
+        self.note_hold(Some(slot));
+        *slot = AgentSlot::Releasing { owner };
         true
     }
 
@@ -302,8 +515,53 @@ impl<'a> AgentLease<'a> {
     }
 }
 
+impl AgentLease<'_> {
+    /// Notes which hold the Mac reported for this lease, before its slot forgets it.
+    fn note_hold(&self, slot: Option<&AgentSlot>) {
+        if let Some(release) = &self.release
+            && let Some(AgentSlot::Active {
+                phase: AgentPhase::Observed(grant),
+                ..
+            }) = slot
+        {
+            let _ = release.hold.set(grant.clone());
+        }
+    }
+
+    /// Notes that the circuit to the Mac was opened: from here on, only the Mac knows whether
+    /// the device was let go.
+    pub(crate) fn opening(&self) {
+        if let Some(release) = &self.release {
+            let _ = release.connection.set(self.connection);
+        }
+    }
+
+    /// Notes that the Mac answered that it cleaned up and let the device go.
+    pub(crate) fn confirm_release(&self) {
+        if let Some(release) = &self.release {
+            release.confirmed.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// What the hub knows of the end of one booking's hold.
+#[derive(Default)]
+pub(crate) struct Release {
+    /// The Mac's connection the hold's circuit was opened on; unset when none was.
+    pub(crate) connection: std::sync::OnceLock<u64>,
+    /// The hold as the Mac reported it; unset when it never did.
+    pub(crate) hold: std::sync::OnceLock<Option<String>>,
+    pub(crate) confirmed: AtomicBool,
+}
+
 impl Drop for AgentLease<'_> {
     fn drop(&mut self) {
+        if self.release.is_some()
+            && let Some(host) = lock(&self.shared.hosts).get(self.host)
+            && host.connection == self.connection
+        {
+            self.note_hold(host.agent_leases.get(self.device));
+        }
         if !*self.kept.get_mut() {
             self.shared
                 .end_agent_lease(self.host, self.connection, self.device);
@@ -333,11 +591,76 @@ impl LiveHost {
         if row.session.is_some() || row.start.is_some() || row.unavailable_reason.is_some() {
             return None;
         }
+        // A lab phone in any other state is held, being cleaned, out of sight or blocked. A
+        // request may wait for it, and none reaches it before the Mac says it is ready.
+        if (row.lab.as_ref()).is_some_and(|lab| lab.state != tether_hub_link::lab::LAB_READY) {
+            return None;
+        }
         match row.state.as_str() {
             "shutdown" => Some(true),
             "booted" => Some(false),
             _ => None,
         }
+    }
+
+    fn check_reservation(
+        &self,
+        device: &str,
+        revision: &str,
+        purpose: AgentPurpose,
+        limit: Option<u32>,
+    ) -> Result<(), CircuitError> {
+        if !self.matches_agent(device, revision) {
+            return Err(CircuitError::NotConnected);
+        }
+        if self.drain_agents {
+            return Err(CircuitError::Busy);
+        }
+        if self.overloaded_until(limit).is_some() {
+            return Err(CircuitError::Overloaded);
+        }
+        let cold = self.agent_cold(device).ok_or(CircuitError::Busy)?;
+        if self.pending_circuits >= MAX_PENDING_CIRCUITS
+            || (cold && purpose == AgentPurpose::Inspection)
+            || self.queue.pending(device)
+            || self.agent_leases.contains_key(device)
+        {
+            return Err(CircuitError::Busy);
+        }
+        match self.start_limit(device) {
+            Some(limit) => Err(CircuitError::Limit(limit)),
+            None => Ok(()),
+        }
+    }
+
+    /// Which limit of the Mac stops a start of `device`; none for a device that runs, a lab phone
+    /// and a Mac that reports no capacity. A device given to a client that has not started it yet
+    /// takes a place too, so that two clients are not sent to the last one. The Mac decides again
+    /// at the start itself.
+    fn start_limit(&self, device: &str) -> Option<StartLimit> {
+        let capacity = self.capacity.as_ref()?;
+        let row = self.devices.iter().find(|row| row.id == device)?;
+        if row.state != "shutdown" || !matches!(row.kind.as_str(), "simulator" | "emulator") {
+            return None;
+        }
+        let mut promised = (0, 0);
+        for other in &self.devices {
+            let given = matches!(
+                self.agent_leases.get(&other.id),
+                Some(AgentSlot::Active {
+                    purpose: AgentPurpose::Automation,
+                    ..
+                })
+            );
+            if given && other.id != device && other.state == "shutdown" {
+                match other.kind.as_str() {
+                    "simulator" => promised.0 += 1,
+                    "emulator" => promised.1 += 1,
+                    _ => {}
+                }
+            }
+        }
+        capacity.next_start(row.kind == "emulator", promised)
     }
 
     fn matches_agent(&self, device: &str, revision: &str) -> bool {
@@ -372,25 +695,24 @@ impl LiveHost {
             }
             // Keep unknown inventory visible to humans, but never mint a
             // claim revision for a platform the agent cannot identify.
-            if !tether_hub_link::protocol::agent_device_id(&row.id)
-                || !matches!(
+            let virtual_row = row.lab.is_none()
+                && matches!(
                     (row.kind.as_str(), row.platform.as_str()),
                     (
                         "simulator",
                         "iOS" | "iPadOS" | "tvOS" | "watchOS" | "visionOS"
                     ) | ("emulator", "android" | "Android")
-                )
-            {
+                );
+            // A real device is claimable only as an enrolled lab phone of a lab Mac.
+            let lab_row = self.lab_devices
+                && row
+                    .lab
+                    .as_ref()
+                    .is_some_and(|lab| tether_hub_link::lab::valid_row(row, lab));
+            if !tether_hub_link::protocol::agent_device_id(&row.id) || !(virtual_row || lab_row) {
                 continue;
             }
-            let prior = old.get(&row.id).filter(|previous| {
-                previous.kind == row.kind
-                    && previous.platform == row.platform
-                    && previous.os_version == row.os_version
-                    && previous.model == row.model
-                    && previous.name == row.name
-                    && previous.capabilities == row.capabilities
-            });
+            let prior = (old.get(&row.id)).filter(|previous| previous.same_device(row));
             let revision = prior
                 .and_then(|_| self.agent_revisions.remove(&row.id))
                 .unwrap_or_else(secrets::random_secret);
@@ -534,18 +856,46 @@ pub(crate) const MAC_TOKEN_REFUSED: &str = "The hub no longer accepts this token
 /// How long the hub waits before it tries again to save sessions it could not save.
 const SESSIONS_RETRY_SECONDS: i64 = 15;
 
+pub(crate) mod away;
+pub(crate) mod browser;
+mod lease_channel;
+pub(crate) use lease_channel::ChannelTarget;
 #[cfg(test)]
 mod circuit_tests;
 #[cfg(test)]
 mod close_reason_tests;
 #[cfg(test)]
 mod control_wait_tests;
+pub(crate) mod holders;
 #[cfg(test)]
 mod inspection_tests;
+#[cfg(test)]
+pub(crate) mod lab_tests;
+#[cfg(test)]
+mod limit_tests;
+#[cfg(test)]
+mod mac_limit_tests;
+mod numbers;
+pub(crate) use numbers::Inventory;
+#[cfg(test)]
+pub(crate) use numbers::OutOfUse;
+#[cfg(test)]
+mod numbers_tests;
 mod pools;
+mod previews;
+#[cfg(test)]
+mod priority_tests;
+pub(crate) use previews::NoPreview;
+#[cfg(test)]
+mod preview_tests;
+pub(crate) mod qa;
 mod queue;
+pub(crate) use queue::Rank;
 #[cfg(test)]
 mod session_save_tests;
+mod sign_in_sessions;
+#[cfg(test)]
+mod statement_tests;
 
 impl Drop for CircuitWait<'_> {
     fn drop(&mut self) {
@@ -569,6 +919,8 @@ struct Session {
     /// When the session was opened, in the order of all sessions this hub opened; zero for
     /// sessions read from the state folder at start.
     opened: u64,
+    /// For a session a sign-in proxy's token opened, when and for whom.
+    proxy: Option<sign_in_sessions::ProxySession>,
     cancel: CancellationToken,
 }
 
@@ -595,6 +947,8 @@ pub struct Member {
 struct Registry {
     fleet: Fleet,
     fingerprint: Option<Fingerprint>,
+    /// Whether the last try to read a changed `hub.json` failed.
+    refused: bool,
 }
 
 /// Why a circuit could not be opened or claimed.
@@ -602,8 +956,16 @@ struct Registry {
 pub enum CircuitError {
     AutomationOnly,
     Overloaded,
+    /// One of the Mac's own limits leaves no room for another device.
+    Limit(StartLimit),
     NotConnected,
     Busy,
+    /// The account already holds as many devices as `devices-per-account` allows.
+    AccountFull,
+    /// The Mac's queue holds as many requests as `queue-per-mac` allows.
+    QueueFull,
+    /// The account waits for as many devices of this Mac as `queue-per-account` allows.
+    AccountQueueFull,
     Unavailable,
     QueueExpired,
     TimedOut,
@@ -631,15 +993,42 @@ pub const BUILD_READ_WAIT: Duration = Duration::from_secs(5);
 pub struct Shared {
     pub disconnect_grace: tokio::sync::watch::Sender<Option<u64>>,
     pub(crate) watches: crate::http::Watches,
+    pub(crate) bookings: crate::http::Bookings,
+    /// The direct device connections of each token, for its slots.
+    pub(crate) direct_holds: crate::http::DirectHolds,
+    /// The oldest client the hub answers, if it refuses any.
+    pub(crate) minimum_client: Option<&'static str>,
+    /// The devices held now without a booking.
+    pub(crate) device_sessions: crate::sessions::Sessions,
+    /// The last still of each device someone looked at, in memory only.
+    previews: previews::Previews,
+    /// What Macs that went away listed, and the devices that left a Mac lately.
+    remembered: numbers::Remembered,
+    /// What the hub learnt from its events, for the alerts and the attention list.
+    watch: Mutex<crate::alerts::Watch>,
+    /// The lease channel keys the hub gave out.
+    pub(crate) lease_keys: crate::http::LeaseKeys,
     pub uploads: crate::uploads::Uploads,
+    /// Installations and removals of iOS runtimes and Android images asked of the Macs.
+    pub(crate) components: crate::components::Jobs,
     /// Work that reads a stored build: sending one to a device for `install_app`, or hashing one
     /// for its first download. Kept apart from upload turns, which slow uploads hold for minutes.
     pub build_reads: crate::shares::Shares,
     /// Turns at inspecting a device, shared out by Mac rather than by person.
     pub inspections: crate::inspections::Inspections,
     pub sign_ins: crate::accounts::SignIns,
+    /// Sign-in through the company's sign-in proxy, when `sign-in-proxy.json` configures it.
+    pub(crate) sign_in_proxy: crate::sign_in_proxy::SignInProxy,
+    pub(crate) mailer: Option<crate::mail::Mailer>,
     /// Log lines about requests anyone can send, at most one of each kind a minute.
     pub(crate) notices: crate::notices::Notices,
+    /// Where the SSH tunnel's probe arrived, noted by every listener (`--tunnel`).
+    pub(crate) tunnel_sightings: std::sync::OnceLock<Arc<crate::access::tunnel::Sightings>>,
+    /// The operational history's settings and live state (see [`crate::operations`]).
+    pub(crate) operations: crate::operations::Operations,
+    /// The tags each Mac last gave its devices, by Mac and device, to say when a Mac comes back
+    /// with others. In memory: a hub that starts again learns them anew.
+    last_tags: Mutex<HashMap<String, HashMap<String, Vec<String>>>>,
     /// Whether the last save of the members' sessions failed.
     sessions_unsaved: std::sync::atomic::AtomicBool,
     /// When to try saving the sessions again after a failure, in seconds since 1970.
@@ -661,9 +1050,20 @@ pub struct Shared {
     /// How many devices agents may keep started on one Mac; `None` lets each Mac work it out
     /// from its memory.
     pub agent_devices: Option<u32>,
+    /// The limits in force and the settings file they follow.
+    settings: Mutex<crate::settings::Live>,
     pools: pools::Pools,
+    /// Macs and devices that left lately. Locked after `hosts`.
+    away: Mutex<away::Away>,
+    /// What each device token holds and waits for.
+    pub(crate) holders: holders::Holders,
+    /// The turns of the operator's admission program.
+    pub(crate) admission_runs: crate::admission_command::Runs,
     registry: Mutex<Registry>,
     hosts: Mutex<HashMap<String, LiveHost>>,
+    /// The device sessions members held lately, by member and session id, with when the hub last
+    /// saw each. Only in memory, and nothing older than [`HOLD_REMEMBERED`].
+    recent_holds: Mutex<HashMap<(String, String), i64>>,
     circuits: Mutex<HashMap<String, PendingCircuit>>,
     sessions: Mutex<HashMap<String, Session>>,
     counter: AtomicU64,
@@ -759,7 +1159,9 @@ impl Shared {
             .load_sessions()?
             .into_iter()
             .filter(|session| {
-                session.expires_at > now() && invites.contains(&session.invite.as_str())
+                session.expires_at > now()
+                    && invites.contains(&session.invite.as_str())
+                    && session.proxy_since.is_some() == session.proxy_identity.is_some()
             })
             .map(|session| {
                 (
@@ -768,6 +1170,9 @@ impl Shared {
                         invite: session.invite,
                         expires_at: session.expires_at,
                         opened: 0,
+                        proxy: session.proxy_since.zip(session.proxy_identity).map(
+                            |(since, identity)| sign_in_sessions::ProxySession { since, identity },
+                        ),
                         cancel: CancellationToken::new(),
                     },
                 )
@@ -776,11 +1181,25 @@ impl Shared {
         Ok(Self {
             disconnect_grace: tokio::sync::watch::Sender::new(fleet.team.disconnect_grace()),
             watches: Default::default(),
+            bookings: crate::http::Bookings::load(&history)?,
+            device_sessions: Default::default(),
+            previews: Default::default(),
+            remembered: Default::default(),
+            watch: Mutex::new(crate::alerts::Watch::begin(now(), &history)),
+            lease_keys: Default::default(),
             sign_ins: crate::accounts::SignIns::default(),
+            sign_in_proxy: crate::sign_in_proxy::SignInProxy::load(state.path())?,
+            mailer: None,
             notices: crate::notices::Notices::default(),
+            tunnel_sightings: std::sync::OnceLock::new(),
+            direct_holds: Default::default(),
+            minimum_client: tether_hub_link::client::MINIMUM_CLIENT,
+            operations: Default::default(),
             sessions_unsaved: Default::default(),
+            last_tags: Mutex::default(),
             sessions_retry_at: Default::default(),
             uploads: crate::uploads::Uploads::default(),
+            components: Default::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: crate::inspections::Inspections::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
             pools: pools::Pools::load(
@@ -796,12 +1215,133 @@ impl Shared {
             session_grace: rules.session_grace,
             load_limit: rules.load_limit,
             agent_devices: rules.agent_devices,
-            registry: Mutex::new(Registry { fleet, fingerprint }),
+            settings: Mutex::default(),
+            away: Mutex::default(),
+            holders: Default::default(),
+            admission_runs: Default::default(),
+            registry: Mutex::new(Registry {
+                fleet,
+                fingerprint,
+                refused: false,
+            }),
             hosts: Mutex::new(HashMap::new()),
+            recent_holds: Mutex::default(),
             circuits: Mutex::new(HashMap::new()),
             sessions: Mutex::new(sessions),
             counter: AtomicU64::new(1),
         })
+    }
+
+    // MARK: Settings
+
+    /// The limits in force now.
+    pub fn limits(&self) -> crate::settings::Limits {
+        lock(&self.settings).limits()
+    }
+
+    /// The operator's program that decides on new claims, if the hub has one. A run that goes on
+    /// keeps the one it started with.
+    pub(crate) fn admission_program(&self) -> Option<Arc<crate::admission_command::Program>> {
+        lock(&self.settings).admission_program()
+    }
+
+    /// How many devices `token` may hold and wait for at once (`max_held` of its pools).
+    pub(crate) fn max_held(&self, token: &str) -> Option<usize> {
+        self.pools.max_held(token)
+    }
+
+    /// Whether claims of agents may go to this Mac: always, unless `agents-only-macs` is on and
+    /// the Mac also serves people.
+    fn routes_agents(&self, host: &LiveHost) -> bool {
+        self.routes_agents_to(host.pool_mode())
+    }
+
+    fn routes_agents_to(&self, mode: pools::Mode) -> bool {
+        mode != pools::Mode::Shared || !self.limits().agents_only_macs
+    }
+
+    /// How many requests wait for any of these devices, each a Mac's id and a device's id.
+    pub(crate) fn waiting_for<'a>(
+        &self,
+        devices: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> usize {
+        let hosts = lock(&self.hosts);
+        devices
+            .filter_map(|(host, device)| hosts.get(host)?.queue.waiting(device))
+            .map(|(count, _)| count)
+            .sum()
+    }
+
+    /// The settings that differ from their default, for `status`.
+    pub fn settings_shown(&self) -> std::collections::BTreeMap<String, String> {
+        lock(&self.settings).shown()
+    }
+
+    /// Starts following `settings.json` with what the hub started with.
+    pub fn apply_settings(&self, applied: crate::settings::Applied) {
+        let mut live = crate::settings::Live::new(applied);
+        live.mark(self.state.path());
+        *lock(&self.settings) = live;
+    }
+
+    /// Replaces the limits in force. For tests and for a file that changed.
+    #[cfg(test)]
+    pub(crate) fn set_limits(&self, limits: crate::settings::Limits) {
+        lock(&self.settings).set_limits(limits);
+    }
+
+    /// Reads `settings.json` again if it changed and applies the limits it holds. A file that is
+    /// refused leaves the limits as they were and is journaled once.
+    pub fn follow_settings(&self) {
+        use crate::settings::Followed;
+        let (failed, followed) = {
+            let mut settings = lock(&self.settings);
+            (settings.failing(), settings.follow(self.state.path()))
+        };
+        match followed {
+            Followed::Same | Followed::StillRefused => {}
+            Followed::Applied { limits, restart } => {
+                if limits.is_empty() && restart.is_empty() && !failed {
+                    return;
+                }
+                if !limits.is_empty() {
+                    // A raised limit may let waiting requests in.
+                    for host in lock(&self.hosts).values() {
+                        host.queue.refresh();
+                    }
+                }
+                self.notices.events.record_detail(
+                    Event::Reloaded,
+                    None,
+                    crate::journal::Detail::default().reason("settings-json"),
+                );
+                let mut said = Vec::new();
+                if !limits.is_empty() {
+                    said.push(format!("applied {}", limits.join(", ")));
+                }
+                if !restart.is_empty() {
+                    said.push(format!("{} wait for a restart", restart.join(", ")));
+                }
+                if said.is_empty() {
+                    // Whoever repaired the file is told that it worked.
+                    said.push("it can be used again and changes nothing".to_owned());
+                }
+                log(&format!("settings.json changed: {}", said.join("; ")));
+            }
+            Followed::Refused(message) => {
+                self.notices.events.record_detail(
+                    Event::ReloadFailed,
+                    None,
+                    crate::journal::Detail::default().reason("settings-json"),
+                );
+                log(&format!("could not apply the settings file: {message}"));
+            }
+        }
+    }
+
+    /// Never held while taking another lock, except the events' own.
+    pub(crate) fn watch(&self) -> MutexGuard<'_, crate::alerts::Watch> {
+        lock(&self.watch)
     }
 
     pub fn next_number(&self) -> u64 {
@@ -814,9 +1354,12 @@ impl Shared {
     /// given a new token, and sessions whose invite was removed.
     pub fn refresh(&self) {
         let changed = {
+            let mut restored = false;
             let mut registry = lock(&self.registry);
             let fingerprint = self.state.fingerprint();
-            if fingerprint == registry.fingerprint {
+            let changed = if fingerprint == registry.fingerprint {
+                // The file in force is back in place of one that could not be read.
+                restored = std::mem::take(&mut registry.refused);
                 false
             } else {
                 match self.state.load_with_fingerprint() {
@@ -829,16 +1372,49 @@ impl Shared {
                             *current = grace;
                             true
                         });
+                        // Apply the pause under the same lock as grants. Keep the
+                        // registry locked so an older refresh cannot undo a resume.
+                        for (id, host) in lock(&self.hosts).iter_mut() {
+                            if let Some(record) = fleet.hosts.iter().find(|record| {
+                                record.id == *id && record.token_hash == host.token_hash
+                            }) && host.drain_agents != record.drain_agents
+                            {
+                                host.drain_agents = record.drain_agents;
+                                host.queue.refresh();
+                                self.notices.events.record_detail(
+                                    if host.drain_agents {
+                                        Event::Draining
+                                    } else {
+                                        Event::Resumed
+                                    },
+                                    Some(host.connection),
+                                    crate::journal::Detail::mac(id, Some(&record.name)),
+                                );
+                            }
+                        }
                         registry.fleet = fleet;
                         registry.fingerprint = fingerprint;
+                        registry.refused = false;
                         true
                     }
                     Err(error) => {
-                        log(&format!("could not read the fleet: {error}"));
+                        registry.refused = true;
+                        self.notices.log(crate::notices::Kind::Config, || {
+                            format!("could not read the fleet: {error}")
+                        });
                         false
                     }
                 }
+            };
+            // Under the lock, so that it stands before what the change lets in.
+            if changed || restored {
+                self.notices.events.record_detail(
+                    Event::Reloaded,
+                    None,
+                    crate::journal::Detail::default().reason("hub-json"),
+                );
             }
+            changed
         };
         if changed {
             log("the fleet changed; applying it");
@@ -852,6 +1428,12 @@ impl Shared {
         for (id, host) in lock(&self.hosts).iter() {
             if !host_current(&fleet, id, &host.token_hash) {
                 log(&format!("Mac {id} was removed; disconnecting it"));
+                self.notices.events.record_detail(
+                    Event::Removed,
+                    Some(host.connection),
+                    crate::journal::Detail::mac(id, Some(&host.label)),
+                );
+                self.operations.closing(host.connection, "removed");
                 *lock(&host.close) = Some((
                     tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
                     MAC_REMOVED.into(),
@@ -913,6 +1495,23 @@ impl Shared {
         }
     }
 
+    /// The ids of the Macs connected now.
+    pub(crate) fn connected_hosts(&self) -> Vec<String> {
+        lock(&self.hosts).keys().cloned().collect()
+    }
+
+    /// The Macs of the fleet whose tokens may connect, by id, with their names.
+    pub(crate) fn enrolled_hosts(&self) -> Vec<(String, String)> {
+        let registry = lock(&self.registry);
+        registry
+            .fleet
+            .hosts
+            .iter()
+            .filter(|record| registry.fleet.team.host_allowed(&record.token_hash))
+            .map(|record| (record.id.clone(), record.name.clone()))
+            .collect()
+    }
+
     pub fn fleet(&self) -> Fleet {
         lock(&self.registry).fleet.clone()
     }
@@ -938,12 +1537,67 @@ impl Shared {
         team.actor(team.device_key(hash)?).map(|actor| actor.id)
     }
 
+    /// The id of device token `hash`, for the event history and usage.
+    pub(crate) fn device_token(&self, hash: &str) -> Option<String> {
+        lock(&self.registry)
+            .fleet
+            .team
+            .device_token_id(hash)
+            .map(str::to_owned)
+    }
+
+    /// The name Mac `id` has in the fleet, for the event history.
+    pub(crate) fn host_label(&self, id: &str) -> Option<String> {
+        lock(&self.registry)
+            .fleet
+            .hosts
+            .iter()
+            .find(|record| record.id == id)
+            .map(|record| record.name.clone())
+    }
+
     pub(crate) fn device_principal(&self, hash: &str) -> Option<String> {
         lock(&self.registry)
             .fleet
             .team
             .device_key(hash)
             .map(secrets::member_id)
+    }
+
+    /// What `GET /api/v1/token` says about token `hash`: its own label, scope and expiry, the
+    /// Macs its pools name (None without a pools file) and nothing of anyone else.
+    pub(crate) fn token_status(&self, hash: &str) -> Option<serde_json::Value> {
+        let registry = lock(&self.registry);
+        let team = &registry.fleet.team;
+        let token = team.token_status(hash)?;
+        let pools = self.pools.configured().then(|| {
+            let macs: HashMap<_, _> = team.mac_token_ids().collect();
+            let mut pools = Vec::new();
+            for record in &registry.fleet.hosts {
+                let mac = macs.get(record.token_hash.as_str()).copied();
+                if token.devices
+                    && let Some(mode) = self.pools.mode_for(mac, token.id)
+                {
+                    pools.push(serde_json::json!({
+                        "host": record.name, "mode": mode,
+                        "maxLeaseSeconds": self.pools.max_lease_seconds(mac),
+                    }));
+                }
+            }
+            pools
+        });
+        Some(serde_json::json!({
+            "kind": if token.devices { "device" } else { "library" },
+            "scope": match (token.devices, token.write) {
+                (true, true) => "devices and library changes",
+                (true, false) => "devices",
+                (false, true) => "library changes",
+                (false, false) => "library",
+            },
+            "label": token.label,
+            "expiresAt": token.expires,
+            "pools": pools,
+        }))
     }
 
     // MARK: Macs
@@ -960,6 +1614,24 @@ impl Shared {
         for record in &registry.fleet.hosts {
             if secrets::matches(&record.token_hash, token)
                 && registry.fleet.team.host_allowed(&record.token_hash)
+            {
+                found = Some(record.clone());
+            }
+        }
+        found
+    }
+
+    /// The Mac whose token `token` is, when the token is known but no longer allowed (it
+    /// expired): its refusal names the Mac, so that someone is told.
+    pub(crate) fn expired_host(&self, token: &str) -> Option<HostRecord> {
+        if !secrets::well_formed(token) {
+            return None;
+        }
+        let registry = lock(&self.registry);
+        let mut found = None;
+        for record in &registry.fleet.hosts {
+            if secrets::matches(&record.token_hash, token)
+                && !registry.fleet.team.host_allowed(&record.token_hash)
             {
                 found = Some(record.clone());
             }
@@ -987,6 +1659,11 @@ impl Shared {
         if !host_current(&registry.fleet, &record.id, &record.token_hash) {
             return None;
         }
+        // A pause can land between token authentication and the hello.
+        let record =
+            registry.fleet.hosts.iter().find(|current| {
+                current.id == record.id && current.token_hash == record.token_hash
+            })?;
         let connection = self.attach_host(record, sender, tether_version, features, cancel, close);
         drop(registry);
         Some(connection)
@@ -1010,13 +1687,22 @@ impl Shared {
             && (!browser_disabled || (features.agents_only && !features.manage_devices));
         let agents_only = device_agent && features.agents_only && !features.manage_devices;
         let live = LiveHost {
+            label: record.name.clone(),
+            browser_epoch: secrets::random_secret(),
+            qa: qa::Slots::default(),
+            drain_agents: record.drain_agents,
             browser_disabled,
             connection,
             token_hash: record.token_hash.clone(),
             sender,
             devices: Vec::new(),
+            capacity: None,
             runtimes: None,
             reports_runtimes: features.runtimes,
+            supports_components: features.components,
+            components: None,
+            baselines: None,
+            reports_baselines: features.baselines,
             supports_rescan: features.rescan,
             last_rescan: None,
             disconnect_grace: features.sessions && features.disconnect_grace,
@@ -1029,33 +1715,96 @@ impl Shared {
                 || features.disconnect_grace,
             transfer_session: !browser_disabled && features.sessions && features.transfer_session,
             manage_devices: !browser_disabled && features.sessions && features.manage_devices,
+            restart_with_build: device_agent && features.restart_with_build,
             device_agent,
+            app_control: device_agent && features.app_control,
             agents_only,
             single_use: agents_only && features.single_use,
+            lease_idle: features.lease_idle,
+            lab_devices: lab_devices(&features),
+            tiers: features.tiers,
+            watching_off: features.watching_off,
+            tags_compared: false,
             load: None,
             cancel,
             close,
             pairing: Arc::new(tokio::sync::Mutex::new(())),
             pairings: HashMap::new(),
             ends: HashMap::new(),
+            last_members: HashMap::new(),
+            unavailable: HashMap::new(),
+            reports_events: features.events,
+            warmed: None,
+            screen_previews: !browser_disabled && features.sessions && features.screen_previews,
+            previews: HashMap::new(),
             pending_circuits: 0,
             agent_leases: HashMap::new(),
             queue: queue::Queue::default(),
             agent_revisions: HashMap::new(),
+            lease_features: if device_agent {
+                lease_channel::features(&features)
+            } else {
+                Vec::new()
+            },
         };
-        if let Some(previous) = lock(&self.hosts).insert(record.id.clone(), live) {
+        let single_use = live.single_use;
+        let mut hosts = lock(&self.hosts);
+        lock(&self.away).connected(&record.id, &live);
+        if let Some(previous) = hosts.insert(record.id.clone(), live) {
+            // Until the new connection lists its devices, the old one's are away.
+            lock(&self.away).left(&record.id, &previous);
+            lock(&self.away).connected(&record.id, &hosts[&record.id]);
+            self.notices.events.record_detail(
+                Event::Disconnected,
+                Some(previous.connection),
+                crate::journal::Detail::mac(&record.id, Some(&record.name)).reason("replaced"),
+            );
             *lock(&previous.close) = Some((
                 tether_hub_link::protocol::CLOSE_REPLACED,
                 "Another connection with this Mac's token took its place.".into(),
             ));
             previous.cancel.cancel();
+            wake_owners(&hosts, &previous);
         }
+        let mut connected = crate::journal::Detail::mac(&record.id, Some(&record.name));
+        // A disposable worker leaves after each lease; alerts do not miss it when it does.
+        if single_use {
+            connected = connected.reason("single-use");
+        }
+        self.notices
+            .events
+            .record_detail(Event::Connected, Some(connection), connected);
+        drop(hosts);
         self.history.seen(&record.id, now());
         connection
     }
 
+    fn note_holds<'a>(&self, holds: impl Iterator<Item = (&'a str, &'a str)>) {
+        let at = now();
+        let mut recent = lock(&self.recent_holds);
+        recent.retain(|_, seen| at - *seen <= HOLD_REMEMBERED);
+        for (member, session) in holds {
+            recent.insert((member.to_owned(), session.to_owned()), at);
+        }
+    }
+
+    /// Whether `member` holds the device session `session` now, or did within the last hour.
+    pub(crate) fn member_held(&self, member: &str, session: &str) -> bool {
+        let wanted = (member.to_owned(), session.to_owned());
+        if lock(&self.recent_holds)
+            .get(&wanted)
+            .is_some_and(|seen| now() - seen <= HOLD_REMEMBERED)
+        {
+            return true;
+        }
+        lock(&self.hosts)
+            .values()
+            .any(|host| member_holds(&host.devices).any(|held| held == (member, session)))
+    }
+
     /// Forgets a Mac's connection, if it is still the current one.
     pub fn disconnect_host(&self, id: &str, connection: u64) {
+        let reason = self.operations.close_reason(connection);
         let mut hosts = lock(&self.hosts);
         if hosts
             .get(id)
@@ -1063,6 +1812,17 @@ impl Shared {
             && let Some(host) = hosts.remove(id)
         {
             host.cancel.cancel();
+            lock(&self.away).left(id, &host);
+            self.note_holds(member_holds(&host.devices));
+            self.device_sessions.away(id, now());
+            self.remembered.away(id, &host);
+            self.settle_previews(id, None);
+            wake_owners(&hosts, &host);
+            let mut detail = crate::journal::Detail::mac(id, Some(&host.label));
+            detail.reason = reason.map(str::to_owned);
+            self.notices
+                .events
+                .record_detail(Event::Disconnected, Some(connection), detail);
             self.history.seen(id, now());
         }
     }
@@ -1079,6 +1839,71 @@ impl Shared {
             && host.reports_runtimes
         {
             host.runtimes = inventory;
+            lock(&self.away).platforms(id, host);
+        }
+    }
+
+    /// Keeps what a Mac says about its iOS runtimes and Android images, and passes on how the
+    /// requests ended.
+    pub(crate) fn set_components(
+        &self,
+        id: &str,
+        connection: u64,
+        report: tether_components::Report,
+    ) {
+        let report = report.checked();
+        let mut hosts = lock(&self.hosts);
+        if let Some(host) = hosts.get_mut(id)
+            && host.connection == connection
+            && host.supports_components
+        {
+            self.components.report(id, connection, &report);
+            host.components = Some(report);
+        }
+    }
+
+    /// The connected Macs, and whether each takes requests about components.
+    pub(crate) fn component_hosts(&self) -> HashMap<String, bool> {
+        lock(&self.hosts)
+            .iter()
+            .map(|(id, host)| (id.clone(), host.supports_components))
+            .collect()
+    }
+
+    /// The connected Macs with what each last said about components.
+    pub(crate) fn component_reports(&self) -> HashMap<String, Option<tether_components::Report>> {
+        lock(&self.hosts)
+            .iter()
+            .map(|(id, host)| (id.clone(), host.components.clone()))
+            .collect()
+    }
+
+    /// Sends a request to Mac `id`, once, and notes on which connection.
+    pub(crate) fn send_component(&self, id: &str, request: &tether_components::Request) {
+        let hosts = lock(&self.hosts);
+        let sent = hosts
+            .get(id)
+            .filter(|host| host.supports_components && !host.cancel.is_cancelled())
+            .filter(|host| {
+                let message = HubMessage::Component(request.clone());
+                host.sender.try_send(message).is_ok()
+            })
+            .map(|host| host.connection);
+        self.components.sent(&request.id, id, sent);
+    }
+
+    pub fn set_baselines(
+        &self,
+        id: &str,
+        connection: u64,
+        report: tether_hub_link::baseline::report::Report,
+    ) {
+        let report = report.bounded();
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+            && host.reports_baselines
+        {
+            host.baselines = Some(report);
         }
     }
 
@@ -1121,17 +1946,39 @@ impl Shared {
         }
     }
 
+    /// What the Mac says of how much runs there, which comes with its devices: call it before
+    /// [`Self::set_devices`], which wakes the queue.
+    pub fn set_capacity(&self, id: &str, connection: u64, capacity: Option<MacCapacity>) {
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+        {
+            host.capacity = capacity
+                .filter(|_| host.admission)
+                .and_then(MacCapacity::bounded);
+        }
+    }
+
     /// Keeps a Mac's devices. Who holds them is kept only from a Mac that said it keeps
     /// sessions.
     pub fn set_devices(&self, id: &str, connection: u64, devices: Vec<DeviceSummary>) {
         // Check the full report outside the reservation lock, then install
         // it only if the reporting connection is still current.
-        let Some(single_use) = lock(&self.hosts)
+        let Some((single_use, tags_compared)) = lock(&self.hosts)
             .get(id)
             .filter(|host| host.connection == connection)
-            .map(|host| host.single_use)
+            .map(|host| (host.single_use, host.tags_compared))
         else {
             return;
+        };
+        // Read before the hosts are locked: the registry's lock comes first.
+        let known: HashSet<String> = if tags_compared {
+            HashSet::new()
+        } else {
+            self.fleet()
+                .hosts
+                .iter()
+                .map(|host| host.id.clone())
+                .collect()
         };
         let exact = devices.iter().any(|device| {
             device
@@ -1140,10 +1987,18 @@ impl Shared {
                 .is_some_and(|hold| hold.id.is_some())
         });
         let mut devices = tether_hub_link::protocol::bounded_inventory(devices, single_use);
+        let mut ended = Vec::new();
         if let Some(host) = lock(&self.hosts).get_mut(id)
             && host.connection == connection
         {
             host.requires_session_id |= host.sessions && exact;
+            let lab_host = host.lab_devices;
+            devices.retain(|device| {
+                device
+                    .lab
+                    .as_ref()
+                    .is_none_or(|lab| lab_host && tether_hub_link::lab::valid_row(device, lab))
+            });
             for device in &mut devices {
                 // A browser-only host or a shared USB device cannot advertise
                 // virtual automation features.
@@ -1157,6 +2012,7 @@ impl Shared {
                     device.start = None;
                 }
             }
+            lock(&self.away).listed(id, host, &devices);
             host.refresh_agent_revisions(&devices);
             // Stop live agent and inspection traffic on identity loss, even
             // when the Mac stays online. Keep the slot until the request
@@ -1206,8 +2062,83 @@ impl Shared {
                     _ => cancelled.cancel(),
                 }
             }
+            host.qa.observe(&host.devices, &devices);
+            // A device someone held that the Mac no longer lists was lost during the hold. On a
+            // disposable worker an empty list after its one hold is the ordinary end: the worker
+            // reports a device it really lost itself (`cleanup_unconfirmed`).
+            for lost in host.devices.iter().filter(|old| {
+                !host.single_use
+                    && old.session.is_some()
+                    && !devices.iter().any(|new| new.id == old.id)
+            }) {
+                self.notices.events.record_detail(
+                    Event::DeviceAbsent,
+                    Some(connection),
+                    crate::journal::Detail::mac(id, Some(&host.label)).device(&lost.id),
+                );
+            }
+            // The first devices of a connection. A Mac reads its settings when it starts, so its
+            // tags change only with a new connection. An empty list says nothing yet.
+            if !host.tags_compared && !devices.is_empty() {
+                host.tags_compared = true;
+                let tags: HashMap<_, _> = devices
+                    .iter()
+                    .filter(|device| device.lab.is_none())
+                    .map(|device| (device.id.clone(), device.tags.clone()))
+                    .collect();
+                let mut last = lock(&self.last_tags);
+                last.retain(|mac, _| known.contains(mac));
+                let changed = last.get(id).map_or(0, |before| {
+                    tags.iter()
+                        .filter(|(device, tags)| {
+                            before.get(*device).is_some_and(|old| old != *tags)
+                        })
+                        .count()
+                });
+                last.insert(id.to_owned(), tags);
+                if changed > 0 {
+                    self.notices.events.record_detail(
+                        Event::TagsChanged,
+                        Some(connection),
+                        crate::journal::Detail::mac(id, Some(&host.label)).number(changed as i64),
+                    );
+                }
+            }
+            // Those of the report before too: a hold that ended is last seen now.
+            self.note_holds(member_holds(&host.devices).chain(member_holds(&devices)));
+            ended = self
+                .device_sessions
+                .observe(id, &host.label, &devices, now());
+            self.remembered.changed(id, host, &devices, now());
+            if let Some((event, number)) = self.remembered.capacity(id, host, &devices) {
+                self.notices.events.record_detail(
+                    event,
+                    Some(connection),
+                    crate::journal::Detail::mac(id, Some(&host.label)).number(number),
+                );
+            }
+            host.follow(&devices, now());
             host.devices = devices;
+            lock(&self.away).platforms(id, host);
             host.queue.inventory_changed(&host.agent_revisions);
+            self.settle_previews(id, Some(host));
+        }
+        self.record_sessions(ended);
+    }
+
+    /// Keeps the sessions of people that ended, under the id the fleet knows each person by. Takes
+    /// the registry, so never call it while holding the hosts.
+    fn record_sessions(&self, ended: Vec<crate::sessions::Ended>) {
+        if ended.is_empty() {
+            return;
+        }
+        let people = lock(&self.registry).fleet.team.member_ids();
+        for mut over in ended {
+            if let Some(id) = over.facts.member.as_ref().and_then(|id| people.get(id)) {
+                over.facts.member = Some(id.clone());
+            }
+            self.operations
+                .session(over.facts, over.started, over.ended, over.reason);
         }
     }
 
@@ -1331,19 +2262,30 @@ impl Shared {
     }
 
     pub fn device_listing(&self, include_builds: bool) -> Vec<serde_json::Value> {
-        self.build_listing(include_builds, None)
+        self.build_listing(include_builds, None, false)
+    }
+
+    /// Whether the operator wrote a device pool file: without one, no token gets a real device.
+    pub(crate) fn has_device_pools(&self) -> bool {
+        self.pools.configured()
     }
 
     /// Internal agent selection snapshot. Never expose connection generations
     /// or provisional agent reservations as Mac-reported browser sessions.
     pub(crate) fn agent_listing(&self, hash: &str) -> Vec<serde_json::Value> {
-        self.build_listing(false, Some(hash))
+        self.build_listing(false, Some(hash), false)
+    }
+
+    /// Only the hub's local status socket can see host-wide reservation counts.
+    pub(crate) fn operator_listing(&self) -> Vec<serde_json::Value> {
+        self.build_listing(false, None, true)
     }
 
     fn build_listing(
         &self,
         include_builds: bool,
         agent_hash: Option<&str>,
+        operator: bool,
     ) -> Vec<serde_json::Value> {
         self.refresh();
         let last_seen = self.history.last_seen();
@@ -1368,6 +2310,7 @@ impl Shared {
                 let mut devices = live.map(|host| host.devices.clone()).unwrap_or_default();
                 for (index, device) in devices.iter_mut().enumerate() {
                     let Some(session) = device.session.as_mut() else { continue };
+                    session.installation_event = None;
                     let receipt = session.installation.take();
                     if session.holder == HOLDER_MEMBER
                         && let Some(member) = session.member.as_mut()
@@ -1417,22 +2360,44 @@ impl Shared {
                     "transfers_sessions": live.is_some_and(|host| host.transfer_session),
                     "manages_devices": live.is_some_and(|host| host.manage_devices),
                     "device_agent": live.is_some_and(|host| host.device_agent),
+                    "restart_with_build": live.is_some_and(|host| host.restart_with_build),
                     "devices": devices,
                 });
+                if operator {
+                    let current = live.filter(|host| {
+                        host.token_hash == record.token_hash && !host.cancel.is_cancelled()
+                    });
+                    row["agent_draining"] = current.map_or(record.drain_agents, |host| host.drain_agents).into();
+                    row["agent_slots"] = serde_json::json!(current.map(|host| host.agent_leases.len()));
+                }
+                // Said only by a Mac that refuses something, so a list from before reads the same.
+                if let Some(host) = live {
+                    if host.tiers != Default::default() {
+                        row["service_tiers"] = serde_json::json!(host.tiers.names());
+                    }
+                    if host.watching_off {
+                        row["watching"] = false.into();
+                    }
+                    if let Some(capacity) = &host.capacity {
+                        row["capacity"] = serde_json::json!(capacity);
+                    }
+                }
                 if live.is_some_and(|host| host.browser_disabled) {
                     row["browser_disabled"] = true.into();
+                }
+                // For people alone: an agent reads the screen of the device it holds.
+                if let (None, Some(host)) = (&agent, live) {
+                    for (index, device) in devices.iter().enumerate() {
+                        if host.offers_preview(&device.id) {
+                            row["devices"][index]["preview"] = true.into();
+                        }
+                    }
                 }
                 // Only this snapshot emits revisions. Every inspection, immediate
                 // claim and queued claim resolves its target here before admission.
                 // A reconnect creates new revisions even for an identical device.
                 if let (Some((token, macs)), Some(host)) = (&agent, live) {
-                    let mode = if host.single_use {
-                        pools::Mode::SingleUse
-                    } else if host.agents_only {
-                        pools::Mode::AgentsOnly
-                    } else {
-                        pools::Mode::Shared
-                    };
+                    let mode = host.pool_mode();
                     let mac = macs.get(host.token_hash.as_str()).copied();
                     if !self.pools.allows(mac, token, mode) {
                         row["device_agent"] = false.into();
@@ -1441,13 +2406,49 @@ impl Shared {
                     if let Some(limit) = self.pools.max_lease_seconds(mac) {
                         row["agent_max_lease_seconds"] = limit.get().into();
                     }
+                    // How long a hold here lasts without a request. A Mac that does not take the
+                    // hub's limit keeps its own, and the hub still ends one earlier.
+                    let idle = self.limits().lease_idle;
+                    let usual = tether_hub_link::agent::IDLE.as_secs();
+                    let idle = if host.lease_idle { idle } else { idle.min(usual) };
+                    if idle != usual {
+                        row["agent_idle_seconds"] = idle.into();
+                    }
+                    row["lease_allow"] = serde_json::json!(self.lease_allow(mac, host));
+                    row["agent_draining"] = host.drain_agents.into();
                     row["agents_only"] = host.agents_only.into();
                     row["single_use"] = (host.single_use && devices.len() == 1).into();
+                    if !self.routes_agents(host) {
+                        row["agents_excluded"] = true.into();
+                    }
+                    if let Some(report) = &host.baselines {
+                        row["baselines"] = serde_json::json!(report);
+                    }
                     row["agent_load"] = level(fresh).into();
                     row["agent_starting"] = fresh.is_some_and(|report| report.starting_device).into();
                     for (index, device) in devices.iter().enumerate() {
-                        if let Some(revision) = host.agent_revisions.get(&device.id) {
+                        // A lab phone shows only to a token whose pool names it. While someone
+                        // holds it or the Mac cleans it, it is listed as taken, and `agent_cold`
+                        // refuses every claim until the Mac says it is ready.
+                        let lab_state = device.lab.as_ref().map(|lab| lab.state.as_str());
+                        let granted = (lab_state.is_none()
+                            || self.pools.allows_lab(mac, token, device))
+                            && self.pools.allows_tags(mac, device);
+                        if matches!(lab_state, Some("held" | "cleaning")) {
+                            row["devices"][index]["reserved"] = true.into();
+                        }
+                        if granted && let Some(revision) = host.agent_revisions.get(&device.id) {
                             row["devices"][index]["revision"] = revision.clone().into();
+                            if let Some(profile)=self.pools.profile(mac,&record.id,device){
+                                row["devices"][index]["declared"]=serde_json::json!(profile);
+                            }
+                        }
+                        if host.drain_agents && host.agent_leases.contains_key(&device.id) {
+                            row["devices"][index]["agent_held"] = true.into();
+                        }
+                        if let Some((waiting, priority)) = host.queue.waiting(&device.id) {
+                            row["devices"][index]["queue"] =
+                                serde_json::json!({"waiting": waiting, "priority": priority});
                         }
                         if host.agent_leases.contains_key(&device.id) || host.queue.pending(&device.id) {
                             row["devices"][index]["reserved"] = true.into();
@@ -1521,7 +2522,9 @@ impl Shared {
             return false;
         };
         let budget = match message {
-            HubMessage::OpenCircuit { circuit } | HubMessage::OpenAgentCircuit { circuit, .. } => {
+            HubMessage::OpenCircuit { circuit }
+            | HubMessage::OpenAgentCircuit { circuit, .. }
+            | HubMessage::OpenLeaseChannel { circuit, .. } => {
                 return lock(&self.circuits)
                     .get(circuit)
                     .is_some_and(|pending| pending.host == id && pending.current(connection));
@@ -1532,6 +2535,9 @@ impl Shared {
             HubMessage::EndSession { request, .. }
             | HubMessage::TransferSession { request, .. } => {
                 host.ends.get(request).map(|reply| &reply.budget)
+            }
+            HubMessage::ScreenPreview { request, .. } => {
+                host.previews.get(request).map(|reply| &reply.budget)
             }
             _ => return true,
         };
@@ -1694,17 +2700,40 @@ impl Shared {
     /// Whether `device` on Mac `id` is being let go at the end of an agent connection or an
     /// inspection, which takes seconds at most.
     pub(crate) fn agent_releasing(&self, id: &str, device: &str) -> bool {
-        lock(&self.hosts)
-            .get(id)
-            .is_some_and(|host| matches!(host.agent_leases.get(device), Some(AgentSlot::Releasing)))
+        lock(&self.hosts).get(id).is_some_and(|host| {
+            matches!(
+                host.agent_leases.get(device),
+                Some(AgentSlot::Releasing { .. })
+            )
+        })
     }
 
     fn end_agent_lease(&self, id: &str, connection: u64, device: &str) {
-        if let Some(host) = lock(&self.hosts).get_mut(id)
+        let mut hosts = lock(&self.hosts);
+        let mut owner = None;
+        if let Some(host) = hosts.get_mut(id)
             && host.connection == connection
         {
-            host.agent_leases.remove(device);
-            host.queue.wake(device);
+            if let Some(slot) = host.agent_leases.remove(device) {
+                self.notices.events.record_detail(
+                    Event::Returned,
+                    Some(connection),
+                    crate::journal::Detail::mac(id, Some(&host.label)).device(device),
+                );
+                owner = slot.owner().cloned();
+            }
+            if host.capacity.is_some() {
+                // The place it had on the Mac may be what a request for another device waits for.
+                host.queue.refresh();
+            } else {
+                host.queue.wake(device);
+            }
+        }
+        // The account has room again: its requests waiting for any device on any Mac try again.
+        if let Some(owner) = owner {
+            for host in hosts.values() {
+                host.queue.wake_owner(&owner);
+            }
         }
     }
 
@@ -1713,15 +2742,41 @@ impl Shared {
         self.dispatch_circuit(id, None, None)?.receive().await
     }
 
+    #[cfg(test)]
     pub(crate) fn reserve_agent<'a>(
         &'a self,
         id: &'a str,
         device: &'a str,
         revision: &str,
     ) -> Result<AgentLease<'a>, CircuitError> {
+        self.reserve_agent_for(id, device, revision, None)
+    }
+
+    /// Like [`Self::reserve_agent`] for an account's booking: the device counts toward
+    /// `devices-per-account`, and the check and the grant are one step under the hosts lock.
+    pub(crate) fn reserve_agent_for<'a>(
+        &'a self,
+        id: &'a str,
+        device: &'a str,
+        revision: &str,
+        owner: Option<&str>,
+    ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
-        let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-        self.reserve_locked(host, id, device, revision, AgentPurpose::Automation)
+        let counts = self.apply_account_limit(&mut hosts);
+        let full = owner.is_some_and(|owner| self.at_account_limit(&counts, owner));
+        let host = hosts
+            .get_mut(id)
+            .filter(|host| self.routes_agents(host))
+            .ok_or(CircuitError::NotConnected)?;
+        host.check_reservation(device, revision, AgentPurpose::Automation, self.load_limit)?;
+        if full {
+            return Err(CircuitError::AccountFull);
+        }
+        let lease = self.grant_locked(host, id, device, revision, AgentPurpose::Automation, owner);
+        if owner.is_some() {
+            self.apply_account_limit(&mut hosts);
+        }
+        Ok(lease)
     }
 
     pub(crate) fn reserve_inspection<'a>(
@@ -1731,8 +2786,87 @@ impl Shared {
         revision: &str,
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
+        self.apply_account_limit(&mut hosts);
         let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
         self.reserve_locked(host, id, device, revision, AgentPurpose::Inspection)
+    }
+
+    /// Every reason a claim of `device` would meet now, in the order [`LiveHost::check_reservation`]
+    /// and the queue meet them; none when the device is free. `owner` is the account that would
+    /// claim it, and `ticket` its place in the queue when it waits already.
+    ///
+    /// A snapshot only. Do not allocate a ticket, probe a Mac or grant a lease.
+    pub(crate) fn blockers(
+        &self,
+        id: &str,
+        device: &str,
+        revision: &str,
+        owner: Option<&str>,
+        ticket: Option<&Arc<tokio::sync::Notify>>,
+    ) -> Vec<Code> {
+        let mut hosts = lock(&self.hosts);
+        let counts = self.apply_account_limit(&mut hosts);
+        let Some(host) = hosts.get(id) else {
+            return vec![Code::HostOffline];
+        };
+        if !self.routes_agents(host) {
+            return vec![Code::MacNotForAgents];
+        }
+        if !host.matches_agent(device, revision) {
+            return vec![Code::StaleRevision];
+        }
+        let mut found = Vec::new();
+        let mut add = |blocked: bool, code: Code| {
+            if blocked {
+                found.push(code);
+            }
+        };
+        let held = host.agent_leases.contains_key(device);
+        add(host.drain_agents, Code::AgentDrain);
+        add(
+            host.overloaded_until(self.load_limit).is_some(),
+            Code::HostPressure,
+        );
+        add(host.queue.others(device, ticket), Code::Queued);
+        add(
+            host.pending_circuits >= MAX_PENDING_CIRCUITS,
+            Code::HostFull,
+        );
+        add(held, Code::Held);
+        // The Mac reports the hub's own hold as a session too; that is one reason, not two.
+        add(!held && host.agent_cold(device).is_none(), Code::DeviceBusy);
+        if let Some(limit) = host.start_limit(device) {
+            add(true, limit.code());
+        }
+        add(
+            owner.is_some_and(|owner| self.at_account_limit(&counts, owner)),
+            Code::AccountFull,
+        );
+        // A full queue stands in the way only of a request that would have to wait.
+        if ticket.is_none() && !found.is_empty() {
+            found.extend(host.queue.full(&self.limits(), owner));
+        }
+        // Stands in nobody's way: the hub grants the device, and cannot promise that there is room.
+        if host.admission
+            && self.load_limit.is_some()
+            && host
+                .load
+                .and_then(|load| load.admission_report(Instant::now()))
+                .is_none()
+        {
+            found.push(Code::LoadUnknown);
+        }
+        found
+    }
+
+    /// Why a booking of `device` could not go on although nobody refused it: its Mac left or
+    /// serves agents no more, or the device is no longer the one that was listed.
+    pub(crate) fn gone(&self, id: &str) -> Code {
+        match lock(&self.hosts).get(id) {
+            None => Code::HostOffline,
+            Some(host) if !self.routes_agents(host) => Code::MacNotForAgents,
+            Some(_) => Code::StaleRevision,
+        }
     }
 
     fn reserve_locked<'a>(
@@ -1743,21 +2877,47 @@ impl Shared {
         revision: &str,
         purpose: AgentPurpose,
     ) -> Result<AgentLease<'a>, CircuitError> {
-        if !host.matches_agent(device, revision) {
-            return Err(CircuitError::NotConnected);
+        host.check_reservation(device, revision, purpose, self.load_limit)?;
+        Ok(self.grant_locked(host, id, device, revision, purpose, None))
+    }
+
+    /// Counts the devices each account holds over all Macs and marks the waiting requests of
+    /// accounts at `devices-per-account`, which the queue skips. Call it under the hosts lock,
+    /// before a grant or a look at the queue, so the check and the grant are one step.
+    pub(crate) fn apply_account_limit(
+        &self,
+        hosts: &mut HashMap<String, LiveHost>,
+    ) -> HashMap<String, usize> {
+        let limit = self.limits().devices_per_account;
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        if limit.is_some() {
+            for host in hosts.values() {
+                for slot in host.agent_leases.values() {
+                    let counted = match slot {
+                        AgentSlot::Active { purpose, owner, .. } => {
+                            (*purpose == AgentPurpose::Automation).then_some(owner)
+                        }
+                        // A device being cleaned up is not free yet.
+                        AgentSlot::Releasing { owner } => Some(owner),
+                    };
+                    if let Some(Some(owner)) = counted {
+                        *counts.entry(owner.clone()).or_default() += 1;
+                    }
+                }
+            }
         }
-        if host.overloaded_until(self.load_limit).is_some() {
-            return Err(CircuitError::Overloaded);
+        for host in hosts.values_mut() {
+            host.queue.mark_at_limit(|owner| {
+                limit.is_some_and(|limit| counts.get(owner).copied().unwrap_or(0) >= limit)
+            });
         }
-        let cold = host.agent_cold(device).ok_or(CircuitError::Busy)?;
-        if host.pending_circuits >= MAX_PENDING_CIRCUITS
-            || (cold && purpose == AgentPurpose::Inspection)
-            || host.queue.pending(device)
-            || host.agent_leases.contains_key(device)
-        {
-            return Err(CircuitError::Busy);
-        }
-        Ok(self.grant_locked(host, id, device, revision, purpose))
+        counts
+    }
+
+    fn at_account_limit(&self, counts: &HashMap<String, usize>, owner: &str) -> bool {
+        self.limits()
+            .devices_per_account
+            .is_some_and(|limit| counts.get(owner).copied().unwrap_or(0) >= limit)
     }
 
     fn grant_locked<'a>(
@@ -1767,8 +2927,10 @@ impl Shared {
         device: &'a str,
         revision: &str,
         purpose: AgentPurpose,
+        owner: Option<&str>,
     ) -> AgentLease<'a> {
         let disconnected = host.cancel.child_token();
+        host.qa.remove(device);
         host.agent_leases.insert(
             device.to_owned(),
             AgentSlot::Active {
@@ -1776,6 +2938,7 @@ impl Shared {
                 purpose,
                 phase: AgentPhase::Reserved,
                 cancelled: disconnected.clone(),
+                owner: owner.map(str::to_owned),
             },
         );
         AgentLease {
@@ -1786,7 +2949,11 @@ impl Shared {
             connection: host.connection,
             disconnected,
             expires_at: None,
+            booking_deadline: None,
+            owner: owner.map(str::to_owned),
             kept: Default::default(),
+            agent_circuit: Default::default(),
+            release: None,
         }
     }
 
@@ -1799,13 +2966,17 @@ impl Shared {
         deadline: Option<tokio::time::Instant>,
     ) -> Result<CircuitWait<'a>, CircuitError> {
         let circuit = secrets::random_secret();
+        if let Some(lease) = agent {
+            *lock(&lease.agent_circuit) = Some(circuit.clone());
+        }
         let (deliver, delivered) = oneshot::channel();
-        let message = match agent {
+        let mut message = match agent {
             Some(lease) => HubMessage::OpenAgentCircuit {
                 circuit: circuit.clone(),
                 device: lease.device.to_owned(),
                 library_transfers: true,
                 watch_edge: Some(tether_hub_link::watch::EDGE),
+                idle_seconds: None,
             },
             None => HubMessage::OpenCircuit {
                 circuit: circuit.clone(),
@@ -1815,12 +2986,22 @@ impl Shared {
         let (connection, claim_by) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+            // The idle limit in force at the grant: a hold that runs keeps it, so lowering the
+            // setting never ends one. Only a Mac that lists the feature is sent it.
+            if let HubMessage::OpenAgentCircuit { idle_seconds, .. } = &mut message
+                && host.lease_idle
+            {
+                *idle_seconds = Some(self.limits().lease_idle);
+            }
             if let Some(lease) = agent {
                 let device = lease.device;
                 if host.connection != lease.connection
                     || !host.matches_agent(device, &lease.revision)
                 {
                     return Err(CircuitError::NotConnected);
+                }
+                if host.drain_agents {
+                    return Err(CircuitError::Busy);
                 }
                 if host.overloaded_until(self.load_limit).is_some() {
                     return Err(CircuitError::Overloaded);
@@ -1872,6 +3053,13 @@ impl Shared {
                 .map_err(|_| CircuitError::Busy)?;
             if let Some(phase) = dispatch {
                 *phase = AgentPhase::Dispatched;
+                let mut detail = crate::journal::Detail::mac(id, Some(&host.label));
+                if let Some(lease) = agent {
+                    detail = detail.device(lease.device);
+                }
+                self.notices
+                    .events
+                    .record_detail(Event::Dispatched, Some(host.connection), detail);
             }
             host.pending_circuits += 1;
             lock(&self.circuits).insert(
@@ -1937,6 +3125,14 @@ impl Shared {
                     } else {
                         MAC_TOKEN_EXPIRED
                     };
+                    self.operations.closing(
+                        host.connection,
+                        if reason == MAC_REMOVED {
+                            "removed"
+                        } else {
+                            "token-expired"
+                        },
+                    );
                     *lock(&host.close) = Some((
                         tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
                         reason.into(),
@@ -1951,6 +3147,8 @@ impl Shared {
         self.build_reads.sweep();
         self.inspections.sweep();
         self.watches.sweep();
+        self.previews.sweep();
+        self.record_sessions(self.device_sessions.lost(now()));
         let expired = {
             let mut sessions = lock(&self.sessions);
             let before = sessions.len();
@@ -2027,6 +3225,7 @@ impl Shared {
                     invite: invite.secret_hash,
                     expires_at: time + SESSION_LIFETIME.as_secs() as i64,
                     opened: self.next_number(),
+                    proxy: None,
                     cancel: CancellationToken::new(),
                 },
             );
@@ -2060,6 +3259,7 @@ impl Shared {
                     invite: key,
                     expires_at: now() + lifetime.as_secs() as i64,
                     opened: self.next_number(),
+                    proxy: None,
                     cancel: CancellationToken::new(),
                 },
             );
@@ -2084,7 +3284,7 @@ impl Shared {
             return None;
         }
         self.refresh();
-        let (invite, cancel) = {
+        let (invite, proxy, cancel) = {
             let sessions = lock(&self.sessions);
             // Looked up by the SHA-256 of the cookie: the time taken says nothing about values
             // an attacker does not already know.
@@ -2092,14 +3292,29 @@ impl Shared {
             if session.expires_at <= now() {
                 return None;
             }
-            (session.invite.clone(), session.cancel.clone())
+            (
+                session.invite.clone(),
+                session.proxy.clone(),
+                session.cancel.clone(),
+            )
         };
-        let name = lock(&self.registry)
-            .fleet
-            .identities()
-            .find(|(key, _)| *key == invite)?
-            .1
-            .to_owned();
+        let name = {
+            let registry = lock(&self.registry);
+            if proxy.is_some_and(|proxy| {
+                !registry
+                    .fleet
+                    .team
+                    .sign_in_reaches(&invite, &proxy.identity)
+            }) {
+                return None;
+            }
+            registry
+                .fleet
+                .identities()
+                .find(|(key, _)| *key == invite)?
+                .1
+                .to_owned()
+        };
         Some(Member {
             id: secrets::member_id(&invite),
             key: invite,
@@ -2163,6 +3378,8 @@ impl Shared {
                 hash: hash.clone(),
                 invite: session.invite.clone(),
                 expires_at: session.expires_at,
+                proxy_since: session.proxy.as_ref().map(|proxy| proxy.since),
+                proxy_identity: session.proxy.as_ref().map(|proxy| proxy.identity.clone()),
             })
             .collect();
         self.state.save_sessions(records)
@@ -2173,6 +3390,7 @@ impl Shared {
         match self.persist_sessions(sessions.iter()) {
             Ok(()) => {
                 if self.sessions_unsaved.swap(false, Ordering::Relaxed) {
+                    self.notices.events.record(Event::SessionsSaved, None);
                     log(
                         "saved the members' sessions again: sign-ins from now on survive a restart",
                     );

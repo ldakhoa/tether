@@ -36,8 +36,7 @@ public final class TetherAgentServer: AgentServer {
         /// The `build_history` tool's store, shared with the app's Build tab. Nil:
         /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
         public var buildHistoryStore: URL?
-        /// Where visual reviews are stored, shared with the app's Review tab. Nil:
-        /// `~/Library/Application Support/dev.tether.Tether/Reviews`.
+        /// Where visual reviews are stored. Defaults to the running build's Review tab folder.
         public var reviewsFolder: URL?
         /// Presents an agent's `request_review` in Tether's mirror window. Nil when headless.
         public var reviews: (any ReviewHostProvider)?
@@ -194,7 +193,7 @@ public final class TetherAgentServer: AgentServer {
             cachesFolder: options.cachesFolder?.filePath,
             headless: options.headless,
             buildHistoryStore: options.buildHistoryStore?.filePath,
-            reviewsFolder: options.reviewsFolder?.filePath,
+            reviewsFolder: (options.reviewsFolder ?? Tether.identity.reviewsDirectory()).filePath,
             runGoal: options.runGoal,
             runGoalConfig: options.runGoalConfig?.filePath
         )
@@ -207,7 +206,8 @@ public final class TetherAgentServer: AgentServer {
             config: config,
             devices: RegistryDeviceHost(
                 registry: registry, gate: options.screenGate, temporary: options.temporarySimulators,
-                jevScope: options.jevScope, jevAPIKey: options.jevAPIKey, inputObserver: inputObserver
+                jevScope: options.jevScope, jevAPIKey: options.jevAPIKey, inputObserver: inputObserver,
+                holds: options.deviceHolds
             ),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),
@@ -241,6 +241,9 @@ public final class TetherAgentServer: AgentServer {
     /// when the socket cannot be created; `status` becomes `.failed`.
     public func start() async throws {
         do {
+            // Observe confirmed replacements before the first request can be
+            // accepted, even when the app's device list has not refreshed yet.
+            await registry.observeLifecycle(self)
             try await core.start()
         } catch let error as FfiServerError {
             throw TetherAgentServerError(error)
@@ -266,12 +269,24 @@ public final class TetherAgentServer: AgentServer {
         observer.activities.stream()
     }
 
+    public func retireDeviceRefs(_ id: DeviceID) {
+        core.retireDeviceRefs(deviceId: id.rawValue)
+    }
+
     /// Reserves refs for the visible review anchors. The agents can use them once the
     /// person saves this screen with elements.
     public func snapshotUIRefs(deviceID: DeviceID, tree: UIElement) -> [ReviewElementAnchor] {
         let nodes = FfiUiNode.flatten(tree)
         let json = core.snapshotUiRefs(deviceId: deviceID.rawValue, nodes: nodes)
         return (try? JSONDecoder().decode([ReviewElementAnchor].self, from: Data(json.utf8))) ?? []
+    }
+}
+
+extension TetherAgentServer: DeviceLifecycleObserver {
+    public func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?) {}
+
+    public func virtualDeviceRetired(_ id: DeviceID) {
+        core.retireDevice(deviceId: id.rawValue)
     }
 }
 

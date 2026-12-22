@@ -45,6 +45,23 @@ struct OwnedEmulatorTests {
         #expect(AndroidBackend.sharedEmulators(rows).map(\.avdName) == Array(names.suffix(3)))
     }
 
+    /// The emulator writes its announcement and reads the adb key where its environment says.
+    /// Tether must look in the same places, or the guest ends itself as abandoned.
+    @Test func theEmulatorUsesTheHomeAndTheKeyTetherUses() {
+        let sdk = AndroidSDK(root: URL(filePath: "/sdk"), avdHome: URL(filePath: "/private/avds"))
+        let given = ["HOME": "/somewhere/else", "PATH": "/usr/bin", "SECRET": "x"]
+        let home = URL.homeDirectory.path
+        let shared = AndroidBackend.launchEnvironment(sdk: sdk, from: given)
+        #expect(shared["HOME"] == home)
+        #expect(shared["SECRET"] == "x")
+        let own = DedicatedEmulator.launchEnvironment(sdk: sdk, from: given)
+        #expect(own == ["HOME": home, "PATH": "/usr/bin", "ANDROID_AVD_HOME": "/private/avds", "ANDROID_SDK_ROOT": "/sdk"])
+        #expect(AndroidSDK.discoveryDirectories(environment: own).first?.path.hasPrefix(home + "/") == true)
+        let moved = DedicatedEmulator.launchEnvironment(sdk: sdk, from: ["ANDROID_SDK_HOME": "/keys"])
+        #expect(moved["ANDROID_USER_HOME"] == "/keys/.android")
+        #expect(AdbKey.defaultURL(environment: moved).path == "/keys/.android/adbkey")
+    }
+
     @Test func validatesEveryEndpointAndTheWorkerProcess() throws {
         let row = try #require(RunningEmulator(fileName: "pid_121.ini", contents: """
             avd.id=Fleet-Example
@@ -129,5 +146,27 @@ struct DedicatedEmulatorLiveTests {
         try await child.stop()
         try await child.stop()
         #expect(throws: (any Error).self) { try child.verify() }
+    }
+}
+
+struct EmulatorWatchPollTests {
+    private static let emulator = DeviceDescriptor(
+        id: DeviceID("Pixel_9"), name: "Pixel 9", kind: .emulator, platform: .android,
+        osVersion: "16", modelName: "Pixel 9", state: .booted, backendID: "android"
+    )
+    private struct Failure: Error {}
+
+    @Test func aFailedListingDoesNotEmptyTheListThatWasPublished() {
+        let listing: Result<[DeviceDescriptor], any Error> = .failure(Failure())
+        #expect(AndroidBackend.publication(after: [Self.emulator], listing: listing) == nil)
+        // Nothing was published yet: the backend answers with an empty list once.
+        #expect(AndroidBackend.publication(after: nil, listing: listing) == [])
+    }
+
+    @Test func aListingIsPublishedOnlyWhenItChanged() {
+        #expect(AndroidBackend.publication(after: nil, listing: .success([Self.emulator])) == [Self.emulator])
+        #expect(AndroidBackend.publication(after: [Self.emulator], listing: .success([Self.emulator])) == nil)
+        // A list that really is empty is published: the last emulator was deleted.
+        #expect(AndroidBackend.publication(after: [Self.emulator], listing: .success([])) == [])
     }
 }

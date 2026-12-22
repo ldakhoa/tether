@@ -11,7 +11,12 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
+use crate::lease::activity::{Activity, REPORT_INTERVAL};
 use crate::protocol::MAX_CIRCUIT_CHUNK;
+
+/// The text message that says a hold is active, on the circuit of its lease channel. It is the
+/// only text message a circuit carries, and only from the Mac to the hub.
+const ACTIVE: &str = "active";
 
 /// The bytes of a circuit, read from and written to its WebSocket (see [`crate::protocol`]):
 /// each write becomes one binary message of at most [`MAX_CIRCUIT_CHUNK`] bytes and is sent at
@@ -27,6 +32,10 @@ pub struct WsByteStream<S> {
     pending: Bytes,
     read_ended: bool,
     write_ended: bool,
+    /// The activity this end tells the peer of, and when it last did.
+    reports: Option<(Activity, Option<tokio::time::Instant>)>,
+    /// The activity the peer's reports count for.
+    heeds: Option<Activity>,
     #[cfg(debug_assertions)]
     wire: Option<WireTrace>,
 }
@@ -88,9 +97,24 @@ where
             pending: Bytes::new(),
             read_ended: false,
             write_ended: false,
+            reports: None,
+            heeds: None,
             #[cfg(debug_assertions)]
             wire: None,
         }
+    }
+
+    /// Tell the peer of `activity` beside the bytes: with the next write after there was some,
+    /// and at most every [`REPORT_INTERVAL`].
+    pub fn reporting(mut self, activity: Activity) -> Self {
+        self.reports = Some((activity, None));
+        self
+    }
+
+    /// Count what the peer reports ([`Self::reporting`]) for `activity`.
+    pub fn heeding(mut self, activity: Activity) -> Self {
+        self.heeds = Some(activity);
+        self
     }
 
     /// Debug fixture only. Count nonempty binary WebSocket messages after
@@ -167,6 +191,13 @@ where
                 }
                 Some(Ok(Message::Close(_))) | None => this.read_ended = true,
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Ok(Message::Text(text)))
+                    if this.heeds.is_some() && text.as_str() == ACTIVE =>
+                {
+                    if let Some(activity) = &this.heeds {
+                        activity.touch();
+                    }
+                }
                 Some(Ok(Message::Text(_))) => {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -201,6 +232,17 @@ where
             return Poll::Ready(Ok(0));
         }
         let mut socket = Pin::new(&mut this.socket);
+        if let Some((activity, reported)) = &mut this.reports
+            && let Some(last) = activity.last()
+            && reported.is_none_or(|reported| last >= reported + REPORT_INTERVAL)
+        {
+            ready!(socket.as_mut().poll_ready(cx)).map_err(io_error)?;
+            socket
+                .as_mut()
+                .start_send(Message::text(ACTIVE))
+                .map_err(io_error)?;
+            *reported = Some(last);
+        }
         ready!(socket.as_mut().poll_ready(cx)).map_err(io_error)?;
         let count = buf.len().min(MAX_CIRCUIT_CHUNK);
         socket
@@ -361,6 +403,42 @@ mod tests {
         assert_eq!(
             output,
             b"Fleet wire mcp received 1 3 submitted 2 65536\nFleet wire mac received 2 65536 submitted 1 3\n"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn activity_travels_beside_the_bytes_and_only_where_it_is_expected() {
+        let (a, b) = pair().await;
+        let (busy, seen) = (Activity::default(), Activity::default());
+        let (mut mac, mut hub) = (a.reporting(busy.clone()), b.heeding(seen.clone()));
+        let mut byte = [0];
+        // Bytes alone say nothing.
+        mac.write_all(b"1").await.unwrap();
+        hub.read_exact(&mut byte).await.unwrap();
+        assert!(seen.last().is_none());
+        busy.touch();
+        mac.write_all(b"2").await.unwrap();
+        hub.read_exact(&mut byte).await.unwrap();
+        assert_eq!(&byte, b"2");
+        let first = seen.last().expect("the hub heard of it");
+        // No more often than the interval, whatever moves.
+        tokio::time::advance(REPORT_INTERVAL / 2).await;
+        busy.touch();
+        mac.write_all(b"3").await.unwrap();
+        hub.read_exact(&mut byte).await.unwrap();
+        assert_eq!(seen.last(), Some(first));
+        tokio::time::advance(REPORT_INTERVAL).await;
+        busy.touch();
+        mac.write_all(b"4").await.unwrap();
+        hub.read_exact(&mut byte).await.unwrap();
+        assert!(seen.last() > Some(first));
+        // Any other circuit still refuses a text message.
+        let (a, mut plain) = pair().await;
+        let mut mac = a.reporting(busy);
+        mac.write_all(b"5").await.unwrap();
+        assert_eq!(
+            plain.read(&mut byte).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
         );
     }
 

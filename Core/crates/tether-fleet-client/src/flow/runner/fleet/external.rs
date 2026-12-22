@@ -7,6 +7,8 @@ use serde_json::json;
 use tether_hub_link::agent::{Reply, VIDEO_START, VIDEO_STOP, local};
 use tokio_util::sync::CancellationToken;
 
+use tether_hub_link::refusal::Code;
+
 use super::{Device, Fleet, LOST, Row, request, wait};
 use crate::flow::{
     fleet::Signals,
@@ -16,7 +18,7 @@ use crate::flow::{
     },
     video::{Capture, Clip},
 };
-use crate::{http_client::HttpClient, spec::Parsed};
+use crate::{http_client::HttpClient, problem::Problem, session::exit, spec::Parsed};
 
 const DEADLINE: &str = "External command exceeded its time limit.";
 const PROOF_TIMEOUT: &str = "Device ownership check timed out.";
@@ -24,7 +26,10 @@ const PROOF_WAIT: Duration = Duration::from_secs(5);
 
 fn command_limit(value: Option<&str>) -> Result<Duration, &'static str> {
     value
-        .unwrap_or("3600")
+        .map_or_else(
+            || crate::defaults::COMMAND_SECONDS.to_string(),
+            str::to_owned,
+        )
         .parse::<u64>()
         .ok()
         .filter(|s| (1..=86400).contains(s))
@@ -127,10 +132,28 @@ impl Drop for Guard {
 }
 
 fn supervise(
+    command: Command,
+    stop: &CancellationToken,
+    limit: Duration,
+    launched: &mut bool,
+    verify: impl FnMut(Duration) -> Result<(), &'static str>,
+) -> Result<i32, &'static str> {
+    supervise_at_interval(
+        command,
+        stop,
+        limit,
+        launched,
+        Duration::from_secs(1),
+        verify,
+    )
+}
+
+pub(in crate::flow) fn supervise_at_interval(
     mut command: Command,
     stop: &CancellationToken,
     limit: Duration,
     launched: &mut bool,
+    interval: Duration,
     mut verify: impl FnMut(Duration) -> Result<(), &'static str>,
 ) -> Result<i32, &'static str> {
     if stop.is_cancelled() {
@@ -184,7 +207,7 @@ fn supervise(
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
         }
-        if last.elapsed() >= Duration::from_secs(1) {
+        if last.elapsed() >= interval {
             let result = verify(deadline.saturating_duration_since(Instant::now()));
             if Instant::now() >= deadline {
                 return Err(DEADLINE);
@@ -210,7 +233,8 @@ fn driver(args: &[String], native: &str, row: &Row) -> Command {
         .env("TETHER_FLEET_SESSION", &row.id);
     for name in [
         "TETHER_AUTH_TOKEN",
-        "TETHER_HUB_API_TOKEN",
+        crate::token::VARIABLE,
+        crate::token::FILE_VARIABLE,
         "TETHER_HUB_RUN_TOKEN",
         "TETHER_HUB_TOKEN",
         "TETHER_DEVICE",
@@ -227,13 +251,46 @@ fn driver(args: &[String], native: &str, row: &Row) -> Command {
     command
 }
 
+/// The code of a fixed sentence that kept the command from running, or stopped it. Where that is
+/// neither a refusal nor a missing device the status stays 2: a 1 would look like the command's
+/// own.
+fn fault(message: &str) -> Problem {
+    let code = match message {
+        super::EXPIRED => Code::QueueExpired,
+        super::QUEUE_FULL => Code::QueueFull,
+        super::TAKEN => Code::DeviceBusy,
+        super::UNREACHED => Code::HubUnreachable,
+        super::REFUSED => Code::Conflict,
+        super::INSTALL_DECLINED => Code::Declined,
+        super::INSTALL_NEEDS_APPROVAL => Code::NobodyHere,
+        LOST | super::BOOT_UNKNOWN => Code::OutcomeUnknown,
+        super::CANCELLED => Code::Cancelled,
+        _ => Code::ActionFailed,
+    };
+    let problem = Problem::new(code, message);
+    match code {
+        Code::ActionFailed => problem.with_exit(exit::USAGE),
+        _ => problem,
+    }
+}
+
+/// Why a command that was started did not end by itself, or why its success does not count.
+fn stopped(message: &'static str, launched: bool) -> Problem {
+    if launched && matches!(message, LOST | MISMATCH | PROOF_TIMEOUT) {
+        let message = format!("The hold ended while the command was running. {message}");
+        Problem::new(Code::HoldEnded, message).with_exit(exit::HOLD_LOST)
+    } else {
+        fault(message)
+    }
+}
+
 /// Run user-supplied argv on this machine only. The hub never receives or chooses the command.
 pub fn external(
     parsed: &Parsed,
     token: Option<&str>,
     writer: Option<&str>,
     inventory: impl Fn(bool, bool) -> Result<Vec<(String, String)>, String>,
-) -> Result<i32, String> {
+) -> Result<i32, Problem> {
     if parsed.rest.first().is_none_or(String::is_empty) || parsed.positionals != ["run"] {
         return Err("Provide a command after --.".into());
     }
@@ -252,7 +309,7 @@ pub fn external(
         .filter(|v| !v.is_empty())
         .ok_or("Set TETHER_HUB_RUN_TOKEN to record the command.")?;
     let client = HttpClient::hub(origin, "--hub", Some(writer))
-        .map_err(|e| e.replace("TETHER_HUB_API_TOKEN", "TETHER_HUB_RUN_TOKEN"))?;
+        .map_err(|e| e.replace(crate::token::VARIABLE, "TETHER_HUB_RUN_TOKEN"))?;
     let body = metadata(parsed)?;
     let fleet =
         Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
@@ -260,7 +317,7 @@ pub fn external(
     let mut report = Preparation::new(client, body, parsed.value("junit").is_some());
     // Keep raw provider, local tool and HTTP errors out of shared run reports.
     let mut reason = "Device admission interrupted.";
-    let mut execute = || -> Result<i32, String> {
+    let mut execute = || -> Result<i32, Problem> {
         let mut selection = fleet.devices(1)?.remove(0);
         let row = &selection.row;
         let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
@@ -299,30 +356,36 @@ pub fn external(
                 tether_hub_link::agent::START_STORAGE_FAILURE => {
                     tether_hub_link::agent::START_STORAGE_FAILURE
                 }
+                tether_hub_link::agent::SERVICE_TIER_UNAVAILABLE => {
+                    tether_hub_link::agent::SERVICE_TIER_UNAVAILABLE
+                }
                 super::EXPIRED => "Fleet admission timed out.",
                 super::CANCELLED => "Device preparation cancelled.",
                 MISMATCH => MISMATCH,
                 PROOF_TIMEOUT => PROOF_TIMEOUT,
                 _ => "Device admission interrupted.",
             };
-        })?
-        .ok_or(LOST)?;
+        })
+        .map_err(fault)?
+        .ok_or_else(|| fault(LOST))?;
         reason = "Device ownership verification failed.";
         let row = &selection.row;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let tag = device.local_tag(
-            local::CHECK,
-            &nonce,
-            PROOF_WAIT,
-            &mut ProofTiming::default(),
-        )?;
+        let tag = device
+            .local_tag(
+                local::CHECK,
+                &nonce,
+                PROOF_WAIT,
+                &mut ProofTiming::default(),
+            )
+            .map_err(fault)?;
         let (held, _) = identify(&candidates, &nonce, &tag)?;
         if boot_id.is_some_and(|id| id != held) {
             return Err(MISMATCH.into());
         }
         report.reserve()?;
         reason = "Device readiness or build preparation failed.";
-        device.prepare(&fleet, &drained)?;
+        device.prepare(&fleet, &drained).map_err(fault)?;
         reason = "Local device identification failed.";
         // Installation and admission can take minutes. Resolve the current serial again.
         let current = inventory(row.is_emulator(), false)?;
@@ -345,7 +408,7 @@ pub fn external(
         }
         if fleet.live {
             reason = "Live sharing setup failed.";
-            let url = device.share(&fleet)?;
+            let url = device.share(&fleet).map_err(fault)?;
             if parsed.value("ci-provider").is_none() {
                 diagnostic!("Watch the device: {url}");
             }
@@ -394,6 +457,11 @@ pub fn external(
             Ok(_) => verify(&mut device, PROOF_WAIT).err(),
             Err(error) => Some(error),
         };
+        // The command's own failure outlives the hold; its success does not.
+        let mut problem = match status {
+            Ok(0) | Err(_) => interruption.map(|error| stopped(error, launched)),
+            Ok(_) => None,
+        };
         if let Some(error) = interruption {
             diagnostic!("{error}");
         }
@@ -429,6 +497,9 @@ pub fn external(
         }
         if let Err(message) = release {
             diagnostic!("{message}");
+            if problem.is_none() && status == Ok(0) {
+                problem = Some(Problem::new(Code::OutcomeUnknown, message).with_exit(exit::USAGE));
+            }
         }
         // Preserve both the reason for stopping and the uncertainty about
         // ownership. Only fixed, client-safe diagnostics enter the report.
@@ -442,10 +513,10 @@ pub fn external(
             }
             message
         });
-        let code = signals.code().unwrap_or_else(|| match status {
-            Ok(0) if interruption.is_some() => 2,
-            Ok(code) => code,
-            Err(_) => 2,
+        let code = signals.code().unwrap_or_else(|| match (&problem, status) {
+            (Some(problem), _) => problem.exit_status(),
+            (None, Ok(code)) => code,
+            (None, Err(_)) => exit::USAGE,
         });
         let report = publish_command(
             run,
@@ -465,22 +536,28 @@ pub fn external(
                     value["id"].as_str().unwrap_or_default(),
                     value["status"].as_str().unwrap_or_default()
                 );
-                Ok(if code == 0 && value["status"] == "aborted" {
-                    2
-                } else {
-                    code
-                })
+                if code == 0 && value["status"] == "aborted" {
+                    let message = "The Fleet run was recorded as aborted.";
+                    problem = Some(Problem::new(Code::Conflict, message).with_exit(exit::USAGE));
+                }
             }
-            Err(message) if code != 0 => {
-                diagnostic!("Report failed: {message}");
-                Ok(code)
-            }
-            Err(message) => Err(message),
+            Err(message) if code != 0 => diagnostic!("Report failed: {message}"),
+            Err(message) => return Err(message.into()),
+        }
+        match problem {
+            // Without --json the reason is already printed.
+            Some(problem) if parsed.has("json") => Err(problem),
+            Some(problem) => Ok(problem.exit_status()),
+            None => Ok(code),
         }
     };
     let result = execute();
-    report.abort_pending(signals.code(), reason);
-    signals.code().map(Ok).unwrap_or(result)
+    let result = signals.code().map(Ok).unwrap_or(result);
+    let code = result
+        .as_ref()
+        .map_or_else(Problem::exit_status, |code| *code);
+    report.abort_pending(code, reason);
+    result
 }
 
 #[cfg(test)]

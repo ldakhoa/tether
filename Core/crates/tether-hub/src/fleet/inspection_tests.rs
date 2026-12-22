@@ -52,6 +52,7 @@ fn hub() -> Hub {
         host: false,
         write: false,
         devices: true,
+        operations: false,
     };
     let Ok(accounts::Reply::Changed(reply)) =
         accounts::apply(&shared, action, Some(&cookie), false, Client::Unknown)
@@ -75,6 +76,7 @@ fn mac(shared: &Shared, id: &str) -> mpsc::Receiver<HubMessage> {
 
 fn record(id: &str) -> HostRecord {
     HostRecord {
+        drain_agents: false,
         id: id.into(),
         name: id.into(),
         token_hash: id.into(),
@@ -114,6 +116,7 @@ fn inventory(shared: &Shared, id: &str, connection: u64, first: &str) {
         kind: "simulator".into(),
         platform: "iOS".into(),
         os_version: None,
+        worker_image: None,
         service_tier: None,
         capabilities: Default::default(),
         state: if device == DEVICES[0] {
@@ -126,6 +129,8 @@ fn inventory(shared: &Shared, id: &str, connection: u64, first: &str) {
         start: None,
         model: None,
         unavailable_reason: None,
+        lab: None,
+        tags: Vec::new(),
     });
     shared.set_devices(id, connection, devices.into());
 }
@@ -159,7 +164,7 @@ fn inspection(hub: &Hub, host: &str, device: &str, what: &str) -> JoinHandle<Ans
     tokio::spawn(async move {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let service = hyper::service::service_fn(move |request| {
-            crate::http::handle(shared.clone(), request, IpAddr::from([127, 0, 0, 1]))
+            crate::http::handle(shared.clone(), request, IpAddr::from([127, 0, 0, 1]), false)
         });
         tokio::spawn(
             hyper::server::conn::http1::Builder::new()

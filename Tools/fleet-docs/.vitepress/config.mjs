@@ -19,6 +19,7 @@ const groups = [
   ['Automate', [
     ['fleet-agents.md', 'Connect agents and CI'],
     ['fleet-device-control.md', 'Device control'],
+    ['fleet-admission.md', 'Admission rules'],
     ['fleet-disposable-workers.md', 'Disposable workers'],
     ['fleet-cli.md', 'Fleet CLI'],
     ['flows.md', 'Test flows'],

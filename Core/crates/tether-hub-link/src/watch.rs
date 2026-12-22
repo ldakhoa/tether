@@ -104,6 +104,7 @@ enum Action {
     Back,
     Visible,
     Absent,
+    FieldValue,
     Settle,
     WaitFor,
 }

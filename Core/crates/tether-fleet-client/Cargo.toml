@@ -17,6 +17,7 @@ http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["client", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
+libc.workspace = true
 quick-xml = "=0.42.0"
 ring = "=0.17.14"
 rmcp.workspace = true
@@ -30,14 +31,16 @@ serde_yaml_ng = "=0.10.0"
 tempfile = "=3.27.0"
 tether-core = { workspace = true }
 tether-hub-link = { path = "../tether-hub-link" }
+thiserror.workspace = true
 tokio = { workspace = true, features = ["signal", "io-std"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
-tokio-util = { workspace = true, features = ["io"] }
+tokio-util = { workspace = true, features = ["io", "compat"] }
 unicode-normalization.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 tokio = { workspace = true, features = ["test-util"] }
 tether-reach.workspace = true

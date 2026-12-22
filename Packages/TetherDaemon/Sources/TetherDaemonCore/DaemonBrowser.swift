@@ -182,7 +182,8 @@ final class DaemonBrowser: AgentBrowserManager {
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
             allowsTailscale: options.tailscale, toolRunner: browserTools, agents: agents,
             deviceSessions: sessions, allowsSimulatorNetwork: ProcessInfo.processInfo.environment["TETHER_SIMULATOR_NETWORK"] == "1",
-            deviceSound: options.deviceSound, browserMicrophone: options.browserMicrophone
+            deviceSound: options.deviceSound, browserMicrophone: options.browserMicrophone,
+            allowsLiveView: options.statement.allowsWatching
         )
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)

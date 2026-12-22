@@ -12,7 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tether_hub_link::baseline::Baseline;
+use tether_hub_link::baseline::report::{self, Report, Reporter};
 use tether_hub_link::connector::FleetAdmission;
+use tether_hub_link::lease::Feature;
+use tether_hub_link::lease::scope::LeaseConfig;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch};
 use tether_hub_link::protocol::{
     HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, LOAD_INTERVAL, RuntimeInventory, SESSION_HELD,
@@ -26,6 +30,25 @@ use tether_hub_link::{
 use crate::{on_runtime, runtime};
 
 mod agent;
+mod lab;
+#[cfg(test)]
+mod lab_path_tests;
+mod lease_files;
+mod ports;
+
+pub use ports::{FfiDevicePorts, FfiLoopbackSocket};
+
+/// Adds what the Mac itself knows of an emulator's processor. A device on a cable says nothing,
+/// and neither does an emulator on an Intel Mac, whose image may translate ARM code.
+fn with_abi(
+    mut capabilities: tether_hub_link::device_filter::DeviceCapabilities,
+    kind: &str,
+) -> tether_hub_link::device_filter::DeviceCapabilities {
+    if cfg!(target_arch = "aarch64") && kind == "emulator" {
+        capabilities.insert(tether_hub_link::device_filter::ARM64_ONLY);
+    }
+    capabilities
+}
 
 // Keep transport names independent of the native option-set bit order. A
 // provider feature absent from this table is never inferred from the OS.
@@ -73,6 +96,84 @@ pub struct FfiHubLinkConfig {
     /// Whether this Mac keeps one person per device. A hub that shows sessions is then told who
     /// holds each device ([`FfiHubDevice::session`]) and names the member of each pairing.
     pub sessions: bool,
+    /// The folder where Tether keeps track of the devices fleet agents hold here, and their files
+    /// (Tether's own, never one a person uses). A link with agents does not start without one.
+    #[uniffi(default = None)]
+    pub lease_folder: Option<String>,
+    /// Whether an agent may keep files for the device it holds (`--fleet-agent-files`).
+    #[uniffi(default = false)]
+    pub lease_files: bool,
+    /// `tether serve --lab-devices`: the state folder whose enrolled lab phones this Mac offers
+    /// to fleet agents (docs/fleet-lab-phones.md). Taken only with agent access; none offers no
+    /// real device.
+    #[uniffi(default = None)]
+    pub lab_state_dir: Option<String>,
+    /// `--auto-enroll`: enroll ready phones plugged in by cable.
+    #[uniffi(default = false)]
+    pub lab_auto_enroll: bool,
+    /// The service tiers this Mac starts a simulator with; an empty list is all of them.
+    #[uniffi(default = [])]
+    pub service_tiers: Vec<String>,
+    /// Whether anyone may open a live view of this Mac's devices.
+    #[uniffi(default = true)]
+    pub watching: bool,
+    /// The longest one start may take on this Mac, in seconds.
+    #[uniffi(default = 360)]
+    pub start_seconds: u64,
+    /// `tether serve --component-installs`: `administrators` or `bookings` lets the hub have this
+    /// Mac install iOS runtimes and Android images. None is `off`, which the hub shows.
+    #[uniffi(default = None)]
+    pub component_installs: Option<String>,
+    /// `--accept-android-licenses`: accept the licenses an Android image asks for.
+    #[uniffi(default = false)]
+    pub accept_android_licenses: bool,
+    /// The daemon's state folder, whose own simulators and emulators count as Tether's when an
+    /// installed runtime or image is checked for use.
+    #[uniffi(default = None)]
+    pub component_state_dir: Option<String>,
+    /// The private worker pool of a disposable worker started from a baseline, whose baselines
+    /// it reports to the hub.
+    #[uniffi(default = None)]
+    pub baseline_pool: Option<String>,
+    /// The baseline the worker's device was made from, `name@version#digest`.
+    #[uniffi(default = None)]
+    pub baseline_pin: Option<String>,
+}
+
+/// What the hub may have this Mac install. A Mac that allows nothing still says so to the hub,
+/// and then nothing is created, looked for or run.
+fn components(
+    installs: Option<&str>,
+    accept_android_licences: bool,
+    state: Option<&str>,
+) -> Result<Option<tether_hub_link::ComponentOptions>, String> {
+    use tether_components::{Policy, Tools, note_place, state_folder};
+    let policy = installs
+        .map_or(Some(Policy::Off), Policy::parse)
+        .ok_or("The choice for component installs is off, administrators or bookings.")?;
+    let Some(folder) = state_folder() else {
+        return if policy == Policy::Off {
+            Ok(None)
+        } else {
+            Err("Installing components needs a home folder for Tether's own record.".into())
+        };
+    };
+    if policy != Policy::Off
+        && let Some(state) = state
+    {
+        note_place(&folder, std::path::Path::new(state), None)
+            .map_err(|refusal| refusal.reason.sentence().to_owned())?;
+    }
+    Ok(Some(tether_hub_link::ComponentOptions {
+        policy,
+        accept_android_licences: accept_android_licences && policy != Policy::Off,
+        tools: if policy == Policy::Off {
+            Tools::none()
+        } else {
+            Tools::locate()
+        },
+        folder,
+    }))
 }
 
 /// Checks a hub address as the link will read it and returns the hub's origin, such as
@@ -101,6 +202,7 @@ pub struct FfiHubDevice {
     pub platform: String,
     pub os_version: Option<String>,
     pub service_tier: Option<String>,
+    pub worker_image: Option<String>,
     /// Inventory-time subset of the Swift DeviceCapabilities mask.
     pub capabilities: u32,
     pub state: String,
@@ -112,13 +214,17 @@ pub struct FfiHubDevice {
     pub model: Option<String>,
     /// Why the device cannot be used now, while it is unavailable, in the Mac's words.
     pub unavailable_reason: Option<String>,
+    /// The tags this Mac gives the device in its settings.
+    #[uniffi(default = [])]
+    pub tags: Vec<String>,
 }
 
 /// A device waiting for its turn to start on this Mac.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiHubStartWait {
-    /// `another_starting` (another device is starting on this Mac) or `low_memory` (the Mac is
-    /// critically short of memory).
+    /// `another_starting` (another device is starting on this Mac), `low_memory` (the Mac is
+    /// critically short of memory) or the Mac's limit that is reached
+    /// (`tether_hub_link::capacity::StartLimit`).
     pub reason: String,
     /// When it starts anyway, in seconds since 1970.
     pub until: i64,
@@ -202,6 +308,7 @@ pub struct FfiConfirmedSession {
 pub struct FfiHubSession {
     pub id: String,
     pub installation: Option<String>,
+    pub installation_event: Option<u64>,
     pub holder: FfiHubHolder,
     /// When it started, in seconds since 1970.
     pub since: i64,
@@ -225,6 +332,9 @@ impl From<FfiHubSession> for SessionSummary {
         };
         SessionSummary {
             id: Some(session.id),
+            installation_event: session
+                .installation_event
+                .filter(|_| member.is_some() && session.installation.is_some()),
             installation: session.installation.filter(|_| member.is_some()),
             state: if session.waiting_until.is_some() {
                 SESSION_WAITING
@@ -314,11 +424,17 @@ pub enum FfiFlowVideoResult {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiAgentAccess {
     Granted,
-    Refused { message: String },
+    Refused {
+        message: String,
+    },
     Load,
     AnotherStarting,
     LowMemory,
     Capacity,
+    /// One of the Mac's limits on what runs, by its reason, such as `ios_limit`.
+    Limit {
+        reason: String,
+    },
 }
 
 /// What this Mac does for the hub, implemented in Swift. The async methods may be called several
@@ -341,6 +457,9 @@ pub trait FfiHubLinkHost: Send + Sync {
     /// The devices now.
     async fn devices(&self) -> Vec<FfiHubDevice>;
 
+    /// How much runs now and what stops the next start; none on a Mac without sessions.
+    async fn capacity(&self) -> Option<crate::capacity::FfiMacCapacity>;
+
     async fn agent_access(
         &self,
         device: String,
@@ -355,9 +474,22 @@ pub trait FfiHubLinkHost: Send + Sync {
         owner: String,
     ) -> crate::device_holds::FfiStartAnswer;
 
+    /// The sentence a start (or, with `restart`, a restart) of `device` by `owner` would be
+    /// refused with now, or none. Takes no turn: it is checked before a person is asked.
+    async fn agent_start_refusal(
+        &self,
+        device: String,
+        owner: String,
+        restart: bool,
+    ) -> Option<String>;
+
     async fn end_agent_start(&self, device: String, owner: String);
 
     async fn release_agent(&self, device: String, owner: String);
+
+    /// Whether the device sessions are done with `device`: nobody holds it and the cleanup of
+    /// its last hold finished. A lab phone is cleaned only after that.
+    async fn device_settled(&self, device: String) -> bool;
 
     async fn flow_video(
         &self,
@@ -405,13 +537,45 @@ pub trait FfiHubLinkHost: Send + Sync {
         replacement: String,
     ) -> Option<String>;
 
+    /// Whether this Mac takes stills for the hub (`tether serve --screen-previews`).
+    fn screen_previews(&self) -> bool;
+
+    /// One still of `device` as a JPEG within the limits of `tether_hub_link::preview`, or none
+    /// when it may not be pictured now: off, starting, held by a person, being cleaned up, or a
+    /// real device. Checked before the still is taken and again afterwards.
+    async fn screen_preview(&self, device: String) -> Option<Vec<u8>>;
+
     /// The link's state changed. Called on a Rust thread, in order; must return quickly.
     fn status_changed(&self, status: FfiHubLinkStatus);
+}
+
+const NO_LEASE_FOLDER: &str =
+    "Tether needs a folder to keep track of the devices that fleet agents hold on this Mac.";
+
+/// Where this Mac keeps track of its holds, and what its owner turned on beside them.
+fn lease(config: &FfiHubLinkConfig, ports: bool) -> Option<LeaseConfig> {
+    let files = config.lease_files.then_some(Feature::Files);
+    let ports = ports.then_some(Feature::Ports);
+    Some(LeaseConfig {
+        folder: config.lease_folder.as_ref()?.into(),
+        features: files.into_iter().chain(ports).collect(),
+    })
 }
 
 struct Actions(
     Arc<dyn FfiHubLinkHost>,
     Option<Arc<tether_core::tools::ToolHost>>,
+    Option<LeaseConfig>,
+    /// The enrolled lab phones, with `--lab-devices`.
+    Option<Arc<lab::Lab>>,
+    /// Whether anyone may watch this Mac's devices live.
+    bool,
+    /// How agents reach the ports of their devices, with `--fleet-agent-ports`.
+    Option<Arc<dyn FfiDevicePorts>>,
+    /// The longest one start may take, in seconds.
+    u64,
+    /// The baselines of a disposable worker's pool.
+    Option<Arc<Mutex<Reporter>>>,
 );
 
 #[async_trait]
@@ -426,6 +590,23 @@ impl HostActions for Actions {
 
     async fn rescan(&self) {
         self.0.rescan().await;
+    }
+
+    fn reports_baselines(&self) -> bool {
+        self.7.is_some()
+    }
+
+    async fn baselines(&self) -> Option<(Report, Vec<tether_hub_link::protocol::HostEvent>)> {
+        let reporter = self.7.clone()?;
+        // Asking the simulator service what is installed takes a while.
+        tokio::task::spawn_blocking(move || {
+            reporter
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .read()
+        })
+        .await
+        .ok()
     }
 
     fn reports_runtimes(&self) -> bool {
@@ -444,12 +625,33 @@ impl HostActions for Actions {
         self.1.as_ref().is_some_and(|tools| tools.holds.is_some())
     }
 
+    fn lease(&self) -> Option<LeaseConfig> {
+        self.2.clone()
+    }
+
+    fn restarts_with_build(&self) -> bool {
+        self.allows_agents()
+    }
+
+    fn lab_devices(&self) -> bool {
+        self.3.is_some()
+    }
+
     fn agent(
         &self,
         device: String,
         size: tether_hub_link::watch::FrameSize,
     ) -> Option<Arc<dyn tether_hub_link::agent::DeviceAgent>> {
-        agent::open(self.0.clone(), self.1.clone()?, device, size)
+        agent::open(
+            self.0.clone(),
+            self.1.clone()?,
+            device,
+            size,
+            self.3.as_ref().map(|lab| lab.host.clone()),
+            self.4,
+            self.5.clone(),
+            self.6,
+        )
     }
 
     async fn start_pairing(
@@ -474,8 +676,13 @@ impl HostActions for Actions {
         })
     }
 
+    async fn capacity(&self) -> Option<tether_hub_link::capacity::MacCapacity> {
+        self.0.capacity().await.map(Into::into)
+    }
+
     async fn devices(&self) -> Vec<DeviceSummary> {
-        self.0
+        let rows = self
+            .0
             .devices()
             .await
             .into_iter()
@@ -483,11 +690,12 @@ impl HostActions for Actions {
             .map(|device| DeviceSummary {
                 id: device.id,
                 name: device.name,
+                capabilities: with_abi(device_capabilities(device.capabilities), &device.kind),
                 kind: device.kind,
                 platform: device.platform,
                 os_version: device.os_version,
                 service_tier: device.service_tier,
-                capabilities: device_capabilities(device.capabilities),
+                worker_image: device.worker_image,
                 state: device.state,
                 session: device.session.map(SessionSummary::from),
                 start: device.start.map(|start| StartSummary {
@@ -496,8 +704,19 @@ impl HostActions for Actions {
                 }),
                 model: device.model,
                 unavailable_reason: device.unavailable_reason,
+                lab: None,
+                tags: device.tags,
             })
-            .collect()
+            .collect();
+        match &self.3 {
+            None => rows,
+            Some(lab) => {
+                let mut lab_rows = lab.rows(&rows);
+                let mut rows = lab::without_real_devices(rows);
+                rows.append(&mut lab_rows);
+                rows
+            }
+        }
     }
 
     async fn session_grace(&self, grace: Duration) {
@@ -550,6 +769,14 @@ impl HostActions for Actions {
             .end_session(member.to_owned(), device.to_owned(), None, false)
             .await
             .map_or(Ok(()), Err)
+    }
+
+    fn supports_screen_previews(&self) -> bool {
+        self.0.screen_previews()
+    }
+
+    async fn screen_preview(&self, device: &str) -> Option<Vec<u8>> {
+        self.0.screen_preview(device.to_owned()).await
     }
 
     fn supports_transfer(&self) -> bool {
@@ -612,14 +839,17 @@ pub struct FfiHubLink {
 impl FfiHubLink {
     /// Checks the configuration and starts the link. `host` hears every status change, starting
     /// with `Connecting`, until `Stopped`. With `load`, the link reports that watch's readings,
-    /// the ones the Mac's device sessions decide with; without one it reads the load itself.
+    /// the ones the Mac's device sessions decide with; without one it reads the load itself. With
+    /// `ports`, an agent may open port rules on the device it holds (`--fleet-agent-ports`).
     #[uniffi::constructor]
     pub fn start(
         config: FfiHubLinkConfig,
         host: Arc<dyn FfiHubLinkHost>,
         load: Option<Arc<FfiLoadWatch>>,
         agents: Option<Arc<crate::server::FfiAgentServer>>,
+        ports: Option<Arc<dyn FfiDevicePorts>>,
     ) -> Result<Arc<Self>, FfiHubLinkError> {
+        let lease = lease(&config, ports.is_some());
         let page = SocketAddr::from((Ipv4Addr::LOCALHOST, config.page_port));
         let mut connector_config = ConnectorConfig::new(config.hub, config.token, page);
         // The core and the programs around it share one version.
@@ -627,9 +857,82 @@ impl FfiHubLink {
         // Swift reports device changes as they happen (`devices_changed`).
         connector_config.device_poll_interval = None;
         connector_config.sessions = config.sessions;
+        connector_config.watching = config.watching;
+        if !config.service_tiers.is_empty() {
+            connector_config.tiers = tether_hub_link::mac::Tiers::parse(
+                &config.service_tiers.join(","),
+                "service_tiers",
+            )
+            .map_err(|message| FfiHubLinkError::Refused { message })?;
+        }
+        // The daemon reports what happens to its devices (`report_event`).
+        connector_config.reports_events = true;
         connector_config.load_watch = load.map(|load| load.watch.clone());
+        // Headers for an access proxy in front of the hub; `tether serve --hub-headers` names
+        // the file in the daemon's environment. It must be usable now, and is read again for
+        // each connection, keeping the last good headers when it no longer is.
+        connector_config.service_headers =
+            tether_hub_link::service_headers::HeaderFile::from_variable(
+                tether_hub_link::service_headers::HUB_VARIABLE,
+            )
+            .map_err(|message| FfiHubLinkError::Refused { message })?;
+        connector_config.components = components(
+            config.component_installs.as_deref(),
+            config.accept_android_licenses,
+            config.component_state_dir.as_deref(),
+        )
+        .map_err(|message| FfiHubLinkError::Refused { message })?;
         let _entered = runtime().enter();
-        let actions = Actions(host, agents.map(|server| server.tool_host()));
+        let tools = agents.map(|server| server.tool_host());
+        // Lab phones only for a Mac that serves agents: the hub then decides who may hold them.
+        let lab = match config
+            .lab_state_dir
+            .as_deref()
+            .filter(|_| tools.as_ref().is_some_and(|tools| tools.holds.is_some()))
+        {
+            Some(dir) => Some(
+                lab::Lab::start(dir, config.lab_auto_enroll, host.clone())
+                    .map_err(|message| FfiHubLinkError::Refused { message })?,
+            ),
+            None => None,
+        };
+        if lab.is_some() {
+            // Phones come and go without the Swift host noticing: read the inventory each check.
+            connector_config.device_poll_interval = Some(lab::CHECK_INTERVAL);
+        }
+        // Without the folder nothing would remember a build that was cut off, and the device
+        // would go to the next holder while the Mac's tools still finish it.
+        if lease.is_none() && tools.as_ref().is_some_and(|tools| tools.holds.is_some()) {
+            return Err(FfiHubLinkError::Refused {
+                message: NO_LEASE_FOLDER.into(),
+            });
+        }
+        let reporter = match (config.baseline_pool, config.baseline_pin) {
+            (Some(pool), Some(pin)) => {
+                let pool = std::path::PathBuf::from(pool);
+                let baseline =
+                    Baseline::load(&pool, &pin).map_err(|message| FfiHubLinkError::Refused {
+                        message: message.to_owned(),
+                    })?;
+                let sdk = report::android_sdk();
+                Some(Arc::new(Mutex::new(Reporter::new(
+                    pool,
+                    Some(baseline),
+                    sdk,
+                ))))
+            }
+            _ => None,
+        };
+        let actions = Actions(
+            host,
+            tools,
+            lease,
+            lab,
+            config.watching,
+            ports,
+            config.start_seconds,
+            reporter,
+        );
         let connector = Connector::start(connector_config, Arc::new(actions)).map_err(|error| {
             FfiHubLinkError::Refused {
                 message: error.to_string(),
@@ -653,6 +956,62 @@ impl FfiHubLink {
     pub fn devices_changed(&self) {
         if let Some(connector) = self.lock().as_ref() {
             connector.devices_changed();
+        }
+    }
+
+    /// Reports an event to the hub, such as `warmed` or `cleanup_unconfirmed` (the snake-case
+    /// names of `HostEventKind`), about device `device`, with a short code `reason` and a number
+    /// `count`, at `at` in seconds since 1970 or now. It waits, within a bound, while the link is
+    /// down; a name this version does not know is ignored. Never blocks.
+    pub fn report_event(
+        &self,
+        event: String,
+        device: Option<String>,
+        reason: Option<String>,
+        count: Option<u32>,
+        at: Option<i64>,
+    ) {
+        let Ok(kind) = serde_json::from_value::<tether_hub_link::protocol::HostEventKind>(
+            serde_json::Value::String(event),
+        ) else {
+            return;
+        };
+        if kind == tether_hub_link::protocol::HostEventKind::Unknown {
+            return;
+        }
+        let at = at.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+                })
+        });
+        if let Some(connector) = self.lock().as_ref() {
+            connector.report_event(tether_hub_link::protocol::HostEvent {
+                event: kind,
+                at,
+                device,
+                reason,
+                count,
+            });
+        }
+    }
+
+    /// Waits at most `timeout_ms` until the events reported so far were written to the hub, so
+    /// that a Mac about to stop still tells it how it ended. Returns whether they all went;
+    /// returns at once when the hub takes no events or the link is down.
+    pub async fn flush_events(&self, timeout_ms: u32) -> bool {
+        let outbox = self.lock().as_ref().map(Connector::event_outbox);
+        match outbox {
+            Some(outbox) => {
+                on_runtime(async move {
+                    outbox
+                        .drained(std::time::Duration::from_millis(u64::from(timeout_ms)))
+                        .await
+                })
+                .await
+            }
+            None => true,
         }
     }
 
@@ -722,9 +1081,17 @@ mod tests {
             }
         }
 
+        async fn agent_start_refusal(&self, _: String, _: String, _: bool) -> Option<String> {
+            None
+        }
+
         async fn end_agent_start(&self, _: String, _: String) {}
 
         async fn release_agent(&self, _: String, _: String) {}
+
+        async fn device_settled(&self, _: String) -> bool {
+            true
+        }
 
         async fn flow_video(
             &self,
@@ -750,6 +1117,10 @@ mod tests {
             }
         }
 
+        async fn capacity(&self) -> Option<crate::capacity::FfiMacCapacity> {
+            None
+        }
+
         async fn devices(&self) -> Vec<FfiHubDevice> {
             vec![FfiHubDevice {
                 id: "00000000-0000-0000-0000-00000000A001".into(),
@@ -757,12 +1128,14 @@ mod tests {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: Some("26.3".into()),
+                worker_image: None,
                 service_tier: None,
                 capabilities: (1 << 4) | (1 << 11),
                 state: "booted".into(),
                 session: Some(FfiHubSession {
                     id: "hold-1".into(),
                     installation: None,
+                    installation_event: None,
                     holder: FfiHubHolder::Member {
                         member: FfiFleetMember {
                             id: "m_1".into(),
@@ -778,6 +1151,7 @@ mod tests {
                 }),
                 model: Some("iPhone 17 Pro".into()),
                 unavailable_reason: None,
+                tags: vec!["ci".into()],
             }]
         }
 
@@ -827,6 +1201,14 @@ mod tests {
             None
         }
 
+        fn screen_previews(&self) -> bool {
+            false
+        }
+
+        async fn screen_preview(&self, _: String) -> Option<Vec<u8>> {
+            None
+        }
+
         fn status_changed(&self, status: FfiHubLinkStatus) {
             let _ = self.statuses.send(status);
         }
@@ -847,7 +1229,32 @@ mod tests {
             token: "thub_host_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
             page_port: 48632,
             sessions: true,
+            lease_folder: None,
+            lease_files: false,
+            lab_state_dir: None,
+            lab_auto_enroll: false,
+            service_tiers: Vec::new(),
+            watching: true,
+            start_seconds: 360,
+            component_installs: None,
+            accept_android_licenses: false,
+            component_state_dir: None,
+            baseline_pool: None,
+            baseline_pin: None,
         }
+    }
+
+    #[test]
+    fn component_installs_are_off_unless_named() {
+        // Only the choices that create nothing: another one writes Tether's record.
+        for off in [None, Some("off")] {
+            if let Some(options) = components(off, true, Some("/Users/someone/state")).unwrap() {
+                assert_eq!(options.policy, tether_components::Policy::Off);
+                assert!(!options.accept_android_licences);
+                assert!(options.tools.ps.is_none() && options.tools.sdk_root.is_none());
+            }
+        }
+        assert!(components(Some("everyone"), false, None).is_err());
     }
 
     #[test]
@@ -868,13 +1275,19 @@ mod tests {
     fn refuses_an_address_the_link_cannot_use() {
         let (statuses, _) = mpsc::unbounded_channel();
         let host = Arc::new(Recorder::new(statuses, false));
-        let error = FfiHubLink::start(config("http://fleet.example.com"), host.clone(), None, None)
-            .err()
-            .expect("plain HTTP off this Mac is refused");
+        let error = FfiHubLink::start(
+            config("http://fleet.example.com"),
+            host.clone(),
+            None,
+            None,
+            None,
+        )
+        .err()
+        .expect("plain HTTP off this Mac is refused");
         assert!(error.to_string().contains("https"), "{error}");
         let mut empty = config("https://fleet.example.com");
         empty.token = " ".into();
-        assert!(FfiHubLink::start(empty, host, None, None).is_err());
+        assert!(FfiHubLink::start(empty, host, None, None, None).is_err());
     }
 
     #[test]
@@ -886,6 +1299,7 @@ mod tests {
         let link = FfiHubLink::start(
             config(&format!("http://{}", socket.local_addr().unwrap())),
             Arc::new(Recorder::new(statuses, false)),
+            None,
             None,
             None,
         )
@@ -914,6 +1328,7 @@ mod tests {
             Arc::new(Recorder::new(statuses, false)),
             Some(FfiLoadWatch::start()),
             None,
+            None,
         )
         .unwrap();
         runtime().block_on(async {
@@ -940,10 +1355,18 @@ mod tests {
 
     #[test]
     fn native_inventory_features_match_the_public_vocabulary() {
-        use tether_hub_link::device_filter::{DEVICE_CAPABILITIES, DeviceCapabilities};
+        use tether_hub_link::device_filter::{ARM64_ONLY, DEVICE_CAPABILITIES, DeviceCapabilities};
+        assert_eq!(
+            super::with_abi(DeviceCapabilities::default(), "emulator").contains(ARM64_ONLY),
+            cfg!(target_arch = "aarch64")
+        );
+        assert!(!super::with_abi(DeviceCapabilities::default(), "simulator").contains(ARM64_ONLY));
         assert!(device_capabilities(0).is_empty());
         assert!(device_capabilities(1 << 31).is_empty());
-        for (bit, &name) in DEVICE_CAPABILITIES.iter().enumerate() {
+        let flags = DEVICE_CAPABILITIES
+            .iter()
+            .filter(|&&name| name != ARM64_ONLY);
+        for (bit, &name) in flags.enumerate() {
             assert_eq!(
                 device_capabilities(1 << bit),
                 DeviceCapabilities::from(vec![name.to_owned()])
@@ -955,8 +1378,17 @@ mod tests {
     fn passes_pairing_and_devices_through() {
         let (statuses, _) = mpsc::unbounded_channel();
         let recorder = Arc::new(Recorder::new(statuses.clone(), false));
-        let actions = Actions(recorder.clone(), None);
-        let refusing = Actions(Arc::new(Recorder::new(statuses, true)), None);
+        let actions = Actions(recorder.clone(), None, None, None, true, None, 360, None);
+        let refusing = Actions(
+            Arc::new(Recorder::new(statuses, true)),
+            None,
+            None,
+            None,
+            true,
+            None,
+            360,
+            None,
+        );
         runtime().block_on(async {
             assert_eq!(
                 actions
@@ -990,6 +1422,7 @@ mod tests {
             assert!(devices[0].capabilities.contains("ui_tree"));
             assert!(devices[0].capabilities.contains("logs"));
             assert!(!devices[0].capabilities.contains("rotation"));
+            assert_eq!(devices[0].tags, ["ci"]);
             // A session goes to the hub with its state named.
             let session = devices[0].session.as_ref().unwrap();
             assert_eq!(

@@ -13,6 +13,7 @@ async fn cancelled_waits_free_slots_and_never_decrement_a_replacement_host() {
     )
     .unwrap();
     let host = HostRecord {
+        drain_agents: false,
         id: "test".into(),
         name: "Test".into(),
         token_hash: "test".into(),
@@ -67,7 +68,7 @@ async fn cancelled_waits_free_slots_and_never_decrement_a_replacement_host() {
     assert!(lock(&shared.circuits).is_empty());
 }
 
-fn agent_hub() -> (tempfile::TempDir, Shared) {
+pub(super) fn agent_hub() -> (tempfile::TempDir, Shared) {
     let folder = tempfile::tempdir().unwrap();
     let shared = Shared::new(
         StateDir::open(folder.path()).unwrap(),
@@ -81,9 +82,13 @@ fn agent_hub() -> (tempfile::TempDir, Shared) {
     (folder, shared)
 }
 
-fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap<String, String>) {
+pub(super) fn agent_host(
+    shared: &Shared,
+    id: &str,
+) -> (mpsc::Receiver<HubMessage>, HashMap<String, String>) {
     let (sender, receiver) = mpsc::channel(4);
     let record = HostRecord {
+        drain_agents: false,
         id: id.into(),
         name: id.into(),
         token_hash: id.into(),
@@ -115,6 +120,7 @@ fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap
         .into(),
         platform: "iOS".into(),
         os_version: None,
+        worker_image: None,
         service_tier: None,
         capabilities: Default::default(),
         state: "booted".into(),
@@ -122,6 +128,8 @@ fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap
         start: None,
         model: None,
         unavailable_reason: None,
+        lab: None,
+        tags: Vec::new(),
     });
     shared.set_devices(id, connection, devices.into());
     (receiver, lock(&shared.hosts)[id].agent_revisions.clone())
@@ -603,6 +611,7 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         let mut rows = original.clone();
         rows[0].session = Some(tether_hub_link::protocol::SessionSummary {
             installation: None,
+            installation_event: None,
             id: None,
             holder: holder.into(),
             state: state.into(),
@@ -862,6 +871,7 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
         let (sender, receiver) = mpsc::channel(1);
         shared.attach_host(
             &HostRecord {
+                drain_agents: false,
                 id: "lab".into(),
                 name: "Lab".into(),
                 token_hash: "test".into(),
@@ -1080,6 +1090,49 @@ async fn releasing_slot_survives_inventory_withdrawal_but_not_host_replacement()
 }
 
 #[tokio::test]
+async fn clean_capture_needs_a_current_booted_disposable_agent_grant() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, _) = agent_host(&shared, "mac");
+    let (connection, mut devices) = {
+        let mut hosts = lock(&shared.hosts);
+        let worker = hosts.get_mut("mac").unwrap();
+        worker.single_use = true;
+        (worker.connection, worker.devices[..1].to_vec())
+    };
+    shared.set_devices("mac", connection, devices.clone());
+    let revision = lock(&shared.hosts)["mac"].agent_revisions["a"].clone();
+    let lease = shared.reserve_agent("mac", "a", &revision).unwrap();
+    assert!(!lease.disposable_qa());
+    let mut open = Box::pin(lease.open());
+    tokio::select! {
+        _ = &mut open => panic!("waiting for circuit"),
+        message = receiver.recv() => assert!(matches!(message, Some(HubMessage::OpenAgentCircuit { .. }))),
+    }
+    assert!(!lease.disposable_qa());
+    devices[0].session = Some(tether_hub_link::protocol::SessionSummary {
+        id: Some("original".into()),
+        installation: None,
+        installation_event: None,
+        holder: HOLDER_AGENT.into(),
+        state: "held".into(),
+        member: None,
+        since: now(),
+        until: None,
+    });
+    for (power, expected) in [("shutdown", false), ("booted", true)] {
+        devices[0].state = power.into();
+        shared.set_devices("mac", connection, devices.clone());
+        assert_eq!(lease.disposable_qa(), expected);
+    }
+    lock(&shared.hosts).get_mut("mac").unwrap().single_use = false;
+    assert!(!lease.disposable_qa());
+    lock(&shared.hosts).get_mut("mac").unwrap().single_use = true;
+    devices[0].session.as_mut().unwrap().id = Some("replacement".into());
+    shared.set_devices("mac", connection, devices);
+    assert!(!lease.disposable_qa());
+}
+
+#[tokio::test]
 async fn dispatched_agent_stops_when_the_mac_reports_another_owner() {
     for (observed, successor) in [
         (false, Some("member")),
@@ -1099,6 +1152,7 @@ async fn dispatched_agent_stops_when_the_mac_reports_another_owner() {
         let mut rows = lock(&shared.hosts)["one"].devices.clone();
         let session = |holder: &str, id: &str| tether_hub_link::protocol::SessionSummary {
             installation: None,
+            installation_event: None,
             id: Some(id.into()),
             holder: holder.into(),
             state: "held".into(),
@@ -1134,6 +1188,7 @@ async fn member_confirmation_requires_current_mac_unique_device_and_live_roster(
     {
         let mut registry = lock(&shared.registry);
         registry.fleet.hosts.push(HostRecord {
+            drain_agents: false,
             id: "mac".into(),
             name: "mac".into(),
             token_hash: "mac".into(),
@@ -1153,6 +1208,7 @@ async fn member_confirmation_requires_current_mac_unique_device_and_live_roster(
     rows[0].session = Some(SessionSummary {
         id: Some("owner".into()),
         installation: None,
+        installation_event: None,
         state: SESSION_HELD.into(),
         holder: HOLDER_MEMBER.into(),
         member: Some(MemberRef {
@@ -1891,6 +1947,7 @@ async fn pending_circuit_rejects_changed_device_or_new_owner_before_the_waiter_r
                 since: now(),
                 until: None,
                 installation: None,
+                installation_event: None,
             });
         }
         shared.set_devices("one", connection, rows.clone());
@@ -2013,4 +2070,63 @@ async fn inspection_requires_a_booted_guest_before_dispatch_and_pending_claim() 
     assert!(wait.cold);
     assert!(shared.control_current("one", connection, &client.try_recv().unwrap()));
     assert!(shared.claim_circuit(&wait.circuit, "one").is_ok());
+}
+
+#[tokio::test]
+async fn drain_stops_queued_and_reserved_work_without_extending_the_wait() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, one) = agent_host(&shared, "one");
+    let (_other, two) = agent_host(&shared, "two");
+    let held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut waiting = Box::pin(shared.wait_agent("one", "a", &one["a"], "ci", deadline));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("granted while held"),
+        _ = std::future::ready(()) => {}
+    }
+    let pause = |drain| {
+        let mut hosts = lock(&shared.hosts);
+        let host = hosts.get_mut("one").unwrap();
+        host.drain_agents = drain;
+        host.queue.refresh();
+    };
+    pause(true);
+    assert!(matches!(held.open().await, Err(CircuitError::Busy)));
+    drop(held);
+    assert!(matches!(
+        shared.reserve_inspection("one", "b", &one["b"]),
+        Err(CircuitError::Busy)
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(15), &mut waiting)
+            .await
+            .is_err()
+    );
+    assert!(receiver.try_recv().is_err());
+    let choices = [
+        ("one", "b", one["b"].as_str()),
+        ("two", "a", two["a"].as_str()),
+    ];
+    let (_, alternate) = shared
+        .wait_any(choices.into_iter(), "qa", deadline)
+        .await
+        .unwrap();
+    assert_eq!(alternate.host, "two");
+    assert!(matches!(
+        shared
+            .wait_agent(
+                "one",
+                "b",
+                &one["b"],
+                "qa",
+                tokio::time::Instant::now() + Duration::from_millis(10)
+            )
+            .await,
+        Err(CircuitError::QueueExpired)
+    ));
+    pause(false);
+    let lease = waiting.await.unwrap();
+    assert_eq!(lease.host, "one");
+    assert!(receiver.try_recv().is_err());
 }

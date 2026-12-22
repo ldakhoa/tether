@@ -70,12 +70,12 @@ fn rejects_inconsistent_images_and_does_not_return_host_failure_text() {
     ] {
         assert_eq!(screen.payload(reply).unwrap_err(), INVALID);
     }
-    let (status, detail) = screen
+    let (status, code, detail) = screen
         .payload(Reply::Failed {
             message: "private".into(),
         })
         .unwrap_err();
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!((status, code), (StatusCode::BAD_GATEWAY, Code::BadGateway));
     assert!(!detail.contains("private"));
 }
 

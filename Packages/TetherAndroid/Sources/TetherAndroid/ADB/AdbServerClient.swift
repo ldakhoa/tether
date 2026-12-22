@@ -109,7 +109,7 @@ final class AdbServerClient: Sendable {
         if let raw = environment["ANDROID_ADB_SERVER_PORT"], let parsed = Int(raw), (1...65535).contains(parsed) {
             return parsed
         }
-        return 5037
+        return AndroidToolPorts.adbServer
     }
 
     /// True if an ADB server is already listening or an executable `adb` binary can start one.

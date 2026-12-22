@@ -1,0 +1,492 @@
+//! The limits a hub applies while it runs (`settings.json`): queue depth, devices per account,
+//! the idle limit sent to a Mac, and the file being followed without losing a hold.
+use super::circuit_tests::{agent_host, agent_hub};
+use super::*;
+use crate::settings::{Applied, Limits};
+use std::future::Future;
+
+/// Polls `future` once and fails when it is already done: it must be waiting.
+async fn parked<F: Future + Unpin>(future: &mut F) {
+    tokio::select! {
+        biased;
+        _ = future => panic!("expected to wait, but it finished"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+fn deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(30)
+}
+
+#[tokio::test]
+async fn the_waiting_lists_follow_the_limits_as_they_change() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        queue_per_mac: 2,
+        queue_per_account: 1,
+        ..Limits::default()
+    });
+    let _held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let mut first = Box::pin(shared.wait_agent("one", "a", &one["a"], "p", deadline()));
+    parked(&mut first).await;
+    // One account may have one request waiting.
+    assert!(matches!(
+        shared
+            .wait_agent("one", "a", &one["a"], "p", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    let mut second = Box::pin(shared.wait_agent("one", "a", &one["a"], "q", deadline()));
+    parked(&mut second).await;
+    // The Mac's list is full at two.
+    assert!(matches!(
+        shared
+            .wait_agent("one", "a", &one["a"], "r", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    // A change of the limit applies to the next request and removes nobody who waits.
+    shared.set_limits(Limits {
+        queue_per_mac: 3,
+        queue_per_account: 2,
+        ..Limits::default()
+    });
+    let mut third = Box::pin(shared.wait_agent("one", "a", &one["a"], "p", deadline()));
+    parked(&mut third).await;
+    shared.set_limits(Limits {
+        queue_per_mac: 1,
+        queue_per_account: 1,
+        ..Limits::default()
+    });
+    assert!(matches!(
+        shared
+            .wait_agent("one", "a", &one["a"], "s", deadline())
+            .await,
+        Err(CircuitError::Busy)
+    ));
+    parked(&mut first).await;
+    parked(&mut second).await;
+}
+
+#[tokio::test]
+async fn an_account_holds_no_more_devices_than_its_limit_over_all_macs() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    shared.set_limits(Limits {
+        devices_per_account: Some(2),
+        ..Limits::default()
+    });
+    let first = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    let _second = shared
+        .reserve_agent_for("two", "a", &two["a"], Some("alice"))
+        .unwrap();
+    assert!(matches!(
+        shared.reserve_agent_for("one", "b", &one["b"], Some("alice")),
+        Err(CircuitError::AccountFull)
+    ));
+    // Another account is not held back, and neither is a request that names no account.
+    let _bob = shared
+        .reserve_agent_for("one", "b", &one["b"], Some("bob"))
+        .unwrap();
+    assert!(shared.reserve_agent("two", "b", &two["b"]).is_ok());
+    // Letting one go makes room at once.
+    drop(first);
+    assert!(
+        shared
+            .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn lowering_the_device_limit_never_ends_a_hold() {
+    let (_folder, shared) = agent_hub();
+    let (_link, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        devices_per_account: Some(2),
+        ..Limits::default()
+    });
+    let first = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    let second = shared
+        .reserve_agent_for("one", "b", &one["b"], Some("alice"))
+        .unwrap();
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    assert!(!first.disconnected.is_cancelled());
+    assert!(!second.disconnected.is_cancelled());
+    drop(first);
+    // Still over the new limit with one device, so no third.
+    assert!(matches!(
+        shared.reserve_agent_for("one", "a", &one["a"], Some("alice")),
+        Err(CircuitError::AccountFull)
+    ));
+    drop(second);
+    assert!(
+        shared
+            .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_request_over_the_device_limit_stays_queued_and_blocks_no_other_account() {
+    let (_folder, shared) = agent_hub();
+    let (_link, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let held = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    // Device b is free, but alice holds her one: she waits, with a place in the queue.
+    let mut waiting = Box::pin(shared.wait_agent("one", "b", &one["b"], "alice", deadline()));
+    parked(&mut waiting).await;
+    // Another account takes b although alice's request is queued for it, and one behind her too.
+    let mut behind = Box::pin(shared.wait_agent("one", "b", &one["b"], "bob", deadline()));
+    let bob = tokio::time::timeout(Duration::from_secs(2), &mut behind)
+        .await
+        .expect("bob waits for nobody")
+        .unwrap();
+    parked(&mut waiting).await;
+    drop(bob);
+    parked(&mut waiting).await;
+    // Alice's request goes through once she has room.
+    drop(held);
+    let lease = tokio::time::timeout(Duration::from_secs(2), &mut waiting)
+        .await
+        .expect("alice's request is granted when her device is let go")
+        .unwrap();
+    drop(lease);
+}
+
+#[tokio::test]
+async fn a_raised_device_limit_lets_waiting_requests_in_without_a_release() {
+    let (_folder, shared) = agent_hub();
+    let (_link, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let _held = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    let mut waiting = Box::pin(shared.wait_agent("one", "b", &one["b"], "alice", deadline()));
+    parked(&mut waiting).await;
+    shared.set_limits(Limits {
+        devices_per_account: Some(2),
+        ..Limits::default()
+    });
+    // The settings file's follower wakes the queues; the test does what it does.
+    for host in lock(&shared.hosts).values() {
+        host.queue.refresh();
+    }
+    tokio::time::timeout(Duration::from_secs(2), &mut waiting)
+        .await
+        .expect("the raised limit lets the request in")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_ordinary_end_of_a_hold_wakes_the_waiting_requests_of_its_account() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let held = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    let mut waiting = Box::pin(shared.wait_agent("two", "a", &two["a"], "alice", deadline()));
+    parked(&mut waiting).await;
+    // `disconnect_device` replaces the slot first; the device still counts until the Mac has
+    // let it go, so the account has no room yet.
+    assert!(held.begin_release());
+    parked(&mut waiting).await;
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(2), &mut waiting)
+        .await
+        .expect("letting the device go lets the account's next request in")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_mac_that_goes_away_wakes_the_waiting_requests_of_the_accounts_it_held() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let held = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    let connection = held.connection;
+    let mut waiting = Box::pin(shared.wait_agent("two", "a", &two["a"], "alice", deadline()));
+    parked(&mut waiting).await;
+    shared.disconnect_host("one", connection);
+    tokio::time::timeout(Duration::from_secs(2), &mut waiting)
+        .await
+        .expect("a Mac that is gone holds nothing for its account")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_mac_that_connects_again_wakes_the_waiting_requests_of_the_accounts_it_held() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let held = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    let mut waiting = Box::pin(shared.wait_agent("two", "a", &two["a"], "alice", deadline()));
+    parked(&mut waiting).await;
+    // The new connection takes the place of the old one, which is never disconnected by itself.
+    let (_again, _) = agent_host(&shared, "one");
+    assert!(held.disconnected.is_cancelled());
+    tokio::time::timeout(Duration::from_secs(2), &mut waiting)
+        .await
+        .expect("the holds of the connection it replaced are over")
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_device_offered_while_the_account_is_full_is_taken_once_it_has_room() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let own = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+        .unwrap();
+    // Another account holds the only device the request waits for.
+    let _other = shared
+        .reserve_agent_for("one", "b", &one["b"], Some("bob"))
+        .unwrap();
+    let choices = [("one", "b", one["b"].as_str())];
+    let mut group = shared.wait_any(choices.into_iter(), "alice", deadline());
+    parked(&mut group).await;
+    group.probe_idle(("two", "a", &two["a"]));
+    parked(&mut group).await;
+    assert!(
+        !lock(&shared.hosts)["two"].queue.pending("a"),
+        "a probe takes no place in the queue"
+    );
+    drop(own);
+    let (index, _lease) = tokio::time::timeout(Duration::from_secs(5), group)
+        .await
+        .expect("the idle device is tried again")
+        .unwrap();
+    assert_eq!(index, 1);
+}
+
+#[tokio::test]
+async fn a_request_held_back_by_its_accounts_limit_is_not_counted_ahead_of_others() {
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let _alice = shared
+        .reserve_agent_for("one", "b", &one["b"], Some("alice"))
+        .unwrap();
+    let _bob = shared
+        .reserve_agent_for("one", "a", &one["a"], Some("bob"))
+        .unwrap();
+    let tickets = [(); 2].map(|()| Arc::new(tokio::sync::Notify::new()));
+    let wait = |who: &'static str, ticket: usize| {
+        Box::pin(shared.wait_with_ticket(
+            "one",
+            "a",
+            &one["a"],
+            who,
+            deadline(),
+            tickets[ticket].clone(),
+            Rank::new(0),
+        ))
+    };
+    let mut held_back = wait("alice", 0);
+    parked(&mut held_back).await;
+    let mut next = wait("carol", 1);
+    parked(&mut next).await;
+    assert_eq!(shared.queue_position("one", "a", &tickets[0]), Some(1));
+    assert_eq!(shared.queue_position("one", "a", &tickets[1]), Some(1));
+}
+
+#[test]
+fn the_last_free_place_goes_to_one_of_two_requests_made_at_once() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let (_folder, shared) = agent_hub();
+    let (_one_link, one) = agent_host(&shared, "one");
+    let (_two_link, two) = agent_host(&shared, "two");
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    for _ in 0..100 {
+        let barrier = std::sync::Barrier::new(2);
+        let granted = std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                barrier.wait();
+                shared
+                    .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+                    .ok()
+            });
+            let right = scope.spawn(|| {
+                barrier.wait();
+                shared
+                    .reserve_agent_for("two", "a", &two["a"], Some("alice"))
+                    .ok()
+            });
+            [left.join().unwrap(), right.join().unwrap()]
+        });
+        assert_eq!(
+            granted.iter().flatten().count(),
+            1,
+            "exactly one of two simultaneous requests gets the last place"
+        );
+    }
+}
+
+fn events(shared: &Shared, name: &str) -> usize {
+    shared.notices.events.snapshot()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["event"] == name)
+        .count()
+}
+
+fn write_settings(shared: &Shared, pairs: &[(&str, &str)]) {
+    crate::settings::update(&shared.state, |values| {
+        values.clear();
+        for (key, value) in pairs {
+            values.insert((*key).to_owned(), (*value).to_owned());
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_settings_file_is_followed_while_a_hold_runs_and_a_bad_file_keeps_the_limits() {
+    let (folder, shared) = agent_hub();
+    let (_receiver, one) = agent_host(&shared, "one");
+    let held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    shared.follow_settings();
+    assert_eq!(shared.limits(), Limits::default());
+
+    write_settings(&shared, &[("queue-per-mac", "1"), ("lease-max", "2h")]);
+    shared.follow_settings();
+    assert_eq!(shared.limits().queue_per_mac, 1);
+    assert_eq!(shared.limits().lease_max, 7200);
+    assert_eq!(events(&shared, "config.reloaded"), 1);
+    // The hold goes on, and nobody else gets the device.
+    assert!(!held.disconnected.is_cancelled());
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &one["a"]),
+        Err(CircuitError::Busy)
+    ));
+
+    // A file that is refused changes nothing, and is told once however often it is looked at.
+    let path = crate::settings::path(folder.path());
+    std::fs::write(&path, "{").unwrap();
+    shared.follow_settings();
+    shared.follow_settings();
+    assert_eq!(shared.limits().queue_per_mac, 1);
+    assert_eq!(events(&shared, "config.failed"), 1);
+
+    // Putting back what was there is told too, so the last event is not the failure.
+    std::fs::remove_file(&path).unwrap();
+    write_settings(&shared, &[("queue-per-mac", "1"), ("lease-max", "2h")]);
+    shared.follow_settings();
+    shared.follow_settings();
+    assert_eq!(shared.limits().queue_per_mac, 1);
+    assert_eq!(events(&shared, "config.reloaded"), 2);
+
+    // A good file again takes over, and a change that lowers a limit leaves the hold alone.
+    write_settings(&shared, &[("queue-per-mac", "8")]);
+    shared.follow_settings();
+    assert_eq!(shared.limits().queue_per_mac, 8);
+    assert_eq!(
+        shared.limits().lease_max,
+        3600,
+        "a key removed from the file is its default"
+    );
+    assert!(!held.disconnected.is_cancelled());
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_limit_given_by_an_option_or_a_variable_is_not_moved_by_the_file() {
+    let (_folder, shared) = agent_hub();
+    let pinned = Limits {
+        queue_per_mac: 5,
+        ..Limits::default()
+    };
+    shared.apply_settings(Applied {
+        limits: pinned,
+        pinned: [("queue-per-mac", "5".to_owned())].into(),
+        ..Default::default()
+    });
+    write_settings(
+        &shared,
+        &[("queue-per-mac", "2"), ("queue-per-account", "3")],
+    );
+    shared.follow_settings();
+    assert_eq!(shared.limits().queue_per_mac, 5, "the option stays");
+    assert_eq!(
+        shared.limits().queue_per_account,
+        3,
+        "the file moves the others"
+    );
+}
+
+#[tokio::test]
+async fn a_mac_is_told_the_idle_limit_only_when_it_says_it_understands_it() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        lease_idle: 90,
+        ..Limits::default()
+    });
+    let idle_in = |message: HubMessage| match message {
+        HubMessage::OpenAgentCircuit { idle_seconds, .. } => idle_seconds,
+        other => panic!("unexpected {other:?}"),
+    };
+    // An older Mac does not list the feature: it gets the message it always got.
+    {
+        let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        let _wait = lease.dispatch(None).unwrap();
+        assert_eq!(idle_in(receiver.try_recv().unwrap()), None);
+    }
+    lock(&shared.hosts).get_mut("one").unwrap().lease_idle = true;
+    {
+        let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        let _wait = lease.dispatch(None).unwrap();
+        assert_eq!(idle_in(receiver.try_recv().unwrap()), Some(90));
+    }
+}

@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use super::{Case, Flow};
 use crate::devices::Row;
-use crate::http_client::{HttpClient, HubError, SCREENSHOT_LIMIT};
+use crate::http_client::{HttpClient, SCREENSHOT_LIMIT};
+use crate::problem::Problem;
 use crate::remote_connect::RemoteUrl;
 use crate::render;
 use crate::session::exit;
@@ -58,7 +59,7 @@ pub enum Reporting {
 }
 
 impl Reporting {
-    fn after(error: &HubError) -> Self {
+    fn after(error: &Problem) -> Self {
         match error.status {
             Some(401) => Self::TokenRefused,
             Some(403) => Self::TokenNotAllowed,
@@ -273,7 +274,7 @@ impl Run {
     ) -> Result<Self, (Reporting, String)> {
         body["heartbeat"] = json!(true);
         let bytes = client
-            .post_hub_checked(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)
+            .post_hub(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)
             .map_err(|error| (Reporting::after(&error), error.into()))?;
         let failed = |message: &str| (Reporting::Failed, message.to_owned());
         let response: Value =
@@ -602,6 +603,9 @@ impl Recording {
             }
             if !run.private && !step.evidence.expectations.is_empty() {
                 entry["expectations"] = json!(step.evidence.expectations);
+                if !step.evidence.remove_lines.is_empty() {
+                    entry["removeLines"] = json!(step.evidence.remove_lines);
+                }
             }
             entry
         }).collect();

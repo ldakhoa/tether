@@ -1,20 +1,21 @@
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tether_core::tools::{Tool, call::exact_app_id};
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::device_filter::DeviceFilter;
-use tether_hub_link::{HubAddress, agent::build, dial::Dialer};
+use tether_hub_link::{HubAddress, agent::build, dial::Dialer, refusal::Code};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use super::{Bindings, Flow, format::Action, replay};
 use crate::{
-    devices::Row, fleet_mcp::devices::valid_session, http_client::HttpClient, spec::Parsed,
+    devices::Row, fleet_mcp::devices::valid_session, http_client::HttpClient, problem::Problem,
+    spec::Parsed,
 };
 
 pub(super) struct Build {
@@ -25,14 +26,17 @@ pub(super) struct Build {
 }
 
 impl Build {
-    fn fetch(client: &HttpClient, id: i64, install: bool) -> Result<Self, String> {
+    fn fetch(client: &HttpClient, id: i64, install: bool) -> Result<Self, Problem> {
         let bytes = client
             .get_hub(
                 &format!("/api/v1/builds/{id}"),
                 "application/json",
                 1024 * 1024,
             )
-            .map_err(|error| format!("cannot verify build {id}: {error}"))?;
+            .map_err(|error| {
+                let message = format!("cannot verify build {id}: {error}");
+                error.with_message(message)
+            })?;
         let entry: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid build metadata")?;
         let bundle = entry["bundle_id"]
             .as_str()
@@ -69,18 +73,27 @@ pub(super) struct Selection {
     pub alternatives: Vec<Selection>,
     pub row: Row,
     pub revision: Option<String>,
+    /// The longest one start may take on the device's Mac, in seconds.
+    pub start_seconds: u64,
 }
 
 pub(super) struct Fleet {
     pub stop: CancellationToken,
     pub dialer: Dialer,
+    /// The person was told once that the hub has no use for `--meta`.
+    told_ignored: AtomicBool,
     pub token: String,
     pub build: Option<Build>,
     pub parallel: Option<usize>,
     pub admission_timeout: Duration,
     pub queue_seconds: Option<u64>,
     pub service_tier: Option<ServiceTier>,
+    /// Leave out devices that have one service tier only, when another is asked for.
+    strict_tier: bool,
     pub live: bool,
+    pub requires_ios: bool,
+    /// The steps of the flows that need a Mac with `app_control_v1`, named for the person.
+    pub app_control: Vec<&'static str>,
     client: HttpClient,
     platform: Option<String>,
     constraints: DeviceFilter,
@@ -98,6 +111,10 @@ pub(super) struct Signals {
 
 impl Signals {
     pub fn listen(fleet: &Fleet) -> std::io::Result<Self> {
+        Self::for_command(fleet.stop.clone())
+    }
+
+    pub fn for_command(stop: CancellationToken) -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -109,7 +126,6 @@ impl Signals {
                 signal(SignalKind::terminate())?,
             )
         };
-        let stop = fleet.stop.clone();
         let exit = Arc::new(AtomicI32::new(0));
         let code = exit.clone();
         runtime.spawn(async move {
@@ -138,6 +154,9 @@ impl Signals {
     }
 }
 
+/// Said when devices matched and none of them can start with the tier the run asks for.
+const NO_TIER: &str = "service_tier_unavailable: no matching fleet device starts with the requested --service-tier; leave the option out or choose another tier (devices explain --service-tier says which devices take it)";
+
 fn safe_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
@@ -147,7 +166,7 @@ impl Fleet {
         parsed: &Parsed,
         token: Option<&str>,
         run_token: Option<&str>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, Problem> {
         let mut fields = serde_json::Map::new();
         for (option, field) in [
             (super::KIND, "kind"),
@@ -155,10 +174,11 @@ impl Fleet {
             (super::MIN_OS, "minOs"),
             (super::MAX_OS, "maxOs"),
             (super::CAPABILITIES, "capabilities"),
+            (super::TAG, "tag"),
         ] {
             if let Some(text) = parsed.value(option.long) {
                 if parsed.values(option.long).len() != 1 || parsed.value("hub").is_none() {
-                    return Err(format!("pass --{} once with --hub", option.long));
+                    return Err(format!("pass --{} once with --hub", option.long).into());
                 }
                 fields.insert(field.to_owned(), Value::String(text.into()));
             }
@@ -174,13 +194,15 @@ impl Fleet {
                 "admission-timeout",
                 "service-tier",
                 "keep",
+                "strict-tier",
                 "platform",
                 "no-record",
                 "share-video",
                 "allow-clear-state",
+                super::META.long,
             ] {
                 if parsed.has(option) || parsed.value(option).is_some() {
-                    return Err(format!("--{option} requires --hub"));
+                    return Err(format!("--{option} requires --hub").into());
                 }
             }
             return Ok(None);
@@ -203,7 +225,7 @@ impl Fleet {
             "keep",
         ] {
             if parsed.values(option).len() > 1 {
-                return Err(format!("pass --{option} only once with --hub"));
+                return Err(format!("pass --{option} only once with --hub").into());
             }
         }
         if parsed.connection_url.is_some()
@@ -277,7 +299,10 @@ impl Fleet {
         }
         let admission_timeout = parsed
             .value("admission-timeout")
-            .unwrap_or("600")
+            .map_or_else(
+                || crate::defaults::ADMISSION_SECONDS.to_string(),
+                str::to_owned,
+            )
             .parse::<f64>()
             .ok()
             .filter(|seconds| *seconds == 0.0 || (0.001..=86_400.0).contains(seconds))
@@ -295,13 +320,23 @@ impl Fleet {
                 Some(ServiceTier::new(name, features)?)
             }
         };
+        let strict_tier = parsed.has("strict-tier");
+        if strict_tier
+            && !service_tier
+                .as_ref()
+                .is_some_and(|tier| tier.name() != "stock")
+        {
+            return Err("--strict-tier requires --service-tier lean or slim".into());
+        }
         let queue_seconds = parsed.value("queue-seconds").map(|text| {
             text.parse::<u64>().ok().filter(|n| parallel.is_some() && (1..=300).contains(n) && *n <= admission_timeout.as_secs())
                 .ok_or("--queue-seconds requires --parallel and 1 to 300 seconds within --admission-timeout")
         }).transpose()?;
         let client = HttpClient::hub(raw, "--hub", token)?;
-        let dialer = Dialer::new(HubAddress::parse(raw).map_err(|error| error.to_string())?)
-            .map_err(|_| "cannot initialize fleet transport")?;
+        let dialer = Dialer::for_fleet(HubAddress::parse(raw).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+            .with_metadata(&super::meta(parsed)?)
+            .for_flow();
         let build = build_id
             .map(|id| Build::fetch(&client, id, !parsed.has("no-install")))
             .transpose()?;
@@ -317,6 +352,7 @@ impl Fleet {
             mac: parsed.value("mac").map(str::to_owned),
             stop: CancellationToken::new(),
             dialer,
+            told_ignored: AtomicBool::new(false),
             token: token.ok_or("missing device token")?.into(),
             client,
             build,
@@ -324,16 +360,30 @@ impl Fleet {
             admission_timeout,
             queue_seconds,
             service_tier,
+            strict_tier,
             platform: platform.map(str::to_owned),
             name: name.map(str::to_owned),
             session: session.map(str::to_owned),
             allow_clear: session.is_some() || parsed.has("allow-clear-state"),
             live: parsed.has("share-live"),
+            requires_ios: false,
+            app_control: Vec::new(),
         }))
+    }
+
+    /// After a claim: says once in a run that the hub has no use for the metadata.
+    pub fn note_metadata(&self) {
+        if self.dialer.metadata_ignored() && !self.told_ignored.swap(true, Ordering::Relaxed) {
+            diagnostic!("{}", tether_hub_link::metadata::IGNORED_NOTE);
+        }
     }
 
     pub fn bundle(&self) -> Option<&str> {
         self.build.as_ref().map(|build| build.bundle.as_str())
+    }
+
+    pub fn build_platform(&self) -> Option<&str> {
+        self.build.as_ref().map(|build| build.platform.as_str())
     }
 
     pub fn skip(&self, index: usize, flow: &Flow) -> bool {
@@ -355,21 +405,46 @@ impl Fleet {
         false
     }
 
-    pub fn validate(&self, flow: &Flow, secrets: &Bindings) -> Result<(), String> {
-        if !self.allow_clear && flow.clear_targets().next().is_some() {
-            return Err("fleet clear_state requires --session or --allow-clear-state".into());
+    pub fn validate(&mut self, flow: &Flow, secrets: &Bindings) -> Result<(), String> {
+        if flow.has_launch_variables() {
+            if self.platform.as_deref() == Some("android")
+                || self
+                    .build
+                    .as_ref()
+                    .is_some_and(|build| build.platform != "ios")
+            {
+                return Err("Launch variables require an iOS simulator. No steps ran.".into());
+            }
+            self.platform = Some("ios".into());
+            self.requires_ios = true;
+        }
+        for step in flow.app_control_steps() {
+            if !self.app_control.contains(&step) {
+                self.app_control.push(step);
+            }
+        }
+        if flow.clear_targets().next().is_some() {
+            if !self.allow_clear {
+                return Err("fleet clear_state requires --session or --allow-clear-state".into());
+            }
+            if self.build.as_ref().is_some_and(|b| !b.install) {
+                return Err("A clean run of a library build needs a verified installation. Remove --no-install or choose an app without --build.".into());
+            }
         }
         replay::validate_fleet(flow, secrets)
     }
 
-    pub fn devices(&self, count: usize) -> Result<Vec<Selection>, String> {
+    pub fn devices(&self, count: usize) -> Result<Vec<Selection>, Problem> {
         if self.stop.is_cancelled() {
             return Err("Fleet run cancelled.".into());
         }
         let bytes = self
             .client
             .get_hub("/api/v1/devices", "application/json", 4 * 1024 * 1024)
-            .map_err(|error| format!("cannot list fleet devices: {error}"))?;
+            .map_err(|error| {
+                let message = format!("cannot list fleet devices: {error}");
+                error.with_message(message)
+            })?;
         self.select_devices(&bytes, count, &HashSet::new(), false)
     }
 
@@ -377,7 +452,7 @@ impl Fleet {
         &self,
         count: usize,
         excluded: &HashSet<String>,
-    ) -> Result<Vec<Selection>, String> {
+    ) -> Result<Vec<Selection>, Problem> {
         self.refresh_candidates(count, excluded, false).await
     }
 
@@ -386,12 +461,32 @@ impl Fleet {
         count: usize,
         excluded: &HashSet<String>,
         idle_only: bool,
-    ) -> Result<Vec<Selection>, String> {
+    ) -> Result<Vec<Selection>, Problem> {
         let bytes = self
             .client
             .get_hub_async("/api/v1/devices", "application/json", 4 * 1024 * 1024)
             .await?;
         self.select_devices(&bytes, count, excluded, idle_only)
+    }
+
+    /// Whether `entry` can be used for a run with `--service-tier`: its Mac starts that tier, or
+    /// it has one tier only and the run accepts that (no `--strict-tier`).
+    fn takes_tier(&self, entry: &Device) -> bool {
+        let Some(tier) = &self.service_tier else {
+            return true;
+        };
+        let chooses = entry.kind == "simulator"
+            && ServiceTier::supported(
+                &entry.platform,
+                entry.os_version.as_deref().unwrap_or_default(),
+            );
+        if !chooses {
+            return !self.strict_tier;
+        }
+        entry
+            .service_tiers
+            .as_ref()
+            .is_none_or(|accepted| accepted.iter().any(|name| name == tier.name()))
     }
 
     fn select_devices(
@@ -400,7 +495,7 @@ impl Fleet {
         count: usize,
         excluded: &HashSet<String>,
         idle_only: bool,
-    ) -> Result<Vec<Selection>, String> {
+    ) -> Result<Vec<Selection>, Problem> {
         let listing: Listing =
             serde_json::from_slice(bytes).map_err(|_| "invalid fleet device list")?;
         let platform = self
@@ -411,6 +506,10 @@ impl Fleet {
         let mut ids = HashSet::new();
         let mut candidates = Vec::new();
         let mut named = false;
+        // Whether a device was left out only because someone has it.
+        let mut taken = false;
+        // Devices left out only because their Mac or system does not take the service tier.
+        let mut other_tier = false;
         for entry in listing.items {
             if !valid_session(&entry.session_id)
                 || entry
@@ -455,6 +554,12 @@ impl Fleet {
             {
                 continue;
             }
+            if !self
+                .constraints
+                .matches_statement(&json!({"tags": entry.tags}))
+            {
+                continue;
+            }
             if !self.constraints.matches_metadata(
                 Some(&entry.platform),
                 Some(&entry.kind),
@@ -469,13 +574,25 @@ impl Fleet {
                 ("emulator", "android" | "Android") => "android",
                 _ => continue,
             };
-            if (idle_only && (entry.busy || entry.host_over_limit))
-                || platform.is_some_and(|expected| expected != family)
+            if platform.is_some_and(|expected| expected != family)
                 || !matches!(entry.state.as_str(), "booted" | "shutdown")
+            {
+                continue;
+            }
+            if (idle_only && (entry.busy || entry.host_over_limit))
                 || (self.queue_seconds.is_none()
                     && (self.parallel.is_some() || self.local)
                     && entry.busy)
             {
+                if self.takes_tier(&entry) {
+                    taken = true;
+                } else {
+                    other_tier = true;
+                }
+                continue;
+            }
+            if !self.takes_tier(&entry) {
+                other_tier = true;
                 continue;
             }
             candidates.push(entry);
@@ -484,10 +601,19 @@ impl Fleet {
             if self.queue_seconds.is_some() {
                 return Ok(Vec::new());
             }
-            return Err(
-                "no matching fleet device available; check the platform, state and selection"
-                    .into(),
-            );
+            return Err(if taken {
+                Problem::new(
+                    Code::DeviceBusy,
+                    "no matching fleet device available: every match is busy",
+                )
+            } else if other_tier {
+                Problem::new(Code::ServiceTierUnavailable, NO_TIER)
+            } else {
+                Problem::new(
+                    Code::NoSuchDevice,
+                    "no matching fleet device available; check the platform, state and selection",
+                )
+            });
         }
         if self.local && self.session.is_none() && self.name.is_none() && platform.is_some() {
             if candidates
@@ -507,7 +633,10 @@ impl Fleet {
         } else if candidates.len() != 1 {
             return Err("multiple matching fleet devices; use --session or --device".into());
         } else if candidates[0].busy {
-            return Err("the fleet device is busy; wait for it to be released".into());
+            return Err(Problem::new(
+                Code::DeviceBusy,
+                "the fleet device is busy; wait for it to be released",
+            ));
         }
         Ok(candidates
             .into_iter()
@@ -515,6 +644,9 @@ impl Fleet {
                 host: entry.host,
                 alternatives: Vec::new(),
                 revision: entry.revision,
+                start_seconds: entry
+                    .start_seconds
+                    .unwrap_or(tether_hub_link::capacity::START_SECONDS),
                 row: Row {
                     id: entry.session_id,
                     name: entry.display_name,
@@ -559,6 +691,13 @@ struct Device {
     model: Option<String>,
     #[serde(default)]
     capabilities: Vec<Value>,
+    /// The tags the Mac gives the device; none from a hub from before.
+    #[serde(default)]
+    tags: Vec<Value>,
+    /// The service tiers the Mac takes; absent when it takes all, or does not say.
+    service_tiers: Option<Vec<Value>>,
+    /// Absent at the usual time.
+    start_seconds: Option<u64>,
     state: String,
     busy: bool,
     hidden: bool,
@@ -690,6 +829,98 @@ mod scheduling_tests {
         assert_eq!(rows[0].host, "c");
         rank_parallel(&mut rows, 0);
         assert!(rows.is_empty());
+    }
+
+    fn prepared(extra: &[&str]) -> Result<Fleet, String> {
+        use crate::{flow, spec};
+        let args: Vec<String> = ["run", "--hub", "http://127.0.0.1:9000", "--parallel", "4"]
+            .iter()
+            .chain(extra)
+            .map(|word| (*word).to_owned())
+            .collect();
+        let options = flow::OPTIONS.iter().collect::<Vec<_>>();
+        let parsed = spec::parse(&args, &options).unwrap();
+        let fleet = Fleet::prepare(&parsed, Some("test-device"), None)?;
+        Ok(fleet.unwrap())
+    }
+
+    /// The names chosen from a Mac that takes every tier, one that takes some, an emulator and a
+    /// simulator too old for tiers.
+    fn chosen(extra: &[&str]) -> Result<Vec<String>, String> {
+        let rows: Vec<_> = [
+            ("open", "iOS", "simulator", "26.0", json!({"tags":["ci"]})),
+            (
+                "some",
+                "iOS",
+                "simulator",
+                "26.0",
+                json!({"tags":["ci","gpu"],"serviceTiers":["stock","lean"]}),
+            ),
+            ("old", "iOS", "simulator", "18.4", json!({})),
+            ("pixel", "Android", "emulator", "35.0", json!({})),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, platform, kind, version, said))| {
+            let mut row = json!({
+                "sessionId":format!("{i:043}"), "revision":format!("{i:043}"),
+                "host":name, "busy":false, "hidden":false, "name":name, "displayName":name,
+                "platform":platform, "kind":kind, "osVersion":version, "state":"booted"
+            });
+            row.as_object_mut()
+                .unwrap()
+                .extend(said.as_object().unwrap().clone());
+            row
+        })
+        .collect();
+        let bytes = serde_json::to_vec(&json!({"items":rows})).unwrap();
+        let mut names: Vec<_> = prepared(extra)?
+            .select_devices(&bytes, 4, &HashSet::new(), false)?
+            .into_iter()
+            .map(|selection| selection.row.name)
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    fn a_run_leaves_out_macs_that_do_not_take_its_tier() {
+        let ios = ["--platform", "ios"];
+        let with = |more: &[&str]| chosen(&[&ios[..], more].concat());
+        assert_eq!(with(&[]).unwrap(), ["old", "open", "some"]);
+        assert_eq!(
+            with(&["--service-tier", "lean"]).unwrap(),
+            ["old", "open", "some"]
+        );
+        // The simulator too old for tiers runs with its only one, unless that is not wanted.
+        assert_eq!(with(&["--service-tier", "slim"]).unwrap(), ["old", "open"]);
+        assert_eq!(
+            with(&["--service-tier", "slim", "--strict-tier"]).unwrap(),
+            ["open"]
+        );
+        let android = ["--platform", "android", "--service-tier", "slim"];
+        assert_eq!(chosen(&android).unwrap(), ["pixel"]);
+        let refused = chosen(&[&android[..], &["--strict-tier"]].concat()).unwrap_err();
+        assert!(
+            refused.starts_with("service_tier_unavailable:"),
+            "{refused}"
+        );
+        for wrong in [
+            vec!["--strict-tier"],
+            vec!["--strict-tier", "--service-tier", "stock"],
+        ] {
+            assert!(with(&wrong).unwrap_err().contains("--strict-tier"));
+        }
+    }
+
+    #[test]
+    fn a_run_uses_only_devices_with_all_its_tags() {
+        let with = |tags: &str| chosen(&["--platform", "ios", "--tag", tags]);
+        assert_eq!(with("ci").unwrap(), ["open", "some"]);
+        assert_eq!(with("gpu,ci").unwrap(), ["some"]);
+        // Another reason than the tier: nothing carries the tag.
+        assert!(with("nightly").unwrap_err().starts_with("no matching"));
+        assert!(with("Not a tag").is_err());
     }
 
     // Use the actual two-second queue configuration: no refresh round is

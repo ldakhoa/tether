@@ -115,16 +115,20 @@ Each check cleans up only the simulator or emulator it creates.
   `TetherTheme`, `TetherRecording`, `TetherRemote` (remote host, client and browser SPA),
   `TetherWebShared` (build review controls, flow checks and live store shared by Web Remote and
   the Fleet dashboard), `TetherNetworkFilter` (optional signed macOS Network Extension for offline
-  simulator tests), `TetherNetworkMetrics` (opt-in URLSession summaries), `TetherDiagnostics`,
+  simulator tests, and the `SimulatorOwner` library that finds a connection's simulator),
+  `TetherNetworkMetrics` (opt-in URLSession summaries), `TetherDiagnostics`,
   `TetherPrompts`, `TetherLookin`, `TetherViewInspector` (the View Inspector window, over
   `TetherLookin`, `TetherViewProbe` or a device's accessibility elements), `TetherViewProbe` (the
   library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
-- `Core/`: the Rust workspace (15 crates). `tether-core` (tools, approvals, flows, MCP logic),
+- `Core/`: the Rust workspace (18 crates). `tether-core` (tools, approvals, flows, MCP logic),
   `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
-  `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-fleet` (standalone remote Fleet CLI),
+  `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-android-host` (Android emulators on a
+  Linux or macOS machine without the app), `tether-components` (installs iOS runtimes and Android
+  images on a Mac), `tether-fleet` (standalone remote Fleet CLI),
   `tether-fleet-client` (HTTP client, Fleet API, Fleet MCP and flow runner shared by `tether` and
-  `tether-fleet`), `tether-remote`, `tether-remote-ffi` (for the iOS app), `tether-remote-wasm`
+  `tether-fleet`), `tether-service` (runs the hub, a Mac and its workers as services of the
+  logged-in user), `tether-remote`, `tether-remote-ffi` (for the iOS app), `tether-remote-wasm`
   (for the browser client), `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
   `tether-net` (the HTTP and HTTPS capture proxy), `tether-reach` (shared touch-inspection records),
   `tether-hub` (the self-hosted fleet hub, which builds for Linux too and must not depend on
@@ -143,6 +147,7 @@ Each check cleans up only the simulator or emulator it creates.
   `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
   event log, and `TapTiming` does one confirmed tap;
   `SimulatorCapacity` counts how many simulators fit in this Mac's memory, full or slim;
+  `BaselineTiming` compares how fast a lease gets a device from a recipe and from a saved device;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
   `panel-preview` builds the optional CoreDevice live panel preview helper;
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;

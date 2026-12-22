@@ -1691,7 +1691,7 @@ mod tests {
         for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)]
             .into_iter()
             .chain((10..14).flat_map(|old| [(old, 14), (14, old)]))
-            .chain([(14, 14), (14, 15), (15, 14), (15, 15)])
+            .chain((14..=16).flat_map(|host| (14..=16).map(move |client| (host, client))))
         {
             let mut host_config = host_config(&host_key);
             host_config.versions.max = host_max;
@@ -1745,6 +1745,40 @@ mod tests {
                 }
             }
 
+            let inventory = HostMessage::RegisteredDevices {
+                devices: vec![crate::RegisteredRemoteDevice {
+                    device: crate::RemoteDevice {
+                        id: "A".into(),
+                        name: "Test device".into(),
+                        kind: crate::DeviceKind::Simulator,
+                        platform: crate::DevicePlatform::Ios,
+                        os_version: "26".into(),
+                        model_name: "Test model".into(),
+                        state: crate::DeviceState::Booted,
+                        unavailability_reason: None,
+                        can_boot: true,
+                    },
+                    registration_id: "registration-a".into(),
+                }],
+            };
+            if version < 16 {
+                assert_eq!(
+                    pair.host.send(inventory),
+                    Err(ProtocolError::NeedsVersion {
+                        needed: 16,
+                        session: version,
+                    })
+                );
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                assert_eq!(postcard::to_allocvec(&inventory).unwrap()[0], 21);
+                pair.host.send(inventory.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(inventory))
+                );
+            }
             let show = ClientMessage::TakeOver {
                 request_id: 1,
                 device_id: "A".into(),

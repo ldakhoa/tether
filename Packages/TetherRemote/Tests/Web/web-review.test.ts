@@ -103,6 +103,7 @@ check('builds save_review arguments and copy-as-prompt markdown', () => {
   assert.equal(args.outcome, 'submitted');
   assert.equal(args.format, 'json');
   assert.equal((args.notes as unknown[]).length, 1);
+  assert.equal('edit_token' in args, false);
 
   const md = review.formatCopyPrompt({
     reviewId: 'r7',
@@ -125,14 +126,28 @@ check('builds save_review arguments and copy-as-prompt markdown', () => {
     'Button “Files”',
   );
 
-  // Edit / delete / note-status wire args.
-  assert.equal(review.buildSaveReviewArgs({ reviewId: 'r7', notes }).review_id, 'r7');
-  assert.deepEqual(review.buildDeleteReviewArgs('r7'), { review_id: 'r7', remove: true });
-  assert.deepEqual(review.buildNoteStatusArgs('r7', 1, 'open', 'Still clipped'), {
+  // Edit / delete / note-status wire args require an exact edit_token and refuse absent tokens.
+  const editArgs = review.buildSaveReviewArgs({ reviewId: 'r7', editToken: 'tok-7', notes });
+  assert.equal(editArgs.review_id, 'r7');
+  assert.equal(editArgs.edit_token, 'tok-7');
+  assert.throws(() => review.buildSaveReviewArgs({ reviewId: 'r7', notes }), /Refresh/i);
+  assert.throws(() => review.buildSaveReviewArgs({ reviewId: 'r7', editToken: '   ', notes }), /Refresh/i);
+  assert.equal('edit_token' in review.buildSaveReviewArgs({ notes, editToken: 'tok-ignored' }), false);
+
+  assert.deepEqual(review.buildDeleteReviewArgs('r7', 'tok-7'), {
     review_id: 'r7',
+    edit_token: 'tok-7',
+    remove: true,
+  });
+  assert.throws(() => review.buildDeleteReviewArgs('r7', null), /Refresh/i);
+
+  assert.deepEqual(review.buildNoteStatusArgs('r7', 1, 'open', 'tok-7', 'Still clipped'), {
+    review_id: 'r7',
+    edit_token: 'tok-7',
     format: 'json',
     note_status: { note: 1, status: 'open', comment: 'Still clipped' },
   });
+  assert.throws(() => review.buildNoteStatusArgs('r7', 1, 'accepted', ''), /Refresh/i);
 });
 
 check('parses list_reviews and get_review replies and exposes Review tab when save_review is offered', () => {
@@ -155,6 +170,7 @@ check('parses list_reviews and get_review replies and exposes Review tab when sa
             needsUserNotes: 0,
             firstScreenFile: 'screen-1-marked.png',
             previewText: 'Fix Watch icon alignment',
+            editToken: 'tok-list-1',
           },
         ],
         pending: [
@@ -171,6 +187,7 @@ check('parses list_reviews and get_review replies and exposes Review tab when sa
     ),
   );
   assert.equal(list.reviews.length, 1);
+  assert.equal(list.reviews[0].editToken, 'tok-list-1');
   assert.equal(review.reviewSummaryTitle(list.reviews[0]), 'Fix Watch icon alignment');
   assert.equal(review.formatRelativeReviewTime('2026-12-13T00:00:00Z', Date.parse('2026-12-13T00:05:00Z')), '5m ago');
   assert.equal(list.pending.length, 1);
@@ -185,6 +202,7 @@ check('parses list_reviews and get_review replies and exposes Review tab when sa
         deviceName: 'iPhone 17 Pro',
         deviceKind: 'simulator',
         outcome: 'submitted',
+        editToken: 'tok-detail-1',
         inlineImages: ['screen-1-marked.png'],
         notes: [
           {
@@ -203,6 +221,7 @@ check('parses list_reviews and get_review replies and exposes Review tab when sa
     ),
   );
   assert.equal(detail?.id, 'r1');
+  assert.equal(detail?.editToken, 'tok-detail-1');
   assert.equal(detail?.notes[0].elements[0].ref, '@e2');
   assert.ok(detail?.imagesByFile?.['screen-1-marked.png']?.startsWith('data:image/png;base64,'));
 
@@ -221,6 +240,74 @@ check('finds the agent request_review call waiting on the selected device', () =
   assert.equal(review.runningReviewRequest(state([entry({ outcome: 'succeeded' })]), 'D1'), null);
   assert.equal(review.runningReviewRequest(state([entry({ tool: 'tap' })]), 'D1'), null);
   assert.equal(review.runningReviewRequest(state([entry({ byThisClient: true })]), 'D1'), null);
+
+  // Track every running request_review id on the device so ending one of two calls is detected.
+  const reviewApi = review as Record<string, unknown>;
+  assert.equal(typeof reviewApi.runningReviewRequestIds, 'function');
+  const runningIds = reviewApi.runningReviewRequestIds as (s: agents.AgentsState, d: string | null) => string[];
+  assert.deepEqual(runningIds(state([entry({ id: 'a2' }), entry({ id: 'a1' })]), 'D1'), ['a1', 'a2']);
+  assert.deepEqual(
+    runningIds(state([entry({ id: 'a2' }), entry({ id: 'a1', outcome: 'failed' })]), 'D1'),
+    ['a2'],
+  );
+  assert.deepEqual(runningIds(state([entry({ id: 'a1', deviceId: 'D2' })]), 'D1'), []);
+  assert.deepEqual(runningIds(state([entry({ id: 'a1' })]), null), []);
+});
+
+check('reads Rust clientName requester labels and falls back to legacy client or Agent', () => {
+  const reviewApi = review as Record<string, unknown>;
+  assert.equal(typeof reviewApi.pendingRequesterName, 'function');
+  const requesterName = reviewApi.pendingRequesterName as (req: review.PendingReviewRequest) => string;
+
+  const list = review.parseReviewList(
+    reply(
+      JSON.stringify({
+        reviews: [],
+        pending: [
+          {
+            id: 'req-alpha',
+            deviceId: 'SIM-1',
+            deviceName: 'Test Phone',
+            clientName: 'Client Alpha',
+            message: 'Check checkout spacing',
+            createdAt: '2026-12-20T00:01:00Z',
+          },
+          {
+            id: 'req-beta',
+            deviceId: 'SIM-1',
+            deviceName: 'Test Phone',
+            clientName: '  Client Beta  ',
+            message: 'Check checkout spacing',
+            createdAt: '2026-12-20T00:02:00Z',
+          },
+          {
+            id: 'req-legacy',
+            deviceId: 'SIM-1',
+            deviceName: 'Test Phone',
+            client: 'Legacy Client',
+            message: 'Legacy prompt',
+            createdAt: '2026-12-20T00:03:00Z',
+          },
+          {
+            id: 'req-anon',
+            deviceId: 'SIM-1',
+            deviceName: 'Test Phone',
+            clientName: '   ',
+            message: 'Anonymous prompt',
+            createdAt: '2026-12-20T00:04:00Z',
+          },
+        ],
+      }),
+    ),
+  );
+  assert.equal(list.pending.length, 4);
+  assert.equal((list.pending[0] as unknown as Record<string, unknown>).clientName, 'Client Alpha');
+  assert.equal(list.pending[0].client, 'Client Alpha');
+  assert.equal(requesterName(list.pending[0]), 'Client Alpha');
+  assert.equal(requesterName(list.pending[1]), 'Client Beta');
+  assert.notEqual(requesterName(list.pending[0]), requesterName(list.pending[1]));
+  assert.equal(requesterName(list.pending[2]), 'Legacy Client');
+  assert.equal(requesterName(list.pending[3]), 'Agent');
 });
 
 let failed = 0;

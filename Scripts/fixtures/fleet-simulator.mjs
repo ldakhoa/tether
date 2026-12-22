@@ -60,3 +60,26 @@ export function bootFrameSimulator(target, deviceSet, run = execFileSync, now = 
     verify(false)
     return elapsed
 }
+
+// A live iOS host also discovers Android emulators. Check after the device
+// slot wait, immediately before each launch, including a replacement host.
+export function launchSimulatorHost(launch, run = execFileSync) {
+    let programs
+    // Right after simulator boot the first process listing can stall.
+    // Discard even a complete-looking partial listing on timeout. Only a
+    // fresh, successful inventory may authorize this single launch.
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            programs = run('/bin/ps', ['-axww', '-o', 'comm='], { encoding: 'utf8', timeout: attempt ? 30000 : 3000, stdio: 'pipe' })
+            break
+        } catch (error) {
+            if (attempt || error?.code !== 'ETIMEDOUT') throw new Error('Cannot check for running Android emulators.')
+        }
+    }
+    if (!programs.trim()) throw new Error('Cannot check for running Android emulators.')
+    const emulator = /^(?:emulator|emulator64-.+|qemu-system-.+)$/
+    if (programs.split('\n').some(line => emulator.test(basename(line.trim())))) {
+        throw new Error('An Android emulator is running. Wait for it to exit before starting the iOS host.')
+    }
+    return launch()
+}

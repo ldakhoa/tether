@@ -1,5 +1,6 @@
 use super::{AgentLease, AgentPurpose, CircuitError, LiveHost, Shared, lock};
 use std::sync::Arc;
+use tether_hub_link::refusal::Code;
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout_at};
 
@@ -13,20 +14,169 @@ struct Entry {
     deadline: Instant,
     principal: String,
     ready: Arc<Notify>,
+    rank: Rank,
+    /// Whether the principal holds as many devices as `devices-per-account` allows. Such a
+    /// request stays queued but does not stand ahead of the others. Set by
+    /// [`Shared::apply_account_limit`] under the hosts lock.
+    at_limit: std::cell::Cell<bool>,
+}
+
+/// What moves a waiting request ahead of or behind the others.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rank {
+    /// What the operator's admission program gave, 0 without one.
+    pub priority: i32,
+    /// Since when the request waits.
+    pub since: Instant,
+}
+
+impl Rank {
+    /// How much a waiting request gains for each full minute, so that one with a low priority is
+    /// not passed forever.
+    const STEP: i64 = 100;
+
+    pub(crate) fn new(priority: i32) -> Self {
+        Self {
+            priority,
+            since: Instant::now(),
+        }
+    }
+
+    fn strength(self, now: Instant) -> i64 {
+        let minutes = now.saturating_duration_since(self.since).as_secs() / 60;
+        i64::from(self.priority) + Self::STEP * i64::try_from(minutes).unwrap_or(i64::MAX / 200)
+    }
+}
+
+/// Which of `entries`, which are in today's order, is served first. Requests of one priority keep
+/// that order among themselves, whatever they have waited: it is what shares a device out between
+/// accounts. Between priorities the longest wait of each counts, and a tie goes to today's order.
+/// With one priority for all, as without an admission program, this is the first entry.
+fn first(entries: &[&Entry], now: Instant) -> Option<usize> {
+    let mut best: Option<(i64, usize)> = None;
+    let mut seen: Vec<i32> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let priority = entry.rank.priority;
+        if seen.contains(&priority) {
+            continue;
+        }
+        seen.push(priority);
+        let strength = entries[index..]
+            .iter()
+            .filter(|other| other.rank.priority == priority)
+            .map(|other| other.rank.strength(now))
+            .max()
+            .unwrap_or(i64::MIN);
+        if best.is_none_or(|(most, _)| strength > most) {
+            best = Some((strength, index));
+        }
+    }
+    best.map(|(_, index)| index)
 }
 
 impl Queue {
+    /// The unexpired requests for `device` in today's order. One held back by its account's own
+    /// limit lets the others past and is left out, unless it is `own`.
+    fn eligible(&self, device: &str, own: Option<&Arc<Notify>>, now: Instant) -> Vec<&Entry> {
+        self.0
+            .iter()
+            .filter(|entry| entry.device == device && entry.deadline > now)
+            .filter(|entry| {
+                !entry.at_limit.get() || own.is_some_and(|own| Arc::ptr_eq(&entry.ready, own))
+            })
+            .collect()
+    }
+
+    /// How many requests wait for `device`, and the highest priority among them.
+    pub(super) fn waiting(&self, device: &str) -> Option<(usize, i32)> {
+        let now = Instant::now();
+        let waiting = self
+            .0
+            .iter()
+            .filter(|entry| entry.device == device && entry.deadline > now);
+        let highest = waiting.clone().map(|entry| entry.rank.priority).max()?;
+        Some((waiting.count(), highest))
+    }
+
+    /// The place in which the request with this ticket will be served, from 1.
+    fn position(&self, device: &str, ready: &Arc<Notify>) -> Option<usize> {
+        let now = Instant::now();
+        let mut left = self.eligible(device, Some(ready), now);
+        let mut place = 1;
+        while let Some(index) = first(&left, now) {
+            if Arc::ptr_eq(&left[index].ready, ready) {
+                return Some(place);
+            }
+            left.remove(index);
+            place += 1;
+        }
+        None
+    }
+
+    /// Marks each waiting request whose principal `at_limit` says is at its limit.
+    /// Wakes the queue when a request moves behind or ahead of the others for this reason.
+    pub(super) fn mark_at_limit(&self, at_limit: impl Fn(&str) -> bool) {
+        let mut changed = false;
+        for entry in &self.0 {
+            let now = at_limit(&entry.principal);
+            changed |= entry.at_limit.replace(now) != now;
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
+    /// Wakes the waiting requests of `principal`, whatever device they wait for.
+    pub(super) fn wake_owner(&self, principal: &str) {
+        for entry in self.0.iter().filter(|entry| entry.principal == principal) {
+            entry.ready.notify_one();
+        }
+    }
+
     // The task driving timeout_at may not have resumed yet. Admission,
     // discovery and wakeups must agree on the first unexpired ticket.
     fn head(&self, device: &str) -> Option<&Entry> {
         let now = Instant::now();
-        self.0
-            .iter()
-            .find(|entry| entry.device == device && entry.deadline > now)
+        let entries = self.eligible(device, None, now);
+        first(&entries, now).map(|index| entries[index])
     }
 
     pub(super) fn pending(&self, device: &str) -> bool {
         self.head(device).is_some()
+    }
+
+    /// Whether a request other than `ticket` stands first for `device`.
+    pub(super) fn others(&self, device: &str, ticket: Option<&Arc<Notify>>) -> bool {
+        self.head(device)
+            .is_some_and(|entry| ticket.is_none_or(|own| !Arc::ptr_eq(&entry.ready, own)))
+    }
+
+    /// Why another request of `principal` cannot wait here now, if it cannot.
+    pub(super) fn full(
+        &self,
+        limits: &crate::settings::Limits,
+        principal: Option<&str>,
+    ) -> Option<Code> {
+        let now = Instant::now();
+        let waiting = || self.0.iter().filter(|entry| entry.deadline > now);
+        if waiting().count() >= limits.queue_per_mac {
+            return Some(Code::QueueFull);
+        }
+        principal
+            .is_some_and(|principal| {
+                waiting()
+                    .filter(|entry| entry.principal == principal)
+                    .count()
+                    >= limits.queue_per_account
+            })
+            .then_some(Code::AccountQueueFull)
+    }
+
+    /// How many requests of `principal` wait here.
+    pub(super) fn waiting_by(&self, principal: &str) -> usize {
+        let now = Instant::now();
+        let mine = |entry: &&Entry| entry.principal == principal && entry.deadline > now;
+        self.0.iter().filter(mine).count()
     }
 
     pub(super) fn wake(&self, device: &str) {
@@ -77,9 +227,11 @@ impl Drop for Ticket<'_> {
 
 impl LiveHost {
     fn available_for_queue(&self, device: &str) -> bool {
-        self.pending_circuits < super::MAX_PENDING_CIRCUITS
+        !self.drain_agents
+            && self.pending_circuits < super::MAX_PENDING_CIRCUITS
             && !self.agent_leases.contains_key(device)
             && self.agent_cold(device).is_some()
+            && self.start_limit(device).is_none()
     }
 }
 
@@ -96,6 +248,7 @@ impl<'a> AgentLease<'a> {
         limit_for: impl Fn(usize) -> Option<std::time::Duration>,
     ) -> Result<(usize, Self, super::Circuit, Option<bool>), CircuitError> {
         let shared = self.shared;
+        let owner = self.owner.clone();
         let mut remaining = candidates.enumerate().filter(|(i, _)| *i != selected);
         let (mut index, mut lease) = (selected, self);
         loop {
@@ -131,7 +284,7 @@ impl<'a> AgentLease<'a> {
                         return None;
                     }
                     shared
-                        .reserve_agent(host, device, revision)
+                        .reserve_agent_for(host, device, revision, owner.as_deref())
                         .ok()
                         .map(|next| (i, next))
                 })
@@ -153,6 +306,9 @@ enum CandidateState<'a, 'p> {
     Waiting(futures_util::future::BoxFuture<'p, Result<AgentLease<'a>, CircuitError>>),
     Full(std::pin::Pin<Box<tokio::time::Sleep>>),
     Probe,
+    /// A probe that lost only because the account held its limit. The device may still be idle
+    /// when the account has room, so the probe is repeated.
+    ProbeLater(std::pin::Pin<Box<tokio::time::Sleep>>),
 }
 
 /// One request, one deadline. Appending an authorized alternative must not
@@ -161,11 +317,18 @@ pub(crate) struct WaitGroup<'a, 'p> {
     shared: &'a Shared,
     principal: &'p str,
     deadline: Instant,
+    rank: Rank,
     pending: Vec<Candidate<'a, 'p>>,
     count: usize,
 }
 
 impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
+    /// Gives the request its place among the others. Set it before the group is first polled.
+    pub(crate) fn with_priority(mut self, priority: i32) -> Self {
+        self.rank.priority = priority;
+        self
+    }
+
     pub(crate) fn append(&mut self, target: (&'a str, &'a str, &'a str)) {
         self.pending.push(Candidate {
             target,
@@ -175,7 +338,7 @@ impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
         self.count += 1;
     }
 
-    /// A losing probe must never acquire a queue position or retry.
+    /// A probe that loses to another hold must never acquire a queue position or retry.
     pub(crate) fn probe_idle(&mut self, target: (&'a str, &'a str, &'a str)) {
         self.pending.push(Candidate {
             target,
@@ -206,13 +369,16 @@ impl<'a: 'p, 'p> Future for WaitGroup<'a, 'p> {
             let (host, device, revision) = candidate.target;
             let result = match &mut candidate.state {
                 CandidateState::Join => {
-                    candidate.state = CandidateState::Waiting(Box::pin(group.shared.wait_agent(
-                        host,
-                        device,
-                        revision,
-                        group.principal,
-                        group.deadline,
-                    )));
+                    candidate.state =
+                        CandidateState::Waiting(Box::pin(group.shared.wait_with_ticket(
+                            host,
+                            device,
+                            revision,
+                            group.principal,
+                            group.deadline,
+                            Arc::new(Notify::new()),
+                            group.rank,
+                        )));
                     continue;
                 }
                 CandidateState::Full(timer) => {
@@ -223,10 +389,30 @@ impl<'a: 'p, 'p> Future for WaitGroup<'a, 'p> {
                     index += 1;
                     continue;
                 }
-                CandidateState::Probe => group
-                    .shared
-                    .reserve_agent(host, device, revision)
-                    .map_err(|_| CircuitError::NotConnected),
+                CandidateState::ProbeLater(timer) => {
+                    if timer.as_mut().poll(cx).is_ready() {
+                        candidate.state = CandidateState::Probe;
+                        continue;
+                    }
+                    index += 1;
+                    continue;
+                }
+                CandidateState::Probe => {
+                    match group.shared.reserve_agent_for(
+                        host,
+                        device,
+                        revision,
+                        Some(group.principal),
+                    ) {
+                        Err(CircuitError::AccountFull) => {
+                            candidate.state = CandidateState::ProbeLater(Box::pin(
+                                tokio::time::sleep(std::time::Duration::from_secs(1)),
+                            ));
+                            continue;
+                        }
+                        result => result.map_err(|_| CircuitError::NotConnected),
+                    }
+                }
                 CandidateState::Waiting(ticket) => match ticket.as_mut().poll(cx) {
                     Poll::Pending => {
                         waiting = true;
@@ -246,7 +432,10 @@ impl<'a: 'p, 'p> Future for WaitGroup<'a, 'p> {
                     group.pending.clear();
                     return Poll::Ready(Ok((selected, lease)));
                 }
-                Err(CircuitError::Busy) => {
+                // The device is taken, or this Mac's queue has no room for the request.
+                Err(
+                    CircuitError::Busy | CircuitError::QueueFull | CircuitError::AccountQueueFull,
+                ) => {
                     // No ticket here. Only a live sibling can keep this group
                     // waiting. On retry use normal limits and join at the tail.
                     candidate.state = CandidateState::Full(Box::pin(tokio::time::sleep(
@@ -284,6 +473,7 @@ impl Shared {
             shared: self,
             principal,
             deadline,
+            rank: Rank::new(0),
             pending: Vec::new(),
             count: 0,
         };
@@ -293,6 +483,7 @@ impl Shared {
         group
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_agent<'a>(
         &'a self,
         id: &'a str,
@@ -301,31 +492,92 @@ impl Shared {
         principal: &str,
         deadline: Instant,
     ) -> Result<AgentLease<'a>, CircuitError> {
-        let ready = Arc::new(Notify::new());
+        self.wait_with_ticket(
+            id,
+            device,
+            revision,
+            principal,
+            deadline,
+            Arc::new(Notify::new()),
+            Rank::new(0),
+        )
+        .await
+        // A direct connection hears that the queue is full, not whose.
+        .map_err(|reason| match reason {
+            CircuitError::QueueFull | CircuitError::AccountQueueFull => CircuitError::Busy,
+            other => other,
+        })
+    }
+
+    /// Match the actual ticket, including when a later request uses the
+    /// same principal, device and inventory revision.
+    pub(crate) fn queue_position(
+        &self,
+        host: &str,
+        device: &str,
+        ready: &Arc<Notify>,
+    ) -> Option<usize> {
+        lock(&self.hosts).get(host)?.queue.position(device, ready)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn wait_with_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        device: &'a str,
+        revision: &str,
+        principal: &str,
+        deadline: Instant,
+        ready: Arc<Notify>,
+        rank: Rank,
+    ) -> Result<AgentLease<'a>, CircuitError> {
         let (ticket, disconnected) = {
             let mut hosts = lock(&self.hosts);
-            let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+            let counts = self.apply_account_limit(&mut hosts);
+            let full = self.at_account_limit(&counts, principal);
+            let host = hosts
+                .get_mut(id)
+                .filter(|host| self.routes_agents(host))
+                .ok_or(CircuitError::NotConnected)?;
             if Instant::now() >= deadline {
                 return Err(CircuitError::QueueExpired);
             }
             // Only waiting consumes queue slots. An idle device with no
             // earlier tickets remains usable even when a sibling is saturated.
-            match self.reserve_locked(host, id, device, revision, AgentPurpose::Automation) {
-                Err(CircuitError::Busy | CircuitError::Overloaded) => {}
-                result => return result,
+            let reserved = host
+                .check_reservation(device, revision, AgentPurpose::Automation, self.load_limit)
+                .and(if full {
+                    Err(CircuitError::AccountFull)
+                } else {
+                    Ok(())
+                });
+            match reserved {
+                Err(
+                    CircuitError::Busy
+                    | CircuitError::Overloaded
+                    | CircuitError::Limit(_)
+                    | CircuitError::AccountFull,
+                ) => {}
+                Err(other) => return Err(other),
+                Ok(()) => {
+                    let lease = self.grant_locked(
+                        host,
+                        id,
+                        device,
+                        revision,
+                        AgentPurpose::Automation,
+                        Some(principal),
+                    );
+                    self.apply_account_limit(&mut hosts);
+                    return Ok(lease);
+                }
             }
             let now = Instant::now();
             host.queue.0.retain(|entry| entry.deadline > now);
-            if host.queue.0.len() >= 32
-                || host
-                    .queue
-                    .0
-                    .iter()
-                    .filter(|e| e.principal == principal)
-                    .count()
-                    >= 4
-            {
-                return Err(CircuitError::Busy);
+            match host.queue.full(&self.limits(), Some(principal)) {
+                Some(Code::AccountQueueFull) => return Err(CircuitError::AccountQueueFull),
+                Some(_) => return Err(CircuitError::QueueFull),
+                None => {}
             }
             host.queue.0.push(Entry {
                 device: device.into(),
@@ -333,6 +585,8 @@ impl Shared {
                 deadline,
                 principal: principal.into(),
                 ready: ready.clone(),
+                rank,
+                at_limit: std::cell::Cell::new(full),
             });
             (
                 Ticket {
@@ -349,10 +603,14 @@ impl Shared {
             loop {
                 let blocked_until = {
                     let mut hosts = lock(&self.hosts);
+                    let counts = self.apply_account_limit(&mut hosts);
+                    let full = self.at_account_limit(&counts, principal);
                     let host = hosts
                         .get_mut(id)
                         .filter(|h| {
-                            h.connection == ticket.connection && h.matches_agent(device, revision)
+                            h.connection == ticket.connection
+                                && h.matches_agent(device, revision)
+                                && self.routes_agents(h)
                         })
                         .ok_or(CircuitError::NotConnected)?;
                     // timeout_at polls its inner future before the timer.
@@ -360,13 +618,20 @@ impl Shared {
                     if Instant::now() >= deadline {
                         return Err(CircuitError::QueueExpired);
                     }
-                    if let Some(until) = host.overloaded_until(self.load_limit) {
+                    if full {
+                        // Stays queued, and does not stand ahead of other accounts, until one
+                        // of this account's devices is let go or the limit is raised.
+                        None
+                    } else if let Some(until) = host.overloaded_until(self.load_limit) {
                         Some(Instant::from_std(until))
                     } else if !host.available_for_queue(device) {
                         None
                     } else {
                         let first = host.queue.head(device).ok_or(CircuitError::QueueExpired)?;
                         if !Arc::ptr_eq(&first.ready, &ticket.ready) {
+                            // The order also changes with time. The first one may have
+                            // looked while another was still ahead of it.
+                            first.ready.notify_one();
                             // Do not depend on the previous waiter's timeout
                             // future being polled to free an idle device.
                             Some(first.deadline)
@@ -379,13 +644,16 @@ impl Shared {
                             host.queue.0.sort_by_key(|entry| {
                                 entry.device == device && entry.principal == principal
                             });
-                            return Ok(self.grant_locked(
+                            let lease = self.grant_locked(
                                 host,
                                 id,
                                 device,
                                 revision,
                                 AgentPurpose::Automation,
-                            ));
+                                Some(principal),
+                            );
+                            self.apply_account_limit(&mut hosts);
+                            return Ok(lease);
                         }
                     }
                 };

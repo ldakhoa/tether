@@ -21,6 +21,7 @@
 //!   remote control over its device sessions.
 //! - [`hub_link::FfiHubLink`] is this Mac's link to a fleet hub (`tether-hub-link`), with the
 //!   foreign trait the program serving the browser page implements for it.
+//! - [`fleet_baseline::FfiFleetBaseline`] is the baseline a disposable fleet device is made from.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
 //! - [`accessibility`] is the Accessibility tab's audit and VoiceOver navigator, run on the app's
@@ -36,8 +37,10 @@ pub mod browser_host;
 pub mod build;
 pub mod build_history;
 pub mod camera;
+pub mod capacity;
 pub mod crash;
 pub mod device_holds;
+pub mod fleet_baseline;
 pub mod goal;
 pub mod hosts;
 pub mod hub_link;

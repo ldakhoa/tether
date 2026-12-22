@@ -24,11 +24,12 @@ struct DeviceSessionsAdmissionTests {
         let lost = Shared<[String]>([])
         let sessions: DeviceSessions
 
-        init(loadLimit: Int? = 80, agentDevices: Int? = nil) {
+        init(loadLimit: Int? = 80, agentDevices: Int? = nil, agentsOnly: Bool = false) {
             let load = self.load
             let shutDowns = self.shutDowns
             sessions = DeviceSessions(
                 clock: clock,
+                fleetAgentsOnly: agentsOnly,
                 admission: SessionAdmission(
                     loadLimit: loadLimit, agentDevices: agentDevices, memoryBytes: 16 << 30,
                     readings: { load.withLock { $0 } }
@@ -474,6 +475,36 @@ struct DeviceSessionsAdmissionTests {
         await sessions.endStart(Self.tablet, owner: "worker")
     }
 
+    /// The check `restart_with_build` makes before its question, with the real rules: on an
+    /// ordinary Mac the turn waits rather than refuses, so only the hold and cleanup count; on a
+    /// Mac reserved for agents a running simulator may be restarted, an emulator never, and the
+    /// emulator's refusal says nothing was restarted. The check takes no turn.
+    @Test(arguments: [false, true])
+    func aRestartIsCheckedBeforeTheQuestionWithoutTakingATurn(agentsOnly: Bool) async {
+        let fixture = Fixture(agentsOnly: agentsOnly)
+        let sessions = fixture.sessions
+        await fixture.devices(running: [Self.phone, Self.pixel])
+        for device in [Self.phone, Self.pixel] {
+            #expect(await sessions.claimAgent(device, owner: "worker") == .granted)
+        }
+        #expect(await sessions.agentStartRefusal(Self.phone, owner: "other", restart: true) != nil)
+        #expect(await sessions.agentStartRefusal(Self.phone, owner: "worker", restart: true) == nil)
+        let emulator = await sessions.agentStartRefusal(Self.pixel, owner: "worker", restart: true)
+        if agentsOnly {
+            #expect(emulator == DeviceSessions.emulatorRestartRefusal)
+            // The Mac's hub link recognizes this refusal by how it begins.
+            #expect(emulator?.hasPrefix("Only a simulator can be restarted this way;") == true)
+            #expect(emulator?.hasSuffix("Nothing was restarted.") == true)
+            #expect(await sessions.beginFlowStart(Self.pixel, owner: "worker", restart: true)
+                == .refused(DeviceSessions.emulatorRestartRefusal))
+        } else {
+            #expect(emulator == nil)
+        }
+        // Nothing was reserved: the restart itself still gets the Mac's one turn.
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "worker", restart: true) == .granted)
+        await sessions.endStart(Self.phone, owner: "worker")
+    }
+
     @Test func fleetStartReservesOneTurnAndRechecksLoadAndOwner() async {
         let fixture = Fixture()
         let sessions = fixture.sessions
@@ -706,9 +737,9 @@ struct DeviceSessionsAdmissionTests {
         // Both used within the last minute: refused, and nothing is shut down.
         f.clock.advance(by: 30)
         #expect(await agentStarts(f, Self.phone, running: &running)
-            == .refused("Agents already keep 2 devices started on this Mac, and it allows them 2" + Self.capSentenceEnd))
+            == .refused("agent_limit: Agents already keep 2 devices started on this Mac, and it allows them 2" + Self.capSentenceEnd))
         #expect(await agentStarts(f, Self.pixel, running: &running) == .refused(
-            "Agents already keep 2 devices started on this Mac, and it allows them 2 (an Android emulator counts as two)" + Self.capSentenceEnd
+            "agent_limit: Agents already keep 2 devices started on this Mac, and it allows them 2 (an Android emulator counts as two)" + Self.capSentenceEnd
         ))
 
         // 61 seconds after its last call the tablet may be freed; the watch, called 10 seconds later,
@@ -739,7 +770,7 @@ struct DeviceSessionsAdmissionTests {
         // The watch was off when the agents took it, and they may not start it: it is free again,
         // and a person may take it without waiting for the agents' grace period.
         #expect(await agentStarts(f, Self.watch, running: &running)
-            == .refused("Agents already keep 1 device started on this Mac, and it allows them 1" + Self.capSentenceEnd))
+            == .refused("agent_limit: Agents already keep 1 device started on this Mac, and it allows them 1" + Self.capSentenceEnd))
         #expect(await f.sessions.state(of: Self.watch) == nil)
         let ana = await f.connect(Self.ana)
         #expect(await f.sessions.open(ana, Self.watch, for: .control) == nil)
@@ -752,7 +783,7 @@ struct DeviceSessionsAdmissionTests {
         running.remove(Self.phone)
         await f.devices(running: running)
         #expect(await f.sessions.beginStart(Self.phone, by: .agent)
-            == .refused("Agents already keep 1 device started on this Mac, and it allows them 1" + Self.capSentenceEnd))
+            == .refused("agent_limit: Agents already keep 1 device started on this Mac, and it allows them 1" + Self.capSentenceEnd))
         #expect(await f.sessions.state(of: Self.phone)?.holder == .anAgent)
     }
 
@@ -762,7 +793,7 @@ struct DeviceSessionsAdmissionTests {
         await f.devices(running: running)
         #expect(await agentStarts(f, Self.pixel, running: &running) == .go(note: nil))
         #expect(await agentStarts(f, Self.tablet, running: &running) == .refused(
-            "Agents already keep 1 device started on this Mac, and it allows them 2 (an Android emulator counts as two)" + Self.capSentenceEnd
+            "agent_limit: Agents already keep 1 device started on this Mac, and it allows them 2 (an Android emulator counts as two)" + Self.capSentenceEnd
         ))
         // Released, it frees both places (and is shut down, since the agents started it).
         #expect(await f.sessions.agentDone(Self.pixel))

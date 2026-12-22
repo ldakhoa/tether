@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Network
 import NetworkExtension
+import SimulatorOwner
 import Synchronization
 import TetherNetworkFilter
 

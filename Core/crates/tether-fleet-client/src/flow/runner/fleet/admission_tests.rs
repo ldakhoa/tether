@@ -40,6 +40,7 @@ fn pinned(scenario: Scenario) -> (Result<(), &'static str>, Vec<String>) {
         host: "local".into(),
         alternatives: vec![],
         revision: None,
+        start_seconds: 360,
         row: Row {
             id,
             name: "Phone".into(),

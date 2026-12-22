@@ -16,6 +16,11 @@ Choose a flow heading to show or hide its steps. **Failures only** hides other f
 `--share-selectors`, **Copy Selector** copies a proposed change. The page never applies it or
 runs it for you.
 
+For a failed expected change, the recorded step also keeps each unmet check's line in the flow file
+(`expectations[].line`) and, when whole lines can be deleted, the ranges to remove to accept what the
+app does now (`removeLines`). The CLI prints them; this page does not show them. A hub that predates
+this drops them and keeps the rest of the report.
+
 **Run information** shows the source and links to the build and CI job when available.
 On narrow screens, scroll past the flows to find it and the device setup.
 
@@ -96,7 +101,9 @@ a **view-only** `TETHER_HUB_API_TOKEN` through the client's secret environment, 
 token or a token in the command. HTTPS is required except on loopback. In this mode the server cannot
 control a device, install builds, write records or change the Mac's MCP settings.
 
-- `get_testing_guide` gives a short checklist for testing and reporting.
+- `get_testing_guide` gives a short checklist for testing and reporting. Its `migration` topic walks
+  through converting a suite, and its `flows` topic covers writing a flow that someone else can
+  replay.
 - `list_builds` accepts `platform`, `appId`, `limit` and a zero-based `page`.
 - `list_runs` returns ten reports by default. Filter by `status`, `failureKind` (`product` or
   `environment`), `buildId`, `flow` (part of a

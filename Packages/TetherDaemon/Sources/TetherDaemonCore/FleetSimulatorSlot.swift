@@ -20,6 +20,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     private enum Deletion { case pending, dispatched, acknowledged, confirmed }
     private var deletion = Deletion.pending
     private var operations = 0
+    private var erasedMissingData = false
 
     private init(
         source: any DeviceBackend, created: DeviceDescriptor, deviceSet: FleetDeviceSet?,
@@ -35,7 +36,7 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     static func create(
         on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
-        deviceSet: FleetDeviceSet? = nil, beforeProvisioning: () throws -> Void = {},
+        deviceSet: FleetDeviceSet? = nil, seed: FleetSimulatorSeed? = nil, beforeProvisioning: () throws -> Void = {},
         syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
     ) async throws -> FleetSimulatorSlot {
         let catalog = try await source.catalog()
@@ -52,9 +53,20 @@ actor FleetSimulatorSlot: DeviceBackend {
         try Task.checkCancellation()
         if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
         try deviceSet?.requireEmptySet()
-        try beforeProvisioning()
-        try deviceSet?.beginProvisioning()
-        let device = try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        try seed?.stage()
+        do {
+            try beforeProvisioning()
+            try deviceSet?.beginProvisioning()
+        } catch {
+            try? await seed?.discard()
+            throw error
+        }
+        // A copy of a saved device passes the same checks as a new one below.
+        let device = if let seed {
+            try await seed.create(name: name)
+        } else {
+            try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        }
         guard !previous.contains(where: { $0.id == device.id }), !device.id.rawValue.isEmpty,
               device.name == name, device.backendID == source.id, device.kind == .simulator,
               device.platform == template.platform, device.osVersion == runtime.version,
@@ -81,6 +93,16 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     func devices() async throws -> [DeviceDescriptor] {
         visible(try await source.devices())
+    }
+
+    func guestProcesses() async -> [pid_t] {
+        retired ? [] : SimulatorGuestProcesses.list(udid: created.id.rawValue)
+    }
+
+    func guestStopped() async -> Bool {
+        guard !retired, operations == 0, !deleting, let rows = try? await source.devices() else { return false }
+        let mine = visible(rows)
+        return mine.count == 1 && mine[0].state == .shutdown
     }
 
     nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
@@ -130,6 +152,19 @@ actor FleetSimulatorSlot: DeviceBackend {
         try await source.boot(target, options: options)
         try Task.checkCancellation()
         try verifyForClaim(warm: false)
+    }
+
+    /// A slot's own simulator whose data folder is gone is erased, once, when the warm-up boot
+    /// finds it so: the pool created it and nobody can hold it before the hub link starts. Any
+    /// other device, and this one during a hold, gets the sentence that says how to erase it.
+    func repairBeforeUse(after error: any Error) async throws -> Bool {
+        guard SimulatorServiceProblem.classify(error) == .deviceDataMissing, !erasedMissingData else { return false }
+        try await begin(created.id)
+        defer { operations -= 1 }
+        try verifyForClaim(warm: false)
+        erasedMissingData = true
+        try await source.eraseSimulator(created.id)
+        return true
     }
 
     // The runtime's shared cache belongs to the Mac, not to the slot: the slot reports and builds

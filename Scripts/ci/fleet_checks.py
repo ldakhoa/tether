@@ -9,9 +9,10 @@ import sys
 
 FIXTURES = Path("Scripts/fixtures")
 WORKFLOWS = (".github/workflows/fleet-host.yml", ".github/workflows/swift.yml")
-# Keep the Darwin process and lock checks here. The report tests also use
-# xmllint, which ships with macOS but is absent from minimal Ubuntu images.
+# Keep the Darwin process and lock checks here, with the Android wrapper that uses that lock. The
+# report tests also use xmllint, which ships with macOS but is absent from minimal Ubuntu images.
 MAC_NODE = (
+    "Scripts/fixtures/android-wrapper.test.mjs",
     "Scripts/fixtures/heavy.test.mjs",
     "Scripts/fixtures/fleet-priority.test.mjs",
     "Scripts/fixtures/fleet-resources.test.mjs",

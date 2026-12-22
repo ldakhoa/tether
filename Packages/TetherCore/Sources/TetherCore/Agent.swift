@@ -195,10 +195,17 @@ public protocol AgentServer: AnyObject, Sendable {
     /// person's turn are withdrawn. Does nothing when the server is not running.
     func disconnectAll() async
 
+    /// Forget the screen and its refs when the app deletes a device.
+    func retireDeviceRefs(_ id: DeviceID)
+
     /// Yields the current status immediately, then every change.
     func statusUpdates() -> AsyncStream<AgentServerStatus>
 
     /// Yields every `AgentActivity` from now on (no replay), once when a call starts and once
     /// when it finishes.
     func activity() -> AsyncStream<AgentActivity>
+}
+
+extension AgentServer {
+    public func retireDeviceRefs(_ id: DeviceID) {}
 }

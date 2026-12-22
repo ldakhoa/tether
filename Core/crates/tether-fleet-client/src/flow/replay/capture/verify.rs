@@ -8,9 +8,15 @@ use tether_core::tools::call::exact_app_id;
 use tether_hub_link::watch::capture::{Marker, Outcome, Verification};
 use tokio_util::sync::CancellationToken;
 
-use super::super::{Bindings, Exchange, FleetPolicy, Flow, MAX_SOURCE, run_connected};
-use super::{Capture, contains_private, response, screen, sensitive, snapshot};
+use super::super::{
+    Bindings, Exchange, FleetPolicy, Flow, MAX_SOURCE, disposable_build, run_connected,
+};
+use super::{Capture, contains_private, effects, response, screen, sensitive, snapshot};
+use tether_core::flow::Problem;
 
+/// What the two replays reset, written at the top of the flow so a reader of the file knows what
+/// it assumes.
+const RESET_HEADER: &str = "# Reset before each replay: the app's data, and the emulator's airplane mode or the simulator's\n# keyboard language. Not reset: other apps and settings, permissions and the iOS keychain.\n";
 const RESET: &str = "Before app approval, replay turns off Android emulator airplane mode or forgets the simulator’s last keyboard language for the next launch on iOS and iPadOS. Only the selected app's data is cleared with Mac approval. Other settings, other apps and the iOS keychain are not reset.";
 
 #[derive(Clone, Copy)]
@@ -98,6 +104,7 @@ struct Recipe {
     document: Value,
     origins: Vec<usize>,
     anchors: HashSet<usize>,
+    presses: HashSet<usize>,
     viewport: Option<Value>,
     secrets: Bindings,
     notes: Vec<String>,
@@ -243,6 +250,7 @@ impl Capture {
         let mut origins = vec![launch_number, launch_number];
         let mut notes = Vec::new();
         let mut anchors = HashSet::new();
+        let mut presses = HashSet::new();
         let mut blocks = HashSet::new();
         let mut viewport = None;
         let mut first_launch = true;
@@ -306,9 +314,27 @@ impl Capture {
                     }
                     value["type"]["clear"] = json!(true);
                 }
+                // For a newly observed effect, require a transition during replay.
+                // Keep every additional check and any hand-written expectation.
+                if !step.before
+                    && matches!(
+                        step.action.as_str(),
+                        "tap" | "double_tap" | "long_press" | "pinch"
+                    )
+                    && value.get("expect").is_none()
+                    && let Some(checks) = choices.get_mut(&number)
+                    && !checks.is_empty()
+                {
+                    value["expect"] = json!({"visible":checks.remove(0)});
+                }
                 performed |= !matches!(step.action.as_str(), "launch" | "clear_state");
                 expected |= step.value.get("expect").is_some()
-                    || matches!(step.action.as_str(), "visible" | "absent");
+                    || matches!(step.action.as_str(), "visible" | "absent" | "field_value");
+                if matches!(step.action.as_str(), "tap" | "long_press")
+                    && value.get("expect").is_none()
+                {
+                    presses.insert(steps.len());
+                }
                 steps.push(value);
                 origins.push(number);
             }
@@ -361,6 +387,7 @@ impl Capture {
             document: json!({"name":name,"appId":app,"steps":steps}),
             origins,
             anchors,
+            presses,
             viewport,
             secrets: bindings,
             notes,
@@ -388,11 +415,11 @@ impl Capture {
         }
         self.attempts += 1;
         let mut improved = recipe.document.clone();
-        let mut fallback = None;
+        let mut observed = BTreeMap::new();
         let mut original: Option<WatchPass> = None;
         for pass in 0..2 {
             let header = format!(
-                "# MCP capture verified on try {} ({} recorded steps).\n",
+                "# MCP capture verified on try {} ({} recorded steps).\n{RESET_HEADER}",
                 self.attempts,
                 self.steps.len()
             );
@@ -422,10 +449,23 @@ impl Capture {
                     return response(failed(message));
                 }
             };
+            // A draft may be resumed on another hold. Recheck the new
+            // target before both passes of a clean capture.
+            if let Some(build) = self.reset_build
+                && (build != recipe.build
+                    || !matches!(disposable_build(build, cancel, call), Ok(app) if Some(&app) == flow.app_id.as_ref()))
+            {
+                if let Some(first) = original {
+                    first.passed(call, None);
+                }
+                return response(failed(
+                    "Cannot confirm the disposable target and original build for this pass. No reset attempted for this pass.",
+                ));
+            }
             let policy = FleetPolicy {
                 build_id: Some(recipe.build),
                 clear_state: true,
-                verify_capture: true,
+                require_installation: true,
             };
             let live = watch();
             if let Some(group) = live
@@ -435,6 +475,8 @@ impl Capture {
                     "Watch connection lost. No reset attempted for this replay.",
                 ));
             }
+            let mut before = None;
+            let mut unavailable = None;
             let result = run_connected(
                 &flow,
                 &recipe.secrets,
@@ -443,25 +485,49 @@ impl Capture {
                 policy,
                 call,
                 |index, outcome, call| {
-                    if pass == 0
-                        && outcome.is_none()
-                        && recipe.anchors.contains(&index)
-                        && let Some(tree) = snapshot(call)
-                        && let Some(replacement) =
-                            screen::reanchor(&recipe.document["steps"][index], &tree, &self.private)
+                    let infer = recipe.presses.contains(&index);
+                    let anchor = pass == 0 && recipe.anchors.contains(&index);
+                    if outcome.is_none() && (infer || anchor) {
+                        let Some(tree) = snapshot(call) else {
+                            unavailable = Some(index);
+                            return Err(Problem::environment(
+                                "Cannot read the held device before the touch.",
+                            ));
+                        };
+                        if anchor
+                            && let Some(replacement) = screen::reanchor(
+                                &recipe.document["steps"][index],
+                                &tree,
+                                &self.private,
+                            )
+                        {
+                            improved["steps"][index] = replacement;
+                        }
+                        if infer {
+                            before = Some(effects::before(&tree, &self.private));
+                        }
+                    } else if outcome == Some(true)
+                        && let Some(initial) = before.take()
                     {
-                        improved["steps"][index] = replacement;
+                        let changes = effects::observe(initial, call, cancel, &self.private)?;
+                        if pass == 0 {
+                            if !changes.is_null() {
+                                improved["steps"][index]["expect"] = changes.clone();
+                            }
+                            observed.insert(index, changes);
+                        } else if observed.get(&index) != Some(&changes) {
+                            return Err(Problem::product(
+                                "The effect of the touch changed on the second replay.",
+                            ));
+                        }
                     }
                     Ok(())
                 },
             );
             if let Some(first) = original {
-                let keep = result.as_ref().is_ok_and(|case| {
-                    case.problem
-                        .as_ref()
-                        .is_some_and(|problem| problem.kind == "product")
-                });
-                first.passed(call, fallback.as_deref().filter(|_| keep));
+                // Watch retains the original progress but receives no YAML
+                // until the independently reset confirmation also succeeds.
+                first.passed(call, None);
             }
             let case = match result {
                 Ok(case) => case,
@@ -473,22 +539,14 @@ impl Capture {
                 }
             };
             if let Some(problem) = case.problem {
+                let index = unavailable.unwrap_or_else(|| case.steps.len().saturating_sub(1));
                 if let Some(group) = live {
-                    group.finish(
-                        call,
-                        Outcome::Failed {
-                            step: case.steps.len(),
-                        },
-                    );
+                    if unavailable.is_some() {
+                        group.finish(call, Outcome::Unavailable {});
+                    } else {
+                        group.finish(call, Outcome::Failed { step: index + 1 });
+                    }
                 }
-                if problem.kind == "product"
-                    && let Some(original) = fallback
-                {
-                    return response(
-                        json!({"verified":true,"yaml":original,"resetNote":RESET,"note":"The second replay failed. Kept the originally verified selectors."}),
-                    );
-                }
-                let index = case.steps.len().saturating_sub(1);
                 let number = recipe.origins[index];
                 self.failures.insert(number);
                 let reason = if index == 0 {
@@ -503,14 +561,18 @@ impl Capture {
                 data["flowStep"] = json!(index + 1);
                 return response(data);
             }
-            if improved == recipe.document {
+            if pass == 1 {
                 if let Some(group) = live {
                     group.passed(call, Some(&yaml));
                 }
                 return response(json!({"verified":true,"yaml":yaml,"resetNote":RESET}));
             }
             original = live;
-            fallback = Some(yaml);
+            if observed.values().any(|change| !change.is_null()) {
+                recipe.notes.retain(|note| {
+                    note != "Warning: no expectation demonstrates a change on screen."
+                });
+            }
             recipe.document = improved.clone();
         }
         response(failed("Verification incomplete."))

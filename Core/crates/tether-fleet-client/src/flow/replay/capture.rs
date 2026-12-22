@@ -11,6 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Bindings, Exchange, FleetPolicy, Source, reviewed_steps, run_connected};
 
+mod effects;
+#[cfg(test)]
+mod evidence;
 pub(crate) mod screen;
 #[cfg(test)]
 mod tests;
@@ -108,6 +111,7 @@ impl CapturedStep {
 #[derive(Clone, Default)]
 pub(crate) struct Capture {
     pub(crate) session: String,
+    pub(crate) reset_build: Option<i64>,
     steps: Vec<CapturedStep>,
     private: Private,
     bytes: usize,
@@ -195,6 +199,9 @@ impl Capture {
         let args = &request.arguments;
         let step = match request.tool.as_str() {
             "launch_app" => {
+                if self.reset_build.is_some() && request.build_id() != self.reset_build {
+                    return Err("Launch the build used for this clean capture with buildId. No app was launched.");
+                }
                 let app = bundle.or_else(|| args.get("bundle_id")?.as_str()).filter(|app| exact_app_id(app))
                     .ok_or("Cannot identify the build's app. Check the build and hub version before capturing.")?;
                 let mut step = CapturedStep::new("launch", json!({"launch":app}));
@@ -272,7 +279,7 @@ impl Capture {
         source: Source,
         cancel: &CancellationToken,
         watch: Option<usize>,
-        policy: FleetPolicy,
+        mut policy: FleetPolicy,
         call: &mut Exchange<'_>,
     ) -> Result<CallToolResult, String> {
         let mut written = Vec::new();
@@ -294,6 +301,14 @@ impl Capture {
             step.failed = true;
             match &parsed.action {
                 Action::Call {
+                    tool: Tool::LaunchApp | Tool::ClearAppData,
+                    ..
+                } if self.reset_build.is_some() && policy.build_id != self.reset_build => {
+                    return Err(
+                        "Specify the same buildId as the clean capture. No steps ran.".into(),
+                    );
+                }
+                Action::Call {
                     tool: Tool::TypeText,
                     ..
                 } => return Err(TYPE.into()),
@@ -307,6 +322,11 @@ impl Capture {
                     args,
                     ..
                 } => {
+                    if args.get("environment").is_some() {
+                        return Err(
+                            "End capture before launching with app variables. No steps ran.".into(),
+                        );
+                    }
                     let app = args["bundle_id"].as_str().ok_or("Invalid launch.")?;
                     if policy.build_id.is_some()
                         && launch.replace(app).is_some_and(|previous| previous != app)
@@ -338,6 +358,7 @@ impl Capture {
         }
         if let Some(app) = launch.map(str::to_owned) {
             flow.app_id = Some(app);
+            policy.require_installation = policy.build_id.is_some();
         }
         let reserved: usize = block.iter().map(CapturedStep::bytes).sum();
         if self.bytes + reserved + block.len() * 48 > MAX_BYTES {

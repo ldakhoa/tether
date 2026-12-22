@@ -377,6 +377,7 @@ impl StandIn {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: Some("26.0".into()),
+                worker_image: None,
                 service_tier: None,
                 capabilities: Default::default(),
                 state: "booted".into(),
@@ -384,6 +385,8 @@ impl StandIn {
                 start: None,
                 model: None,
                 unavailable_reason: None,
+                lab: None,
+                tags: Vec::new(),
             }],
             code: "123456".into(),
             requesters: Mutex::new(Vec::new()),
@@ -549,7 +552,7 @@ impl Fleet {
         let state = StateDir::open(&state_dir).unwrap();
         let (_, invite) = admin::add_invite(&state, "Test team").unwrap();
         let mut config = HubConfig {
-            listen: "127.0.0.1:0".parse().unwrap(),
+            listen: free_address(),
             state_dir: state_dir.clone(),
             public_origin: None,
             trusted_proxies: Default::default(),
@@ -557,6 +560,8 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            settings: Default::default(),
+            operations: Default::default(),
         };
         configure(&mut config);
         let hub = match limit {
@@ -640,11 +645,25 @@ impl Fleet {
         sessions: bool,
         source: Option<Arc<dyn LoadSource>>,
     ) -> Connector {
+        self.connect_configured(token, page, actions, |config| {
+            config.load_source = source;
+            config.sessions = sessions;
+        })
+        .await
+    }
+
+    /// Starts a connector with what `configure` sets, such as the service tiers a Mac takes.
+    pub async fn connect_configured(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<dyn HostActions>,
+        configure: impl FnOnce(&mut ConnectorConfig),
+    ) -> Connector {
         let mut config = ConnectorConfig::new(self.origin(), token, page.address);
-        config.load_source = source;
         config.load_interval = Duration::from_millis(50);
         config.device_poll_interval = Some(Duration::from_millis(50));
-        config.sessions = sessions;
+        configure(&mut config);
         let connector = Connector::start(config, actions).unwrap();
         wait_for(&connector, |status| {
             matches!(status, LinkStatus::Connected { .. })
@@ -737,6 +756,14 @@ impl Fleet {
 
     /// Starts the hub again on the same address and state, with `configure` applied.
     pub async fn restart_with(&mut self, configure: impl FnOnce(&mut HubConfig)) {
+        self.try_restart_with(configure).await.unwrap();
+    }
+
+    /// Starts the hub again and says why it did not start.
+    pub async fn try_restart_with(
+        &mut self,
+        configure: impl FnOnce(&mut HubConfig),
+    ) -> Result<(), String> {
         self.stop().await;
         let mut config = HubConfig {
             listen: self.address,
@@ -747,10 +774,35 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            settings: Default::default(),
+            operations: Default::default(),
         };
         configure(&mut config);
-        self.hub = Some(Hub::start(config).await.unwrap());
+        self.hub = Some(
+            Hub::start(config)
+                .await
+                .map_err(|error| error.to_string())?,
+        );
+        Ok(())
     }
+}
+
+/// An address a hub can listen on again after a restart. The system hands out ports of its own
+/// range to every connection of every test, so one from there may be taken in between.
+fn free_address() -> SocketAddr {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    const FIRST: u16 = 12_000;
+    const COUNT: u16 = 16_000;
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = (std::process::id() % u32::from(COUNT)) as u16;
+    (0..COUNT)
+        .map(|_| {
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let port = FIRST + (start.wrapping_add(next)) % COUNT;
+            SocketAddr::from(([127, 0, 0, 1], port))
+        })
+        .find(|address| std::net::TcpListener::bind(address).is_ok())
+        .expect("a free port")
 }
 
 impl Drop for Fleet {

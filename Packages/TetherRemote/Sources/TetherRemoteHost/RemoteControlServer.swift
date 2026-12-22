@@ -213,6 +213,8 @@ public final class RemoteControlServer: Sendable {
     private let toolRunner: (any RemoteToolRunner)?
     /// The host's MCP server as paired browsers see it; nil sends none.
     let agentFeed: AgentActivityFeed?
+    /// Whether clients may open a live view of a device.
+    let allowsLiveView: Bool
     /// One person per device; nil lets every paired client use every device.
     public let deviceSessions: DeviceSessions?
     /// The device sound sent to clients that ask (protocol version 11); off unless switched on.
@@ -429,6 +431,8 @@ public final class RemoteControlServer: Sendable {
     ///   - deviceSound: whether clients that ask hear the devices' sound (`DeviceSoundHub`);
     ///     `DeviceSoundHub.defaultEnabled` (off) by default. Change it later with
     ///     `setDeviceSound(_:)`.
+    ///   - allowsLiveView: whether anyone may open a live view of a device. Off refuses every
+    ///     stream, the holder's too; tools and screenshots stay.
     ///   - log: receives a line for each input a client sends and each input the device refused,
     ///     for diagnosing remote control. Ignored by default.
     ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
@@ -455,10 +459,12 @@ public final class RemoteControlServer: Sendable {
         allowsSimulatorNetwork: Bool = false,
         deviceSound: Bool = DeviceSoundHub.defaultEnabled,
         browserMicrophone: Bool = false,
+        allowsLiveView: Bool = true,
         log: @escaping @Sendable (String) -> Void = { _ in },
         logsStreamStatistics: Bool = false
     ) throws {
         self.toolRunner = toolRunner
+        self.allowsLiveView = allowsLiveView
         self.agentFeed = agents
         self.deviceSessions = deviceSessions
         let sound = DeviceSoundHub(registry: registry, enabled: deviceSound, keepsHeldSimulatorsMuted: deviceSessions != nil)

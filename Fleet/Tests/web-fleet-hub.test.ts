@@ -543,6 +543,33 @@ test('the Resources view lists the Macs with a chart each, and a range to choose
   assert.match(svgOf(page.charts()[0]).getAttribute('aria-label')!, /over the last 7 days/);
 });
 
+test('a focused chart accepts vertical arrows for earlier and later samples', async () => {
+  const page = fleetPage();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  page.renderResources(resources());
+  const studio = page.charts()[0];
+  const drawing = svgOf(studio);
+  const reading = byClass(studio, 'reading')[0];
+  let prevented = 0;
+  const press = (key: string, options = {}) => drawing.listeners.get('keydown')!({
+    key, preventDefault: () => { prevented += 1; }, ...options,
+  });
+  drawing.focus();
+  press('ArrowDown');
+  assert.match(reading.textContent, /Processor 35%/);
+  press('ArrowUp');
+  assert.match(reading.textContent, /Processor 25%/);
+  assert.match(drawing.getAttribute('aria-label')!, /Down and Up/);
+  for (const key of ['altKey', 'ctrlKey', 'shiftKey', 'metaKey', 'isComposing', 'defaultPrevented']) {
+    press('ArrowDown', { [key]: true });
+  }
+  assert.match(reading.textContent, /Processor 25%/);
+  assert.equal(prevented, 2);
+  press('Home');
+  press('ArrowDown');
+  assert.match(reading.textContent, /Processor 10%/);
+});
+
 test('a focused chart steps through its readings with the keyboard', async () => {
   const page = fleetPage();
   await new Promise((resolve) => setTimeout(resolve, 0));

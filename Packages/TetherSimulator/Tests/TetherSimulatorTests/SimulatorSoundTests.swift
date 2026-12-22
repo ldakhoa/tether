@@ -53,6 +53,16 @@ struct SimulatorSoundTests {
     @Test func findsOnlyTheSimulatorsOwnProcesses() {
         #expect(SimulatorProcesses.members(ofDevice: Self.udid, in: Self.table()) == [100, 110, 210])
         #expect(SimulatorProcesses.members(ofDevice: "00000000-0000-0000-0000-00000000A003", in: Self.table()).isEmpty)
+        // A worker's device set has a folder name of its own.
+        let own = "00000000-0000-0000-0000-00000000A004"
+        let table = Self.table(extra: [
+            MacProcess(pid: 500, parent: 1, name: "launchd_sim", arguments: [
+                "launchd_sim", "/Users/someone/worker/FleetDevices/\(own)/data/var/run/launchd_bootstrap.plist",
+            ]),
+            MacProcess(pid: 510, parent: 500, name: "SpringBoard", arguments: []),
+        ])
+        #expect(SimulatorProcesses.members(ofDevice: own, in: table) == [500, 510])
+        #expect(SimulatorProcesses.members(ofDevice: Self.udid, in: table) == [100, 110, 210])
     }
 
     @Test func tapsTheSimulatorMutedAndFollowsItsApps() async throws {

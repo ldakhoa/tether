@@ -145,7 +145,7 @@ pub(super) async fn download(link: &str, folder: &Path, limit: u64) -> Result<Up
     fetch(uri, folder, limit, |host| {
         let tls = tls.clone();
         async move {
-            public_https::connect(&tls, &host)
+            public_https::connect(&tls, &host, false)
                 .await
                 .map_err(|err| match err {
                     public_https::Failure::Blocked => bad_link(),

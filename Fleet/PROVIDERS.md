@@ -75,6 +75,7 @@ validation, documentation and client-side filtering.
 | `rotation`, `settings`, `location` | Orientation control, appearance or simulated location |
 | `foldable` | Foldable device with multiple display states. Query the current posture before changing it. |
 | `digital_crown`, `action_button`, `emulator_events` | Watch crown, Watch Action button or Android emulator events |
+| `abi_arm64` | Runs `arm64-v8a` native code and no other. The hub refuses to install an APK without it |
 
 Announce only properties you can establish without opening a session. Report
 changes in the next complete snapshot. Missing features stay unknown. Repeated

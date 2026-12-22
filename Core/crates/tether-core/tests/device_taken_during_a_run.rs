@@ -2825,24 +2825,28 @@ async fn only_a_submitted_mac_review_with_elements_shares_its_notes_refs() {
 #[tokio::test(start_paused = true)]
 async fn editing_a_mac_review_shares_only_the_screen_in_that_edit() {
     let h = agent(&Holder::untaken());
-    let first = mac_draft(&h, three_buttons(), true);
-    let id = h
+    let mut first = mac_draft(&h, three_buttons(), true);
+    let saved = h
         .host
         .reviews
         .save_review_json(&first.to_string(), vec![])
-        .unwrap()
-        .id;
-    let second = mac_draft(&h, persons_screen(), true);
+        .unwrap();
+    let id = saved.id;
+    first["expectedRevision"] = json!(saved.revision);
+    let mut second = mac_draft(&h, persons_screen(), true);
     let private = second["notes"][0]["elements"][0]["reference"]
         .as_str()
-        .unwrap();
-    h.host
+        .unwrap()
+        .to_owned();
+    let updated = h
+        .host
         .reviews
         .update_review_json(&id, &first.to_string(), vec![])
         .unwrap();
     assert_unchanged(&diff_of(&h.session).await);
     h.phone().set_ui_tree(persons_screen());
-    assert!(taps(&h.session, private).await.is_err());
+    assert!(taps(&h.session, &private).await.is_err());
+    second["expectedRevision"] = json!(updated.revision);
     let edited = h
         .host
         .reviews
@@ -2894,6 +2898,9 @@ async fn a_mac_screen_frozen_before_a_device_clear_cannot_revive_its_refs() {
 }
 
 async fn browser_json(h: &Harness, person: &AgentClient, tool: &str, mut args: Value) -> Value {
+    if tool == "save_review" {
+        args["device_registration"] = json!(h.phone().review_registration());
+    }
     args["format"] = json!("json");
     let text = RemoteTools::new(h.host.clone())
         .call(

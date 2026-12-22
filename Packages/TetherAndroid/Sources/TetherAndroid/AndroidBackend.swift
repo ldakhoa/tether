@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Synchronization
 import TetherCore
 
@@ -29,9 +30,14 @@ public final class AndroidBackend: DeviceBackend {
 
     public let id = AndroidBackend.backendID
     public let displayName = "Android Emulators"
+    private static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "AndroidInventory")
 
     private struct State {
         var sdk: Result<AndroidSDK, SetupFailure>?
+        /// A missing AVD home can mean an unmounted volume. Only an actual
+        /// directory listing can confirm the loss of previously listed devices.
+        var listedAVDs = false
+        var invalidPointers: Set<String> = []
         var booted: Set<Int32> = []
         var booting: [String: LaunchPorts] = [:]
         /// AVDs being duplicated: not started, edited or duplicated again until the copy ends.
@@ -41,6 +47,7 @@ public final class AndroidBackend: DeviceBackend {
 
     private let sdkOverride: AndroidSDK?
     private let idleExit: Bool
+    private let bootStalled: @Sendable (DeviceID) -> Void
     private let consolePorts: [Int]
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
@@ -50,10 +57,15 @@ public final class AndroidBackend: DeviceBackend {
     ///   - consolePorts: Console ports `boot` may start an emulator on (the adb port is one
     ///     higher). By default the range adb scans, 5554–5584, so other adb tools see it too.
     ///   - idleExit: Ask the SDK to expire newly launched automation guests if this backend disappears.
+    ///   - bootStalled: Called once for a boot that is not over after `BootWatch.usual`. The boot
+    ///     goes on.
     public init(
-        sdk: AndroidSDK? = nil, consolePorts: [Int] = Array(stride(from: 5554, through: 5584, by: 2)),
-        idleExit: Bool = false
+        sdk: AndroidSDK? = nil,
+        consolePorts: [Int] = Array(stride(
+            from: AndroidToolPorts.consoles.lowerBound, through: AndroidToolPorts.consoles.upperBound, by: 2)),
+        idleExit: Bool = false, bootStalled: @escaping @Sendable (DeviceID) -> Void = { _ in }
     ) {
+        self.bootStalled = bootStalled
         self.idleExit = idleExit
         self.sdkOverride = sdk
         self.consolePorts = consolePorts
@@ -100,21 +112,58 @@ public final class AndroidBackend: DeviceBackend {
         running.filter { !DedicatedEmulator.isWorkerName($0.avdName) }
     }
 
+    func listInstalledAVDs(in sdk: AndroidSDK) throws -> [AVD] {
+        let first = !state.withLock { $0.listedAVDs }
+        var invalid: Set<String> = []
+        let installed = try sdk.avds(missingHomeIsEmpty: first) { invalid.insert($0) }.filter(\.isShared)
+        let added = state.withLock { state in
+            let added = invalid.subtracting(state.invalidPointers)
+            state.invalidPointers = invalid
+            state.listedAVDs = !installed.isEmpty
+            return added
+        }
+        for name in added {
+            Self.logger.notice("Skipping an invalid emulator definition: \(name, privacy: .private)")
+        }
+        return installed
+    }
+
     public func devices() async throws -> [DeviceDescriptor] {
+        try await inventory(discover: { AndroidSDK.runningEmulators() }, checkBoot: Self.hasFinishedBooting).devices
+    }
+
+    private func inventory(
+        expected: (id: DeviceID, generation: String)? = nil,
+        discover: () -> [RunningEmulator],
+        checkBoot: @escaping @Sendable (RunningEmulator) async -> Bool
+    ) async throws -> (devices: [DeviceDescriptor], running: [RunningEmulator], installed: [AVD]) {
         let sdk = try sdkOrThrow()
-        let avds = sdk.avds().filter(\.isShared)
+        let avds = try listInstalledAVDs(in: sdk)
         // Filter before even probing boot status. Only DedicatedEmulator
         // may attach to a private guest, after verifying its process.
-        let running = Self.sharedEmulators(AndroidSDK.runningEmulators())
+        let running = Self.sharedEmulators(discover())
         let bootingNames = state.withLock { Set($0.booting.keys) }
 
+        // The boot probe itself opens an ADB connection. For a saved review,
+        // check both the local installation and its announcement before probing.
+        if let expected {
+            let name = expected.id.rawValue
+            let matches = running.filter { $0.avdName == name }
+            guard !expected.generation.isEmpty, matches.count == 1,
+                  matches.first?.avdGeneration == expected.generation,
+                  let avd = avds.first(where: { $0.name == name }),
+                  AVD.generation(of: avd.folderURL) == expected.generation else {
+                throw DeviceError.deviceNotFound(name)
+            }
+        }
         // Ask each running emulator that has not finished booting yet whether it has now.
         let unknown = running.filter { emulator in
-            !bootingNames.contains(emulator.avdName) && !state.withLock { $0.booted.contains(emulator.processID) }
+            (expected == nil || expected?.id.rawValue == emulator.avdName)
+                && !bootingNames.contains(emulator.avdName) && !state.withLock { $0.booted.contains(emulator.processID) }
         }
         let finished = await withTaskGroup(of: Int32?.self) { group in
             for emulator in unknown {
-                group.addTask { await Self.hasFinishedBooting(emulator) ? emulator.processID : nil }
+                group.addTask { await checkBoot(emulator) ? emulator.processID : nil }
             }
             var finished: Set<Int32> = []
             for await pid in group { if let pid { finished.insert(pid) } }
@@ -145,7 +194,7 @@ public final class AndroidBackend: DeviceBackend {
                     state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID,
                     inventoryCapabilities: Self.inventoryCapabilities(foldable: false)))
         }
-        return descriptors
+        return (descriptors, running, avds)
     }
 
     // The interactive UI may infer a posture from a name. Scheduling needs
@@ -186,18 +235,37 @@ public final class AndroidBackend: DeviceBackend {
                 reason = "Its \(abi) system image does not run on this Mac."
             }
         }
-        return DeviceDescriptor(
+        var descriptor = DeviceDescriptor(
             id: DeviceID(avd.name), name: avd.displayName, kind: .emulator, platform: .android,
             osVersion: avd.apiLevel.map(AndroidParsing.androidVersion(apiLevel:)) ?? "",
             modelName: avd.modelName, modelIdentifier: avd.config["hw.device.name"], state: state,
             backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor,
             inventoryCapabilities: inventoryCapabilities(foldable: hasFoldableHardware(avd)))
+        let installed = AVD.generation(of: avd.folderURL)
+        // The same name may be running from another AVD home or a console-only listing.
+        if emulator == nil || emulator?.avdGeneration == installed {
+            descriptor.emulatorGeneration = installed
+        }
+        return descriptor
     }
 
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
         let stream = changes.stream()
         startPollingIfNeeded()
         return stream
+    }
+
+    /// What the watch poll publishes after a listing: nothing when it is the list already
+    /// published, and nothing when the listing failed after one succeeded, so a poll that fails
+    /// does not empty the registry's snapshot of this backend (and cancel a refresh in flight).
+    /// Before any list was published a failure publishes an empty one, so the backend has an answer.
+    static func publication(
+        after last: [DeviceDescriptor]?, listing: Result<[DeviceDescriptor], any Error>
+    ) -> [DeviceDescriptor]? {
+        switch listing {
+        case .success(let devices): devices == last ? nil : devices
+        case .failure: last == nil ? [] : nil
+        }
     }
 
     private func startPollingIfNeeded() {
@@ -207,10 +275,11 @@ public final class AndroidBackend: DeviceBackend {
                 var last: [DeviceDescriptor]?
                 while !Task.isCancelled {
                     guard let self else { return }
-                    let current = (try? await self.devices()) ?? []
-                    if current != last {
-                        self.changes.send(current)
-                        last = current
+                    let listing: Result<[DeviceDescriptor], any Error>
+                    do { listing = .success(try await self.devices()) } catch { listing = .failure(error) }
+                    if let publication = Self.publication(after: last, listing: listing) {
+                        self.changes.send(publication)
+                        last = publication
                     }
                     try? await Task.sleep(for: .seconds(2))
                 }
@@ -221,12 +290,14 @@ public final class AndroidBackend: DeviceBackend {
     // MARK: Booting
 
     public func boot(_ id: DeviceID) async throws {
-        try await boot(id, consolePort: nil)
+        try await boot(id, options: BootOptions())
     }
 
     /// `options.coldBoot` starts the emulator without its saved state; `slim` does not apply.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
-        try await boot(id, consolePort: nil, coldBoot: options.coldBoot)
+        try await BootWatch.run(stalled: { [bootStalled] in bootStalled(id) }) {
+            try await boot(id, consolePort: nil, coldBoot: options.coldBoot, timeout: .seconds(options.timeouts?.android ?? 300))
+        }
     }
 
     /// Starts the AVD without a window and waits until Android has finished booting.
@@ -349,14 +420,8 @@ public final class AndroidBackend: DeviceBackend {
         process.arguments = Self.emulatorArguments(
             avdName: avd.name, consolePort: consolePort, grpcPort: grpcPort, coldBoot: coldBoot)
         if let idleSeconds { process.arguments?.append(contentsOf: ["-idle-grpc-timeout", String(idleSeconds)]) }
-        var environment = ProcessInfo.processInfo.environment
-        environment["ANDROID_AVD_HOME"] = sdk.avdHome.path
-        environment["ANDROID_SDK_ROOT"] = sdk.root.path
-        process.environment = environment
-        let log = Self.logURL(port: consolePort)
-        try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: log.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: log)
+        process.environment = Self.launchEnvironment(sdk: sdk, from: ProcessInfo.processInfo.environment)
+        let handle = try Self.openLog(port: consolePort)
         process.standardOutput = handle
         process.standardError = handle
         process.standardInput = FileHandle.nullDevice
@@ -366,6 +431,25 @@ public final class AndroidBackend: DeviceBackend {
             throw DeviceError.operationFailed("Could not start the emulator: \(error.localizedDescription)")
         }
         return process
+    }
+
+    /// The environment an emulator starts with. It announces itself and reads the adb key below
+    /// `HOME`, and Tether looks for both in the account's own home folder, whatever `HOME` its own
+    /// caller set. An emulator Tether cannot find can neither be used nor kept running.
+    static func launchEnvironment(sdk: AndroidSDK, from environment: [String: String]) -> [String: String] {
+        var environment = environment
+        environment["HOME"] = URL.homeDirectory.path
+        environment["ANDROID_AVD_HOME"] = sdk.avdHome.path
+        environment["ANDROID_SDK_ROOT"] = sdk.root.path
+        return environment
+    }
+
+    /// A new, empty log for the output of the emulator on console port `port`.
+    static func openLog(port: Int) throws -> FileHandle {
+        let log = logURL(port: port)
+        try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        return try FileHandle(forWritingTo: log)
     }
 
     static func logURL(port: Int) -> URL {
@@ -439,17 +523,54 @@ public final class AndroidBackend: DeviceBackend {
         try await openAndroidSession(for: id)
     }
 
+    public func openEmulatorSession(for id: DeviceID, generation: String) async throws -> any DeviceSession {
+        try await openAndroidSession(for: id, expectedGeneration: generation)
+    }
+
     /// Like `openSession(for:)`, typed for callers that want Android specifics.
     public func openAndroidSession(for id: DeviceID) async throws -> AndroidSession {
+        try await openAndroidSession(for: id, expectedGeneration: nil)
+    }
+
+    private func openAndroidSession(for id: DeviceID, expectedGeneration: String?) async throws -> AndroidSession {
         guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
         let backend = try AndroidSession.EmulatorBackend(setting: ProcessInfo.processInfo.environment["TETHER_ANDROID_BACKEND"])
-        let descriptor = try await devices().first { $0.id == id }
-        guard let descriptor else { throw DeviceError.deviceNotFound(id.rawValue) }
-        guard descriptor.state == .booted,
-            let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue })
-        else { throw DeviceError.notBooted(descriptor.name) }
-        let avd = try? sdkOrThrow().avd(named: id.rawValue)
-        return try await AndroidSession.open(device: descriptor, emulator: emulator, backend: backend, foldableSpec: avd?.foldableSpec)
+        let target = try await sessionTarget(
+            for: id, expectedGeneration: expectedGeneration,
+            discover: { AndroidSDK.runningEmulators(requireAnnouncements: expectedGeneration != nil) },
+            checkBoot: Self.hasFinishedBooting)
+        return try await AndroidSession.open(
+            device: target.device, emulator: target.emulator, backend: backend, foldableSpec: target.foldableSpec)
+    }
+
+    func sessionTarget(
+        for id: DeviceID,
+        expectedGeneration: String? = nil,
+        discover: () -> [RunningEmulator],
+        checkBoot: @escaping @Sendable (RunningEmulator) async -> Bool
+    ) async throws -> (device: DeviceDescriptor, emulator: RunningEmulator, foldableSpec: AndroidFoldableSpec?) {
+        let listing = try await inventory(
+            expected: expectedGeneration.map { (id, $0) }, discover: discover, checkBoot: checkBoot)
+        guard let descriptor = listing.devices.first(where: { $0.id == id }) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        guard descriptor.state == .booted else { throw DeviceError.notBooted(descriptor.name) }
+        // A boot check can suspend. Keep the descriptor and ports from one scan,
+        // then confirm the same guest is still the only one with this name.
+        let matches = listing.running.filter { $0.avdName == id.rawValue }
+        guard matches.count == 1, let emulator = matches.first,
+            discover().filter({ $0.avdName == id.rawValue }) == matches
+        else {
+            throw DeviceError.operationFailed("Could not identify a single running emulator for \(descriptor.name). Refresh the device list.")
+        }
+        let avd = listing.installed.first { $0.name == id.rawValue }
+        if let expectedGeneration {
+            guard descriptor.emulatorGeneration == expectedGeneration,
+                  emulator.avdGeneration == expectedGeneration else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+        }
+        return (descriptor, emulator, avd?.foldableSpec)
     }
 
     // MARK: Creating and removing AVDs
@@ -562,13 +683,15 @@ public final class AndroidBackend: DeviceBackend {
 
     /// Keep the generated bytes independent of any later read from the AVD home.
     public func provisionWorker(
-        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID
+        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
+        hardware: AndroidWorkerHardware = AndroidWorkerHardware()
     ) throws -> (device: DeviceDescriptor, config: Data, pointer: Data) {
-        try createAVD(name: name, templateID: templateID, runtimeID: runtimeID, worker: true)
+        try createAVD(name: name, templateID: templateID, runtimeID: runtimeID, worker: true, hardware: hardware)
     }
 
     private func createAVD(
-        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID, worker: Bool
+        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID, worker: Bool,
+        hardware: AndroidWorkerHardware = AndroidWorkerHardware()
     ) throws -> (device: DeviceDescriptor, config: Data, pointer: Data) {
         let sdk = try sdkOrThrow()
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -597,7 +720,7 @@ public final class AndroidBackend: DeviceBackend {
         let config = AndroidAVDFiles.config(
             name: avdID, displayName: displayName, image: image, width: profile.width, height: profile.height,
             density: profile.density, deviceName: profile.template.modelIdentifier ?? "generic",
-            foldable: profile.foldable)
+            foldable: profile.foldable, hardware: hardware)
         do {
             try config.write(to: folder.appending(path: "config.ini"), atomically: true, encoding: .utf8)
             try pointer.write(to: ini, atomically: true, encoding: .utf8)
@@ -730,7 +853,7 @@ public final class AndroidBackend: DeviceBackend {
         }
         let ini = sdk.avdHome.appending(path: "\(newID).ini")
         let folder = sdk.avdHome.appending(path: "\(newID).avd", directoryHint: .isDirectory)
-        let taken = sdk.avds().contains { $0.name.caseInsensitiveCompare(newID) == .orderedSame }
+        let taken = try sdk.avds().contains { $0.name.caseInsensitiveCompare(newID) == .orderedSame }
         guard !taken, !fileManager.fileExists(atPath: ini.path), !fileManager.fileExists(atPath: folder.path) else {
             throw DeviceError.operationFailed("An Android emulator with the AVD ID \(newID) already exists. Choose another name.")
         }
@@ -1047,7 +1170,8 @@ enum AndroidAVDFiles {
         height: Int,
         density: Int,
         deviceName: String,
-        foldable: AndroidBackend.FoldableProfile? = nil
+        foldable: AndroidBackend.FoldableProfile? = nil,
+        hardware: AndroidWorkerHardware = AndroidWorkerHardware()
     ) -> String {
         let cpu = image.abi.hasPrefix("arm64") ? "arm64" : image.abi.hasPrefix("x86_64") ? "x86_64" : image.abi
         let ramSize = (foldable != nil && image.apiLevel >= 34) ? "4096" : (image.apiLevel >= 33 ? "3072" : "2048")
@@ -1113,6 +1237,7 @@ enum AndroidAVDFiles {
                 ])
             }
         }
+        hardware.apply(to: &lines)
         return lines.map { "\($0.0)=\($0.1)" }.joined(separator: "\n") + "\n"
     }
 }

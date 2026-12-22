@@ -9,7 +9,7 @@ use tether_hub_link::watch::{FRAME_LIMIT, valid_frame};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::time::{Interval, MissedTickBehavior, interval, timeout};
 
-use super::super::watch::Publication;
+use super::super::watch::{Hold, Publication};
 use super::{Circuit, Shared, outbound::Writer};
 
 #[derive(Default)]
@@ -23,30 +23,56 @@ impl Watch {
         *self = Self::default();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle(
         &mut self,
         shared: &Arc<Shared>,
         hash: &str,
-        session: &str,
+        summary: &serde_json::Value,
         request: &Request,
         host: &mut Circuit,
+        hold: impl FnOnce() -> Hold,
         permitted: impl Fn() -> bool + Copy + Unpin,
     ) -> io::Result<Option<Reply>> {
         let reply = match request.tool.as_str() {
-            SHARE if self.feed.is_none() && request.arguments.is_empty() => {
+            SHARE
+                if self.feed.is_none()
+                    && (request.arguments.is_empty()
+                        || (request.arguments.len() == 1
+                            && request.arguments.get("dashboard")
+                                == Some(&serde_json::Value::Bool(true)))) =>
+            {
+                if summary["watching"] == false {
+                    return Ok(Some(Reply::Failed {
+                        message: tether_hub_link::agent::WATCHING_OFF.into(),
+                    }));
+                }
+                let listed = !request.arguments.is_empty();
+                let session = summary["sessionId"].as_str().expect("validated target");
                 let Some(publication) = Publication::device(shared, hash, session) else {
                     return Ok(Some(Reply::Failed {
                         message: "Cannot start another watch.".into(),
                     }));
                 };
                 let response: Reply = timeout(Duration::from_secs(5), async {
-                    send(&mut Writer::new(host, permitted), request, MAX_REQUEST).await?;
+                    // Dashboard discovery is a hub decision. The Mac receives
+                    // the same explicit, read-only Watch request as before.
+                    let start = Request {
+                        tool: SHARE.into(),
+                        arguments: Default::default(),
+                    };
+                    send(&mut Writer::new(host, permitted), &start, MAX_REQUEST).await?;
                     receive(host, MAX_REQUEST).await
                 })
                 .await??;
                 if !matches!(response, Reply::WatchEnabled) || !permitted() {
                     return Ok(Some(Reply::Failed {
                         message: "This Mac cannot share live sessions.".into(),
+                    }));
+                }
+                if listed && !publication.list(summary, hold()) {
+                    return Ok(Some(Reply::Failed {
+                        message: "Cannot list this watch.".into(),
                     }));
                 }
                 let id = publication.id();
@@ -84,6 +110,7 @@ impl Watch {
         client: &mut Circuit,
         host: &mut Circuit,
         permitted: impl Fn() -> bool + Copy + Unpin,
+        measurements: Option<&super::booking::Measurements>,
     ) -> io::Result<(Request, ProofTimer)> {
         // Include any wait for an already-dispatched Watch frame in relay timing.
         let incoming = async {
@@ -117,13 +144,22 @@ impl Watch {
                     }
                     result = &mut capture => (None, result??),
                 };
+                if let Some((publication, _)) = &self.feed
+                    && frame.is_none()
+                {
+                    publication.heard();
+                }
                 if let Some(png) = frame
                     && let Some((publication, _)) = &self.feed
                 {
                     if !permitted() {
                         return Err(ErrorKind::PermissionDenied.into());
                     }
-                    publication.frame(png.into());
+                    if publication.frame(png.into())
+                        && let Some(sample) = measurements
+                    {
+                        let _ = sample.first_frame.set(sample.elapsed());
+                    }
                 }
                 if let Some(request) = request {
                     return Ok(request);

@@ -2,19 +2,23 @@
 import PackageDescription
 
 let packages = [
-    "TetherAgent", "TetherCore", "TetherLookin", "TetherPrompts", "TetherRecording", "TetherWebInspector",
+    "TetherAgent", "TetherAndroid", "TetherCore", "TetherLookin", "TetherPrompts", "TetherRecording",
+    "TetherWebInspector",
 ]
 
 let package = Package(
     name: "TetherHost",
     platforms: [.macOS(.v26)],
     products: [.library(name: "TetherHost", targets: ["TetherHost"])],
-    dependencies: packages.map { .package(path: "../\($0)") } + [.package(path: "../TetherRemote")],
+    dependencies: packages.map { .package(path: "../\($0)") } + [
+        .package(path: "../TetherNetworkFilter"), .package(path: "../TetherRemote"),
+    ],
     targets: [
         .target(
             name: "TetherHost",
             dependencies: packages.map { .product(name: $0, package: $0) }
                 + [
+                    .product(name: "SimulatorOwner", package: "TetherNetworkFilter"),
                     .product(name: "TetherRemoteHost", package: "TetherRemote"),
                     .product(name: "TetherHubLink", package: "TetherAgent"),
                 ]

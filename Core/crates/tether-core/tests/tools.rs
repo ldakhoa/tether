@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use tether_core::device::{STROKE_SPACING, stroke_samples, with_cancellation};
 use tether_core::host::{ActivityOutcome, ApprovalDecision, HandoffOutcome};
 use tether_core::model::*;
@@ -110,7 +110,7 @@ async fn launch_asks_for_the_front_app_when_the_tree_is_of_another_process() {
     assert_eq!(h.phone().foreground_reads(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn launch_never_takes_another_process_tree_for_the_app() {
     let h = Harness::new(vec![]);
     h.phone().set_ui_tree(drawn_screen());
@@ -124,6 +124,86 @@ async fn launch_never_takes_another_process_tree_for_the_app() {
     assert!(
         text.starts_with("Launched com.example.Notes (pid 4242). The app had not drawn"),
         "{text}"
+    );
+}
+
+/// A launch whose app never draws waits the default 30 s, or what the call asks for from 1 to
+/// 120 s, and says so. One that has drawn answers at once, whatever it could wait.
+#[tokio::test(start_paused = true)]
+async fn a_launch_waits_up_to_thirty_seconds_or_what_it_asks_for_and_returns_when_drawn() {
+    async fn waited(h: &Harness, args: Value) -> (String, Duration) {
+        let started = tokio::time::Instant::now();
+        let text = h.text("launch_app", args).await;
+        (text, started.elapsed())
+    }
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    h.phone().set_tree_process_ids(&[77]);
+    h.phone().set_launches_stay_behind(true);
+    h.text("describe_ui", json!({})).await;
+    let (text, elapsed) = waited(&h, json!({"bundle_id": "com.example.Notes"})).await;
+    assert!(text.contains("after 30 s"), "{text}");
+    assert!(
+        elapsed >= Duration::from_secs(30) && elapsed < Duration::from_secs(32),
+        "{elapsed:?}"
+    );
+    let (text, elapsed) = waited(
+        &h,
+        json!({"bundle_id": "com.example.Notes", "wait_seconds": 7}),
+    )
+    .await;
+    assert!(text.contains("after 7 s"), "{text}");
+    assert!(
+        elapsed >= Duration::from_secs(7) && elapsed < Duration::from_secs(9),
+        "{elapsed:?}"
+    );
+    for bad in [json!(0), json!(121), json!("soon"), json!(1.5)] {
+        let failure = h
+            .call(
+                "launch_app",
+                json!({"bundle_id": "com.example.Notes", "wait_seconds": bad}),
+            )
+            .await;
+        assert!(failure.is_err(), "{bad}");
+    }
+    // An app that has drawn is not waited for.
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    let (text, elapsed) = waited(
+        &h,
+        json!({"bundle_id": "com.example.Notes", "wait_seconds": 120}),
+    )
+    .await;
+    assert_eq!(text, "Launched com.example.Notes (pid 4242).");
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_long_launch_wait_ends_it_at_once() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(drawn_screen());
+    h.phone().set_tree_process_ids(&[77]);
+    h.phone().set_launches_stay_behind(true);
+    h.text("describe_ui", json!({})).await;
+    let cancel = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+    let launch = with_cancellation(
+        cancel.clone(),
+        h.call(
+            "launch_app",
+            json!({"bundle_id": "com.example.Notes", "wait_seconds": 120}),
+        ),
+    );
+    let stop = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(launch, stop);
+    assert!(result.is_err(), "{result:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
     );
 }
 

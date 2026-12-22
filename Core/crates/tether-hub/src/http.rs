@@ -7,9 +7,21 @@
 //! | `GET /fleet.js`, `GET /fleet.css` | anyone | the fleet page's script and style |
 //! | `POST /api/join` | anyone with an invite | `{"secret"}` → a session cookie |
 //! | `POST /api/leave` | a member | ends the session |
+//! | `POST /api/account/sign-in-proxy` | through the sign-in proxy | sign in again, link or unlink |
+//! | `POST /api/account/logo` | an administrator | replace the workspace logo with a PNG or JPEG |
+//! | `GET /api/account/logo/<version>` | a member | the current workspace logo |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
+//! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
+//! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
+//! | `POST /api/hosts/<id>/drain`, `/resume` | an administrator | pause agents on a Mac, or let them in again |
+//! | `POST /api/hosts/<id>/remove` | an administrator | `{"confirm": "<its name>"}` takes a Mac out of the fleet |
 //! | `GET /api/resources?range=1h\|6h\|24h\|7d` | a member | each Mac's load over that time |
+//! | `GET /api/components`, `/api/components/<id>` | an administrator | iOS runtimes and Android images: what Macs allow and run, and one request |
+//! | `POST /api/components` | an administrator | asks chosen Macs to list, install or remove one |
+//! | `GET /api/hosts/<id>/devices/<device>/preview` | a member | a small still of a device no person holds |
 //! | `POST /api/hosts/<id>/pairing` | a member | `{"browser"}` → `{"code"}` from that Mac |
+//! | `POST /api/hosts/<id>/capture` | the signed-in holder | confirm opt-in and current draft scope without sending any actions |
+//! | `POST /api/hosts/<id>/qa` | signed-in member | review a specific target and confirm each approved QA step once |
 //! | `GET /h/<id>/`, its files | a member | the hub's copy of the browser page |
 //! | `GET /h/<id>/config.json` | a member | Mac `<id>`'s settings for the page, as JSON |
 //! | `GET /h/<id>/ws` | a member | the page's WebSocket to Mac `<id>` |
@@ -22,6 +34,7 @@
 //! Nothing else under `/h/<id>/` reaches a Mac. `status` does not come here: it asks over a Unix
 //! socket in the state folder (see [`crate::status`]).
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -39,6 +52,7 @@ use tether_hub_link::WsByteStream;
 use tether_hub_link::protocol::{
     CIRCUIT_PATH_PREFIX, CONTROL_PATH, MAX_CIRCUIT_CHUNK, control_socket_config, websocket_config,
 };
+use tether_hub_link::refusal::Code;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -46,19 +60,29 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, JoinRefused, Member, SESSION_LIFETIME, Shared};
 use crate::{ConnectionPermit, accounts, control, page};
 
+mod browser;
+mod components;
 mod devices;
+mod hosts;
 mod library;
+mod logo;
+mod operations;
+mod overview;
 mod proxy;
 mod refusals;
+mod sessions;
+mod sign_in_proxy;
 mod watch;
 
+pub(crate) use devices::Bookings;
+pub(crate) use devices::{DirectHolds, LeaseKeys};
 pub(crate) use watch::Watches;
 
 pub type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
 /// How long a Mac has to answer a request with its head, and to send all of `config.json`.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-/// The largest body the hub's own API reads.
+/// Default limit for small JSON requests such as account changes.
 const MAX_API_BODY: usize = 4 * 1024;
 
 /// The policy of the hub's own pages and answers.
@@ -104,7 +128,12 @@ fn secure(shared: &Shared, mut response: Response<Body>) -> Response<Body> {
     response
 }
 
-fn json_response(shared: &Shared, status: StatusCode, value: serde_json::Value) -> Response<Body> {
+fn json_response(
+    shared: &Shared,
+    status: StatusCode,
+    mut value: serde_json::Value,
+) -> Response<Body> {
+    describe(status, &mut value);
     let mut response = Response::new(full(value.to_string()));
     *response.status_mut() = status;
     response.headers_mut().insert(
@@ -114,8 +143,59 @@ fn json_response(shared: &Shared, status: StatusCode, value: serde_json::Value) 
     secure(shared, response)
 }
 
+/// Gives a JSON error the fields a script reads beside the sentence: `code`, the status's own
+/// one unless the caller named a more exact one, and `retryable`.
+pub(crate) fn describe(status: StatusCode, value: &mut serde_json::Value) {
+    if !(status.is_client_error() || status.is_server_error()) {
+        return;
+    }
+    let Some(fields) = value
+        .as_object_mut()
+        .filter(|fields| fields.contains_key("error"))
+    else {
+        return;
+    };
+    let code = fields
+        .get("code")
+        .and_then(|word| Code::parse(word.as_str()?))
+        .unwrap_or(Code::for_status(status.as_u16()));
+    fields.insert("code".into(), code.word().into());
+    fields.insert("retryable".into(), code.retryable().into());
+    if code.outcome_unknown() {
+        fields.insert("outcome".into(), "unknown".into());
+    }
+}
+
+/// A refusal with no more exact reason than its status.
 fn error(shared: &Shared, status: StatusCode, sentence: &str) -> Response<Body> {
-    let mut response = json_response(shared, status, json!({ "error": sentence }));
+    refuse(
+        shared,
+        status,
+        Code::for_status(status.as_u16()),
+        sentence,
+        None,
+    )
+}
+
+/// A refusal for the reason `code`. With `after`, the answer says in how many seconds the
+/// request is worth sending again, in `Retry-After` and in the body.
+fn refuse(
+    shared: &Shared,
+    status: StatusCode,
+    code: Code,
+    sentence: &str,
+    after: Option<u64>,
+) -> Response<Body> {
+    let mut value = json!({ "error": sentence, "code": code.word() });
+    if let Some(seconds) = after {
+        value["retryAfterSeconds"] = json!(seconds);
+    }
+    let mut response = json_response(shared, status, value);
+    if let Some(seconds) = after {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, seconds.into());
+    }
     if status.is_server_error() {
         response
             .extensions_mut()
@@ -143,7 +223,7 @@ fn caused(mut response: Response<Body>, cause: impl std::fmt::Display) -> Respon
 fn server_error_line(
     method: &Method,
     path: &str,
-    peer: IpAddr,
+    sender: impl std::fmt::Display,
     response: &Response<Body>,
 ) -> Option<String> {
     let status = response.status();
@@ -157,7 +237,7 @@ fn server_error_line(
         (None, None) => "no cause was recorded".to_owned(),
     };
     Some(format!(
-        "answered HTTP {} to {peer} for {method} {}: {cause}",
+        "answered HTTP {} to {sender} for {method} {}: {cause}",
         status.as_u16(),
         crate::notices::shown(path.as_bytes())
     ))
@@ -272,15 +352,57 @@ fn session_set_cookie(shared: &Shared, value: &str, max_age: u64) -> HeaderValue
 
 /// Answers one request, and logs an answer of HTTP 500 or 507 with its route and cause (at most
 /// one such line a minute, see `crate::notices`).
+#[cfg(test)]
 pub async fn handle(
     shared: Arc<Shared>,
     request: Request<Incoming>,
     peer: IpAddr,
+    direct_tls: bool,
+) -> Result<Response<Body>, Infallible> {
+    let via = if direct_tls {
+        Via::Tls(peer)
+    } else {
+        Via::Plain(peer)
+    };
+    handle_via(shared, request, via).await
+}
+
+/// How a connection reached the hub.
+#[derive(Clone)]
+pub(crate) enum Via {
+    /// The HTTP listener: a client, or a proxy named in `--trusted-proxies`.
+    Plain(IpAddr),
+    /// The hub's own HTTPS listener (`--https`).
+    Tls(IpAddr),
+    /// The hub's SSH tunnel (`--tunnel`): the HTTPS proxy on the tunnel's server, which counts as
+    /// a trusted proxy and is never a local client.
+    Tunnel,
+}
+
+impl Via {
+    /// Who the hub talks to on this connection, with the proxies in `trusted`.
+    fn peer<'a>(&self, trusted: &'a HashSet<IpAddr>) -> proxy::Peer<'a> {
+        match self {
+            Self::Tls(address) => proxy::Peer::direct(*address),
+            Self::Plain(address) => proxy::Peer::new(*address, trusted),
+            Self::Tunnel => proxy::Peer::tunnel(trusted),
+        }
+    }
+}
+
+/// [`handle`] for a connection that came in as `via`.
+pub(crate) async fn handle_via(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    via: Via,
 ) -> Result<Response<Body>, Infallible> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    let response = route(shared.clone(), request, peer).await?;
-    if let Some(line) = server_error_line(&method, &path, peer, &response) {
+    let sender = via.peer(&shared.trusted_proxies).sender(request.headers());
+    let mut admitted = None;
+    let response = route(shared.clone(), request, via, &mut admitted).await?;
+    let response = sign_in_proxy::finish(&shared, admitted, response);
+    if let Some(line) = server_error_line(&method, &path, sender, &response) {
         shared
             .notices
             .log(crate::notices::Kind::ServerError, || line);
@@ -291,10 +413,57 @@ pub async fn handle(
 async fn route(
     shared: Arc<Shared>,
     mut request: Request<Incoming>,
-    peer: IpAddr,
+    via: Via,
+    admitted: &mut Option<sign_in_proxy::Admission>,
 ) -> Result<Response<Body>, Infallible> {
+    if matches!(via, Via::Tls(_)) {
+        // The TLS socket has one public authority. Loopback aliases belong
+        // to the local HTTP socket and proxy headers have no role here.
+        let mut hosts = request.headers().get_all(header::HOST).iter();
+        let host = hosts
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::origin::authority);
+        let matches = host.is_some_and(|(name, port)| {
+            shared
+                .policy
+                .public()
+                .is_some_and(|origin| name == origin.host && port.unwrap_or(443) == origin.port)
+        });
+        if !matches || hosts.next().is_some() {
+            return Ok(error(
+                &shared,
+                StatusCode::MISDIRECTED_REQUEST,
+                "Use the configured HTTPS origin.",
+            ));
+        }
+        if request
+            .headers()
+            .get_all(header::ORIGIN)
+            .iter()
+            .any(|origin| {
+                origin
+                    .to_str()
+                    .ok()
+                    .and_then(crate::origin::Origin::parse)
+                    .as_ref()
+                    != shared.policy.public()
+            })
+        {
+            return Ok(error(
+                &shared,
+                StatusCode::FORBIDDEN,
+                "Use the configured HTTPS origin.",
+            ));
+        }
+    }
     let path = request.uri().path().to_owned();
     if path == "/healthz" {
+        // The tunnel's probe: through the tunnel it proves the public address, on another
+        // listener it shows that this machine reaches the hub directly.
+        if let Some(sightings) = shared.tunnel_sightings.get() {
+            sightings.saw(request.uri().query(), matches!(via, Via::Tunnel));
+        }
         let mut response = Response::new(full("ok\n"));
         response.headers_mut().insert(
             tether_hub_link::health::HUB_HEADER,
@@ -302,15 +471,16 @@ async fn route(
         );
         return Ok(secure(&shared, response));
     }
+    let sender = via.peer(&shared.trusted_proxies).sender(request.headers());
     if path == CONTROL_PATH {
-        return Ok(host_endpoint(shared, request, None, peer));
+        return Ok(host_endpoint(shared, request, None, sender));
     }
     if let Some(circuit) = path.strip_prefix(CIRCUIT_PATH_PREFIX) {
         let circuit = circuit.to_owned();
-        return Ok(host_endpoint(shared, request, Some(circuit), peer));
+        return Ok(host_endpoint(shared, request, Some(circuit), sender));
     }
 
-    let peer = proxy::Peer::new(peer, &shared.trusted_proxies);
+    let peer = via.peer(&shared.trusted_proxies);
     if let Err(header) = peer.validate_host(&shared.policy, request.headers_mut()) {
         return Ok(refusals::host(
             &shared,
@@ -320,6 +490,17 @@ async fn route(
             &path,
         ));
     }
+    if path.starts_with("/api/v1/")
+        && let Some(refusal) = refusals::client(&shared, request.headers())
+    {
+        return Ok(refusal);
+    }
+    *admitted = sign_in_proxy::admit(&shared, &mut request, &peer).await;
+    if matches!(*request.method(), Method::GET | Method::POST)
+        && path.starts_with("/api/v1/bookings/")
+    {
+        return Ok(devices::handle(shared, request).await);
+    }
     if request.method() == Method::POST
         && path.starts_with("/api/v1/sessions/")
         && path.ends_with("/reach")
@@ -328,13 +509,32 @@ async fn route(
     }
     if request.method() == Method::GET {
         if path == "/api/v1/devices"
+            || path == "/api/v1/baselines"
             || path.starts_with("/api/v1/devices/")
             || path.starts_with("/api/v1/sessions/")
+            || matches!(path.as_str(), "/api/v1/token" | "/api/v1/status")
+            || path == tether_hub_link::lease::CHANNEL_PATH
         {
             return Ok(devices::handle(shared, request).await);
         }
+        if let Some(rest) = path.strip_prefix("/api/watch/device/") {
+            let (host, device) = rest.split_once('/').unwrap_or((rest, ""));
+            return Ok(watch::standing(shared, request, host, device));
+        }
         if let Some(id) = path.strip_prefix("/api/watch/") {
-            return Ok(watch::view(shared, request, id));
+            return Ok(watch::view(shared, request, id, false));
+        }
+        if let Some(id) = path.strip_prefix("/api/grid/") {
+            return Ok(watch::view(shared, request, id, true));
+        }
+        if path == "/api/account/live" {
+            return Ok(watch::directory(&shared, request.headers()));
+        }
+        if path == "/api/account/overview" {
+            return Ok(overview::get(&shared, request.headers()));
+        }
+        if path == "/api/account/sessions" {
+            return Ok(sessions::list(shared, &request).await);
         }
         if path == "/api/v1/watch" {
             return Ok(watch::publish(shared, request, None, "0"));
@@ -353,11 +553,17 @@ async fn route(
     {
         return Ok(library::handle(shared, request, route).await);
     }
-    if request.method() == Method::POST && !same_origin(&shared, request.headers()) {
+    if path.starts_with("/api/operations/") {
+        return Ok(operations::handle(shared, request).await);
+    }
+    if request.method() == Method::POST
+        && !same_origin(&shared, request.headers())
+        && !script_change(&shared, &path, request.headers())
+    {
         return Ok(refusals::origin(
             &shared,
             request.headers(),
-            peer.address(),
+            sender,
             &path,
             false,
         ));
@@ -412,18 +618,50 @@ async fn route(
         }
         (Method::POST, "/api/join") => join(&shared, request).await,
         (Method::POST, "/api/leave") => leave(&shared, request.headers()),
+        (Method::GET, "/api/account/readiness") => {
+            devices::dashboard_readiness(&shared, &request).await
+        }
+        (Method::GET, path) if path.starts_with("/api/account/logo/") => {
+            logo::read(&shared, &request)
+        }
+        (Method::POST, "/api/account/logo") => {
+            let client = peer.client(request.headers());
+            logo::upload(&shared, request, client).await
+        }
         (Method::GET, "/api/account") => account(&shared, &request, &peer),
         (Method::POST, "/api/account") => change_account(&shared, request, &peer).await,
+        (Method::POST, sign_in_proxy::PATH) => sign_in_proxy::change(&shared, request, &peer).await,
         (Method::GET, "/api/v1/fleet") => fleet_api(&shared, request.headers()),
         (Method::GET, "/api/fleet") => fleet(&shared, request.headers()).await,
+        (Method::GET | Method::POST, path)
+            if path == "/api/components" || path.starts_with("/api/components/") =>
+        {
+            components::handle(&shared, request).await
+        }
         (Method::GET, "/api/resources") => resources(shared.clone(), &request).await,
+        (Method::GET, path) if path.starts_with("/api/hosts/") && path.ends_with("/preview") => {
+            preview(&shared, &request).await
+        }
         (Method::POST, path) if path.starts_with("/api/hosts/") => {
             let rest = path.strip_prefix("/api/hosts/").unwrap_or_default();
             if let Some(id) = rest.strip_suffix("/rescan") {
                 rescan(&shared, request.headers(), id)
+            } else if let Some(id) = rest.strip_suffix("/drain") {
+                let id = id.to_owned();
+                hosts::change(&shared, request, &id, hosts::Change::Drain).await
+            } else if let Some(id) = rest.strip_suffix("/resume") {
+                let id = id.to_owned();
+                hosts::change(&shared, request, &id, hosts::Change::Resume).await
+            } else if let Some(id) = rest.strip_suffix("/remove") {
+                let id = id.to_owned();
+                hosts::change(&shared, request, &id, hosts::Change::Remove).await
             } else if let Some(id) = rest.strip_suffix("/pairing") {
                 let id = id.to_owned();
                 pairing(&shared, request, &id).await
+            } else if let Some(id) = rest.strip_suffix("/capture") {
+                browser::capture(&shared, request, id).await
+            } else if let Some(id) = rest.strip_suffix("/qa") {
+                browser::qa(&shared, request, id).await
             } else if let Some(id) = rest.strip_suffix("/end-session") {
                 let id = id.to_owned();
                 change_session(&shared, request, &id, false).await
@@ -473,6 +711,18 @@ async fn route(
     Ok(response)
 }
 
+/// A script's account change: it names no origin and signs itself with an API token, which a page
+/// of another site cannot do without this hub's permission. `change_account` then takes nothing
+/// but the token from it.
+fn script_change(shared: &Shared, path: &str, headers: &HeaderMap) -> bool {
+    path == "/api/account"
+        && !headers.contains_key(header::ORIGIN)
+        && bearer(headers).is_some_and(|token| {
+            shared.refresh();
+            shared.fleet().team.api_key(token, false).is_some()
+        })
+}
+
 fn same_origin(shared: &Shared, headers: &HeaderMap) -> bool {
     match (
         header_text(headers, &header::ORIGIN),
@@ -488,10 +738,24 @@ fn host_endpoint(
     shared: Arc<Shared>,
     request: Request<Incoming>,
     circuit: Option<String>,
-    peer: IpAddr,
+    sender: proxy::Sender,
 ) -> Response<Body> {
     let Some(record) = bearer(request.headers()).and_then(|token| shared.authenticate_host(token))
     else {
+        // Anyone can knock: the event names no token and no address, and repeats collapse. A
+        // known Mac whose token expired is named, so that its alert reaches someone.
+        let detail = match bearer(request.headers()) {
+            Some(token) => match shared.expired_host(token) {
+                Some(record) => crate::journal::Detail::mac(&record.id, Some(&record.name))
+                    .reason("token-expired"),
+                None => crate::journal::Detail::default().reason("unknown-token"),
+            },
+            None => crate::journal::Detail::default().reason("no-token"),
+        };
+        shared
+            .notices
+            .events
+            .record_detail(crate::journal::Event::Refused, None, detail);
         return error(
             &shared,
             StatusCode::UNAUTHORIZED,
@@ -499,7 +763,12 @@ fn host_endpoint(
         );
     };
     let Some(accept) = websocket_accept(request.headers()) else {
-        return refusals::upgrade(&shared, StatusCode::BAD_REQUEST, peer, request.uri().path());
+        return refusals::upgrade(
+            &shared,
+            StatusCode::BAD_REQUEST,
+            sender,
+            request.uri().path(),
+        );
     };
     // An upgraded connection counts towards the hub's limit for as long as it stays open.
     let permit = request.extensions().get::<ConnectionPermit>().cloned();
@@ -540,24 +809,50 @@ fn host_endpoint(
     switching(accept)
 }
 
+/// The refusal of a request that says its body is not JSON, on a route that reads JSON. One
+/// that names no content type, or has no body, is taken as JSON.
+fn not_json(shared: &Shared, request: &Request<Incoming>) -> Option<Response<Body>> {
+    other_type(request).then(|| error(shared, StatusCode::UNSUPPORTED_MEDIA_TYPE, NOT_JSON))
+}
+
+const NOT_JSON: &str = "Send the body as JSON, with the content type application/json.";
+
+fn other_type(request: &Request<Incoming>) -> bool {
+    !hyper::body::Body::is_end_stream(request.body())
+        && request.headers().contains_key(header::CONTENT_TYPE)
+        && !header_text(request.headers(), &header::CONTENT_TYPE).is_some_and(json_type)
+}
+
+fn json_type(value: &str) -> bool {
+    let essence = value.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("application/json")
+}
+
 async fn read_json(request: Request<Incoming>) -> Option<serde_json::Value> {
     read_json_limit(request, MAX_API_BODY).await
 }
 
 async fn read_json_limit(request: Request<Incoming>, limit: usize) -> Option<serde_json::Value> {
+    read_typed_json(request, limit).await
+}
+
+async fn read_typed_json<T: serde::de::DeserializeOwned>(
+    request: Request<Incoming>,
+    limit: usize,
+) -> Option<T> {
     let body = Limited::new(request.into_body(), limit).collect();
     let body = tokio::time::timeout(Duration::from_secs(10), body)
         .await
         .ok()?
         .ok()?
         .to_bytes();
-    if body.is_empty() {
-        return Some(json!({}));
-    }
-    serde_json::from_slice(&body).ok()
+    serde_json::from_slice(if body.is_empty() { b"{}" } else { &body }).ok()
 }
 
 async fn join(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
+    if let Some(refusal) = not_json(shared, &request) {
+        return refusal;
+    }
     let previous = session_cookie(shared, request.headers());
     let secret = read_json(request)
         .await
@@ -638,14 +933,19 @@ fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>)
     if let Some(data) = &mut settings
         && data["profile"]["role"] == "admin"
     {
+        if shared.mailer.is_some() {
+            data["email_delivery"] = json!(true);
+        }
         data["disconnect_grace"] = json!({
             "seconds": fleet.team.disconnect_grace(),
             "default": shared.session_grace.as_secs(),
         });
     }
-    json_response(shared, StatusCode::OK, settings.unwrap_or_else(|| json!({
+    let mut value = settings.unwrap_or_else(|| json!({
         "initialized": fleet.has_accounts(), "setup": !fleet.has_accounts() && local_setup(shared, request, peer),
-    })))
+    }));
+    sign_in_proxy::account_fields(shared, request, &mut value);
+    json_response(shared, StatusCode::OK, value)
 }
 
 fn account_error(shared: &Shared, failure: accounts::Error) -> Response<Body> {
@@ -658,14 +958,19 @@ fn account_error(shared: &Shared, failure: accounts::Error) -> Response<Body> {
         Error::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
         Error::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    let mut response = error(shared, status, &failure.to_string());
+    let after = match failure {
+        Error::Busy(seconds) => Some(u64::from(seconds)),
+        _ => None,
+    };
+    let mut response = refuse(
+        shared,
+        status,
+        Code::for_status(status.as_u16()),
+        &failure.to_string(),
+        after,
+    );
     if let Error::Store(cause) = &failure {
         response = caused(response, format!("the change was not saved: {cause}"));
-    }
-    if let Error::Busy(seconds) = failure {
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, seconds.into());
     }
     response
 }
@@ -675,12 +980,19 @@ async fn change_account(
     request: Request<Incoming>,
     peer: &proxy::Peer<'_>,
 ) -> Response<Body> {
+    if let Some(refusal) = not_json(shared, &request) {
+        return refusal;
+    }
     let local = local_setup(shared, &request, peer);
     let client = peer.client(request.headers());
     if client == accounts::Client::Unknown {
         shared.sign_ins.warn_unknown_client(peer.address());
     }
-    let previous = session_cookie(shared, request.headers());
+    // Without an origin only the token counts: see `script_change`.
+    let scripted = !same_origin(shared, request.headers());
+    let previous = session_cookie(shared, request.headers()).filter(|_| !scripted);
+    let headers = request.headers().clone();
+    let identity = sign_in_proxy::identity(&request);
     let Some(action) = read_json(request)
         .await
         .and_then(|body| serde_json::from_value::<accounts::Action>(body).ok())
@@ -691,12 +1003,37 @@ async fn change_account(
             "Check the fields and try again.",
         );
     };
+    // A script's API token reaches only its owner's favorites and saved device views. Anything
+    // else asked for without an origin, signing in included, is refused like any other such
+    // request.
+    if scripted && !action.personal() {
+        return refusals::origin(
+            shared,
+            &headers,
+            peer.sender(&headers),
+            "/api/account",
+            false,
+        );
+    }
+    let mut token = None;
     let turn = if action.needs_member() {
         // Refused here, so that requests without a session never wait in the members' queue.
-        let Some(member) = previous.as_deref().and_then(|cookie| shared.member(cookie)) else {
-            return account_error(shared, accounts::Error::SignedOut);
+        let member = previous.as_deref().and_then(|cookie| shared.member(cookie));
+        let key = match member {
+            Some(member) => member.key,
+            None => {
+                let value = bearer(&headers).filter(|_| action.personal());
+                shared.refresh();
+                let fleet = shared.fleet();
+                let Some((key, _)) = value.and_then(|value| fleet.team.api_key(value, false))
+                else {
+                    return account_error(shared, accounts::Error::SignedOut);
+                };
+                token = value.map(str::to_owned);
+                key.to_owned()
+            }
         };
-        shared.sign_ins.member_turn(&member.key).await
+        shared.sign_ins.member_turn(&key).await
     } else {
         shared.sign_ins.stranger_turn(client).await
     };
@@ -707,7 +1044,17 @@ async fn change_account(
     let worker = shared.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _turn = turn;
-        accounts::apply(&worker, action, cookie.as_deref(), local, client)
+        match token {
+            Some(token) => accounts::apply_with_token(&worker, action, &token),
+            None => accounts::apply_with_sign_in(
+                &worker,
+                action,
+                cookie.as_deref(),
+                local,
+                client,
+                identity.as_ref(),
+            ),
+        }
     })
     .await;
     match result {
@@ -722,6 +1069,12 @@ async fn change_account(
                 session_set_cookie(shared, &cookie, accounts::LIFETIME.as_secs()),
             );
             response
+        }
+        Ok(Ok(accounts::Reply::Deliver(delivery))) => {
+            match accounts::deliver(shared, previous.as_deref(), &delivery).await {
+                Ok(value) => json_response(shared, StatusCode::OK, value),
+                Err(failure) => account_error(shared, failure),
+            }
         }
         Ok(Ok(accounts::Reply::Changed(mut value))) => {
             if let (Some(origin), Some(link)) = (shared.policy.public(), value["link"].as_str()) {
@@ -779,6 +1132,10 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
     let role = fleet.team.dashboard(&member.key, &mut hosts);
     if role == Some(crate::accounts::Role::Admin) {
         shared.attach_runtimes(&mut hosts);
+        shared.attach_operations(&mut hosts);
+        shared.attach_removed(&mut hosts, None);
+    } else {
+        shared.attach_removed(&mut hosts, Some(&member.id));
     }
     json_response(
         shared,
@@ -786,12 +1143,15 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
         json!({
             "member": member.name,
             "workspace": fleet.team.workspace(),
+            "logo": fleet.team.logo().map(accounts::Logo::path),
             "accounts": fleet.has_accounts(),
             "role": role,
             // The id Macs know this member by, so the page tells the member's own devices.
             "member_id": member.id,
             "device_views": fleet.team.device_views(&member.key),
+            "manual_capture": fleet.team.capture_period(&member.key).is_some(),
             "max_build_bytes": library::build_limit(),
+            "max_recording_bytes": library::recording_limit(shared),
             "session_grace_seconds": fleet.team.disconnect_grace().unwrap_or(shared.session_grace.as_secs()),
             "default_grace_seconds": shared.session_grace.as_secs(),
             "hosts": hosts,
@@ -944,6 +1304,71 @@ fn rescan(shared: &Shared, headers: &HeaderMap, id: &str) -> Response<Body> {
     }
 }
 
+/// `GET /api/hosts/<host>/devices/<device>/preview`: a small still of a device no person holds,
+/// from a Mac whose owner allows it. Whoever may open the Mac may ask.
+async fn preview(shared: &Arc<Shared>, request: &Request<Incoming>) -> Response<Body> {
+    use crate::fleet::NoPreview;
+    let headers = request.headers().clone();
+    let Some(member) = member(shared, &headers) else {
+        return not_member(shared);
+    };
+    let named = request
+        .uri()
+        .path()
+        .strip_prefix("/api/hosts/")
+        .and_then(|rest| rest.strip_suffix("/preview"))
+        .and_then(|rest| rest.split_once("/devices/"))
+        .and_then(|(host, device)| Some((host.to_owned(), watch::device_id(device)?)));
+    let Some((host, device)) = named else {
+        return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
+    };
+    match shared.screen_preview(&host, &device, &member).await {
+        Ok(picture) => {
+            let mut response = if unchanged(&headers, &picture.etag) {
+                let mut response = Response::new(full(Bytes::new()));
+                *response.status_mut() = StatusCode::NOT_MODIFIED;
+                response
+            } else {
+                let mut response = Response::new(full(picture.jpeg.clone()));
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+                response
+            };
+            let answer = response.headers_mut();
+            if let Ok(etag) = HeaderValue::from_str(&picture.etag) {
+                answer.insert(header::ETAG, etag);
+            }
+            answer.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            secure(shared, response)
+        }
+        Err(NoPreview::SignedOut) => not_member(shared),
+        Err(NoPreview::Unknown) => error(
+            shared,
+            StatusCode::NOT_FOUND,
+            "The fleet has no such device now.",
+        ),
+        Err(NoPreview::AutomationOnly) => error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "This Mac is reserved for automation.",
+        ),
+        Err(NoPreview::NotNow) => error(
+            shared,
+            StatusCode::CONFLICT,
+            "There is no preview of this device now.",
+        ),
+        Err(NoPreview::Busy) => error(
+            shared,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The Mac is taking other previews. Try again.",
+        ),
+    }
+}
+
 async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Response<Body> {
     let Some(member) = member(shared, request.headers()) else {
         return not_member(shared);
@@ -954,6 +1379,9 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
             StatusCode::FORBIDDEN,
             "This Mac is reserved for automation.",
         );
+    }
+    if let Some(refusal) = not_json(shared, &request) {
+        return refusal;
     }
     let browser = read_json(request)
         .await
@@ -986,6 +1414,12 @@ async fn change_session(
     transfer: bool,
 ) -> Response<Body> {
     let cookie = session_cookie(shared, request.headers());
+    if let Some(refusal) = not_json(shared, &request) {
+        return match cookie.as_deref().and_then(|cookie| shared.member(cookie)) {
+            Some(_) => refusal,
+            None => not_member(shared),
+        };
+    }
     let body = read_json(request).await.unwrap_or_default();
     let Some(member) = cookie.as_deref().and_then(|cookie| shared.member(cookie)) else {
         return not_member(shared);
@@ -1133,7 +1567,8 @@ async fn mac_address(
         return response;
     }
     if below == "ws" {
-        return socket(shared, request, id, &member, peer.address()).await;
+        let sender = peer.sender(request.headers());
+        return socket(shared, request, id, &member, sender).await;
     }
     if below == "config.json" {
         let video_link = peer.video_link(request.headers(), shared.policy.secure_cookies());
@@ -1166,6 +1601,17 @@ fn page_file(shared: &Shared, method: &Method, headers: &HeaderMap, below: &str)
     secure(shared, response)
 }
 
+/// Whether the browser says it already has the answer with this `ETag`.
+fn unchanged(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
 fn static_file(headers: &HeaderMap, file: &crate::webpage::PageFile) -> Response<Body> {
     let accepted: Vec<&str> = headers
         .get_all(header::ACCEPT_ENCODING)
@@ -1173,14 +1619,7 @@ fn static_file(headers: &HeaderMap, file: &crate::webpage::PageFile) -> Response
         .filter_map(|value| value.to_str().ok())
         .collect();
     let variant = file.choose(&accepted);
-    let unchanged = headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == variant.etag);
-    let mut response = if unchanged {
+    let mut response = if unchanged(headers, &variant.etag) {
         let mut response = Response::new(full(Bytes::new()));
         *response.status_mut() = StatusCode::NOT_MODIFIED;
         response
@@ -1308,18 +1747,24 @@ async fn socket(
     mut request: Request<Incoming>,
     id: &str,
     member: &Member,
-    peer: IpAddr,
+    sender: proxy::Sender,
 ) -> Response<Body> {
     let Some(accept) = websocket_accept(request.headers()) else {
         return refusals::upgrade(
             shared,
             StatusCode::UPGRADE_REQUIRED,
-            peer,
+            sender,
             request.uri().path(),
         );
     };
     if !same_origin(shared, request.headers()) {
-        return refusals::origin(shared, request.headers(), peer, request.uri().path(), true);
+        return refusals::origin(
+            shared,
+            request.headers(),
+            sender,
+            request.uri().path(),
+            true,
+        );
     }
     // The Mac takes a WebSocket only from its own loopback origin.
     let mut forwarded = to_mac("/ws")
@@ -1444,12 +1889,18 @@ async fn config(shared: &Shared, id: &str, member: &Member, video_link: &str) ->
             // share no protocol version it can say which of the two to update.
             settings.insert("fleetHub".into(), serde_json::Value::Bool(true));
             settings.insert("fleetVideoLink".into(), json!(video_link));
-            // Only the hub can advertise account-backed actions. A Mac's own
-            // settings must not turn on services this hub does not provide.
+            settings.insert(
+                "fleetMaxRecordingBytes".into(),
+                json!(library::recording_limit(shared)),
+            );
+            // Only the hub can advertise account-backed actions, `POST /api/hosts/<id>/qa` and
+            // `/capture`. Without accounts it has none, whatever the Mac's own settings say.
             settings.remove("fleetQA");
             settings.remove("fleetCapture");
             settings.remove("fleetMember");
             if shared.fleet().has_accounts() {
+                settings.insert("fleetQA".into(), true.into());
+                settings.insert("fleetCapture".into(), true.into());
                 settings.insert(
                     "fleetMember".into(),
                     serde_json::Value::String(member.id.clone()),

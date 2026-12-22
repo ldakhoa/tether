@@ -29,12 +29,17 @@ public struct HostSessions: AgentDeviceHolds {
     /// Only a server using these sessions can expose them through the hub. The caller
     /// decides whether to offer agents at all and when the link may start.
     public func link(
-        server: RemoteControlServer, hub: String, token: String, agents: TetherAgentServer?
+        server: RemoteControlServer, hub: String, token: String, agents: HubLink.Agents?,
+        labPhones: HubLink.LabPhones? = nil, statement: MacStatement = MacStatement(),
+        components: HubLink.Components? = nil, previews: DeviceRegistry? = nil,
+        baseline: HubLink.Baseline? = nil
     ) throws -> HubLink {
         guard server.deviceSessions === sessions else {
             throw HubLinkError(message: "The Fleet link and its remote server must share device sessions.")
         }
-        return try HubLink(server: server, hub: hub, token: token, load: load, agents: agents)
+        return try HubLink(server: server, hub: hub, token: token, load: load, agents: agents,
+                           labPhones: labPhones, statement: statement, components: components, previews: previews,
+                           baseline: baseline)
     }
 
     public func agentCall(deviceID: String) async -> String? {
@@ -58,5 +63,9 @@ public struct HostSessions: AgentDeviceHolds {
 
     public func claimWork(deviceID: String) async -> AgentWorkAdmission {
         await sessions.claimAgentWork(deviceID)
+    }
+
+    public func capacity() async -> MacCapacityReport? {
+        await sessions.capacityReport()
     }
 }

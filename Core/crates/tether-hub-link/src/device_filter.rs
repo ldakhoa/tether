@@ -16,6 +16,14 @@ pub const HOST_CAPABILITIES: &[(&str, &str)] = &[
     ("disconnect_grace", "disconnect_grace"),
 ];
 
+/// What a hold's lease channel offers on a device ([`crate::lease`]): what the Mac's owner turned
+/// on, narrowed by the hub's pool for the token. The hub adds them; device rows cannot.
+pub const LEASE_CAPABILITIES: &[&str] = &["files", "ports", "adb"];
+
+/// An Android device that runs native code for `arm64-v8a` and no other ABI: an emulator on a
+/// Mac with Apple silicon.
+pub const ARM64_ONLY: &str = "abi_arm64";
+
 /// Report only features the provider knows before claiming this exact device.
 /// This describes support, never permission or the success of a future call.
 pub const DEVICE_CAPABILITIES: &[&str] = &[
@@ -38,6 +46,7 @@ pub const DEVICE_CAPABILITIES: &[&str] = &[
     "digital_crown",
     "action_button",
     "emulator_events",
+    ARM64_ONLY,
 ];
 
 /// A stable, bounded set even when a newer adapter announces unknown values.
@@ -65,6 +74,109 @@ impl DeviceCapabilities {
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains(name)
     }
+
+    pub fn insert(&mut self, name: &str) {
+        if DEVICE_CAPABILITIES.contains(&name) {
+            self.0.insert(name.to_owned());
+        }
+    }
+}
+
+/// Exact, public inventory labels for a readiness check. Keep these
+/// separate from capability flags, permissions and automatic placement.
+pub fn profile_traits(
+    text: &str,
+) -> Result<std::collections::BTreeMap<String, String>, &'static str> {
+    const INVALID: &str = "Check the requested device traits.";
+    if text.len() > 512 {
+        return Err(INVALID);
+    }
+    let mut fields = std::collections::BTreeMap::new();
+    for field in text.split(',') {
+        let (key, value) = field.split_once('=').ok_or(INVALID)?;
+        let valid = match key {
+            "form" | "abi" | "image" | "gpu" | "network" => {
+                !value.is_empty()
+                    && value.len() <= 96
+                    && value.bytes().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'+')
+                    })
+            }
+            "metro" | "adb" | "play_services" => matches!(value, "yes" | "no"),
+            "isolation" => matches!(value, "single_use" | "host"),
+            _ => false,
+        };
+        if !valid || fields.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(INVALID);
+        }
+    }
+    Ok(fields)
+}
+
+/// What `--require` and a booking's `require` ask of one device: exact traits, and tags it must
+/// all carry (`tag=ci,tag=gpu`). A tag matches what the Mac says of its device
+/// ([`crate::mac`]) and what an enrolled lab phone carries. Asking for one chooses a device and
+/// gives no right to it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Requirements {
+    pub traits: std::collections::BTreeMap<String, String>,
+    pub tags: Vec<String>,
+}
+
+impl Requirements {
+    pub fn parse(text: &str) -> Result<Self, &'static str> {
+        const INVALID: &str = "Check the requested device traits.";
+        if text.len() > 512 {
+            return Err(INVALID);
+        }
+        let mut tags = Vec::new();
+        let mut traits = Vec::new();
+        for field in text.split(',') {
+            match field.strip_prefix("tag=") {
+                Some(tag) => add_tag(&mut tags, tag).map_err(|()| INVALID)?,
+                None => traits.push(field),
+            }
+        }
+        Ok(Self {
+            traits: if traits.is_empty() {
+                Default::default()
+            } else {
+                profile_traits(&traits.join(","))?
+            },
+            tags,
+        })
+    }
+}
+
+fn add_tag(tags: &mut Vec<String>, tag: &str) -> Result<(), ()> {
+    if !crate::mac::valid_wanted_tag(tag)
+        || tags.len() == crate::mac::MAX_TAGS
+        || tags.iter().any(|other| other == tag)
+    {
+        return Err(());
+    }
+    tags.push(tag.to_owned());
+    Ok(())
+}
+
+/// The tags of a device in a hub's list: what its Mac says, and a lab phone's own.
+pub fn device_tags(item: &Value) -> BTreeSet<&str> {
+    [&item["tags"], &item["lab"]["tags"]]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Whether the Mac of `item` takes a start with `tier`. A list without `serviceTiers` is from a
+/// Mac that takes all of them. An Android emulator has one tier, and a request for another
+/// starts it with that one.
+pub fn takes_tier(item: &Value, tier: &str) -> bool {
+    match item["serviceTiers"].as_array() {
+        Some(accepted) => accepted.iter().any(|name| name == tier),
+        None => true,
+    }
 }
 
 type Version = [u32; 3];
@@ -88,6 +200,8 @@ pub struct DeviceFilter {
     min: Option<Version>,
     max: Option<Version>,
     capabilities: Vec<String>,
+    tags: Vec<String>,
+    tier: Option<String>,
 }
 
 impl DeviceFilter {
@@ -115,6 +229,7 @@ impl DeviceFilter {
                 "capabilities" => {
                     for name in text.split(',') {
                         if !(DEVICE_CAPABILITIES.contains(&name)
+                            || LEASE_CAPABILITIES.contains(&name)
                             || HOST_CAPABILITIES.iter().any(|&(_, known)| known == name))
                             || filter.capabilities.iter().any(|value| value == name)
                         {
@@ -123,6 +238,15 @@ impl DeviceFilter {
                         filter.capabilities.push(name.to_owned());
                     }
                 }
+                "tag" => {
+                    for tag in text.split(',') {
+                        add_tag(&mut filter.tags, tag)
+                            .map_err(|()| "Unknown or repeated device tag.")?;
+                    }
+                }
+                "serviceTier" if crate::mac::TIERS.contains(&text) => {
+                    filter.tier = Some(text.to_owned())
+                }
                 _ => return Err("Invalid device filter."),
             }
         }
@@ -130,6 +254,32 @@ impl DeviceFilter {
             return Err("Minimum OS version exceeds maximum.");
         }
         Ok(filter)
+    }
+
+    /// Use the same matcher for diagnostics as for discovery. Validate the
+    /// complete intersection before splitting it into individual requirements.
+    pub fn requirements(fields: &Map<String, Value>) -> Result<Vec<(String, Self)>, &'static str> {
+        Self::parse(fields)?;
+        let mut checks = Vec::new();
+        for (key, value) in fields {
+            if key == "capabilities" {
+                for name in value.as_str().ok_or("Invalid capabilities.")?.split(',') {
+                    checks.push((
+                        name.to_owned(),
+                        Self {
+                            capabilities: vec![name.to_owned()],
+                            ..Self::default()
+                        },
+                    ));
+                }
+            } else {
+                checks.push((
+                    key.clone(),
+                    Self::parse(&Map::from_iter([(key.clone(), value.clone())]))?,
+                ));
+            }
+        }
+        Ok(checks)
     }
 
     pub fn requires_worker_revision(&self) -> bool {
@@ -150,13 +300,24 @@ impl DeviceFilter {
         if self.requires_revision() && item["revision"].as_str().is_none_or(str::is_empty) {
             return false;
         }
-        self.matches_metadata(
-            item["platform"].as_str(),
-            item["kind"].as_str(),
-            item["model"].as_str(),
-            item["osVersion"].as_str(),
-            item["capabilities"].as_array().map_or(&[], Vec::as_slice),
-        )
+        self.matches_statement(item)
+            && self.matches_metadata(
+                item["platform"].as_str(),
+                item["kind"].as_str(),
+                item["model"].as_str(),
+                item["osVersion"].as_str(),
+                item["capabilities"].as_array().map_or(&[], Vec::as_slice),
+            )
+    }
+
+    /// Whether what the Mac says of the device `item` fits: its tags and its service tiers.
+    pub fn matches_statement(&self, item: &Value) -> bool {
+        let tags = device_tags(item);
+        self.tags.iter().all(|tag| tags.contains(tag.as_str()))
+            && self
+                .tier
+                .as_deref()
+                .is_none_or(|tier| takes_tier(item, tier))
     }
 
     pub fn matches_metadata(
@@ -290,6 +451,64 @@ mod tests {
     }
 
     #[test]
+    fn tags_must_all_be_there_whoever_gave_them() {
+        let filter =
+            |tags: &str| DeviceFilter::parse(json!({ "tag": tags }).as_object().unwrap()).unwrap();
+        let mac = json!({"tags":["ci","gpu.m4"]});
+        let phone = json!({"tags":["ci"],"lab":{"tags":["_shelf"]}});
+        assert!(filter("ci").matches(&mac) && filter("ci").matches(&phone));
+        assert!(filter("gpu.m4,ci").matches(&mac) && !filter("gpu.m4,ci").matches(&phone));
+        assert!(filter("ci,_shelf").matches(&phone));
+        // A Mac or a hub from before says nothing, and nothing matches.
+        assert!(!filter("ci").matches(&json!({})));
+        assert!(!filter("ci").matches(&json!({"tags":"ci"})));
+    }
+
+    #[test]
+    fn a_tier_a_mac_does_not_take_does_not_match_and_an_older_mac_takes_all() {
+        let filter = |tier: &str| {
+            DeviceFilter::parse(json!({ "serviceTier": tier }).as_object().unwrap()).unwrap()
+        };
+        let some = json!({"kind":"simulator","serviceTiers":["stock","lean"]});
+        assert!(filter("lean").matches(&some) && !filter("slim").matches(&some));
+        assert!(!filter("stock").matches(&json!({"serviceTiers":[]})));
+        assert!(filter("slim").matches(&json!({"kind":"simulator"})));
+        assert!(filter("slim").matches(&json!({"kind":"emulator"})));
+    }
+
+    #[test]
+    fn requirements_hold_traits_and_repeated_tags_and_a_pool_profile_never_a_tag() {
+        let both = Requirements::parse("tag=ci,gpu=metal,tag=gpu.m4").unwrap();
+        assert_eq!(both.tags, ["ci", "gpu.m4"]);
+        assert_eq!(both.traits.len(), 1);
+        assert!(Requirements::parse("tag=ci").unwrap().traits.is_empty());
+        let many = |count: usize| {
+            (0..count)
+                .map(|i| format!("tag=t{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert!(Requirements::parse(&many(16)).is_ok());
+        for bad in [
+            "",
+            "tag=",
+            "tag=CI",
+            "tag=ci,tag=ci",
+            "tag=ci,",
+            "tags=ci",
+            "ci",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([many(17)])
+        {
+            assert!(Requirements::parse(&bad).is_err(), "{bad}");
+        }
+        // The operator's profile declares traits; a tag is the Mac's to give.
+        assert!(profile_traits("tag=ci").is_err());
+    }
+
+    #[test]
     fn malformed_constraints_fail_closed() {
         for invalid in [
             json!({"minOs":"19","maxOs":"18.9"}),
@@ -303,6 +522,10 @@ mod tests {
             json!({"capabilities":"end_session,end_session"}),
             json!({"capabilities":"unknown"}),
             json!({"capabilities":true}),
+            json!({"tag":"CI"}),
+            json!({"tag":"ci,ci"}),
+            json!({"tag":"ci, gpu"}),
+            json!({"serviceTier":"reduced"}),
         ] {
             assert!(DeviceFilter::parse(invalid.as_object().unwrap()).is_err());
         }

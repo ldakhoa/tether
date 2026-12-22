@@ -2,11 +2,14 @@ use super::Bindings;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use tether_core::flow::format::validate_viewport;
+use tether_core::flow::format::parse_viewport;
 pub use tether_core::flow::format::{Action, Step, duration, validate_name};
 use tether_core::tools::{Tool, call::exact_app_id};
 
 pub(super) const MAX_STEPS: usize = 10_000;
+
+/// What a flow file looks like, in two lines, after one of the wrong shape.
+const FLOW_SHAPE: &str = "A flow file is a mapping with a steps list, and may name the flow, its app_id and tags.\nA step is a word (back) or a mapping with one action, for example tap: Save.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +22,7 @@ struct Document {
     tags: Vec<String>,
     #[serde(default)]
     variables: Bindings,
-    viewport: Option<[f64; 2]>,
+    viewport: Option<Value>,
     steps: Vec<Value>,
 }
 
@@ -31,6 +34,12 @@ pub struct Flow {
     pub viewport: Option<[f64; 2]>,
     pub steps: Vec<Step>,
     pub skip: bool,
+    /// Where each step's `expect` entries sit in the file, one item per step. Empty when the
+    /// source is not available line by line.
+    pub(super) expect_lines: Vec<super::import::ExpectLines>,
+    /// What a launch defaults file adds to the launches of this flow, once a run has chosen to
+    /// run it. The step's own launch is untouched until the device's kind is known.
+    pub(super) launch_defaults: Option<std::sync::Arc<super::launch_defaults::Applied>>,
 }
 
 fn expand(value: &mut Value, variables: &Bindings) -> Result<(), String> {
@@ -70,6 +79,46 @@ fn expand(value: &mut Value, variables: &Bindings) -> Result<(), String> {
 }
 
 impl Flow {
+    pub fn has_launch_variables(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(&step.action,
+            Action::Call{tool:Tool::LaunchApp,args,..} if args.get("environment").is_some())
+        })
+    }
+
+    /// The steps that need a Mac that can open links, end apps, wait for a launch as long as the
+    /// step asks and touch a place inside an element. Empty when the flow uses none.
+    pub fn app_control_steps(&self) -> Vec<&'static str> {
+        let mut found = Vec::new();
+        let mut note = |name: &'static str| {
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        };
+        for step in &self.steps {
+            match &step.action {
+                Action::Call {
+                    tool: Tool::OpenUrl,
+                    ..
+                } => note("open_url"),
+                Action::Call {
+                    tool: Tool::TerminateApp,
+                    ..
+                } => note("terminate"),
+                Action::Call {
+                    tool: Tool::LaunchApp,
+                    args,
+                    ..
+                } if args.get("wait_seconds").is_some() => note("a launch wait"),
+                Action::Touch { args, .. } if args.get("at").is_some() => {
+                    note("a touch place (at)")
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
     pub fn clear_targets(&self) -> impl Iterator<Item = &str> {
         self.steps.iter().filter_map(|step| match &step.action {
             Action::Call {
@@ -118,14 +167,14 @@ impl Flow {
             serde_yaml_ng::from_str(source).map_err(|error| error.to_string())?;
         let mut doc: Document =
             serde_json::from_value(serde_json::to_value(yaml).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| format!("{error}\n{FLOW_SHAPE}"))?;
         if doc.version.unwrap_or(1) != 1 {
             return Err("unsupported flow version; use version: 1".into());
         }
         if !(1..=MAX_STEPS).contains(&doc.steps.len()) {
             return Err(format!("a flow needs 1 to {MAX_STEPS} steps"));
         }
-        let viewport = doc.viewport.map(validate_viewport).transpose()?;
+        let viewport = doc.viewport.map(parse_viewport).transpose()?;
         for name in doc.variables.keys() {
             validate_name(name)?;
         }
@@ -142,6 +191,7 @@ impl Flow {
                     .ok_or_else(|| "app_id needs an exact bundle ID or package name".to_owned())
             })
             .transpose()?;
+        let lines = super::import::step_lines(source).unwrap_or_default();
         let mut steps = Vec::new();
         for (index, mut value) in doc.steps.into_iter().enumerate() {
             let variable_action = value.as_str().is_some_and(|word| word.contains("${"));
@@ -150,7 +200,10 @@ impl Flow {
                     observe(&value);
                     scoped_step(value, app_id.as_deref(), launch)
                 })
-                .map_err(|message| format!("step {}: {message}", index + 1))?;
+                .map_err(|message| match lines.get(index) {
+                    Some(line) => format!("step {}: {message} (line {line})", index + 1),
+                    None => format!("step {}: {message}", index + 1),
+                })?;
             if variable_action && step.name == "clear_state" {
                 return Err(format!("step {}: write clear_state explicitly", index + 1));
             }
@@ -162,8 +215,12 @@ impl Flow {
             app_id,
             tags: doc.tags,
             viewport,
+            expect_lines: super::import::expect_lines(source)
+                .filter(|lines| lines.len() == steps.len())
+                .unwrap_or_default(),
             steps,
             skip: false,
+            launch_defaults: None,
         })
     }
 }
@@ -263,6 +320,123 @@ mod tests {
         }
     }
 
+    fn parsed(source: &str) -> Result<Flow, String> {
+        Flow::parse("test", source, &Bindings::new())
+    }
+
+    fn names(flow: &Flow) -> Vec<&str> {
+        flow.steps.iter().map(|step| step.name.as_str()).collect()
+    }
+
+    #[test]
+    fn camel_case_names_and_options_parse_like_the_native_ones() {
+        let flow = parsed(
+            r#"app_id: com.example.Notes
+viewport: {width: 390, height: 844}
+steps:
+  - tapOn: {text: Save, timeout: 2}
+  - doubleTapOn: {label: Save}
+  - longPressOn: {on: {label: Save}, durationMs: 1500}
+  - inputText: {text: hello, replace: true}
+  - pressKey: Enter
+  - imeAction
+  - pressButton: power
+  - pressButton: recent_apps
+  - pressButton: back
+  - openUrl: 'example://open'
+  - setOrientation: landscape
+  - setPosture: folded
+  - assertVisible: {text: Saved}
+  - {tapOn: {text: Next}, expect: {appear: [{text: 'Page 1/20', ignoreNumbers: true}]}}
+  - assertNotVisible: {label: Error}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            names(&flow),
+            [
+                "tap",
+                "double_tap",
+                "long_press",
+                "type",
+                "key",
+                "ime_action",
+                "button",
+                "button",
+                "back",
+                "open_url",
+                "rotate",
+                "fold",
+                "visible",
+                "tap",
+                "absent"
+            ]
+        );
+        assert_eq!(flow.viewport, Some([390.0, 844.0]));
+        let native = parsed(
+            r#"app_id: com.example.Notes
+steps:
+  - tap: {label: Save, within: 2}
+  - long_press: {target: {label: Save}, duration_ms: 1500}
+"#,
+        )
+        .unwrap();
+        let (Action::Touch { args: a, .. }, Action::Touch { args: b, .. }) =
+            (&flow.steps[2].action, &native.steps[1].action)
+        else {
+            panic!("long press is a touch");
+        };
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_file_giving_both_spellings_of_one_thing_is_refused() {
+        for source in [
+            "steps: [{tapOn: Save, tap: Save}]",
+            "steps: [{tap: {label: Save, text: Save}}]",
+            "steps: [{tap: {label: Save, within: 1, timeout: 1}}]",
+            "steps: [{type: {text: a, clear: true, replace: true}}]",
+            "appId: a.b\napp_id: a.b\nsteps: [launch]",
+            "steps: [{long_press: {label: a, duration_ms: 5, durationMs: 5}}]",
+        ] {
+            assert!(parsed(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_misspelt_name_offers_the_closest_accepted_one() {
+        let message = parsed("steps: [tapon: Save]").err().unwrap();
+        assert!(message.contains("Did you mean"), "{message}");
+        let message = parsed("steps: [{tap: {label: Save, withn: 2}}]")
+            .err()
+            .unwrap();
+        assert!(message.contains("within"), "{message}");
+        let message = parsed("steps: [{tap: Save, type: x}]").err().unwrap();
+        assert!(message.contains("one action"), "{message}");
+    }
+
+    #[test]
+    fn a_touch_place_is_a_pair_of_fractions_beside_an_element() {
+        let flow = parsed("steps: [{tap: {label: Slider, at: [0.8, 0.5]}}, {tapOn: {label: Row, at: [0, 1]}}, {long_press: {target: {label: Row}, at: [0.1, 0.1]}}]").unwrap();
+        for step in &flow.steps {
+            let Action::Touch { args, .. } = &step.action else {
+                panic!("a touch");
+            };
+            assert!(args.get("at").is_some(), "{}", step.name);
+        }
+        for source in [
+            "steps: [{tap: {label: A, at: [1.5, 0.5]}}]",
+            "steps: [{tap: {label: A, at: [0.5]}}]",
+            "steps: [{tap: {label: A, at: [-0.1, 0.5]}}]",
+            "steps: [{tap: {label: A, at: [0.5, 0.5, 0.5]}}]",
+            "steps: [{tap: {label: A, at: x}}]",
+            "steps: [{tap: {point: [10, 20], at: [0.5, 0.5]}}]",
+            "steps: [{pinch: {label: A, at: [0.5, 0.5]}}]",
+        ] {
+            assert!(parsed(source).is_err(), "{source}");
+        }
+    }
+
     #[test]
     fn flows_restart_for_arguments_and_environment_but_not_a_plain_launch() {
         let flow = Flow::parse(
@@ -346,6 +520,11 @@ steps:
         for block in guide.split("```yaml\n").skip(1) {
             let (yaml, _) = block.split_once("```").unwrap();
             Flow::parse("example.yaml", yaml, &Bindings::new()).unwrap();
+            // The schema `flow schema` prints takes what the guide shows.
+            let document: Value = serde_yaml_ng::from_str(yaml).unwrap();
+            let schema = super::super::schema::schema();
+            tether_core::flow::schema::conforms(&schema, &schema, &document)
+                .unwrap_or_else(|error| panic!("{error}\n{yaml}"));
         }
     }
 

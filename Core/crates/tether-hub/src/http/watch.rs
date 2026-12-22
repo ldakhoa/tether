@@ -35,11 +35,22 @@ const FEEDS_EACH: usize = 12;
 const VIEWERS: usize = 4;
 /// Of those, the places one person may take, in several tabs or browsers.
 const VIEWERS_EACH: usize = 2;
+/// Standing links open at once, and how many of those one person may have.
+const STANDING: usize = 32;
+const STANDING_EACH: usize = 2;
+/// How long a standing link stays open.
+const STANDING_FOR: Duration = Duration::from_secs(30 * 60);
+/// How often a standing link looks whether its device is shared.
+const STANDING_EVERY: Duration = Duration::from_millis(500);
+/// How long a viewed source may say nothing before its viewers are told.
+const STALLED_AFTER: Duration = Duration::from_secs(30);
 
 pub(crate) struct Watches {
     feeds: Mutex<HashMap<Uuid, Feed>>,
     /// One turn for each live view, held by its feed and shared by the person who publishes it.
     turns: Shares,
+    /// The places for standing links ([`standing`]).
+    standing: Shares,
 }
 
 impl Default for Watches {
@@ -47,15 +58,51 @@ impl Default for Watches {
         Self {
             feeds: Mutex::default(),
             turns: Shares::new(FEEDS_EACH, FEEDS),
+            standing: Shares::new(STANDING_EACH, STANDING),
         }
     }
 }
 
+// A separately generated, short-lived directory handle. It never resolves
+// through /api/watch and cannot be exchanged for a private Watch link.
+struct Preview {
+    id: Uuid,
+    started: tokio::time::Instant,
+    latest: Option<(tokio::time::Instant, Value)>,
+    host: String,
+    device: String,
+    platform: String,
+    hold: Hold,
+}
+
+/// Whose hold a shared device is, and until when.
+pub(super) struct Hold {
+    /// The Mac's and the device's ids, which the standing link names.
+    pub host: String,
+    pub device: String,
+    /// The member whose token holds the device. The agent itself is never named.
+    pub owner: String,
+    /// When the hold ends whatever its holder does.
+    pub cap: Option<tokio::time::Instant>,
+    /// When it ends unless its holder renews it.
+    pub deadline: Option<watch::Receiver<tokio::time::Instant>>,
+}
+
+impl Hold {
+    fn until(&self) -> Option<tokio::time::Instant> {
+        let deadline = self.deadline.as_ref().map(|deadline| *deadline.borrow());
+        self.cap.into_iter().chain(deadline).min()
+    }
+}
+
 struct Feed {
+    preview: Option<Preview>,
     ended: CancellationToken,
     run: Option<String>,
     source: Source,
     slot: u8,
+    /// When the source last said anything, even that its screen has not changed.
+    heard: tokio::time::Instant,
     _turn: Share,
     viewers: Shares,
     frame: watch::Sender<Option<Bytes>>,
@@ -95,6 +142,28 @@ impl Watches {
     /// Forgets people who publish no live view.
     pub(crate) fn sweep(&self) {
         self.turns.sweep();
+        self.standing.sweep();
+    }
+
+    /// The grid's id for the device `device` of Mac `host`, while its holder shares it with the
+    /// team. A private watch link never shows here.
+    fn shared_with_team(&self, host: &str, device: &str) -> Option<Uuid> {
+        self.feeds().values().find_map(|feed| {
+            let preview = feed.preview.as_ref()?;
+            (preview.hold.host == host && preview.hold.device == device).then_some(preview.id)
+        })
+    }
+
+    /// When feed `id` was last heard from, and until when its device is held.
+    fn pulse(&self, id: Uuid) -> Option<(tokio::time::Instant, Option<tokio::time::Instant>)> {
+        let feeds = self.feeds();
+        let feed = feeds.get(&id)?;
+        Some((
+            feed.heard,
+            feed.preview
+                .as_ref()
+                .and_then(|preview| preview.hold.until()),
+        ))
     }
 
     pub(crate) fn enforce(&self, team: &crate::accounts::Team) {
@@ -133,10 +202,12 @@ impl Watches {
         feeds.insert(
             id,
             Feed {
+                preview: None,
                 ended: ended.clone(),
                 run: run.map(str::to_owned),
                 source,
                 slot,
+                heard: tokio::time::Instant::now(),
                 _turn: turn,
                 viewers: Shares::new(VIEWERS_EACH, VIEWERS),
                 frame: watch::channel(None).0,
@@ -276,6 +347,37 @@ impl Publication {
         })
     }
 
+    pub(super) fn list(&self, summary: &Value, hold: Hold) -> bool {
+        let (Some(host), Some(device), Some(platform)) = (
+            summary["host"].as_str(),
+            summary["displayName"].as_str(),
+            summary["platform"].as_str(),
+        ) else {
+            return false;
+        };
+        let mut feeds = self.shared.watches.feeds();
+        let Some(feed) = feeds.get_mut(&self.id) else {
+            return false;
+        };
+        feed.preview = Some(Preview {
+            id: Uuid::new_v4(),
+            started: tokio::time::Instant::now(),
+            latest: None,
+            host: host.to_owned(),
+            device: device.to_owned(),
+            platform: platform.to_owned(),
+            hold,
+        });
+        true
+    }
+
+    /// The Mac answered that the screen has not changed.
+    pub(super) fn heard(&self) {
+        if let Some(feed) = self.shared.watches.feeds().get_mut(&self.id) {
+            feed.heard = tokio::time::Instant::now();
+        }
+    }
+
     pub(super) fn id(&self) -> String {
         self.id.to_string()
     }
@@ -288,14 +390,26 @@ impl Publication {
             .is_some_and(|feed| feed.frame.receiver_count() > 0)
     }
 
-    pub(super) fn frame(&self, bytes: Bytes) {
-        if let Some(feed) = self.shared.watches.feeds().get(&self.id) {
+    /// True only for a publication to a live feed with a subscriber.
+    /// This is not an acknowledgement from the viewer's display.
+    pub(super) fn frame(&self, bytes: Bytes) -> bool {
+        if let Some(feed) = self.shared.watches.feeds().get_mut(&self.id) {
+            feed.heard = tokio::time::Instant::now();
+            let viewed = feed.frame.receiver_count() > 0;
             feed.frame.send_replace(Some(bytes));
+            return viewed;
         }
+        false
     }
 
     pub(super) fn activity(&self, event: Value) {
-        if let Some(feed) = self.shared.watches.feeds().get(&self.id) {
+        if let Some(feed) = self.shared.watches.feeds().get_mut(&self.id) {
+            feed.heard = tokio::time::Instant::now();
+            if let Some(preview) = &mut feed.preview
+                && let Some(step) = redacted_step(&event)
+            {
+                preview.latest = Some((tokio::time::Instant::now(), step));
+            }
             let _ = feed.activity.send(Message::text(event.to_string()));
         }
     }
@@ -393,8 +507,11 @@ pub(super) fn publish(
             if authorized(shared, &headers, run.as_deref()).is_err() {
                 return;
             }
-            let feeds = shared.watches.feeds();
-            let Some(feed) = feeds.get(&id) else { return };
+            let mut feeds = shared.watches.feeds();
+            let Some(feed) = feeds.get_mut(&id) else {
+                return;
+            };
+            feed.heard = tokio::time::Instant::now();
             match message {
                 Message::Binary(bytes) if valid_frame(&bytes) => {
                     started = true;
@@ -464,7 +581,159 @@ fn watch_state(label: &str, run: Option<&str>) -> Message {
     Message::text(event.to_string())
 }
 
-pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) -> Response<Body> {
+pub(super) fn directory(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
+    let Some(user) = member(shared, headers) else {
+        return error(
+            shared,
+            StatusCode::UNAUTHORIZED,
+            "Sign in to view Live Grid.",
+        );
+    };
+    let fleet = shared.fleet();
+    if fleet.team.actor(&user.key).is_none() {
+        return error(
+            shared,
+            StatusCode::UNAUTHORIZED,
+            "Sign in to view Live Grid.",
+        );
+    }
+    shared.watches.enforce(&fleet.team);
+    let people = fleet.team.contributors();
+    let items: Vec<_> = shared
+        .watches
+        .feeds()
+        .values()
+        .filter_map(|feed| {
+            let preview = feed.preview.as_ref()?;
+            let mut item = json!({
+                "id":preview.id.to_string(), "host":preview.host, "device":preview.device,
+                "platform":preview.platform, "elapsed":preview.started.elapsed().as_secs(),
+                "latest":preview.latest.as_ref().map(|(_, event)| event),
+                "age":preview.latest.as_ref().map(|(at, _)| at.elapsed().as_secs())
+            });
+            held_by(
+                &mut item,
+                people.get(preview.hold.owner.as_str()).copied(),
+                preview.hold.until(),
+            );
+            Some(item)
+        })
+        .collect();
+    super::json_response(shared, StatusCode::OK, json!({"items":items}))
+}
+
+/// Adds whose hold a card shows and how long it lasts, each only when it is known.
+fn held_by(item: &mut Value, owner: Option<&str>, until: Option<tokio::time::Instant>) {
+    if let Some(owner) = owner {
+        item["owner"] = json!(owner);
+    }
+    if let Some(until) = until {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        item["ends_in_seconds"] = json!(left.as_secs());
+    }
+}
+
+/// What one viewer was told about whether the feed goes on.
+struct Progress {
+    joined: tokio::time::Instant,
+    stalled: bool,
+    ends: Option<tokio::time::Instant>,
+}
+
+impl Progress {
+    const STALLED: &str = "stalled";
+    const LIVE: &str = "live";
+
+    fn new(ends: Option<tokio::time::Instant>) -> Self {
+        Self {
+            joined: tokio::time::Instant::now(),
+            stalled: false,
+            ends,
+        }
+    }
+
+    /// The state to tell the viewer now, if it is news: the source was last heard from at `heard`
+    /// and the hold ends at `ends`. Nobody asks a source for pictures while nobody watches, so
+    /// what counts is its silence since this viewer came.
+    fn look(
+        &mut self,
+        heard: tokio::time::Instant,
+        ends: Option<tokio::time::Instant>,
+    ) -> Option<&'static str> {
+        let silent = heard.max(self.joined).elapsed() >= STALLED_AFTER;
+        let renewed = std::mem::replace(&mut self.ends, ends) != ends;
+        let was = std::mem::replace(&mut self.stalled, silent);
+        match (was, silent) {
+            (false, true) => Some(Self::STALLED),
+            (true, false) => Some(Self::LIVE),
+            (false, false) if renewed => Some(Self::LIVE),
+            _ => None,
+        }
+    }
+}
+
+/// The message a viewer of feed `id` starts with, and gets again once the feed goes on after a
+/// pause or its hold is renewed. The team is read first: its lock comes before the feeds'.
+fn live_state(shared: &Shared, id: Uuid, grid: bool) -> Message {
+    if !grid {
+        let feeds = shared.watches.feeds();
+        return watch_state("live", feeds.get(&id).and_then(|feed| feed.run.as_deref()));
+    }
+    let fleet = shared.fleet();
+    let people = fleet.team.contributors();
+    let mut event = json!({"state":"live"});
+    if let Some(preview) = shared
+        .watches
+        .feeds()
+        .get(&id)
+        .and_then(|feed| feed.preview.as_ref())
+    {
+        held_by(
+            &mut event,
+            people.get(preview.hold.owner.as_str()).copied(),
+            preview.hold.until(),
+        );
+    }
+    Message::text(event.to_string())
+}
+
+// Re-validate against the narrow Activity schema even if the private
+// Watch link permits extra capture details or a verified YAML export.
+fn preview_action(message: &Message) -> Option<Message> {
+    let text = message.to_text().ok()?;
+    if text.len() > 4096 {
+        return None;
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
+    Some(Message::text(redacted_step(&value)?.to_string()))
+}
+
+fn redacted_step(value: &Value) -> Option<Value> {
+    let mut fields = serde_json::Map::new();
+    for key in [
+        "flow",
+        "step",
+        "direct",
+        "action",
+        "status",
+        "characters",
+        "point",
+        "end",
+    ] {
+        if let Some(field) = value.get(key) {
+            fields.insert(key.into(), field.clone());
+        }
+    }
+    let event = Activity::parse(&Value::Object(fields).to_string())?;
+    Some(json!(event))
+}
+
+pub(super) fn view(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    id: &str,
+    grid: bool,
+) -> Response<Body> {
     let headers = request.headers().clone();
     if !same_origin(&shared, &headers) {
         return error(
@@ -491,15 +760,27 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         );
     };
     shared.watches.enforce(&shared.fleet().team);
-    let subscription = shared.watches.subscribe(id, &person);
+    let feed = if grid {
+        shared
+            .watches
+            .feeds()
+            .iter()
+            .find_map(|(private, feed)| (feed.preview.as_ref()?.id == id).then_some(*private))
+    } else {
+        Some(id)
+    };
+    let subscription = feed
+        .ok_or("ended")
+        .and_then(|key| shared.watches.subscribe(key, &person));
     tokio::spawn(async move {
         let _permit = request.extensions().get::<ConnectionPermit>().cloned();
         let Some(mut socket) = upgrade(request, false).await else {
             return;
         };
-        let mut viewer = match subscription {
-            Ok(viewer) => viewer,
-            Err(reason) => {
+        let (mut viewer, key) = match (subscription, feed) {
+            (Ok(viewer), Some(key)) => (viewer, key),
+            (subscription, _) => {
+                let reason = subscription.err().unwrap_or("ended");
                 send(&mut socket, state(reason)).await;
                 return;
             }
@@ -508,9 +789,17 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         let mut check = tokio::time::interval(Duration::from_secs(10));
         let mut actions_open = true;
         let mut last_reply = tokio::time::Instant::now();
+        let mut pulse = tokio::time::interval(Duration::from_secs(1));
+        pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let ends = shared.watches.pulse(key).and_then(|(_, ends)| ends);
+        let mut progress = Progress::new(ends.filter(|_| grid));
         if !send_live(
             &mut socket,
-            viewer.live,
+            if grid {
+                live_state(&shared, key, true)
+            } else {
+                viewer.live
+            },
             Recipient::Viewer,
             &viewer.ended,
             &user.cancel,
@@ -536,8 +825,25 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
                     if last_reply.elapsed() >= Duration::from_secs(30) || member(&shared, &headers).is_none() { break }
                     Message::Ping(Bytes::new())
                 },
+                _ = pulse.tick() => {
+                    let Some((heard, ends)) = shared.watches.pulse(key) else { continue };
+                    match progress.look(heard, ends.filter(|_| grid)) {
+                        Some(Progress::STALLED) => state(Progress::STALLED),
+                        Some(_) => {
+                            // A page waits for a picture after `live`: it gets the latest again.
+                            viewer.frames.mark_changed();
+                            live_state(&shared, key, grid)
+                        }
+                        None => continue,
+                    }
+                },
                 action = viewer.actions.recv(), if actions_open => match action {
+                    Ok(action) if grid => match preview_action(&action) {
+                        Some(action) => action,
+                        None => continue,
+                    },
                     Ok(action) => action,
+                    Err(broadcast::error::RecvError::Lagged(_)) if grid => state("lagged"),
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let feeds = shared.watches.feeds();
                         watch_state("lagged", feeds.get(&id).and_then(|feed| feed.run.as_deref()))
@@ -549,6 +855,15 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
                 },
                 updated = viewer.frames.changed() => {
                     if updated.is_err() { break }
+                    if std::mem::take(&mut progress.stalled) {
+                        // The picture says the feed goes on; its viewers hear that first.
+                        viewer.frames.mark_changed();
+                        let live = live_state(&shared, key, grid);
+                        if !send_live(&mut socket, live, Recipient::Viewer, &viewer.ended, &user.cancel).await {
+                            return;
+                        }
+                        continue;
+                    }
                     let Some(frame) = viewer.frames.borrow_and_update().clone() else { continue };
                     Message::Binary(frame)
                 },
@@ -570,9 +885,171 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
     switching(accept)
 }
 
+/// A device's id as an address names it.
+pub(super) fn device_id(text: &str) -> Option<String> {
+    String::from_utf8(super::percent_decode(text)?)
+        .ok()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+}
+
+/// `GET /api/watch/device/<host>/<device>`: says when a device is shared with the team, for a page
+/// that wants to show it whenever an agent uses it. It only ever names the card the grid shows
+/// every member; a watch link that was not shared with the team, or a device the hub does not
+/// know, looks like a device nobody shares.
+pub(super) fn standing(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    host: &str,
+    device: &str,
+) -> Response<Body> {
+    let headers = request.headers().clone();
+    if !same_origin(&shared, &headers) {
+        return error(
+            &shared,
+            StatusCode::FORBIDDEN,
+            "Open the watch link on this hub.",
+        );
+    }
+    let Some((user, person)) = member(&shared, &headers).and_then(|user| {
+        let person = shared.fleet().team.actor(&user.key)?.id;
+        Some((user, person))
+    }) else {
+        return error(
+            &shared,
+            StatusCode::UNAUTHORIZED,
+            "Sign in to watch this device.",
+        );
+    };
+    let device = device_id(device);
+    let (Some(device), Some(accept)) = (device, websocket_accept(&headers)) else {
+        return error(
+            &shared,
+            StatusCode::BAD_REQUEST,
+            "Invalid watch link or socket.",
+        );
+    };
+    if !shared.knows_host(host) {
+        return error(&shared, StatusCode::NOT_FOUND, "No such Mac.");
+    }
+    shared.watches.standing.sweep();
+    let place = shared.watches.standing.try_take(&person);
+    let host = host.to_owned();
+    tokio::spawn(async move {
+        let _permit = request.extensions().get::<ConnectionPermit>().cloned();
+        let Some(mut socket) = upgrade(request, false).await else {
+            return;
+        };
+        let Some(_place) = place else {
+            send(&mut socket, state("full")).await;
+            return;
+        };
+        let over = tokio::time::sleep(STANDING_FOR);
+        tokio::pin!(over);
+        let mut look = tokio::time::interval(STANDING_EVERY);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut check = tokio::time::interval(Duration::from_secs(10));
+        let mut last_reply = tokio::time::Instant::now();
+        // What the page was told last; nothing yet.
+        let mut told: Option<Option<Uuid>> = None;
+        loop {
+            let message = tokio::select! {
+                biased;
+                _ = shared.shutdown.cancelled() => return,
+                _ = user.cancel.cancelled() => break,
+                _ = &mut over => break,
+                incoming = socket.next() => match incoming {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                        last_reply = tokio::time::Instant::now();
+                        continue;
+                    }
+                    _ => return,
+                },
+                _ = look.tick() => {
+                    let current = shared.watches.shared_with_team(&host, &device);
+                    if told == Some(current) {
+                        continue;
+                    }
+                    told = Some(current);
+                    match current {
+                        None => state("waiting"),
+                        Some(id) => Message::text(
+                            json!({"state":"live", "grid":id.to_string()}).to_string(),
+                        ),
+                    }
+                }
+                _ = check.tick() => {
+                    if last_reply.elapsed() >= Duration::from_secs(30)
+                        || member(&shared, &headers).is_none()
+                        || !shared.knows_host(&host)
+                    {
+                        break;
+                    }
+                    Message::Ping(Bytes::new())
+                }
+            };
+            if !send(&mut socket, message).await {
+                return;
+            }
+        }
+        send(&mut socket, state("ended")).await;
+    });
+    switching(accept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_never_inherits_watch_link_exports_or_run_details() {
+        let message = |event: Value| Message::text(event.to_string());
+        let step = json!({"action":"swipe","point":[0.1,0.2],"end":[0.8,0.9],"flow":2,"step":4,"status":"running"});
+        let mut rich = step.clone();
+        rich["verification"] = json!({"name":"private"});
+        rich["result"] = json!({"yaml":"private"});
+        assert_eq!(preview_action(&message(rich)), Some(message(step)));
+        assert!(preview_action(&message(json!({"result":{"yaml":"private"}}))).is_none());
+        assert!(preview_action(&watch_state("live", Some("private"))).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_hears_once_that_a_feed_stalled_and_once_that_it_goes_on() {
+        use tokio::time::{Instant, advance};
+        let old = Instant::now();
+        advance(Duration::from_secs(600)).await;
+        // Nobody watched for ten minutes: the silence counts from when this viewer came.
+        let mut progress = Progress::new(None);
+        assert_eq!(progress.look(old, None), None);
+        advance(STALLED_AFTER - Duration::from_secs(1)).await;
+        assert_eq!(progress.look(old, None), None);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(progress.look(old, None), Some("stalled"));
+        advance(Duration::from_secs(60)).await;
+        assert_eq!(progress.look(old, None), None);
+        // A renewal does not say that a silent feed is live.
+        let ends = Some(Instant::now() + Duration::from_secs(90));
+        assert_eq!(progress.look(old, ends), None);
+        assert_eq!(progress.look(Instant::now(), ends), Some("live"));
+        assert_eq!(progress.look(Instant::now(), ends), None);
+        let later = Some(Instant::now() + Duration::from_secs(900));
+        assert_eq!(progress.look(Instant::now(), later), Some("live"));
+        assert_eq!(progress.look(Instant::now(), later), None);
+    }
+
+    #[test]
+    fn one_person_cannot_take_every_standing_link() {
+        let watches = Watches::default();
+        let mine: Vec<_> = (0..STANDING_EACH)
+            .map(|_| watches.standing.try_take("person-a").unwrap())
+            .collect();
+        assert!(watches.standing.try_take("person-a").is_none());
+        let others: Vec<_> = (0..STANDING - STANDING_EACH)
+            .map(|n| watches.standing.try_take(&format!("person-{n}")).unwrap())
+            .collect();
+        assert!(watches.standing.try_take("person-z").is_none());
+        drop((mine, others));
+        assert!(watches.standing.try_take("person-z").is_some());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_viewer_retired_before_the_first_poll_of_a_ping_receives_only_ended() {

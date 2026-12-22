@@ -60,7 +60,21 @@ fn reports(listener: TcpListener, large: bool) -> Vec<String> {
         );
         paths.push(path.to_owned());
         let mut status = 200;
-        let body = if path.ends_with("/screenshot") {
+        let body = if path == "/api/v1/devices" {
+            b"[]".to_vec()
+        } else if path == format!("/api/v1/bookings/1700000000-{RUN}?wait=2") {
+            json!({"status":"expired"}).to_string().into_bytes()
+        } else if path == "/api/v1/bookings/active" {
+            json!({"items":[]}).to_string().into_bytes()
+        } else if path == "/api/v1/bookings/stats" {
+            json!({"items":[],"minimumSamples":5,"windowSeconds":3600})
+                .to_string()
+                .into_bytes()
+        } else if path == "/api/v1/devices/explain?platform=ios&require=abi%3Darm64" {
+            json!({"status":"busy","advice":"Wait for release.","items":[]})
+                .to_string()
+                .into_bytes()
+        } else if path.ends_with("/screenshot") {
             let mut image = TINY_PNG.to_vec();
             if large {
                 image.splice(48..48, std::iter::repeat_n(0, 1536 * 1024));
@@ -130,6 +144,8 @@ impl Agent {
 }
 
 pub(super) fn catalog(socket: &Path) -> Vec<Value> {
+    // Every opt-in that adds a tool, so the skill may name it.
+    let files = std::env::temp_dir();
     let mut command = cli(
         socket,
         &[
@@ -138,6 +154,9 @@ pub(super) fn catalog(socket: &Path) -> Vec<Value> {
             "http://127.0.0.1",
             "--allow-devices",
             "--allow-clear-state",
+            "--allow-files",
+            files.to_str().unwrap(),
+            "--allow-ports",
         ],
     );
     command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
@@ -612,6 +631,15 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
             );
         }
         assert_eq!(
+            listed.iter().any(|tool| tool["name"] == "explain_devices"
+                && tool["annotations"]["readOnlyHint"] == true),
+            devices
+        );
+        assert_eq!(
+            agent.tool("explain_devices", json!({"revision":"r".repeat(43)}))["error"]["code"],
+            -32602
+        );
+        assert_eq!(
             listed
                 .iter()
                 .any(|tool| tool["name"] == "list_captured_steps"
@@ -620,11 +648,16 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
         );
         assert_eq!(
             listed.iter().any(|tool| tool["name"] == "connect_device"
+                && tool["inputSchema"]["properties"]["routing"]["enum"] == json!(["warm"])
                 && tool["annotations"]["readOnlyHint"] == false),
             devices
         );
         for (name, args) in [
             ("connect_device", json!({"sessionId":"../api"})),
+            (
+                "connect_device",
+                json!({"sessionId":id,"revision":"r".repeat(43),"waitSeconds":5,"routing":"warm"}),
+            ),
             ("connect_device", json!({"sessionId":id,"capture":"true"})),
             ("capture_flow", json!({"sessionId":id})),
             ("list_captured_steps", json!({"sessionId":id,"limit":21})),
@@ -672,7 +705,10 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
             ),
             ("set_tether_setting", json!({"sessionId":id})),
             ("fold", json!({"sessionId":id,"value":"half_open"})),
-            ("rotate", json!({"sessionId":id,"orientation":"portrait"})),
+            (
+                "rotate",
+                json!({"sessionId":id,"orientation":"portrait","device":"other"}),
+            ),
             (
                 "set_device_setting",
                 json!({"sessionId":id,"setting":"posture","value":"open"}),
@@ -1020,6 +1056,41 @@ fn fleet_capture_verification_needs_opt_in_and_never_accepts_yaml_or_raw_steps()
 }
 
 #[test]
+fn live_grid_requires_launcher_consent_and_never_gives_the_model_screenshots() {
+    let world = allow();
+    for listed in [false, true] {
+        let mut args = vec![
+            "mcp",
+            "fleet",
+            "http://127.0.0.1:1",
+            "--allow-devices",
+            "--share-live",
+        ];
+        if listed {
+            args.push("--live-grid");
+        }
+        let mut command = cli(&world.socket, &args);
+        command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+        let (_child, mut agent) = Agent::start(command, "tether-fleet");
+        let catalog = agent.ask("tools/list", json!({}));
+        let tools = catalog["result"]["tools"].as_array().unwrap();
+        let connect = tools
+            .iter()
+            .find(|tool| tool["name"] == "connect_device")
+            .unwrap();
+        assert_eq!(
+            connect["description"]
+                .as_str()
+                .unwrap()
+                .contains("Live Grid"),
+            listed
+        );
+        assert!(!connect["inputSchema"].to_string().contains("liveGrid"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "screenshot"));
+    }
+}
+
+#[test]
 fn shared_sessions_do_not_grant_screenshots_to_the_model() {
     let world = allow();
     let mut command = cli(
@@ -1075,6 +1146,23 @@ fn fleet_library_installs_only_accept_an_explicit_build_id() {
         json!(["sessionId", "buildId"])
     );
     assert_eq!(spec["annotations"]["destructiveHint"], true);
+    let connect = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "connect_device")
+        .unwrap();
+    assert_eq!(
+        connect["inputSchema"]["properties"]["preloadBuildId"]["minimum"],
+        1
+    );
+    assert_eq!(
+        agent.tool(
+            "connect_device",
+            json!({"sessionId":id,"revision":"R".repeat(43),"preloadBuildId":7})
+        )["error"]["code"],
+        -32602
+    );
     for tool in ["install_app", "launch_app"] {
         for args in [
             json!({"sessionId":id,"buildId":0}),
@@ -1091,6 +1179,72 @@ fn fleet_library_installs_only_accept_an_explicit_build_id() {
                 .contains("connect_device")
         );
     }
+}
+
+#[test]
+fn explain_devices_only_reads_the_filtered_inventory() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let hub = std::thread::spawn(move || reports(listener, false));
+    let socket = scratch_socket_path("fleet-explain");
+    let mut command = cli(&socket, &["mcp", "fleet", &origin, "--allow-devices"]);
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-fleet");
+    let result = agent.tool(
+        "explain_devices",
+        json!({"platform":"ios","require":"abi=arm64"}),
+    );
+    let report: Value =
+        serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["status"], "busy");
+    assert_eq!(report["advice"], "Wait for release.");
+    assert_eq!(
+        agent.tool("explain_devices", json!({"platform":"ios","boot":true}))["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        agent.tool("booking_stats", json!({"sessionId":"unrelated"}))["error"]["code"],
+        -32602
+    );
+    let stats = agent.tool("booking_stats", json!({}));
+    let report: Value =
+        serde_json::from_str(stats["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["minimumSamples"], 5);
+    assert_eq!(
+        agent.tool("list_bookings", json!({"runId":"../x"}))["error"]["code"],
+        -32602
+    );
+    let active = agent.tool("list_bookings", json!({}));
+    let result: Value =
+        serde_json::from_str(active["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["items"], json!([]));
+    let id = format!("1700000000-{RUN}");
+    for bad in [
+        json!({"bookingId":"../x"}),
+        json!({"bookingId":id,"waitSeconds":6}),
+        json!({"bookingId":id,"leaseSeconds":1}),
+        json!({"bookingId":id,"waitSeconds":null}),
+    ] {
+        assert_eq!(agent.tool("get_booking", bad)["error"]["code"], -32602);
+    }
+    let read = agent.tool("get_booking", json!({"bookingId":id,"waitSeconds":2}));
+    let receipt: Value =
+        serde_json::from_str(read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(receipt, json!({"requestId":id,"status":"expired"}));
+    drop(agent);
+    let _ = TcpStream::connect(address);
+    assert_eq!(
+        hub.join().unwrap(),
+        [
+            "/api/v1/devices",
+            "/api/v1/devices/explain?platform=ios&require=abi%3Darm64",
+            "/api/v1/bookings/stats",
+            "/api/v1/bookings/active",
+            &format!("/api/v1/bookings/{id}?wait=2")
+        ]
+    );
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1123,7 +1277,15 @@ fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
                 .to_string()
                 .contains("environment failure")
         );
+        let migration = agent.tool("get_testing_guide", json!({"topic":"migration"}));
+        assert!(migration.to_string().contains("flow import"));
+        assert!(migration.to_string().contains("unsupported-assertion"));
         for (name, args) in [
+            ("get_testing_guide", json!({"topic":"unknown"})),
+            (
+                "get_testing_guide",
+                json!({"topic":"migration","command":"run"}),
+            ),
             ("get_run", json!({"id":"../../admin"})),
             ("get_run", json!({"id":RUN,"url":"https://example.com"})),
             ("list_runs", json!({"limit":101})),
@@ -1225,6 +1387,8 @@ fn fleet_reader_requires_a_separate_token_and_fixed_origin() {
         vec!["mcp", "fleet", origin, "--allow-installs"],
         vec!["mcp", "fleet", origin, "--allow-clear-state"],
         vec!["mcp", "fleet", origin, "--share-live"],
+        vec!["mcp", "fleet", origin, "--live-grid"],
+        vec!["mcp", "fleet", origin, "--allow-devices", "--live-grid"],
         vec!["mcp", "fleet", origin, "--share-verified-flows"],
         vec![
             "mcp",
@@ -1266,4 +1430,143 @@ fn fleet_reader_requires_a_separate_token_and_fixed_origin() {
         assert!(!ran.stderr.contains(HUB_TOKEN));
     }
     std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn slow_fleet_calls_report_progress_only_on_request_and_stop_at_completion() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (resume, wait) = std::sync::mpsc::channel();
+    let hub = std::thread::spawn(move || {
+        for requested in [true, false] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut lines = BufReader::new(&socket).lines();
+            assert!(
+                lines
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("GET /api/v1/runs?")
+            );
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            if requested {
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+            } else {
+                std::thread::sleep(Duration::from_millis(1300));
+            }
+            let body = r#"{"items":[]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let socket = scratch_socket_path("fleet-progress");
+    let mut command = cli(&socket, &["mcp", "fleet", &origin]);
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-fleet");
+    let first=agent.ask("tools/call",json!({
+        "name":"list_runs","arguments":{"context":"private-fixture"},"_meta":{"progressToken":"this-call"}
+    }));
+    assert_eq!(first["method"], "notifications/progress", "{first}");
+    assert_eq!(first["params"]["progressToken"], "this-call");
+    assert!(first["params"]["progress"].as_f64().unwrap() > 0.0);
+    assert!(first["params"].get("total").is_none());
+    assert!(!first.to_string().contains("private-fixture"));
+    resume.send(()).unwrap();
+    let done: Value =
+        serde_json::from_str(&agent.lines.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    assert_eq!(done["id"], 1);
+    assert!(done["result"]["content"].is_array());
+    let quiet = agent.tool("list_runs", json!({}));
+    assert_eq!(quiet["id"], 1, "{quiet}");
+    assert!(quiet["result"]["content"].is_array());
+    hub.join().unwrap();
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_capture_survives_a_lost_connection_for_the_same_agent_only() {
+    use tether_hub_link::agent::{self, Reply, Request};
+    let world = allow();
+    let listener = world
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let tree = json!({"screen":{"width":400,"height":800},"elements":[{
+        "ref":"@e1","role":"Button","identifier":"book","enabled":true,
+        "center":{"x":200,"y":122},"frame":{"x":0,"y":100,"width":400,"height":44}}]})
+    .to_string();
+    let host = world.runtime.spawn(async move {
+        // The first connection answers one tap and is lost on the next; later ones last.
+        let mut first = true;
+        loop {
+            let mut stream = accept_device(&listener).await;
+            let tree = tree.clone();
+            let lost = std::mem::take(&mut first);
+            tokio::spawn(async move {
+                agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
+                    .await
+                    .unwrap();
+                let mut answered = 0;
+                while let Ok(request) =
+                    agent::receive::<Request>(&mut stream, agent::MAX_REQUEST).await
+                {
+                    // Dropping the stream here loses the connection with the action unanswered.
+                    if lost && answered == 3 {
+                        break;
+                    }
+                    answered += 1;
+                    let text = if request.tool == "query_ui_tree" {
+                        tree.clone()
+                    } else {
+                        "Done.".into()
+                    };
+                    agent::send(&mut stream, &Reply::Done { text }, agent::MAX_REPLY)
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let start = || {
+        let mut command = cli(&world.socket, &["mcp", "fleet", &origin, "--allow-devices"]);
+        command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+        Agent::start(command, "tether-fleet")
+    };
+    let (_child, mut client) = start();
+    let id = "A".repeat(43);
+    let tap = json!({"sessionId":id,"x":200,"y":122});
+    let list = json!({"sessionId":id});
+
+    client.tool("connect_device", json!({"sessionId":id,"capture":true}));
+    let first = client.tool("tap", tap.clone());
+    assert_ne!(first["result"]["isError"], true, "{first}");
+    let lost = client.tool("tap", tap.clone());
+    assert_eq!(lost["result"]["isError"], true, "{lost}");
+
+    let again = client.tool("connect_device", list.clone());
+    assert!(again.to_string().contains(r#"\"capture\":true"#), "{again}");
+    let second = client.tool("tap", tap.clone());
+    assert_ne!(second["result"]["isError"], true, "{second}");
+    let steps = client.tool("list_captured_steps", list.clone()).to_string();
+    assert_eq!(steps.matches("book").count(), 2, "{steps}");
+
+    // Another agent that holds the device starts with nothing.
+    let (_other_child, mut other) = start();
+    let held = other.tool("connect_device", list.clone());
+    assert!(held.to_string().contains(r#"\"capture\":false"#), "{held}");
+    let none = other.tool("list_captured_steps", list.clone()).to_string();
+    assert!(none.contains("No capture is open"), "{none}");
+    host.abort();
 }

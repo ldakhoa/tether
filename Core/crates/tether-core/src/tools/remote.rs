@@ -165,6 +165,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::lease_operation::{DeviceEnd, device_end};
 use super::session::without_folder;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use crate::device::with_cancellation;
@@ -184,6 +185,16 @@ pub const MAX_REMOTE_SIMULATORS: usize = 10;
 /// How many of the emulator snapshots one remote client saved may be on the Mac at once. Each
 /// takes about as much disk as the emulator has memory, a few gigabytes.
 pub const MAX_REMOTE_SNAPSHOTS: usize = 3;
+
+/// The longest [`RemoteTools::install_fleet_build`] takes to answer: less than the time the
+/// fleet link gives the whole request.
+pub const FLEET_INSTALL_LIMIT: Duration = Duration::from_secs(175);
+/// How long it asks the person at the Mac, when the host would ask longer.
+const FLEET_INSTALL_QUESTION_LIMIT: Duration = Duration::from_secs(110);
+/// How long the device's own install takes at most.
+const FLEET_INSTALL_DEVICE_LIMIT: Duration = Duration::from_secs(120);
+/// How long an install that met its limit has to stop, within [`FLEET_INSTALL_LIMIT`].
+const FLEET_INSTALL_STOP: Duration = Duration::from_secs(5);
 
 /// A tool a remote client may call, with the arguments it may pass. The device is never one of
 /// them: it comes from the call itself, or, for the tools in [`REMOTE_HOST_TOOLS`], there is
@@ -703,7 +714,9 @@ pub const REMOTE_TOOLS: [RemoteTool; 90] = [
     RemoteTool {
         tool: Tool::SaveReview,
         arguments: &[
+            "device_registration",
             "review_id",
+            "edit_token",
             "remove",
             "note_status",
             "request_id",
@@ -888,6 +901,32 @@ pub fn remote_arguments(
             "{name}: a browser cannot pass \"{}\".",
             key.chars().take(64).collect::<String>()
         )));
+    }
+    if spec.tool == Tool::SaveReview
+        && !arguments
+            .get("device_registration")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 128)
+    {
+        return Err(ToolFailure::Invalid(
+            "Reload the browser page to submit a review for this device.".into(),
+        ));
+    }
+    // The same review number may already belong to a different submission.
+    if spec.tool == Tool::SaveReview
+        && (arguments.contains_key("review_id")
+            || arguments.contains_key("note_status")
+            || arguments.get("remove") == Some(&Value::Bool(true)))
+        && !["review_id", "edit_token"].iter().all(|key| {
+            arguments
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+    {
+        return Err(ToolFailure::Invalid(
+            "save_review: reopen the saved review to supply its review_id and edit_token.".into(),
+        ));
     }
     // The Type Text box uses plain input. Only explicit hardware layouts have this limit.
     if spec.tool == Tool::TypeText
@@ -1335,9 +1374,14 @@ impl RemoteTools {
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolFailure> {
         let session = self.persons_session(client);
-        Self::install_staged(session, device_id, staged_path, timeout, cancel).await
+        Self::install_staged(&session, device_id, staged_path, Some(timeout), cancel).await
     }
 
+    /// Installs a build of the fleet library on a held device, and answers within
+    /// [`FLEET_INSTALL_LIMIT`]. The question for the person at the Mac and the device's own
+    /// install each have their limit: a person who takes long to answer leaves the install at
+    /// least a minute, and one who answers soon all of [`FLEET_INSTALL_DEVICE_LIMIT`]. An install
+    /// that meets its limit is cancelled. The second value says whether it may still go on.
     pub async fn install_fleet_build(
         &self,
         client: AgentClient,
@@ -1345,24 +1389,82 @@ impl RemoteTools {
         lease: Arc<dyn crate::device_holds::DeviceHolds>,
         staged_path: &str,
         cancel: CancellationToken,
-    ) -> Result<ToolOutput, ToolFailure> {
+    ) -> (Result<ToolOutput, ToolFailure>, DeviceEnd) {
+        let session = ToolSession::new(Arc::clone(&self.host), client)
+            .pin_virtual_device(device_id.to_owned(), lease)
+            .asks_within(FLEET_INSTALL_QUESTION_LIMIT);
+        let stop_at = tokio::time::Instant::now() + FLEET_INSTALL_LIMIT - FLEET_INSTALL_STOP;
+        let limit = async {
+            let reached = tokio::time::timeout_at(stop_at, session.reaches_device()).await;
+            if reached.is_ok() {
+                let device = tokio::time::Instant::now() + FLEET_INSTALL_DEVICE_LIMIT;
+                tokio::time::sleep_until(device.min(stop_at)).await;
+            }
+        };
+        let call = Self::install_staged(&session, device_id, staged_path, None, cancel.clone());
+        tokio::pin!(call);
+        let result = tokio::select! {
+            biased;
+            result = &mut call => result,
+            () = limit => {
+                cancel.cancel();
+                // The install may end just now, or say how it was stopped.
+                match tokio::time::timeout(FLEET_INSTALL_STOP, call).await {
+                    Ok(Err(ToolFailure::Cancelled)) | Err(_) => Err(ToolFailure::Failed(
+                        "The install did not end in time and was stopped.".into(),
+                    )),
+                    Ok(result) => result,
+                }
+            }
+        };
+        let end = device_end(&session, &result, cancel.is_cancelled());
+        (result, end)
+    }
+
+    /// As [`Self::install_fleet_build`], for a build among a hold's files. It returns only once
+    /// the device is done with the install, also after a cancel: the hold must not pass the
+    /// device on before. The question for the person at the Mac and the device's own install
+    /// each end at their own limit, so a late answer does not shorten the install. The second
+    /// value says whether the install may still go on after that.
+    pub async fn install_lease_build(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        lease: Arc<dyn crate::device_holds::DeviceHolds>,
+        staged_path: &str,
+        cancel: CancellationToken,
+    ) -> (Result<ToolOutput, ToolFailure>, DeviceEnd) {
         let session = ToolSession::new(Arc::clone(&self.host), client)
             .pin_virtual_device(device_id.to_owned(), lease);
-        Self::install_staged(
-            session,
-            device_id,
-            staged_path,
-            Duration::from_secs(120),
-            cancel,
-        )
-        .await
+        let result =
+            Self::install_staged(&session, device_id, staged_path, None, cancel.clone()).await;
+        let end = device_end(&session, &result, cancel.is_cancelled());
+        (result, end)
+    }
+
+    /// Restarts a held device with the fleet build its hold installed, as one action with one
+    /// question to the person at the Mac: see [`ToolSession::restart_with_build`]. Cancelling
+    /// withdraws the question or stops before the next step; a restart already under way still
+    /// finishes.
+    pub async fn restart_fleet_build(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        lease: Arc<dyn crate::device_holds::DeviceHolds>,
+        staged_path: &str,
+        app: &str,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, super::session::BuildRestartFailure> {
+        let session = ToolSession::new(Arc::clone(&self.host), client)
+            .pin_virtual_device(device_id.to_owned(), lease);
+        with_cancellation(cancel, session.restart_with_build(staged_path, app)).await
     }
 
     async fn install_staged(
-        session: ToolSession,
+        session: &ToolSession,
         device_id: &str,
         staged_path: &str,
-        timeout: Duration,
+        timeout: Option<Duration>,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolFailure> {
         if !session.offers(Tool::InstallApp) {
@@ -1379,6 +1481,9 @@ impl RemoteTools {
             cancel.clone(),
             session.call(Tool::InstallApp.name(), &arguments),
         );
+        let Some(timeout) = timeout else {
+            return install_answer(call.await, staged_path);
+        };
         let result = tokio::select! {
             result = call => result,
             _ = tokio::time::sleep(timeout) => {

@@ -6,12 +6,10 @@
 //! carried and the hub's public origin, which anyone can know; the log line adds who sent it,
 //! ahead of anything the request carried.
 
-use std::net::IpAddr;
-
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Response, StatusCode};
 
-use super::proxy::Peer;
+use super::proxy::{Peer, Sender};
 use super::{Body, Shared, error};
 use crate::notices::{Kind, shown};
 
@@ -53,14 +51,20 @@ pub(super) fn host(
         Received::Several => format!("a request with several {name} headers"),
     };
     let path = shown(path.as_bytes());
-    let address = peer.address();
+    let sender = peer.sender(headers);
     // A trusted proxy is answered only for the public host: naming the loopback names as well
     // would tell its operator that the address it just sent is one the hub takes.
     let sentence = if let Some(public) = peer.only_host(&shared.policy) {
         let public = public.authority();
+        // The proxy is what sends the wrong name, so its operator needs its address.
+        let sender = if peer.through_tunnel() {
+            sender.to_string()
+        } else {
+            format!("the trusted proxy {}", peer.address())
+        };
         shared.notices.log(Kind::Host, || {
             format!(
-                "refused a request from the trusted proxy {address} with HTTP 421 for {path}: its {name} header was {what}, but the hub answers its trusted proxies only to {public}; make the proxy pass that name on in Host or send it in X-Forwarded-Host, and check --public-origin"
+                "refused a request from {sender} with HTTP 421 for {path}: its {name} header was {what}, but the hub answers its trusted proxies only to {public}; make the proxy pass that name on in Host or send it in X-Forwarded-Host, and check --public-origin"
             )
         });
         format!(
@@ -70,7 +74,7 @@ pub(super) fn host(
         let answers = shared.policy.answers_to();
         shared.notices.log(Kind::Host, || {
             format!(
-                "refused a request from {address} with HTTP 421 for {path}: its {name} header was {what}, but the hub answers to {answers}; check --public-origin, and that a proxy in front of the hub passes the public host name on"
+                "refused a request from {sender} with HTTP 421 for {path}: its {name} header was {what}, but the hub answers to {answers}; check --public-origin, and that a proxy in front of the hub passes the public host name on"
             )
         });
         match shared.policy.public() {
@@ -86,12 +90,35 @@ pub(super) fn host(
     error(shared, StatusCode::MISDIRECTED_REQUEST, &sentence)
 }
 
+/// HTTP 426 for a client older than the hub answers, or None. A client that does not say its
+/// version is answered.
+pub(super) fn client(shared: &Shared, headers: &HeaderMap) -> Option<Response<Body>> {
+    use tether_hub_link::client::{CLIENT_HEADER, too_old};
+    let required = shared.minimum_client?;
+    let mut values = headers.get_all(CLIENT_HEADER).iter();
+    let sent = match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    };
+    too_old(sent, Some(required)).then(|| {
+        super::json_response(
+            shared,
+            StatusCode::UPGRADE_REQUIRED,
+            serde_json::json!({
+                "error": format!("This hub needs client version {required} or later. Update the client."),
+                "code": tether_hub_link::refusal::Code::ClientTooOld.word(),
+                "requiredVersion": required,
+            }),
+        )
+    })
+}
+
 /// HTTP 403 for a WebSocket upgrade (`websocket`) or a change whose `Origin` is not one of the
 /// hub's own pages.
 pub(super) fn origin(
     shared: &Shared,
     headers: &HeaderMap,
-    peer: IpAddr,
+    sender: Sender,
     path: &str,
     websocket: bool,
 ) -> Response<Body> {
@@ -113,7 +140,7 @@ pub(super) fn origin(
     let path = shown(path.as_bytes());
     shared.notices.log(Kind::Origin, || {
         format!(
-            "refused a request from {peer} with HTTP 403 for {path}: it {what}, but the hub takes changes and WebSockets only from {expected}; check --public-origin, and that a proxy in front of the hub passes Origin on unchanged"
+            "refused a request from {sender} with HTTP 403 for {path}: it {what}, but the hub takes changes and WebSockets only from {expected}; check --public-origin, and that a proxy in front of the hub passes Origin on unchanged"
         )
     });
     error(shared, StatusCode::FORBIDDEN, &sentence)
@@ -124,13 +151,13 @@ pub(super) fn origin(
 pub(super) fn upgrade(
     shared: &Shared,
     status: StatusCode,
-    peer: IpAddr,
+    sender: Sender,
     path: &str,
 ) -> Response<Body> {
     let path = shown(path.as_bytes());
     shared.notices.log(Kind::Upgrade, || {
         format!(
-            "refused a request from {peer} with HTTP {} for {path}: it was not a WebSocket upgrade; a proxy in front of the hub must pass the Upgrade and Connection headers on",
+            "refused a request from {sender} with HTTP {} for {path}: it was not a WebSocket upgrade; a proxy in front of the hub must pass the Upgrade and Connection headers on",
             status.as_u16()
         )
     });
@@ -145,4 +172,107 @@ pub(super) fn upgrade(
             .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn only_a_client_that_says_it_is_older_is_asked_to_update() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shared = Shared::new(
+            crate::store::StateDir::open(folder.path()).unwrap(),
+            crate::history::History::open(folder.path(), crate::fleet::now()).unwrap(),
+            crate::origin::OriginPolicy::new(crate::origin::Origin::parse(
+                "https://fleet.example.com",
+            )),
+            HashSet::new(),
+            None,
+            crate::fleet::FleetRules::default(),
+        )
+        .unwrap();
+        let from = |version: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                tether_hub_link::client::CLIENT_HEADER,
+                format!("tether-fleet/{version}").parse().unwrap(),
+            );
+            headers
+        };
+        // The hub as it is refuses nobody.
+        assert!(client(&shared, &from("0.0.1")).is_none());
+        shared.minimum_client = Some("2.0.0");
+        for headers in [
+            HeaderMap::new(),
+            from("2.0.0"),
+            from("10.0.0"),
+            from("unknown"),
+        ] {
+            assert!(client(&shared, &headers).is_none(), "{headers:?}");
+        }
+        let answer = client(&shared, &from("1.9.0")).unwrap();
+        assert_eq!(answer.status(), StatusCode::UPGRADE_REQUIRED);
+        let body = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(http_body_util::BodyExt::collect(answer.into_body()))
+            .unwrap()
+            .to_bytes();
+        let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            said,
+            serde_json::json!({
+                "error": "This hub needs client version 2.0.0 or later. Update the client.",
+                "code": "client_too_old", "retryable": false, "requiredVersion": "2.0.0",
+            })
+        );
+    }
+
+    #[test]
+    fn a_refused_origin_is_logged_with_the_client_behind_the_tunnel() {
+        let folder = tempfile::tempdir().unwrap();
+        let shared = Shared::new(
+            crate::store::StateDir::open(folder.path()).unwrap(),
+            crate::history::History::open(folder.path(), crate::fleet::now()).unwrap(),
+            crate::origin::OriginPolicy::new(crate::origin::Origin::parse(
+                "https://fleet.example.com",
+            )),
+            HashSet::new(),
+            None,
+            crate::fleet::FleetRules::default(),
+        )
+        .unwrap();
+        let trusted = HashSet::new();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "192.0.2.7".parse().unwrap());
+        headers.insert(
+            header::ORIGIN,
+            "https://elsewhere.example.com".parse().unwrap(),
+        );
+        let sender = Peer::tunnel(&trusted).sender(&headers);
+        let (answer, lines) =
+            crate::capture_log(|| origin(&shared, &headers, sender, "/api/account", false));
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(
+                "refused a request from 192.0.2.7 through the tunnel with HTTP 403 for /api/account"
+            ),
+            "{}",
+            lines[0]
+        );
+    }
+
+    /// `installed: false` rests on these sentences: each must be one this hub says before it
+    /// sends a build.
+    #[test]
+    fn the_hub_says_every_sentence_that_means_nothing_was_installed() {
+        let devices = include_str!("devices.rs");
+        for sentence in tether_hub_link::agent::INSTALL_NOT_SENT {
+            assert!(devices.contains(&format!("\"{sentence}\"")), "{sentence}");
+        }
+    }
 }

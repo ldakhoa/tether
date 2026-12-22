@@ -8,6 +8,10 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{self, DeviceAgent, MAX_REPLY, MAX_REQUEST, Reply, Request};
 use tether_hub_link::dial::Dialer;
+use tether_hub_link::lease::Feature;
+use tether_hub_link::lease::scope::LeaseConfig;
+use tether_hub_link::lease::server::LeaseDevice;
+use tether_hub_link::protocol::RuntimeInventory;
 use tether_hub_link::{DeviceSummary, HostActions, HubAddress, MemberRef, WsByteStream};
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, sleep, timeout};
@@ -17,12 +21,31 @@ use tokio_util::sync::CancellationToken;
 use super::support::{Fleet, PageServer, StandIn, eventually};
 use super::{add, admin, apk, colleague, ok, send, watch_message};
 
+#[path = "devices/admission.rs"]
+mod admission;
+#[path = "devices/away.rs"]
+mod away;
+#[path = "devices/evidence.rs"]
+mod evidence;
+#[path = "devices/overview.rs"]
+mod overview;
+#[path = "devices/previews.rs"]
+mod previews;
+#[path = "devices/refusals.rs"]
+mod refusals;
 #[path = "devices/replacement.rs"]
 mod replacement;
+#[path = "devices/restart.rs"]
+mod restart;
+#[path = "devices/sessions.rs"]
+mod sessions;
+#[path = "devices/statement.rs"]
+mod statement;
 
 #[derive(Clone, Default)]
 struct TestMac {
     dedicated: bool,
+    disposable_android: bool,
     twins: bool,
     withdraw_logs: Arc<AtomicBool>,
     replaced: Arc<AtomicBool>,
@@ -33,7 +56,32 @@ struct TestMac {
     resume_release: Arc<tokio::sync::Notify>,
     held: Arc<AtomicBool>,
     captures: Arc<AtomicUsize>,
+    /// The next picture of the held device; without one the Mac says nothing changed.
+    picture: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// The member who holds the emulator in the browser, by the id Macs know them by.
+    person: Arc<std::sync::Mutex<Option<String>>>,
+    missing_app: Arc<AtomicBool>,
+    deny_install: Arc<AtomicBool>,
+    install_calls: Arc<AtomicUsize>,
+    /// What this Mac says of its simulator.
+    tags: Vec<String>,
+    /// Set when the simulator has none of them any more.
+    untagged: Arc<AtomicBool>,
     inspection: Option<Arc<Inspection>>,
+    /// Set when this Mac restarts a held device with the build its hold installed.
+    rebuilds: Option<Arc<restart::Rebuilds>>,
+    /// Set when this Mac keeps files for its holds, in this folder.
+    lease_folder: Option<std::path::PathBuf>,
+    /// Set when this Mac was started with `--screen-previews`.
+    stills: Option<Arc<previews::Stills>>,
+    /// Set when this Mac names its runtimes; Android is gone while it is true.
+    no_android: Option<Arc<AtomicBool>>,
+}
+
+impl TestMac {
+    fn lost_android(&self) -> bool {
+        (self.no_android.as_ref()).is_some_and(|lost| lost.load(Ordering::SeqCst))
+    }
 }
 
 #[derive(Default)]
@@ -60,6 +108,9 @@ impl HostActions for TestMac {
         }
         let mut devices = StandIn::new("Virtual").devices.clone();
         let mut android = devices[0].clone();
+        if !self.untagged.load(Ordering::SeqCst) {
+            devices[0].tags = self.tags.clone();
+        }
         devices[0].model = Some(if self.replaced.load(Ordering::SeqCst) {
             "Replacement".into()
         } else {
@@ -84,10 +135,35 @@ impl HostActions for TestMac {
         android.id = "test-emulator".into();
         android.kind = "emulator".into();
         android.platform = "Android".into();
+        if self.disposable_android {
+            android.worker_image = Some(if self.replaced.load(Ordering::SeqCst) {
+                "android-35.google_apis.x86_64".into()
+            } else {
+                "android-35.google_apis.arm64-v8a".into()
+            });
+            return vec![android];
+        }
         if self.inspection.is_some() {
             android.state = "shutdown".into();
         }
-        devices.push(android);
+        android.session = self.person.lock().unwrap().clone().map(|id| {
+            tether_hub_link::protocol::SessionSummary {
+                installation: None,
+                installation_event: None,
+                id: Some("person-session".into()),
+                state: "held".into(),
+                holder: "member".into(),
+                member: Some(MemberRef {
+                    id,
+                    name: "qa".into(),
+                }),
+                since: 1_000,
+                until: None,
+            }
+        });
+        if !self.lost_android() {
+            devices.push(android);
+        }
         let mut physical = devices[0].clone();
         physical.id = "physical".into();
         physical.kind = "physical".into();
@@ -95,12 +171,91 @@ impl HostActions for TestMac {
         devices
     }
 
+    fn reports_runtimes(&self) -> bool {
+        self.no_android.is_some()
+    }
+
+    fn supports_rescan(&self) -> bool {
+        self.no_android.is_some()
+    }
+
+    async fn rescan(&self) {}
+
+    async fn runtimes(&self) -> Option<RuntimeInventory> {
+        let lost = self.lost_android();
+        self.no_android.as_ref()?;
+        let android = "Android 16 (API 36)".to_owned();
+        let mut available = vec!["iOS 26.0".to_owned()];
+        if !lost {
+            available.push(android.clone());
+        }
+        Some(RuntimeInventory {
+            available,
+            missing: if lost { vec![android] } else { vec![] },
+        })
+    }
+
     fn agents_only(&self) -> bool {
-        self.dedicated
+        self.dedicated || self.disposable_android
+    }
+
+    fn single_use(&self) -> bool {
+        self.disposable_android
+    }
+
+    fn reports_baselines(&self) -> bool {
+        self.disposable_android
+    }
+
+    async fn baselines(
+        &self,
+    ) -> Option<(
+        tether_hub_link::baseline::report::Report,
+        Vec<tether_hub_link::protocol::HostEvent>,
+    )> {
+        let device = tether_hub_link::baseline::report::Summary {
+            name: "shop".into(),
+            version: 2,
+            kind: "image".into(),
+            platform: "android".into(),
+            digest: "ab".repeat(32),
+            stale: None,
+        };
+        let saved = tether_hub_link::protocol::HostEvent {
+            event: tether_hub_link::protocol::HostEventKind::BaselineSaved,
+            at: 1,
+            device: None,
+            reason: Some(device.id()),
+            count: None,
+        };
+        let report = tether_hub_link::baseline::report::Report {
+            device: Some(device),
+            pool: None,
+        };
+        Some((report, vec![saved]))
     }
 
     fn allows_agents(&self) -> bool {
         true
+    }
+
+    fn restarts_with_build(&self) -> bool {
+        self.rebuilds.is_some()
+    }
+
+    fn supports_screen_previews(&self) -> bool {
+        self.stills.is_some()
+    }
+
+    async fn screen_preview(&self, _: &str) -> Option<Vec<u8>> {
+        self.stills.as_ref()?.take().await
+    }
+
+    fn lease(&self) -> Option<LeaseConfig> {
+        Some(LeaseConfig {
+            folder: self.lease_folder.clone()?,
+            features: vec![Feature::Files],
+        })
     }
 
     fn agent(
@@ -109,7 +264,11 @@ impl HostActions for TestMac {
         size: tether_hub_link::watch::FrameSize,
     ) -> Option<Arc<dyn DeviceAgent>> {
         assert_eq!(size.request(None)["max_long_edge"], 1280);
-        assert!(device == StandIn::new("Virtual").devices[0].id || device == "test-emulator");
+        assert!(
+            device == StandIn::new("Virtual").devices[0].id
+                || device == "test-emulator"
+                || (self.twins && device == "twin")
+        );
         if let Some(probe) = &self.inspection
             && probe.skip_next_open.swap(false, Ordering::SeqCst)
         {
@@ -145,7 +304,12 @@ impl DeviceAgent for TestMac {
     }
 
     async fn frame(&self) -> Option<Vec<u8>> {
-        (self.captures.fetch_add(1, Ordering::SeqCst) == 0).then(super::png)
+        let first = self.captures.fetch_add(1, Ordering::SeqCst) == 0;
+        self.picture
+            .lock()
+            .unwrap()
+            .take()
+            .or_else(|| first.then(super::png))
     }
 
     async fn release(&self) {
@@ -208,6 +372,15 @@ impl DeviceAgent for TestMac {
         }
         if request.tool == "launch_app" {
             let (_, arguments) = request.operation().unwrap();
+            if arguments.contains_key("environment") {
+                assert_eq!(
+                    json!(arguments),
+                    json!({"bundle_id":"com.example.notes","environment":{"QA_FIXTURE":"test-only"},"terminate_running":true})
+                );
+                return Reply::Done {
+                    text: "Launched with settings".into(),
+                };
+            }
             assert_eq!(json!(arguments), json!({"bundle_id":"com.example.notes"}));
             return Reply::Done {
                 text: "Launched".into(),
@@ -219,10 +392,51 @@ impl DeviceAgent for TestMac {
         }
     }
 
-    async fn install(&self, build: &agent::build::Staged, _: CancellationToken) -> Reply {
+    fn lease_device(&self) -> Option<Arc<dyn LeaseDevice>> {
+        self.lease_folder.as_ref()?;
+        Some(Arc::new(restart::InstallsAtOnce))
+    }
+
+    async fn installed(&self, app: &str, _: CancellationToken) -> bool {
         assert!(self.held.load(Ordering::SeqCst));
-        assert_eq!(build.path().file_name().unwrap(), "build-1.apk");
+        assert_eq!(app, "com.example.notes");
+        !self.missing_app.load(Ordering::SeqCst)
+    }
+
+    async fn restart_with_build(
+        &self,
+        build: &agent::build::Staged,
+        app: &str,
+        cancel: CancellationToken,
+    ) -> agent::Rebuilt {
+        let rebuilds = self
+            .rebuilds
+            .as_ref()
+            .expect("only a Mac that offers it restarts");
+        agent::Rebuilt {
+            reply: rebuilds.run(build, app, cancel).await,
+            changed: true,
+        }
+    }
+
+    async fn install(&self, build: &agent::build::Staged, _: CancellationToken) -> Reply {
+        self.install_calls.fetch_add(1, Ordering::SeqCst);
+        assert!(self.held.load(Ordering::SeqCst));
+        let decline = self.deny_install.load(Ordering::SeqCst);
+        assert_eq!(
+            build.path().file_name().unwrap(),
+            if decline {
+                "build-2.apk"
+            } else {
+                "build-1.apk"
+            }
+        );
         assert_eq!(std::fs::read(build.path()).unwrap(), apk());
+        if decline {
+            return Reply::Failed {
+                message: "Declined".into(),
+            };
+        }
         Reply::Done {
             text: "Installed".into(),
         }
@@ -291,6 +505,104 @@ async fn device_capabilities_are_specific_to_the_provider_row_and_require_a_curr
 }
 
 #[tokio::test]
+async fn worker_image_is_qualified_before_dispatch_and_a_change_invalidates_the_pin() {
+    let mut fleet = Fleet::start("worker-images").await;
+    let cookie = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Matcher","host":false,"write":false,"devices":true}),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let bearer = format!("Bearer {key}");
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    let actions = Arc::new(TestMac {
+        disposable_android: true,
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    });
+    let mac = fleet
+        .connect_actions_with_load(
+            &fleet.add_mac("Worker"),
+            &page,
+            actions.clone(),
+            true,
+            Some(super::support::SteadyLoad::new(20, 20)),
+        )
+        .await;
+    let check = async |query: &str| {
+        let path = format!("/api/v1/devices/explain?{query}");
+        ok(fleet
+            .send("GET", &path, &[("authorization", &bearer)], "")
+            .await)
+    };
+    let query = "require=image=android-35.google_apis.arm64-v8a,abi=arm64-v8a,isolation=single_use";
+    eventually("warm image inventory", async || {
+        check(query).await["status"] == "ready"
+    })
+    .await;
+    let initial = check(query).await;
+    let row = &initial["items"][0];
+    assert_eq!(row["workerImage"], "android-35.google_apis.arm64-v8a");
+    // The device names the baseline it was made from, and the list counts its worker.
+    eventually("the worker's baseline", async || {
+        check(query).await["items"][0]["baseline"]["name"] == "shop"
+    })
+    .await;
+    let listed = ok(fleet
+        .send(
+            "GET",
+            "/api/v1/baselines",
+            &[("authorization", &bearer)],
+            "",
+        )
+        .await);
+    let expected = json!([{"name":"shop","version":2,"kind":"image","platform":"android",
+        "digest":"ab".repeat(32),"workers":1}]);
+    assert_eq!(listed["items"], expected);
+    assert!(!listed.to_string().contains("Worker"), "{listed}");
+    assert_eq!(
+        row["requirements"]["abi"],
+        json!({"actual":"arm64-v8a","source":"connector"})
+    );
+    assert_eq!(row["requirements"]["image"]["source"], "connector");
+    assert_eq!(check("require=abi=x86_64").await["status"], "incompatible");
+    assert_eq!(check("require=isolation=host").await["status"], "unknown");
+    let session = row["sessionId"].as_str().unwrap();
+    let revision = row["revision"].as_str().unwrap();
+    actions.replaced.store(true, Ordering::SeqCst);
+    mac.devices_changed();
+    let pin = format!("sessionId={session}&revision={revision}");
+    eventually("image-only change invalidates old revision", async || {
+        check(&pin).await["items"][0]["reason"] == "stale_revision"
+    })
+    .await;
+    let changed = check(query).await;
+    assert_eq!(changed["status"], "incompatible");
+    assert_eq!(changed["items"][0]["missing"], json!(["abi", "image"]));
+    assert_eq!(changed["items"][0]["sessionId"], session);
+    assert_ne!(changed["items"][0]["revision"], revision);
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    assert!(
+        dial.open(
+            &format!("/api/v1/devices/{session}?revision={revision}"),
+            key
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+    assert_eq!(probe.boots.load(Ordering::SeqCst), 0);
+    assert!(!actions.held.load(Ordering::SeqCst));
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn session_reads_validate_identity_format_and_exclusive_hold_before_returning_data() {
     let mut fleet = Fleet::start("session-reads").await;
     let cookie = admin(&fleet).await;
@@ -325,6 +637,28 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
         list().await["items"].as_array().unwrap().len() == 2
     })
     .await;
+    let stale = ok(get("/api/v1/devices/explain?platform=ios").await);
+    assert_eq!(stale["items"][0]["reason"], "load_unknown");
+    let settings = ok(fleet.get("/api/account", &cookie).await);
+    let token_id = settings["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Inspect")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let dashboard = format!("/api/account/readiness?tokenId={token_id}&platform=ios");
+    assert_eq!(ok(fleet.get(&dashboard, &cookie).await), stale);
+    let teammate = colleague(&fleet, &cookie, "developer").await;
+    assert_eq!(
+        fleet.get(&dashboard, &teammate).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get("/api/account/readiness").await.status,
+        StatusCode::UNAUTHORIZED
+    );
     let selected = ok(get(
         "/api/v1/devices?platform=ios&kind=simulator&model=Phone+%2B+Pro&minOs=25.10&maxOs=26",
     )
@@ -949,15 +1283,27 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
         tool: tool.into(),
         arguments: Default::default(),
     };
+    let directory = "/api/account/live";
+    assert_eq!(
+        fleet
+            .send("GET", directory, &[("authorization", &auth)], "")
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut previous: Option<String> = None;
     for end in ["release", "eof", "takeover", "revoke"] {
         let mut stream = WsByteStream::new(dial.open(&route, key).await.unwrap());
         assert!(matches!(
             agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
             Reply::Ready
         ));
-        agent::send(&mut stream, &empty(agent::SHARE), MAX_REQUEST)
-            .await
-            .unwrap();
+        let mut start = empty(agent::SHARE);
+        let listed = end != "release";
+        if listed {
+            start.arguments.insert("dashboard".into(), json!(true));
+        }
+        agent::send(&mut stream, &start, MAX_REQUEST).await.unwrap();
         let Reply::Watching { id, origin: None } =
             agent::receive(&mut stream, MAX_REPLY).await.unwrap()
         else {
@@ -973,6 +1319,48 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
             ));
         }
         let path = format!("/api/watch/{id}");
+        let catalog = ok(fleet.get(directory, &qa).await);
+        assert!(!catalog.to_string().contains(&id));
+        let grid_path = if listed {
+            let entries = catalog["items"].as_array().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0]["host"], "Agents");
+            assert_eq!(entries[0]["owner"], "Admin");
+            // Taken without a booking on a Mac that sets no limit, so nothing says when it ends.
+            assert!(entries[0].get("ends_in_seconds").is_none());
+            assert_eq!(
+                entries[0]["device"],
+                list().await["items"][0]["displayName"]
+            );
+            let alias = entries[0]["id"].as_str().unwrap();
+            let grid = format!("/api/grid/{alias}");
+            assert!(fleet.socket(&grid, None, None).await.is_err());
+            assert!(
+                fleet
+                    .socket(&grid, Some(&qa), Some("https://elsewhere.example.com"))
+                    .await
+                    .is_err()
+            );
+            for wrong in [format!("/api/grid/{id}"), format!("/api/watch/{alias}")] {
+                let mut socket = fleet.socket(&wrong, Some(&qa), None).await.unwrap();
+                assert_eq!(
+                    watch_message(&mut socket).await,
+                    Message::text(r#"{"state":"ended"}"#)
+                );
+            }
+            if let Some(old) = previous.take() {
+                let mut socket = fleet.socket(&old, Some(&qa), None).await.unwrap();
+                assert_eq!(
+                    watch_message(&mut socket).await,
+                    Message::text(r#"{"state":"ended"}"#)
+                );
+            }
+            previous = Some(grid.clone());
+            grid
+        } else {
+            assert_eq!(catalog["items"], json!([]));
+            path.clone()
+        };
         assert!(fleet.socket(&path, None, None).await.is_err());
         assert!(
             fleet
@@ -986,10 +1374,20 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
         // A live view has four places, at most two for one person.
         let mut viewers = Vec::new();
         for person in [&cookie, &cookie, &qa, &developer] {
-            let mut viewer = fleet.socket(&path, Some(person), None).await.unwrap();
+            let route = if viewers.len() % 2 == 0 {
+                &grid_path
+            } else {
+                &path
+            };
+            let mut viewer = fleet.socket(route, Some(person), None).await.unwrap();
+            let live = watch_message(&mut viewer).await;
+            let mut expected = json!({"state":"live"});
+            if listed && viewers.len() % 2 == 0 {
+                expected["owner"] = json!("Admin");
+            }
             assert_eq!(
-                watch_message(&mut viewer).await,
-                Message::text(r#"{"state":"live"}"#)
+                serde_json::from_str::<Value>(live.to_text().unwrap()).unwrap(),
+                expected
             );
             viewers.push(viewer);
         }
@@ -1116,6 +1514,7 @@ async fn device_watch_only_reads_the_held_session_and_closes_with_it() {
                 Message::text(r#"{"state":"ended"}"#)
             );
         }
+        assert_eq!(ok(fleet.get(directory, &qa).await)["items"], json!([]));
         let mut late = fleet.socket(&path, Some(&cookie), None).await.unwrap();
         assert_eq!(
             watch_message(&mut late).await,
@@ -1336,12 +1735,35 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
     assert!(fleet.socket(&route, Some(&admin), None).await.is_err());
     assert!(dial.open(&format!("{path}/physical"), key).await.is_err());
     assert_eq!(add(&fleet, &admin).await["id"], 1);
+    let ios = ok(super::upload(
+        &fleet,
+        &admin,
+        "/api/v1/builds",
+        super::multipart("Notes.app.zip", &super::simulator_bundle(), &[]),
+    )
+    .await);
+    assert_eq!(ios["id"], 2);
     for kind in ["simulator", "emulator"] {
         let mut stream = WsByteStream::new(dial.open(&route_for(kind), key).await.unwrap());
         assert!(matches!(
             agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
             Reply::Ready
         ));
+        let variables = Request {
+            tool:"launch_app".into(),
+            arguments:json!({"buildId":if kind=="simulator" {2} else {1},"environment":{"QA_FIXTURE":"test-only"},"terminate_running":true}).as_object().unwrap().clone(),
+        };
+        agent::send(&mut stream, &variables, MAX_REQUEST)
+            .await
+            .unwrap();
+        let reply: Reply = agent::receive(&mut stream, MAX_REPLY).await.unwrap();
+        if kind == "simulator" {
+            assert!(matches!(reply,Reply::Done{text} if text=="Launched with settings"));
+        } else {
+            assert!(
+                matches!(reply,Reply::Failed{message} if message.contains("iOS simulator") && !message.contains("test-only"))
+            );
+        }
         let mut install = async |arguments: serde_json::Value| {
             let request = Request {
                 tool: "install_app".into(),
@@ -1588,7 +2010,13 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
         ..TestMac::default()
     });
     let mac = fleet
-        .connect_actions(&host, &page, actions.clone(), true)
+        .connect_actions_with_load(
+            &host,
+            &page,
+            actions.clone(),
+            true,
+            Some(super::support::SteadyLoad::new(20, 20)),
+        )
         .await;
     let list = async |hub: &Fleet, key: &str| {
         ok(hub
@@ -1601,7 +2029,8 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
             .await)
     };
     eventually("authorized device", async || {
-        list(&fleet, &allowed).await["items"][0]["sessionId"].is_string()
+        let list = list(&fleet, &allowed).await;
+        list["items"][0]["sessionId"].is_string() && list["items"][0]["hostLoad"] != "unknown"
     })
     .await;
     let snapshot = list(&fleet, &allowed).await;
@@ -1632,6 +2061,47 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
             StatusCode::NOT_FOUND
         );
     }
+    let explain = async |key: &str, query: &str| {
+        ok(fleet
+            .send(
+                "GET",
+                &format!("/api/v1/devices/explain?{query}"),
+                &[("authorization", &format!("Bearer {key}"))],
+                "",
+            )
+            .await)
+    };
+    let pin = format!("sessionId={session}&revision={rev}");
+    let ready = explain(&allowed, &pin).await;
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["items"].as_array().unwrap().len(), 1);
+    assert_eq!(ready["items"][0]["revision"], rev);
+    assert_eq!(
+        explain(&allowed, &format!("{pin}&capabilities=foldable")).await["status"],
+        "incompatible"
+    );
+    assert_eq!(
+        explain(
+            &allowed,
+            &format!("sessionId={session}&revision={}", "a".repeat(43))
+        )
+        .await["status"],
+        "unknown"
+    );
+    let invisible = explain(&other, &pin).await;
+    assert_eq!(invisible["status"], "unknown");
+    assert_eq!(invisible["items"], json!([]));
+    assert_eq!(
+        invisible,
+        explain(
+            &other,
+            &format!("sessionId={}&revision={rev}", "b".repeat(43))
+        )
+        .await
+    );
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+    assert_eq!(probe.boots.load(Ordering::SeqCst), 0);
+    assert_eq!(list(&fleet, &allowed).await["items"][0]["busy"], false);
     assert_eq!(target["maxLeaseSeconds"], 2);
     let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
     let channel = format!("/api/v1/devices/{session}?revision={rev}");
@@ -1640,6 +2110,13 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
         agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
         Reply::Ready
     ));
+    let busy = explain(&allowed, &pin).await;
+    assert_eq!(busy["status"], "busy");
+    let mut loser = WsByteStream::new(dial.open(&channel, &allowed).await.unwrap());
+    assert!(
+        matches!(agent::receive::<Reply>(&mut loser, MAX_REPLY).await, Ok(Reply::Failed {message}) if message == agent::RESERVED)
+    );
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
     // Activity extends the normal idle timer, but cannot move this cutoff.
     sleep(Duration::from_millis(1000)).await;
     agent::send(
@@ -1777,6 +2254,65 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     })
     .await;
     mac.stop().await;
+    // Bind declarations to the original Mac, session, model and OS.
+    std::fs::write(
+        &policy,
+        json!([{"mac":id("Worker"),"mode":"shared","tokens":[id("Allowed")],
+        "profiles":[{"session_id":session,"model":"Phone + Pro","os_version":"26.0",
+        "traits":"form=phone,abi=arm64,image=demo-26,gpu=metal,metro=yes"}]}])
+        .to_string(),
+    )
+    .unwrap();
+    fleet.restart().await;
+    let mac = fleet
+        .connect_actions_with_load(
+            &host,
+            &page,
+            actions.clone(),
+            true,
+            Some(super::support::SteadyLoad::new(20, 20)),
+        )
+        .await;
+    eventually("profile inventory", async || {
+        list(&fleet, &allowed).await["items"][0]["hostLoad"]
+            .as_str()
+            .is_some_and(|l| l != "unknown")
+    })
+    .await;
+    let check = async |token: &str, requirements: &str| {
+        ok(fleet
+            .send(
+                "GET",
+                &format!("/api/v1/devices/explain?sessionId={session}&require={requirements}"),
+                &[("authorization", &format!("Bearer {token}"))],
+                "",
+            )
+            .await)
+    };
+    let declared = check(&allowed, "abi=arm64,image=demo-26,metro=yes").await;
+    assert_eq!(declared["status"], "ready");
+    assert_eq!(
+        declared["items"][0]["requirements"]["abi"]["source"],
+        "operator"
+    );
+    let mismatch = check(&allowed, "abi=x86_64,gpu=metal").await;
+    assert_eq!(mismatch["status"], "incompatible");
+    assert_eq!(mismatch["items"][0]["missing"], json!(["abi"]));
+    let uncertain = check(&allowed, "adb=yes,isolation=host").await;
+    assert_eq!(uncertain["status"], "unknown");
+    assert_eq!(
+        uncertain["items"][0]["unknown"],
+        json!(["adb", "isolation"])
+    );
+    assert_eq!(check(&other, "image=demo-26").await["items"], json!([]));
+    actions.replaced.store(true, Ordering::SeqCst);
+    mac.devices_changed();
+    eventually("replacement invalidates the declared image", async || {
+        check(&allowed, "image=demo-26").await["items"][0]["reason"] == "unreported"
+    })
+    .await;
+    mac.stop().await;
+    actions.replaced.store(false, Ordering::SeqCst);
     configure("single_use");
     fleet.restart().await;
     let mac = fleet.connect_actions(&host, &page, actions, true).await;
@@ -1887,6 +2423,8 @@ async fn fresh_pressure_prevents_inspection_and_returns_retryable_load_before_ma
         ok(get(path).await)["items"][0]["hostOverLimit"] == true
     })
     .await;
+    let pressured = ok(get("/api/v1/devices/explain?platform=ios").await);
+    assert_eq!(pressured["items"][0]["reason"], "host_pressure");
     let list = ok(get(path).await);
     let row = &list["items"][0];
     let id = row["sessionId"].as_str().unwrap();
@@ -2116,5 +2654,279 @@ async fn invalidate_pending_claim(change: ClaimChange) {
     assert_eq!(neighbor.claims.load(Ordering::SeqCst), 0);
     mac.stop().await;
     other.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn verification_checks_a_successful_build_transfer_and_app_on_this_grant() {
+    let fleet = Fleet::start("verified-install").await;
+    let admin = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({
+            "action":"token","name":"Device","host":false,"write":false,"devices":true
+        }),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let page = PageServer::start("studio").await;
+    let actions = Arc::new(TestMac::default());
+    let _mac = fleet
+        .connect_actions(&fleet.add_mac("Studio"), &page, actions.clone(), true)
+        .await;
+    let auth = format!("Bearer {key}");
+    let devices = async || {
+        ok(fleet
+            .send("GET", "/api/v1/devices", &[("authorization", &auth)], "")
+            .await)
+    };
+    eventually("device", async || {
+        devices().await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["kind"] == "emulator")
+    })
+    .await;
+    let android = devices().await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["kind"] == "emulator")
+        .unwrap()["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    for id in 1..=2 {
+        assert_eq!(add(&fleet, &admin).await["id"], id);
+    }
+    let check = |id| json!({"buildId":id,"bundle_id":"com.example.notes","requireInstalled":true});
+    for round in 0..3 {
+        let mut stream = WsByteStream::new(
+            dial.open(&format!("/api/v1/devices/{android}"), key)
+                .await
+                .unwrap(),
+        );
+        assert!(matches!(
+            agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+            Reply::Ready
+        ));
+        let mut call = async |tool: &str, args: Value| {
+            agent::send(
+                &mut stream,
+                &Request {
+                    tool: tool.into(),
+                    arguments: args.as_object().unwrap().clone(),
+                },
+                MAX_REQUEST,
+            )
+            .await
+            .unwrap();
+            agent::receive::<Reply>(&mut stream, MAX_REPLY)
+                .await
+                .unwrap()
+        };
+        // Neither a matching app name nor a previous grant proves this install.
+        assert!(matches!(
+            call("check_flow", check(1)).await,
+            Reply::Failed { .. }
+        ));
+        if round != 2 {
+            assert!(matches!(
+                call("install_app", json!({"buildId":1})).await,
+                Reply::Done { .. }
+            ));
+            assert!(
+                matches!(call("check_flow",check(1)).await,Reply::Done{text} if text=="build-ready")
+            );
+            assert!(matches!(
+                call("check_flow", check(2)).await,
+                Reply::Failed { .. }
+            ));
+            assert!(matches!(
+                call(
+                    "check_flow",
+                    json!({"installation":"1:fake","bundle_id":"com.example.notes"})
+                )
+                .await,
+                Reply::Failed { .. }
+            ));
+            assert!(matches!(
+                call("check_flow", json!({"buildId":1,"requireInstalled":true})).await,
+                Reply::Failed { .. }
+            ));
+            assert!(matches!(
+                call(
+                    "check_flow",
+                    json!({"buildId":1,"bundle_id":"wrong.app","requireInstalled":true})
+                )
+                .await,
+                Reply::Failed { .. }
+            ));
+            if round == 1 {
+                actions.deny_install.store(true, Ordering::SeqCst);
+                assert!(matches!(
+                    call("install_app", json!({"buildId":2})).await,
+                    Reply::Failed { .. }
+                ));
+                actions.deny_install.store(false, Ordering::SeqCst);
+                assert!(matches!(
+                    call("check_flow", check(1)).await,
+                    Reply::Failed { .. }
+                ));
+                assert!(matches!(
+                    call("install_app", json!({"buildId":1})).await,
+                    Reply::Done { .. }
+                ));
+                actions.missing_app.store(true, Ordering::SeqCst);
+                assert!(matches!(
+                    call("check_flow", check(1)).await,
+                    Reply::Failed { .. }
+                ));
+                actions.missing_app.store(false, Ordering::SeqCst);
+                assert!(matches!(
+                    call("check_flow", check(1)).await,
+                    Reply::Failed { .. }
+                ));
+            }
+        }
+        if round == 2 {
+            // The first browser download and a new agent transfer both see
+            // a replacement of the same length. Neither can bless its digest.
+            assert_eq!(actions.install_calls.load(Ordering::SeqCst), 4);
+            for file in std::fs::read_dir(fleet.state_dir.join("library")).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_file() {
+                    let mut data = std::fs::read(&path).unwrap();
+                    data[0] ^= 1;
+                    std::fs::write(path, data).unwrap();
+                }
+            }
+            let response = fleet.get("/api/v1/builds/1/file", &admin).await;
+            assert!(response.status.is_client_error());
+            agent::send(
+                &mut stream,
+                &Request {
+                    tool: "install_app".into(),
+                    arguments: json!({"buildId":1}).as_object().unwrap().clone(),
+                },
+                MAX_REQUEST,
+            )
+            .await
+            .unwrap();
+            assert!(
+                agent::receive::<Reply>(&mut stream, MAX_REPLY)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(actions.install_calls.load(Ordering::SeqCst), 4);
+        }
+        drop(stream);
+        eventually("the original grant was released", async || {
+            !actions.held.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn ending_a_hold_with_disconnect_device_lets_the_accounts_waiting_request_in() {
+    let mut fleet = Fleet::start_with_page("account-limit", |config| {
+        config.settings = tether_hub::settings::Applied {
+            limits: tether_hub::settings::Limits {
+                devices_per_account: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+    })
+    .await;
+    let cookie = admin(&fleet).await;
+    let control = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Control","host":false,"write":false,"devices":true}),
+    )
+    .await)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Agents"),
+            &page,
+            Arc::new(TestMac {
+                twins: true,
+                ..Default::default()
+            }),
+            true,
+        )
+        .await;
+    let bearer = format!("Bearer {control}");
+    let list = async || {
+        ok(fleet
+            .send("GET", "/api/v1/devices", &[("authorization", &bearer)], "")
+            .await)
+    };
+    eventually("both devices", async || {
+        list().await["items"].as_array().is_some_and(|items| {
+            items.len() == 2 && items.iter().all(|item| item["sessionId"].is_string())
+        })
+    })
+    .await;
+    let items = list().await["items"].clone();
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let path = |item: &Value, wait: &str| {
+        format!(
+            "/api/v1/devices/{}?revision={}{wait}",
+            item["sessionId"].as_str().unwrap(),
+            item["revision"].as_str().unwrap()
+        )
+    };
+    let mut first = WsByteStream::new(dial.open(&path(&items[0], ""), &control).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut first, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    // The same account asks for the other device: it waits, though that device is free.
+    let waiting = {
+        let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+        let path = path(&items[1], "&wait=20");
+        let control = control.clone();
+        tokio::spawn(async move {
+            let mut second = WsByteStream::new(dial.open(&path, &control).await.unwrap());
+            let reply = agent::receive(&mut second, MAX_REPLY).await.unwrap();
+            (reply, second)
+        })
+    };
+    sleep(Duration::from_millis(500)).await;
+    assert!(!waiting.is_finished(), "the account is at its limit");
+    agent::send(
+        &mut first,
+        &Request {
+            tool: "disconnect_device".into(),
+            arguments: Default::default(),
+        },
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        agent::receive(&mut first, MAX_REPLY).await.unwrap(),
+        Reply::Released
+    ));
+    let (reply, _second) = timeout(Duration::from_secs(3), waiting)
+        .await
+        .expect("the waiting request gets its device within moments")
+        .unwrap();
+    assert!(matches!(reply, Reply::Ready));
+    mac.stop().await;
     fleet.stop().await;
 }

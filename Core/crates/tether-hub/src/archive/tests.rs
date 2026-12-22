@@ -363,3 +363,34 @@ fn rejects_unsafe_plists_and_missing_declared_executables() {
         assert!(ingest(&bytes, "Demo.app.zip", LIMIT).is_err());
     }
 }
+
+#[test]
+fn names_what_is_wrong_with_an_upload_of_another_kind() {
+    for (name, expected) in [
+        ("App.ipa", "Build for an iOS simulator instead"),
+        ("App.AAB", "Upload the APK instead"),
+        ("App.zip", "Upload a simulator .app.zip"),
+    ] {
+        let error = ingest(b"anything", name, LIMIT).unwrap_err();
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+    let empty = zip(&[("readme.txt", 0o644, b"nothing")]);
+    assert_eq!(ingest(&empty, "Test.app.zip", LIMIT).unwrap_err(), APP_ROOT);
+}
+
+#[test]
+fn reads_the_abis_of_an_apk_from_its_native_libraries() {
+    let manifest = ("AndroidManifest.xml", 0o644, MANIFEST);
+    let apk = zip(&[
+        manifest,
+        ("lib/x86_64/libsample.so", 0o755, b"library"),
+        ("lib/armeabi-v7a/libsample.so", 0o755, b"library"),
+        ("lib/armeabi-v7a/libother.so", 0o755, b"library"),
+        ("lib/notes.txt", 0o644, b"not a library"),
+        ("assets/lib/arm64-v8a/libsample.so", 0o644, b"not loaded"),
+    ]);
+    let (metadata, _) = ingest(&apk, "Test.apk", LIMIT).unwrap();
+    assert_eq!(metadata.abis.as_deref(), Some("armeabi-v7a,x86_64"));
+    let (metadata, _) = ingest(&zip(&[manifest]), "Test.apk", LIMIT).unwrap();
+    assert_eq!(metadata.abis.as_deref(), Some(""));
+}

@@ -1,4 +1,4 @@
-use super::{condition::Condition, selector::Selector};
+use super::{alias, condition::Condition, selector::Selector};
 use crate::tools::{Tool, call::ParsedCall};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -25,6 +25,31 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+/// A screen size written as `[width, height]` or as `{width, height}`.
+pub fn parse_viewport(value: Value) -> Result<[f64; 2], String> {
+    let size: [f64; 2] = match value {
+        Value::Object(map) => {
+            if let Some(extra) = map
+                .keys()
+                .find(|key| !matches!(key.as_str(), "width" | "height"))
+            {
+                return Err(format!(
+                    "viewport has no {extra}; write [width, height] or {{width, height}}"
+                ));
+            }
+            let side = |name: &str| {
+                map.get(name)
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| format!("viewport needs a numeric {name}"))
+            };
+            [side("width")?, side("height")?]
+        }
+        other => decode(other)
+            .map_err(|_| "viewport is [width, height] or {width, height}".to_owned())?,
+    };
+    validate_viewport(size)
 }
 
 pub fn validate_viewport(size: [f64; 2]) -> Result<[f64; 2], String> {
@@ -72,7 +97,7 @@ pub enum Target {
 pub struct Swipe {
     pub from: [f64; 2],
     pub to: [f64; 2],
-    #[serde(default = "swipe_duration")]
+    #[serde(default = "swipe_duration", alias = "durationMs")]
     pub duration_ms: u64,
 }
 
@@ -80,11 +105,54 @@ fn swipe_duration() -> u64 {
     300
 }
 
+/// What a step looks like, for the message that follows a step of the wrong shape.
+pub const STEP_SHAPE: &str = "A step is a word (back) or a mapping with one action (tap: Save), and may carry expect or viewport beside it.";
+
 fn single(value: Value) -> Result<(String, Value), String> {
     match value {
         Value::Object(map) if map.len() == 1 => Ok(map.into_iter().next().unwrap()),
-        _ => Err("expected a mapping with one action".into()),
+        Value::Object(map) if map.is_empty() => Err(format!("a step is empty. {STEP_SHAPE}")),
+        Value::Object(map) => {
+            let names: Vec<_> = map.keys().map(String::as_str).collect();
+            Err(format!(
+                "a step has one action but this one has {}: {}. Put each action in its own step. {STEP_SHAPE}",
+                map.len(),
+                names.join(", ")
+            ))
+        }
+        _ => Err(format!("a step is not a word or a mapping. {STEP_SHAPE}")),
     }
+}
+
+/// Spells the action of a step the native way. Returns an error when both spellings are given.
+fn native_action(value: &mut Value) -> Result<(), String> {
+    match value {
+        Value::String(word) => {
+            let native = alias::native_step(word);
+            if native != word {
+                *word = native.to_owned();
+            }
+        }
+        Value::Object(map) => {
+            let actions: Vec<String> = map
+                .keys()
+                .filter(|key| !matches!(key.as_str(), "expect" | "viewport"))
+                .cloned()
+                .collect();
+            for key in actions {
+                let native = alias::native_step(&key);
+                if native != key {
+                    if map.contains_key(native) {
+                        return Err(format!("give {native} or {key}, not both"));
+                    }
+                    let action = map.remove(&key).unwrap();
+                    map.insert(native.to_owned(), action);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn point(value: [f64; 2]) -> Result<[f64; 2], String> {
@@ -96,6 +164,11 @@ fn point(value: [f64; 2]) -> Result<[f64; 2], String> {
     } else {
         Err("point coordinates must be fractions from 0 to 1".into())
     }
+}
+
+/// Checks the arguments of a `launch_app` step with the rules a flow's own launch is held to.
+pub fn validate_launch(args: &Value) -> Result<(), String> {
+    validate(Tool::LaunchApp, args)
 }
 
 fn validate(tool: Tool, args: &Value) -> Result<(), String> {
@@ -121,7 +194,19 @@ fn validate(tool: Tool, args: &Value) -> Result<(), String> {
     let schema = tool.input_schema();
     for key in map.keys() {
         if key == "device" || schema["properties"].get(key).is_none() {
-            return Err(format!("{}: unexpected option {key}", tool.name()));
+            let known = schema["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| {
+                    map.keys()
+                        .map(String::as_str)
+                        .filter(|name| *name != "device")
+                });
+            return Err(format!(
+                "{}: unexpected option {key}.{}",
+                tool.name(),
+                alias::hint(key, known)
+            ));
         }
     }
     ParsedCall::parse(tool, map, Path::new(".")).map_err(|error| error.to_string())?;
@@ -137,17 +222,18 @@ impl Step {
     }
 
     pub fn parse(mut value: Value) -> Result<Self, String> {
+        native_action(&mut value)?;
         let viewport = value
             .as_object_mut()
             .and_then(|map| map.remove("viewport"))
-            .map(|value| decode(value).and_then(validate_viewport))
+            .map(parse_viewport)
             .transpose()?;
         let expect = value
             .as_object_mut()
             .and_then(|map| map.remove("expect"))
             .map(Condition::expect)
             .transpose()?;
-        let (name, mut args) = match value {
+        let (name, args) = match value {
             Value::String(word) if word == "ime_action" => (word, json!({"key":"ime_action"})),
             Value::String(word) if matches!(word.as_str(), "back" | "settle" | "scroll") => {
                 (word, json!({}))
@@ -160,29 +246,63 @@ impl Step {
                 (name, args)
             }
         };
+        let (name, mut args) = alias::options(&name, args)?;
+        if !alias::STEPS.contains(&name.as_str()) {
+            return Err(format!(
+                "unknown action {name}.{}",
+                alias::hint(
+                    &name,
+                    alias::STEPS
+                        .iter()
+                        .copied()
+                        .chain(alias::STEP_ALIASES.iter().map(|(alias, _)| *alias))
+                )
+            ));
+        }
         let action = match name.as_str() {
+            "field_value" => Action::Assert(Condition::field_value(args)?),
             "visible" | "absent" => Action::Assert(Condition::selector(&name, args)?),
             "tap" | "double_tap" | "long_press" | "pinch" => {
                 let tool = Tool::from_name(&name).unwrap();
-                let (target, options, nested) =
+                let (mut target, mut options, nested) =
                     match args.as_object_mut().and_then(|map| map.remove("target")) {
                         Some(target) => (target, args, true),
                         None => (args, json!({}), false),
                     };
+                // `at` may sit beside the selector's own keys or beside a `target`.
+                if let Some(at) = target.as_object_mut().and_then(|map| map.remove("at")) {
+                    if options.get("at").is_some() {
+                        return Err("give at once".into());
+                    }
+                    options["at"] = at;
+                }
                 let target = if target.is_array() {
                     Target::Point(point(decode(target)?)?)
                 } else {
                     Target::Element(Selector::parse(target)?)
                 };
+                if let Some(at) = options.get("at") {
+                    if matches!(target, Target::Point(_)) {
+                        return Err("at is a place inside an element; a point has none".into());
+                    }
+                    if tool == Tool::Pinch {
+                        return Err("pinch works about the center of an element; at is for tap, double_tap and long_press".into());
+                    }
+                    let place: [f64; 2] = decode(at.clone())
+                        .map_err(|_| "at is [x, y], fractions of the element from 0 to 1")?;
+                    point(place)
+                        .map_err(|_| "at is [x, y], fractions of the element from 0 to 1")?;
+                }
                 let mut probe = options.clone();
                 if probe
                     .as_object()
                     .unwrap()
                     .keys()
-                    .any(|key| !matches!(key.as_str(), "duration_ms" | "scale"))
+                    .any(|key| !matches!(key.as_str(), "duration_ms" | "scale" | "at"))
                 {
-                    return Err("use target, duration_ms or scale for a touch".into());
+                    return Err("use target, at, duration_ms or scale for a touch".into());
                 }
+                probe.as_object_mut().unwrap().remove("at");
                 probe["x"] = json!(0);
                 probe["y"] = json!(0);
                 validate(tool, &probe)?;

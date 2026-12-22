@@ -125,6 +125,7 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--load-limit <percent\|off>`, `--agent-devices <count\|auto>` | Cap admission when processor or memory load exceeds a threshold and limit agent-started devices |
 | `--hub <address>`, `--hub-token-file <path>` | Join a [fleet hub](../../docs/fleet-macs.md#adding-macs) using a token file or `TETHER_HUB_TOKEN` |
 | `--fleet-agent-access`, `--fleet-agents-only` | Let fleet device tokens control virtual devices (or disable browser pairing and the local socket for agent-only hosts) |
+| `--fleet-agent-files`, `--fleet-agent-ports` | With `--fleet-agent-access`, offer [files and ports of a held device](../../docs/fleet-files-and-ports.md) |
 | `--allow-display-sleep` | While joined to a hub, keep the Mac awake but allow its display to sleep |
 
 See the [Fleet configuration reference](../../docs/fleet-configuration.md) for disposable worker

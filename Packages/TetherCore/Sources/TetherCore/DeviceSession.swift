@@ -162,6 +162,9 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Types into whatever has keyboard focus on the device. The default covers the US keyboard
     /// layout; a backend that can enter any text (accents, emoji, CJK) overrides it.
     func typeText(_ text: String) async throws
+    /// `typeText` over one route. A device without a route of its own types normally for
+    /// `.keys` and refuses `.direct`.
+    func typeText(_ text: String, route: TypingRoute) async throws
     func replaceText(_ text: String) async throws
     func performIMEAction() async throws
     func imeLayout() async throws -> KeyboardLayout
@@ -417,6 +420,13 @@ extension DeviceSession {
 
     public func sendLiveTouches(_ touches: [TouchPoint]) async throws {
         try await sendTouches(touches)
+    }
+
+    public func typeText(_ text: String, route: TypingRoute) async throws {
+        guard route == .keys else {
+            throw DeviceError.unsupported("direct typing outside an iOS or iPadOS simulator")
+        }
+        try await typeText(text)
     }
 
     public func tap(at point: CGPoint) async throws {

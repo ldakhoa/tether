@@ -2,6 +2,12 @@ mod support;
 
 #[path = "library/devices.rs"]
 mod devices;
+#[path = "library/lease.rs"]
+mod lease;
+#[path = "library/operations.rs"]
+mod operations;
+#[path = "library/qa.rs"]
+mod qa;
 #[path = "library/videos.rs"]
 mod videos;
 #[path = "library/watch.rs"]
@@ -35,6 +41,48 @@ fn apk() -> Vec<u8> {
     writer.write_all(br#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.notes" android:versionCode="9" android:versionName="1.2"><application android:label="Notes"/></manifest>"#).unwrap();
     let (_, description) = writer.finish().unwrap();
     entry.finish(description).unwrap();
+    archive.finish().unwrap()
+}
+
+/// Small synthetic simulator archive for testing metadata and transfer.
+fn simulator_bundle() -> Vec<u8> {
+    let plist = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>com.example.notes</string>
+      <key>CFBundleExecutable</key><string>Notes</string></dict></plist>"#;
+    let program: Vec<u8> = [
+        0xfeedfacf,
+        0x0100000c,
+        0,
+        2,
+        1,
+        24,
+        0,
+        0,
+        0x32,
+        24,
+        7,
+        16 << 16,
+        0,
+        0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let mut archive = ZipArchiveWriter::new(Vec::new());
+    for (name, mode, bytes) in [
+        ("Notes.app/Info.plist", 0o644, plist.as_slice()),
+        ("Notes.app/Notes", 0o755, program.as_slice()),
+    ] {
+        let (mut entry, config) = archive
+            .new_file(name)
+            .unix_permissions(mode)
+            .start()
+            .unwrap();
+        let mut writer = config.wrap(&mut entry);
+        writer.write_all(bytes).unwrap();
+        let (_, description) = writer.finish().unwrap();
+        entry.finish(description).unwrap();
+    }
     archive.finish().unwrap()
 }
 
@@ -161,6 +209,7 @@ async fn build_preview_bounds_recent_comments_without_mixing_builds() {
     }
     let preview = ok(fleet.get(path, &admin).await);
     assert_eq!(preview["build"]["id"], 1);
+    assert_eq!(preview["build"]["abis"], json!([]));
     assert_eq!(preview["total"], 4);
     assert_eq!(preview["recordings"], 0);
     let comments = preview["comments"].as_array().unwrap();
@@ -213,6 +262,7 @@ async fn session_builds_require_a_matching_download_member_platform_and_digest()
         device.platform = if index == 4 { "iOS" } else { "Android" }.into();
         device.session = Some(SessionSummary {
             installation: Some(installation),
+            installation_event: None,
             id: (index != 5).then(|| format!("hold-{index}")),
             state: "waiting".into(),
             holder: if index == 6 { "local" } else { "member" }.into(),
@@ -267,8 +317,36 @@ async fn session_builds_require_a_matching_download_member_platform_and_digest()
         listing().await[0]["session"]["build"]["version_name"],
         "2.3"
     );
+    // A recording names the session it was made in only if its uploader holds it, or did lately.
+    let record = async |build: i64, session: &str| {
+        upload(
+            &fleet,
+            &admin,
+            &format!("/api/v1/recordings/upload?buildId={build}&sessionId={session}"),
+            multipart("a.webm", b"\x1a\x45\xdf\xa3recording", &[]),
+        )
+        .await
+    };
+    assert_eq!(record(1, "hold-0").await.status, StatusCode::CREATED);
+    // Another member's hold, one taken at the Mac itself and one nobody reported.
+    for session in ["hold-7", "hold-6", "hold-99", ""] {
+        assert_eq!(
+            record(1, session).await.status,
+            StatusCode::FORBIDDEN,
+            "{session}"
+        );
+    }
     ok(send(&fleet, &admin, "DELETE", "/api/v1/apps/1", json!({})).await);
     assert!(listing().await[0]["session"].get("build").is_none());
+    let build = add(&fleet, &admin).await["id"].as_i64().unwrap();
+    _connector.stop().await;
+    eventually("the Mac is gone", async || listing().await[0].is_null()).await;
+    assert_eq!(record(build, "hold-1").await.status, StatusCode::CREATED);
+    let listed = ok(fleet
+        .get(&format!("/api/v1/recordings?buildId={build}"), &admin)
+        .await);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["sessionId"], "hold-1");
 }
 
 #[tokio::test]
@@ -1569,7 +1647,12 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
     .await);
     let comments = "/api/v1/comments?build_id=1";
     let note = &ok(fleet.get(comments, &member).await)[0];
-    assert_eq!(note["id"], comment["id"]);
+    for field in ["id", "body", "author", "created_at"] {
+        assert_eq!(
+            comment[field], note[field],
+            "{field} of the reply to posting"
+        );
+    }
     assert_eq!(note["author"], "Alex");
     assert_eq!(note["body"], "Needs review");
     assert_eq!(note["can_delete"], true);
@@ -1697,7 +1780,7 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
     }
 
     let mut masked = build.clone();
-    masked["uploader"] = json!("");
+    masked["uploader"] = json!("Removed member");
     let mut retained_note = note.clone();
     retained_note["author"] = json!("Removed member");
     let check_removed = async |fleet: &Fleet| {
@@ -1727,7 +1810,7 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
             json!([retained_note])
         );
         let clips = ok(fleet.get(clips_path, &admin).await);
-        assert_eq!(clips[0]["author"], "");
+        assert_eq!(clips[0]["author"], "Removed member");
         assert_eq!(ok(fleet.get("/api/v1/recordings", &admin).await), clips);
         for value in [&builds, &preview, &clips, &retained_note] {
             assert!(!value.to_string().contains(id.as_str().unwrap()));
@@ -2078,4 +2161,60 @@ async fn idle_watch_ends_on_publisher_expiry_without_another_message_or_account_
         closed,
         None | Some(Err(_) | Ok(Message::Close(_)))
     ));
+}
+
+#[tokio::test]
+async fn a_write_token_adds_an_app_before_its_first_build_and_the_upload_goes_to_it() {
+    let fleet = Fleet::start("library-app-first").await;
+    let admin = admin(&fleet).await;
+    let token = async |name: &str, write: bool| {
+        let body = json!({"action":"token","name":name,"host":false,"write":write});
+        let made = ok(send(&fleet, &admin, "POST", "/api/account", body).await);
+        format!("Bearer {}", made["token"].as_str().unwrap())
+    };
+    let (writer, reader) = (token("Writer", true).await, token("Reader", false).await);
+    let create = async |auth: &str, fields: Value| {
+        fleet
+            .send(
+                "POST",
+                "/api/v1/apps",
+                &[
+                    ("authorization", auth),
+                    ("content-type", "application/json"),
+                ],
+                fields.to_string(),
+            )
+            .await
+    };
+    let app =
+        json!({"name":"Notes ahead","platform":"android","bundle_id_key":"com.example.notes"});
+    assert_eq!(
+        create(&reader, app.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let made = create(&writer, app.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.text());
+    let made = made.json()["id"].clone();
+    assert_eq!(create(&writer, app).await.status, StatusCode::CONFLICT);
+    // The token renames and deletes nothing.
+    let path = format!("/api/v1/apps/{made}");
+    for method in ["PATCH", "DELETE"] {
+        let answer = fleet
+            .send(
+                method,
+                &path,
+                &[
+                    ("authorization", &writer),
+                    ("content-type", "application/json"),
+                ],
+                json!({"name":"Other"}).to_string(),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    }
+    let build = add(&fleet, &admin).await;
+    assert_eq!(build["app_id"], made);
+    let apps = ok(fleet.get("/api/v1/apps", &admin).await);
+    assert_eq!(apps.as_array().unwrap().len(), 1);
+    assert_eq!(apps[0]["name"], "Notes ahead");
 }

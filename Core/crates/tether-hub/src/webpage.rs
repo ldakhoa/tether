@@ -134,7 +134,7 @@ fn plain_name(path: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte))
 }
 
-fn etag(body: &[u8], suffix: &str) -> String {
+pub(crate) fn etag(body: &[u8], suffix: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, body);
     let hash = URL_SAFE_NO_PAD.encode(&digest.as_ref()[..16]);
     format!("\"{hash}{suffix}\"")

@@ -10,10 +10,27 @@ use crate::history::History;
 use crate::library::{Error, Result, invalid, missing};
 
 mod delivery;
-pub(crate) use delivery::{prune, run};
+pub(crate) use delivery::{LIFETIME, Outcome, RETRIES, TIMEOUT, exchange, prune, run, signature};
 
 const MAX_WEBHOOKS: usize = 32;
 const CONFIG: &str = "review-hooks.json";
+
+/// One destination the operator approved.
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Url(String),
+    Receiver(Receiver),
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receiver {
+    url: String,
+    /// Whether it may be on a private or loopback address.
+    #[serde(default)]
+    private: bool,
+}
 
 pub(crate) fn configure(
     history: &History,
@@ -23,13 +40,26 @@ pub(crate) fn configure(
             "Use a JSON array of up to {MAX_WEBHOOKS} distinct HTTPS destinations in {CONFIG}. See docs/review-hooks.md."
         ))
     };
-    let urls: Vec<String> = match std::fs::read(history.path().with_file_name(CONFIG)) {
+    let path = history.path().with_file_name(CONFIG);
+    let entries: Vec<Entry> = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| invalid_config())?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(_) => return Err(StartError::Config(format!("Could not read {CONFIG}."))),
     };
-    if urls.len() > MAX_WEBHOOKS || urls.iter().any(|url| destination(url).is_none()) {
+    let urls: Vec<(String, bool)> = entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Url(url) => (url, false),
+            Entry::Receiver(receiver) => (receiver.url, receiver.private),
+        })
+        .collect();
+    if urls.len() > MAX_WEBHOOKS || urls.iter().any(|(url, _)| destination(url).is_none()) {
         return Err(invalid_config());
+    }
+    // Reaching into the network is new power, so the file that grants it must be the
+    // operator's own, as `alerts.json` must be.
+    if urls.iter().any(|(_, private)| *private) {
+        crate::alerts::private_file(&path, CONFIG).map_err(StartError::Config)?;
     }
     let connector = (!urls.is_empty())
         .then(crate::public_https::connector)
@@ -39,20 +69,26 @@ pub(crate) fn configure(
     Ok(connector)
 }
 
-fn approve(database: &mut Connection, urls: &[String]) -> rusqlite::Result<()> {
+fn approve(database: &mut Connection, urls: &[(String, bool)]) -> rusqlite::Result<()> {
     let transaction = database.transaction()?;
-    transaction.execute("CREATE TEMP TABLE approved_hooks(url TEXT PRIMARY KEY)", [])?;
-    for url in urls {
-        transaction.execute("INSERT INTO approved_hooks VALUES(?1)", [url])?;
+    transaction.execute(
+        "CREATE TEMP TABLE approved_hooks(url TEXT PRIMARY KEY, private INTEGER NOT NULL)",
+        [],
+    )?;
+    for (url, private) in urls {
+        transaction.execute(
+            "INSERT INTO approved_hooks VALUES(?1,?2)",
+            params![url, private],
+        )?;
     }
     transaction.execute(
-        "UPDATE webhooks SET enabled=0 WHERE url NOT IN approved_hooks",
+        "UPDATE webhooks SET enabled=0 WHERE url NOT IN (SELECT url FROM approved_hooks)",
         [],
     )?;
     transaction.commit()
 }
 
-fn destination(url: &str) -> Option<(&str, &str)> {
+pub(crate) fn destination(url: &str) -> Option<(&str, &str)> {
     let address = url.strip_prefix("https://")?;
     let (host, path) = address.split_at(address.find('/')?);
     if url.len() > 2048

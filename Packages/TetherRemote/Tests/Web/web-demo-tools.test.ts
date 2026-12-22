@@ -415,3 +415,265 @@ test('the Duo validates every keyframe before folding and replies after reaching
   assert.equal(duo.displayRevision, 2);
   session.close();
 });
+
+test('demo reviews issue opaque edit tokens and reject stale writes against a replacement r1', () => {
+  const client = demo();
+  const created = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    notes: [{ number: 1, kind: 'bug', text: 'First note', shapes: [], elements: [], linked_notes: [] }],
+  }).text);
+  assert.equal(created.id, 'r1');
+  assert.equal(typeof created.editToken, 'string');
+  assert.ok(created.editToken.trim().length > 0);
+
+  const listed = JSON.parse(client.ok(IPHONE_ID, 'list_reviews', { format: 'json' }).text);
+  assert.equal(listed.reviews[0].editToken, created.editToken);
+  const fetched = JSON.parse(client.ok(IPHONE_ID, 'get_review', { id: 'r1', format: 'json' }).text);
+  assert.equal(fetched.editToken, created.editToken);
+
+  // Missing edit_token is refused for edit, note_status, and delete.
+  client.refused(IPHONE_ID, 'save_review', { review_id: 'r1', remove: true });
+  client.refused(IPHONE_ID, 'save_review', {
+    review_id: 'r1',
+    note_status: { note: 1, status: 'accepted' },
+  });
+
+  // Valid edit rotates the token; old token is then rejected.
+  const edited = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    review_id: 'r1',
+    edit_token: created.editToken,
+    format: 'json',
+    notes: [{ number: 1, kind: 'change', text: 'Updated note', shapes: [], elements: [], linked_notes: [] }],
+  }).text);
+  assert.notEqual(edited.editToken, created.editToken);
+  client.refused(IPHONE_ID, 'save_review', {
+    review_id: 'r1',
+    edit_token: created.editToken,
+    remove: true,
+  });
+
+  // Delete r1 with its current token and create a replacement r1 with a fresh token.
+  client.ok(IPHONE_ID, 'save_review', { review_id: 'r1', edit_token: edited.editToken, remove: true });
+  const replacement = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    notes: [{ number: 1, kind: 'question', text: 'Replacement r1', shapes: [], elements: [], linked_notes: [] }],
+  }).text);
+  assert.equal(replacement.id, 'r1');
+  assert.notEqual(replacement.editToken, created.editToken);
+  assert.notEqual(replacement.editToken, edited.editToken);
+
+  // Stale tokens from the deleted r1 cannot edit, change status, or delete the replacement r1.
+  for (const staleToken of [created.editToken, edited.editToken]) {
+    client.refused(IPHONE_ID, 'save_review', {
+      review_id: 'r1',
+      edit_token: staleToken,
+      remove: true,
+    });
+    client.refused(IPHONE_ID, 'save_review', {
+      review_id: 'r1',
+      edit_token: staleToken,
+      note_status: { note: 1, status: 'accepted' },
+    });
+    client.refused(IPHONE_ID, 'save_review', {
+      review_id: 'r1',
+      edit_token: staleToken,
+      notes: [{ number: 1, kind: 'bug', text: 'Stale overwrite', shapes: [], elements: [], linked_notes: [] }],
+    });
+  }
+  const stillThere = JSON.parse(client.ok(IPHONE_ID, 'get_review', { id: 'r1', format: 'json' }).text);
+  assert.equal(stillThere.notes[0].text, 'Replacement r1');
+  assert.equal(stillThere.editToken, replacement.editToken);
+
+  // Accept and reopen each need the current token and rotate it.
+  const accepted = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    review_id: 'r1',
+    edit_token: replacement.editToken,
+    format: 'json',
+    note_status: { note: 1, status: 'accepted' },
+  }).text);
+  assert.equal(accepted.notes[0].status, 'accepted');
+  assert.notEqual(accepted.editToken, replacement.editToken);
+  client.refused(IPHONE_ID, 'save_review', {
+    review_id: 'r1',
+    edit_token: replacement.editToken,
+    note_status: { note: 1, status: 'open' },
+  });
+  const reopened = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    review_id: 'r1',
+    edit_token: accepted.editToken,
+    format: 'json',
+    note_status: { note: 1, status: 'open', comment: 'Still clipped' },
+  }).text);
+  assert.equal(reopened.notes[0].status, 'open');
+  assert.notEqual(reopened.editToken, accepted.editToken);
+});
+
+const noteArg = (text: string, extra: Record<string, unknown> = {}) =>
+  ({ number: 1, kind: 'change', text, shapes: [], elements: [], linked_notes: [], ...extra });
+const NOTHING_SHARED = { includeScreenshot: false, includeCrops: false, includeElements: false, includeNetwork: false, includeLogs: false };
+const readReview = (client: ReturnType<typeof demo>, id: string) =>
+  JSON.parse(client.ok(IPHONE_ID, 'get_review', { id, format: 'json' }).text);
+const listReviews = (client: ReturnType<typeof demo>, args: Record<string, unknown> = {}) =>
+  JSON.parse(client.ok(IPHONE_ID, 'list_reviews', { format: 'json', ...args }).text);
+
+test('demo reviews keep their sharing choices as ceilings that an edit can narrow but never widen', () => {
+  const client = demo();
+  const element = { ref: '@e2', role: 'Button', label: 'Reserve', frame: { x: 10, y: 10, width: 100, height: 40 } };
+  const created = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    context: NOTHING_SHARED,
+    notes: [noteArg('Hidden element', { elements: [element] })],
+  }).text);
+  assert.deepEqual(created.context, NOTHING_SHARED);
+  assert.deepEqual(created.notes[0].elements, []);
+  assert.equal(created.screens.length, 1);
+  assert.equal(created.screens[0].imageFile, null);
+  assert.deepEqual(created.screens[0].elements, []);
+
+  // Reopened, the record still says nothing was shared.
+  const fetched = readReview(client, created.id);
+  assert.deepEqual(fetched.context, NOTHING_SHARED);
+  assert.deepEqual(fetched.notes[0].elements, []);
+  assert.equal(listReviews(client).reviews[0].firstScreenFile ?? null, null);
+
+  // An edit that asks to share everything again is held to the original choices, and an edit that
+  // sends no context keeps them.
+  const widened = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    review_id: created.id,
+    edit_token: created.editToken,
+    context: { includeScreenshot: true, includeCrops: true, includeElements: true, includeNetwork: true, includeLogs: true },
+    notes: [noteArg('Second save', { elements: [element] })],
+  }).text);
+  assert.deepEqual(widened.context, NOTHING_SHARED);
+  assert.deepEqual(widened.notes[0].elements, []);
+  const kept = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    review_id: created.id,
+    edit_token: widened.editToken,
+    notes: [noteArg('Third save', { elements: [element] })],
+  }).text);
+  assert.deepEqual(kept.context, NOTHING_SHARED);
+  assert.deepEqual(kept.notes[0].elements, []);
+
+  // A review that shared elements keeps them, and narrowing drops them at once.
+  const shared = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    notes: [noteArg('Shared element', { elements: [element] })],
+  }).text);
+  assert.equal(shared.context.includeElements, true);
+  assert.equal(shared.notes[0].elements.length, 1);
+  assert.equal(shared.notes[0].elements[0].role, 'Button');
+  const narrowed = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    review_id: shared.id,
+    edit_token: shared.editToken,
+    context: { includeElements: false },
+    notes: [noteArg('Shared element', { elements: [element] })],
+  }).text);
+  assert.equal(narrowed.context.includeElements, false);
+  assert.deepEqual(narrowed.notes[0].elements, []);
+  assert.deepEqual(readReview(client, shared.id).notes[0].elements, []);
+});
+
+test('demo reviews get unique live ids and refuse invalid changes without touching history', () => {
+  const client = demo();
+  const save = (text: string) => JSON.parse(client.ok(IPHONE_ID, 'save_review', { format: 'json', notes: [noteArg(text)] }).text);
+  const r1 = save('one');
+  const r2 = save('two');
+  assert.deepEqual([r1.id, r2.id], ['r1', 'r2']);
+
+  // Deleting r1 and saving again must not make a second r2.
+  client.ok(IPHONE_ID, 'save_review', { review_id: 'r1', edit_token: r1.editToken, remove: true });
+  const r3 = save('three');
+  assert.equal(r3.id, 'r3');
+  const ids = listReviews(client).reviews.map((item: { id: string }) => item.id);
+  assert.deepEqual(ids, ['r3', 'r2']);
+  assert.equal(new Set(ids).size, ids.length);
+
+  // Deleting the newest and saving again may reuse its id with a fresh token.
+  client.ok(IPHONE_ID, 'save_review', { review_id: 'r3', edit_token: r3.editToken, remove: true });
+  const again = save('again');
+  assert.equal(again.id, 'r3');
+  assert.notEqual(again.editToken, r3.editToken);
+
+  const before = JSON.stringify(listReviews(client));
+  const token = r2.editToken;
+  const refusals: Array<Record<string, unknown>> = [
+    { remove: true },
+    { remove: true, edit_token: token },
+    { note_status: { note: 1, status: 'accepted' } },
+    { edit_token: token, notes: [noteArg('x')] },
+    { review_id: 'r99', edit_token: token, remove: true },
+    { review_id: 'r99', edit_token: token, note_status: { note: 1, status: 'accepted' } },
+    { review_id: 'r2', edit_token: token, note_status: { note: 7, status: 'accepted' } },
+    { review_id: 'r2', edit_token: token, note_status: { note: 1, status: 'resolved' } },
+    { review_id: 'r2', edit_token: token, note_status: { note: 0, status: 'accepted' } },
+    { review_id: 'r2', edit_token: token, note_status: 'accepted' },
+    { review_id: 'r2', edit_token: '  ', remove: true },
+    { review_id: 'r2', edit_token: token, outcome: 'maybe' },
+    { review_id: 'r2', edit_token: token, notes: 'nope' },
+    { review_id: 'r2', edit_token: token, context: 'all' },
+    { request_id: 'req-1', outcome: 'declined' },
+    { request_id: 'req-1', notes: [noteArg('x')] },
+    { unknown_key: true },
+  ];
+  for (const args of refusals) {
+    assert.ok(client.refused(IPHONE_ID, 'save_review', args), JSON.stringify(args));
+    assert.equal(JSON.stringify(listReviews(client)), before, `history changed by ${JSON.stringify(args)}`);
+  }
+  // The token never rotated, so it still works once.
+  assert.equal(readReview(client, 'r2').editToken, token);
+});
+
+test('demo review answers match the host: acknowledgement text, errors, shapes and list options', () => {
+  const client = demo();
+  const created = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json',
+    prompt: 'Check Lakeside',
+    notes: [noteArg('Open note'), noteArg('Second', { number: 2 })],
+  }).text);
+  const shaped = readReview(client, 'r1');
+  for (const key of ['id', 'editToken', 'deviceId', 'deviceName', 'deviceKind', 'createdAt', 'updatedAt', 'outcome', 'context', 'screens', 'notes']) {
+    assert.ok(key in shaped, `get_review has ${key}`);
+  }
+  assert.equal(shaped.deviceId, IPHONE_ID);
+  assert.equal(shaped.screens[0].index, 1);
+  assert.deepEqual(shaped.notes.map((note: { screenIndex: number }) => note.screenIndex), [1, 1]);
+  assert.equal(readReview(client, 'LATEST').id, 'r1');
+
+  // Delete answers with the host's sentence.
+  const other = JSON.parse(client.ok(IPHONE_ID, 'save_review', { format: 'json', notes: [noteArg('Other')] }).text);
+  assert.equal(client.ok(IPHONE_ID, 'save_review', { review_id: other.id, edit_token: other.editToken, remove: true }).text, `Deleted review ${other.id}.`);
+
+  // Errors read like the host's.
+  assert.equal(client.refused(IPHONE_ID, 'get_review', { id: 'r42' }), 'Review "r42" was not found.');
+  assert.match(client.refused(IPHONE_ID, 'get_review', {}), /"id" is required/);
+  assert.match(client.refused(IPHONE_ID, 'save_review', { review_id: 'r42', edit_token: 'x', remove: true }), /was not found/);
+  assert.match(client.refused(IPHONE_ID, 'save_review', { review_id: 'r1', edit_token: 'wrong', remove: true }), /changed/);
+  assert.match(client.refused(IPHONE_ID, 'save_review', {
+    review_id: 'r1', edit_token: created.editToken, note_status: { note: 9, status: 'accepted' },
+  }), /has no note #9/);
+  assert.match(client.refused(IPHONE_ID, 'save_review', {
+    review_id: 'r1', edit_token: created.editToken, note_status: { note: 1, status: 'resolved' },
+  }), /"open" or "accepted"/);
+  assert.match(client.refused(IPHONE_ID, 'save_review', { request_id: 'req-1', outcome: 'declined' }), /No matching pending review request/);
+
+  // The first note of two is accepted: the record rotates and only that note changes.
+  const accepted = JSON.parse(client.ok(IPHONE_ID, 'save_review', {
+    format: 'json', review_id: 'r1', edit_token: created.editToken, note_status: { note: 1, status: 'accepted' },
+  }).text);
+  assert.deepEqual(accepted.notes.map((note: { status: string }) => note.status), ['accepted', 'open']);
+  assert.notEqual(accepted.editToken, created.editToken);
+  const listed = listReviews(client).reviews[0];
+  assert.equal(listed.acceptedNotes, 1);
+  assert.equal(listed.openNotes, 1);
+  assert.equal(listed.screenCount, 1);
+
+  // open_only and limit work as on the Mac.
+  client.ok(IPHONE_ID, 'save_review', { format: 'json', notes: [] });
+  assert.equal(listReviews(client).reviews.length, 2);
+  assert.deepEqual(listReviews(client, { open_only: true }).reviews.map((item: { id: string }) => item.id), ['r1']);
+  assert.equal(listReviews(client, { limit: 1 }).reviews.length, 1);
+  client.refused(IPHONE_ID, 'list_reviews', { limit: 0 });
+});

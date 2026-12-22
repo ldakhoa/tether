@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::num::NonZeroU32;
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
     Shared,
@@ -18,9 +18,86 @@ pub(super) enum Mode {
 struct Grant {
     mac: String,
     mode: Mode,
-    tokens: Vec<String>,
+    tokens: Vec<Token>,
     #[serde(default, deserialize_with = "limit")]
     max_lease_seconds: Option<NonZeroU32>,
+    #[serde(default)]
+    profiles: Vec<Profile>,
+    /// What a hold's lease channel may do on this Mac's devices, among what the Mac offers.
+    /// Absent allows whatever the Mac's owner turned on; an empty list allows nothing.
+    #[serde(default)]
+    allow: Option<Vec<tether_hub_link::lease::Feature>>,
+    /// The enrolled lab phones of this Mac its tokens may hold: aliases (`lab-ios-0123abcd`) or
+    /// `tag:<tag>`. Only for a Mac in `agents_only` mode. Without this list no token gets a real
+    /// device from the Mac.
+    #[serde(default)]
+    lab_phones: Vec<String>,
+    /// Only the devices the Mac gives all of these tags. The Mac's owner chooses them, so this
+    /// narrows what the row grants and never adds to it.
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+/// A device token of a pool: its id alone, or with how many devices it may hold and wait for.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Token {
+    Id(String),
+    Limited(Limited),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limited {
+    id: String,
+    /// The most devices the token holds and waits for at once, over all Macs.
+    max_held: usize,
+}
+
+impl Token {
+    fn id(&self) -> &str {
+        match self {
+            Self::Id(id) => id,
+            Self::Limited(token) => &token.id,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        valid(self.id())
+            && match self {
+                Self::Id(_) => true,
+                Self::Limited(token) => (1..=MAX_HELD).contains(&token.max_held),
+            }
+    }
+}
+
+/// The highest `max_held`.
+const MAX_HELD: usize = 512;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    session_id: String,
+    model: String,
+    os_version: String,
+    /// The operator permits an explicit, one-session clean start for this
+    /// virtual device. Pool names and capability labels confer no permission.
+    #[serde(default)]
+    disposable_qa: bool,
+    #[serde(deserialize_with = "traits")]
+    traits: std::collections::BTreeMap<String, String>,
+}
+
+fn traits<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let text: String = serde::Deserialize::deserialize(d)?;
+    let values =
+        tether_hub_link::device_filter::profile_traits(&text).map_err(serde::de::Error::custom)?;
+    if values.contains_key("isolation") {
+        return Err(serde::de::Error::custom("Isolation cannot be declared."));
+    }
+    Ok(values)
 }
 
 // Only omission disables the cap. Never silently turn a null, zero or
@@ -52,8 +129,33 @@ impl Pools {
         let rows: Vec<Grant> = serde_json::from_slice(&data).map_err(|_| invalid())?;
         let mut grants = HashMap::new();
         for row in rows {
-            if !valid(&row.mac)
-                || !row.tokens.iter().all(|id| valid(id))
+            let mut seen = std::collections::HashSet::new();
+            for profile in &row.profiles {
+                if profile.session_id.len() != 43
+                    || !crate::secrets::well_formed(&profile.session_id)
+                    || !seen.insert(&profile.session_id)
+                    || profile.model.trim().is_empty()
+                    || profile.os_version.trim().is_empty()
+                {
+                    return Err(invalid());
+                }
+            }
+            let lab_entry = |entry: &String| {
+                tether_hub_link::lab::valid_alias(entry)
+                    || entry
+                        .strip_prefix("tag:")
+                        .is_some_and(tether_hub_link::lab::valid_tag)
+            };
+            if (!row.lab_phones.is_empty() && row.mode != Mode::AgentsOnly)
+                || row.lab_phones.len() > 256
+                || !row.lab_phones.iter().all(lab_entry)
+                || row.tags.len() > tether_hub_link::mac::MAX_TAGS
+                || !row
+                    .tags
+                    .iter()
+                    .all(|tag| tether_hub_link::mac::valid_tag(tag))
+                || !valid(&row.mac)
+                || !row.tokens.iter().all(Token::valid)
                 || grants.insert(row.mac.clone(), row).is_some()
             {
                 return Err(invalid());
@@ -62,14 +164,132 @@ impl Pools {
         Ok(Self(Some(grants)))
     }
 
+    pub(super) fn profile(
+        &self,
+        mac: Option<&str>,
+        host: &str,
+        device: &tether_hub_link::DeviceSummary,
+    ) -> Option<&std::collections::BTreeMap<String, String>> {
+        self.matching_profile(mac, host, device).map(|p| &p.traits)
+    }
+
+    pub(super) fn disposable_qa(
+        &self,
+        mac: Option<&str>,
+        host: &str,
+        device: &tether_hub_link::DeviceSummary,
+    ) -> bool {
+        mac.and_then(|id| self.0.as_ref()?.get(id))
+            .is_some_and(|grant| grant.mode == Mode::Shared)
+            && matches!(device.kind.as_str(), "simulator" | "emulator")
+            && self
+                .matching_profile(mac, host, device)
+                .is_some_and(|p| p.disposable_qa)
+    }
+
+    fn matching_profile(
+        &self,
+        mac: Option<&str>,
+        host: &str,
+        device: &tether_hub_link::DeviceSummary,
+    ) -> Option<&Profile> {
+        let grant = self.0.as_ref()?.get(mac?)?;
+        if grant.profiles.is_empty() {
+            return None;
+        }
+        let session = crate::secrets::hash(&format!("fleet-device:{host}/{}", device.id));
+        let model = device.model.as_deref()?;
+        let os = device.os_version.as_deref()?;
+        grant
+            .profiles
+            .iter()
+            .find(|p| p.session_id == session && p.model == model && p.os_version == os)
+    }
+
+    /// Whether the operator wrote a pool file at all.
+    pub(super) fn configured(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Whether `token` may hold the lab phone `device` of `mac`: the pool file exists, the Mac
+    /// serves agents only, the token is listed, and the grant names the phone or one of its tags.
+    /// No file, or no grant, gives no real device.
+    pub(super) fn allows_lab(
+        &self,
+        mac: Option<&str>,
+        token: &str,
+        device: &tether_hub_link::DeviceSummary,
+    ) -> bool {
+        let Some(lab) = device.lab.as_ref() else {
+            return false;
+        };
+        let Some(grant) = mac.and_then(|id| self.0.as_ref()?.get(id)) else {
+            return false;
+        };
+        grant.mode == Mode::AgentsOnly
+            && grant.tokens.iter().any(|entry| entry.id() == token)
+            && grant.lab_phones.iter().any(|entry| {
+                *entry == device.id
+                    || entry
+                        .strip_prefix("tag:")
+                        .is_some_and(|tag| lab.tags.iter().any(|known| known == tag))
+            })
+    }
+
+    /// Whether `device` carries the tags the row of `mac` asks for. Said by the Mac: a lab
+    /// phone's enrolled tags do not count.
+    pub(super) fn allows_tags(
+        &self,
+        mac: Option<&str>,
+        device: &tether_hub_link::DeviceSummary,
+    ) -> bool {
+        mac.and_then(|id| self.0.as_ref()?.get(id))
+            .is_none_or(|grant| grant.tags.iter().all(|tag| device.tags.contains(tag)))
+    }
+
+    /// How many devices `token` may hold and wait for at once, over all Macs: the smallest
+    /// `max_held` any of its entries gives. None is no limit.
+    pub(super) fn max_held(&self, token: &str) -> Option<usize> {
+        self.0
+            .as_ref()?
+            .values()
+            .flat_map(|grant| &grant.tokens)
+            .filter_map(|entry| match entry {
+                Token::Limited(limited) if limited.id == token => Some(limited.max_held),
+                _ => None,
+            })
+            .min()
+    }
+
     pub(super) fn max_lease_seconds(&self, mac: Option<&str>) -> Option<NonZeroU32> {
         self.0.as_ref()?.get(mac?)?.max_lease_seconds
     }
 
+    /// What the pool of Mac `mac` lets a lease channel do, or None for whatever the Mac offers:
+    /// without a pools file, or in a row without `allow`. A Mac the file does not name gets nothing.
+    pub(super) fn lease_allow(
+        &self,
+        mac: Option<&str>,
+    ) -> Option<&[tether_hub_link::lease::Feature]> {
+        let grants = self.0.as_ref()?;
+        match mac.and_then(|id| grants.get(id)) {
+            Some(grant) => grant.allow.as_deref(),
+            None => Some(&[]),
+        }
+    }
+
+    /// The mode of the grant that names both `mac` and `token`. None without a file.
+    pub(super) fn mode_for(&self, mac: Option<&str>, token: &str) -> Option<Mode> {
+        let grant = self.0.as_ref()?.get(mac?)?;
+        let named = grant.tokens.iter().any(|entry| entry.id() == token);
+        named.then_some(grant.mode)
+    }
+
     pub(super) fn allows(&self, mac: Option<&str>, token: &str, mode: Mode) -> bool {
         let Some(grants) = &self.0 else { return true };
-        mac.and_then(|id| grants.get(id))
-            .is_some_and(|grant| grant.mode == mode && grant.tokens.iter().any(|id| id == token))
+        mac.and_then(|id| grants.get(id)).is_some_and(|grant| {
+            grant.mode == mode && grant.tokens.iter().any(|entry| entry.id() == token)
+        })
     }
 }
 
@@ -83,7 +303,7 @@ fn valid(id: &str) -> bool {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs and optional positive lease limits.",
+        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs, max_held from 1 to 512, profiles, optional positive lease limits, allow lists and tags.",
     )
 }
 
@@ -120,6 +340,145 @@ fn absent_policy_preserves_access_but_empty_and_malformed_never_open_it() {
 }
 
 #[test]
+fn a_token_entry_may_carry_a_limit_and_the_smallest_one_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = "abcdefghijabcdefghij_-";
+    let load = |first: serde_json::Value, second: serde_json::Value| {
+        let rows = serde_json::json!([
+            {"mac": "0123456789012345678901", "mode": "shared", "tokens": [first]},
+            {"mac": "0123456789012345678902", "mode": "shared", "tokens": [second]},
+        ]);
+        std::fs::write(dir.path().join("device-pools.json"), rows.to_string()).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    let limited = |n: serde_json::Value| serde_json::json!({"id": token, "max_held": n});
+    let plain = serde_json::json!(token);
+    assert_eq!(
+        load(plain.clone(), plain.clone()).unwrap().max_held(token),
+        None
+    );
+    let pools = load(limited(512.into()), limited(2.into())).unwrap();
+    assert_eq!(pools.max_held(token), Some(2));
+    assert_eq!(pools.max_held("other"), None);
+    assert!(pools.allows(Some("0123456789012345678901"), token, Mode::Shared));
+    assert_eq!(
+        load(limited(1.into()), plain.clone())
+            .unwrap()
+            .max_held(token),
+        Some(1)
+    );
+    for bad in [
+        serde_json::json!(0),
+        serde_json::json!(513),
+        serde_json::json!(-1),
+        serde_json::json!("2"),
+        serde_json::json!(null),
+    ] {
+        assert!(load(limited(bad), plain.clone()).is_err());
+    }
+    assert!(load(serde_json::json!({"id": token}), plain.clone()).is_err());
+    assert!(
+        load(
+            serde_json::json!({"id": token, "max_held": 1, "x": 1}),
+            plain
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_mac_the_pools_do_not_name_gets_no_lease_channel() {
+    use tether_hub_link::lease::Feature;
+    let dir = tempfile::tempdir().unwrap();
+    let named = Some("0123456789012345678901");
+    let other = Some("other67890123456789012");
+    assert_eq!(
+        Pools::load(dir.path(), false).unwrap().lease_allow(named),
+        None
+    );
+    let load = |rows: &str| {
+        std::fs::write(dir.path().join("device-pools.json"), rows).unwrap();
+        Pools::load(dir.path(), true).unwrap()
+    };
+    let row = |extra: &str| {
+        load(&format!(
+            r#"[{{"mac":"0123456789012345678901","tokens":[],"mode":"shared"{extra}}}]"#
+        ))
+    };
+    assert_eq!(row("").lease_allow(named), None);
+    assert_eq!(row(r#","allow":[]"#).lease_allow(named), Some(&[][..]));
+    let files = row(r#","allow":["files"]"#);
+    assert_eq!(files.lease_allow(named), Some(&[Feature::Files][..]));
+    for pools in [files, row(""), load("[]")] {
+        for mac in [other, None] {
+            assert_eq!(pools.lease_allow(mac), Some(&[][..]), "{mac:?}");
+        }
+    }
+}
+
+#[test]
+fn lab_phones_are_named_by_alias_or_tag_and_only_for_agents_only_macs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mac = "0123456789012345678901";
+    let token = "abcdefghijabcdefghij_-";
+    let load = |mode: &str, phones: serde_json::Value| {
+        let data = serde_json::json!([{"mac": mac, "mode": mode, "tokens": [token], "lab_phones": phones}]);
+        std::fs::write(dir.path().join("device-pools.json"), data.to_string()).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    for bad in [
+        serde_json::json!(["00000000-0000-0000-0000-00000000A001"]),
+        serde_json::json!(["tag:Not a tag"]),
+        serde_json::json!(["lab-ios-XYZ"]),
+        serde_json::json!("lab-ios-0123abcd"),
+    ] {
+        assert!(load("agents_only", bad).is_err());
+    }
+    assert!(load("shared", serde_json::json!(["lab-ios-0123abcd"])).is_err());
+    assert!(load("single_use", serde_json::json!(["tag:ci"])).is_err());
+    let pools = load(
+        "agents_only",
+        serde_json::json!(["lab-ios-0123abcd", "tag:ci"]),
+    )
+    .unwrap();
+    let phone = |id: &str, tags: &[&str]| tether_hub_link::DeviceSummary {
+        id: id.into(),
+        name: id.into(),
+        kind: "physical".into(),
+        platform: "iOS".into(),
+        os_version: None,
+        service_tier: None,
+        worker_image: None,
+        capabilities: Default::default(),
+        state: "booted".into(),
+        session: None,
+        start: None,
+        model: None,
+        unavailable_reason: None,
+        lab: Some(tether_hub_link::lab::LabSummary {
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            state: "ready".into(),
+            reason: None,
+            form: None,
+        }),
+        tags: Vec::new(),
+    };
+    assert!(pools.allows_lab(Some(mac), token, &phone("lab-ios-0123abcd", &[])));
+    assert!(pools.allows_lab(Some(mac), token, &phone("lab-ios-ffffffff", &["ci"])));
+    assert!(!pools.allows_lab(Some(mac), token, &phone("lab-ios-ffffffff", &["other"])));
+    assert!(!pools.allows_lab(Some(mac), "other", &phone("lab-ios-0123abcd", &[])));
+    assert!(!pools.allows_lab(None, token, &phone("lab-ios-0123abcd", &[])));
+    let mut virtual_row = phone("lab-ios-0123abcd", &["ci"]);
+    virtual_row.lab = None;
+    assert!(!pools.allows_lab(Some(mac), token, &virtual_row));
+    // No file: no real device for anyone, although virtual access stays open.
+    std::fs::remove_file(dir.path().join("device-pools.json")).unwrap();
+    let none = Pools::load(dir.path(), false).unwrap();
+    assert!(!none.configured());
+    assert!(!none.allows_lab(Some(mac), token, &phone("lab-ios-0123abcd", &["ci"])));
+}
+
+#[test]
 fn only_omission_permits_unlimited_leases() {
     let dir = tempfile::tempdir().unwrap();
     let mac = "0123456789012345678901";
@@ -135,4 +494,51 @@ fn only_omission_permits_unlimited_leases() {
     let pools = load(r#","max_lease_seconds":3600"#).unwrap();
     assert_eq!(pools.max_lease_seconds(Some(mac)), NonZeroU32::new(3600));
     assert_eq!(pools.max_lease_seconds(None), None);
+}
+
+#[test]
+fn invalid_or_ambiguous_profiles_never_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = serde_json::json!({"session_id":"a".repeat(43),"model":"Test","os_version":"1","traits":"abi=arm64"});
+    let load = |profiles: serde_json::Value| {
+        let file = serde_json::json!([{"mac":"a".repeat(22),"tokens":[],"mode":"shared","profiles":profiles}]);
+        std::fs::write(dir.path().join("device-pools.json"), file.to_string()).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    assert!(load(serde_json::json!([entry])).is_ok());
+    assert!(load(serde_json::json!([entry, entry])).is_err());
+    for bad in [
+        "isolation=host",
+        "isolation=single_use",
+        "abi=x,abi=y",
+        "admin=yes",
+        "adb=1",
+        "network=a/b",
+    ] {
+        let mut changed = entry.clone();
+        changed["traits"] = bad.into();
+        assert!(load(serde_json::json!([changed])).is_err());
+    }
+}
+
+#[test]
+fn a_pools_tags_are_bounded_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |tags: serde_json::Value| {
+        let data = serde_json::json!([{"mac": "0123456789012345678901", "mode": "shared",
+            "tokens": ["abcdefghijabcdefghij_-"], "tags": tags}]);
+        std::fs::write(dir.path().join("device-pools.json"), data.to_string()).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    let many = |count: usize| (0..count).map(|i| format!("t{i}")).collect::<Vec<_>>();
+    assert!(load(serde_json::json!(["ci", "gpu.m4"])).is_ok());
+    assert!(load(serde_json::json!(many(16))).is_ok());
+    for bad in [
+        serde_json::json!(["Not a tag"]),
+        serde_json::json!([""]),
+        serde_json::json!("ci"),
+        serde_json::json!(many(17)),
+    ] {
+        assert!(load(bad).is_err());
+    }
 }

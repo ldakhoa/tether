@@ -1,0 +1,1338 @@
+//! The foreground supervisor. It starts one worker process per device, reads the events each
+//! writes to its private log and keeps the targets filled within the limits. A worker outlives
+//! the supervisor: a new supervisor finds it through the slot record and follows it.
+//!
+//! Locks: one on the pool and one on the state folder keep a second supervisor away, and one per
+//! slot says who may change that slot. The supervisor holds a slot's lock while it uses the slot
+//! and lets go when it parks it, so `worker recover` can work on that slot beside it; the
+//! supervisor takes the slot back once it can lock it again and its record says it is free.
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use rustix::process::Signal;
+use serde_json::{Value, json};
+use tether_fleet_client::worker::installed::{Installed, Stale};
+use tether_fleet_client::worker::{Held, Platform, hold};
+
+use super::child::{self, Reader};
+use super::config::{Started, Timing, WorkersFile};
+use super::learn::{Learned, Phase};
+use super::plan::{self, Decision, PoolRooms, Readings, TargetState, View};
+use super::recover::{self, EmptyRequest};
+use super::slots::{
+    DrainStep, HubLink, Note, Outcome, PastEvent, SlotRecord, Start, State, drain_step,
+    may_be_starting,
+};
+use super::store::{self, DirLock};
+use super::{host, marker, named, now_ms, paths};
+
+const SLOT_RECORD_LIMIT: u64 = 64 << 10;
+/// How long a slot in `unknown` rests before it is settled: a worker whose start was never
+/// recorded takes its state lock within this time.
+const FILE_AGAIN_MS: u64 = 5_000;
+const FILE_INVALID: &str = "file_invalid";
+/// The status file is rewritten when something changed, and at least this often.
+const STATUS_EVERY_MS: u64 = 10_000;
+/// How often what is installed is compared with the baselines: runtimes change rarely.
+const STALE_EVERY_MS: u64 = 60 * 60_000;
+/// `worker run` exits with this when a drain left slots parked or workers running.
+pub const NOT_DRAINED: i32 = 13;
+
+static SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALS.fetch_add(1, Ordering::SeqCst);
+}
+
+fn install_signals() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only touches an atomic counter, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
+/// What the supervisor knows about the process on one slot.
+enum Process {
+    None,
+    /// Started by this supervisor: its exit status is known.
+    Owned(Child),
+    /// Found running after a restart: only its end is known.
+    Followed,
+}
+
+pub struct Supervisor {
+    path: PathBuf,
+    file: WorkersFile,
+    stamp: Option<Stamp>,
+    file_problem: Option<&'static str>,
+    /// When the workers file was last read, for one refused as invalid.
+    file_read: u64,
+    timing: Timing,
+    platforms: Vec<Platform>,
+    /// Keeps the baselines of the targets from being removed while this supervisor names them.
+    baselines: Vec<Held>,
+    stale: BTreeMap<String, Stale>,
+    /// When what is installed was last asked for, to compare the baselines with it.
+    stale_read: u64,
+    /// The answer of the simulator service, which may take half a minute.
+    asking: Option<std::thread::JoinHandle<Installed>>,
+    slots: Vec<SlotRecord>,
+    saved: Vec<Vec<u8>>,
+    /// The lock of each slot this supervisor uses. `None` while the slot is parked.
+    slot_locks: Vec<Option<DirLock>>,
+    processes: Vec<Process>,
+    readers: Vec<Reader>,
+    abandoned: Vec<bool>,
+    targets: BTreeMap<String, TargetState>,
+    learned: Learned,
+    learned_dirty: bool,
+    last_spawn: Option<u64>,
+    normal_since: Option<u64>,
+    readings: Readings,
+    draining_since: Option<u64>,
+    /// Asked by `worker empty --apply`: since when, and for which platform (`None`: all).
+    emptying: Option<(u64, Option<Platform>)>,
+    signals_seen: usize,
+    last_decision: (&'static str, Option<u64>),
+    boot: Option<String>,
+    status_written: (Vec<u8>, u64),
+    json: bool,
+    _locks: (DirLock, DirLock),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    ino: u64,
+    size: i64,
+    mtime: i64,
+    mtime_ns: i64,
+    mode: u32,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let info = rustix::fs::lstat(path).ok()?;
+    Some(Stamp {
+        ino: info.st_ino as u64,
+        size: info.st_size as i64,
+        mtime: info.st_mtime as i64,
+        mtime_ns: info.st_mtime_nsec as i64,
+        mode: info.st_mode as u32,
+    })
+}
+
+/// Holds each target's baseline, so that nothing removes it.
+fn baselines(file: &WorkersFile) -> Result<Vec<Held>, String> {
+    file.targets
+        .iter()
+        .map(|target| {
+            hold(&file.pool, &target.baseline)
+                .map_err(|error| format!("Baseline {}: {error}", target.id()))
+        })
+        .collect()
+}
+
+/// The targets whose baseline no longer fits this Mac.
+pub fn stale<'a>(
+    file: &WorkersFile,
+    baselines: impl IntoIterator<Item = &'a tether_fleet_client::worker::Baseline>,
+    installed: &Installed,
+) -> BTreeMap<String, Stale> {
+    let max_age = file.baseline_max_age().ok().flatten();
+    let now = now_ms() / 1000;
+    baselines
+        .into_iter()
+        .filter_map(|one| Some((one.id().to_owned(), installed.stale(one, max_age, now)?)))
+        .collect()
+}
+
+/// Resolves each target's baseline in the pool and returns its platform.
+pub fn platforms(file: &WorkersFile) -> Result<Vec<Platform>, String> {
+    file.targets
+        .iter()
+        .map(|target| {
+            tether_fleet_client::worker::Baseline::load(&file.pool, &target.baseline)
+                .map(|baseline| baseline.platform())
+                .map_err(|error| format!("Baseline {}: {error}", target.id()))
+        })
+        .collect()
+}
+
+/// The reason of a slot whose record could not be read as JSON.
+pub const RECORD_DAMAGED: &str = "record_damaged";
+
+/// Reads one slot's record. A record that is damaged, too large, a link or not private parks
+/// that slot alone, with nothing known about it: the other slots go on, and `worker recover`
+/// inspects the slot's own folders and log.
+pub fn load_slot(file: &WorkersFile, slot: u8) -> SlotRecord {
+    let damaged = || {
+        let mut record = SlotRecord::default();
+        record.set(State::Parked, 0, Some(RECORD_DAMAGED));
+        record
+    };
+    let path = paths::slot_record(file, slot);
+    let mut record = match store::read_private(&path, SLOT_RECORD_LIMIT) {
+        Ok(None) => SlotRecord::default(),
+        Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|_| damaged()),
+        Err(_) => damaged(),
+    };
+    // The folder itself decides which slots Android can use, also when the record was lost.
+    record.ios_storage = recover::simulator_storage(file, slot)
+        || (record.ios_storage && record.state != State::Free);
+    record
+}
+
+/// Slots above `limits.total` whose record says something is there. Nobody follows, counts or
+/// fills them until the total is raised again or `worker recover` frees them.
+pub fn slots_beyond_total(file: &WorkersFile) -> Vec<u8> {
+    (file.limits.total + 1..=16)
+        .filter(|&slot| paths::slot_record(file, slot).exists())
+        .filter(|&slot| load_slot(file, slot).state.busy())
+        .collect()
+}
+
+/// The sentence for those slots, in `check` and when the supervisor starts.
+pub fn beyond_total_sentence(slots: &[u8]) -> String {
+    let list = slots
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Slot(s) {list} are above limits.total but their records say something is there; the \
+         supervisor does not follow or count them. Raise limits.total again, or free each one \
+         with tether-fleet worker recover."
+    )
+}
+
+pub fn save_slot(file: &WorkersFile, slot: u8, record: &SlotRecord) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(record).map_err(|_| "Cannot encode a slot record.")?;
+    store::write_private(&paths::slot_record(file, slot), &bytes)
+}
+
+/// Both locks a supervisor holds: one per pool and one per state folder.
+pub fn take_locks(file: &WorkersFile) -> Result<Option<(DirLock, DirLock)>, String> {
+    store::ensure_dir(&paths::supervisor_lock(file))?;
+    let Some(pool) = DirLock::try_take(&paths::supervisor_lock(file))? else {
+        return Ok(None);
+    };
+    let Some(state) = DirLock::try_take(&file.state)? else {
+        return Ok(None);
+    };
+    Ok(Some((pool, state)))
+}
+
+/// `take_locks`, tried for a second: a `worker status` reader probes the lock for a moment.
+pub fn take_locks_patiently(file: &WorkersFile) -> Result<Option<(DirLock, DirLock)>, String> {
+    for attempt in 0..10 {
+        if let Some(locks) = take_locks(file)? {
+            return Ok(Some(locks));
+        }
+        if attempt < 9 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(None)
+}
+
+/// How long `worker empty` waits for a running supervisor to pick up its request. An older
+/// request is never carried out: it may come from an `empty` that ended long ago.
+pub const EMPTY_REQUEST_MS: u64 = 30_000;
+
+/// True when a supervisor holds this pool. A shared probe, so readers never block each other.
+pub fn supervisor_running(file: &WorkersFile) -> bool {
+    let lock = paths::supervisor_lock(file);
+    lock.is_dir() && DirLock::held_by_writer(&lock).unwrap_or(true)
+}
+
+fn state_locked(file: &WorkersFile, slot: u8) -> bool {
+    let state = file.daemon_state(slot);
+    state.exists() && DirLock::held(&state).unwrap_or(true)
+}
+
+/// True when anything may run on the slot: the worker this record names, or any process that
+/// holds the slot's state lock.
+pub fn worker_running(file: &WorkersFile, slot: u8, record: Option<&SlotRecord>) -> bool {
+    // The process first: probing the lock of a worker that starts could get in its way.
+    record.and_then(child::worker).is_some() || state_locked(file, slot)
+}
+
+/// Free pool slots: no occupancy record and no preparation folder. Started workers do not use
+/// slots kept for on-demand use, and a slot kept for one platform counts for that one only.
+fn pool_room(file: &WorkersFile) -> PoolRooms {
+    let mut rooms = PoolRooms::default();
+    for number in 1..=marker::POOL_SLOTS {
+        let dir = file.pool.join(number.to_string());
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut taken = false;
+        let mut on_demand = false;
+        let (mut ios_only, mut android_only) = (false, false);
+        for entry in entries.take(64).flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            taken |= name == marker::OCCUPIED || name.starts_with(marker::PREPARING);
+            on_demand |= name == marker::ON_DEMAND;
+            ios_only |= name == marker::IOS_ONLY;
+            android_only |= name == marker::ANDROID_ONLY;
+        }
+        if !taken {
+            for (room, other_only) in [
+                (&mut rooms.ios, android_only),
+                (&mut rooms.android, ios_only),
+            ] {
+                if !other_only {
+                    room.any += 1;
+                    room.started += usize::from(!on_demand);
+                }
+            }
+        }
+    }
+    rooms
+}
+
+impl Supervisor {
+    pub fn start(path: &Path, json: bool) -> Result<Self, String> {
+        let mut file = WorkersFile::load(path)?;
+        file.resolve(host::installed, true)?;
+        let timing = file.timing()?;
+        let baselines = baselines(&file)?;
+        let platforms = baselines
+            .iter()
+            .map(|one| one.baseline.platform())
+            .collect();
+        named::note(path, &file)?;
+        for dir in [&file.state, &file.state.join("slots")] {
+            store::ensure_dir(dir)?;
+        }
+        let Some(locks) = take_locks_patiently(&file)? else {
+            return Err("Another supervisor runs for this pool or state folder.".into());
+        };
+        // A request that an earlier `worker empty` left behind is not this supervisor's to carry
+        // out: it would end the leases of workers it is about to follow.
+        let _ = std::fs::remove_file(paths::empty_request(&file));
+        // Nor is the previous supervisor's status this one's: until the first pass `status`
+        // reads the slot records.
+        let _ = std::fs::remove_file(paths::status(&file));
+        let total = file.limits.total;
+        let mut supervisor = Self {
+            path: path.to_owned(),
+            stamp: stamp(path),
+            file_problem: None,
+            file_read: now_ms(),
+            timing,
+            platforms,
+            baselines,
+            stale: BTreeMap::new(),
+            stale_read: 0,
+            asking: None,
+            slots: Vec::new(),
+            saved: Vec::new(),
+            slot_locks: Vec::new(),
+            processes: Vec::new(),
+            readers: Vec::new(),
+            abandoned: Vec::new(),
+            targets: BTreeMap::new(),
+            learned: Learned::load(&paths::learned(&file)),
+            learned_dirty: false,
+            last_spawn: None,
+            // Startup counts as a long normal period: only a low reading makes filling wait.
+            normal_since: Some(0),
+            readings: Readings::default(),
+            draining_since: None,
+            emptying: None,
+            signals_seen: 0,
+            last_decision: ("starting", None),
+            boot: host::boot_session(),
+            status_written: (Vec::new(), 0),
+            json,
+            file,
+            _locks: locks,
+        };
+        supervisor.note_place();
+        let beyond = slots_beyond_total(&supervisor.file);
+        if !beyond.is_empty() {
+            supervisor.say(
+                "slots_beyond_total",
+                &beyond_total_sentence(&beyond),
+                json!({"slots": beyond}),
+            );
+        }
+        for slot in 1..=total {
+            store::ensure_dir(&supervisor.file.slot_dir(slot))?;
+            let record = load_slot(&supervisor.file, slot);
+            // A parked slot stays with whoever recovers it; a slot someone else locks is away.
+            let lock = match DirLock::try_take(&supervisor.file.slot_dir(slot))? {
+                Some(_) if record.state == State::Parked => None,
+                lock => lock,
+            };
+            supervisor
+                .saved
+                .push(serde_json::to_vec_pretty(&record).unwrap_or_default());
+            supervisor.readers.push(Reader {
+                offset: record.offset,
+                skipping: false,
+                truncated: false,
+            });
+            if record.reason.as_deref() == Some(RECORD_DAMAGED) {
+                supervisor.say(
+                    "slot_parked",
+                    &format!(
+                        "Slot {slot}'s record is damaged, so the slot is parked. Inspect it with tether-fleet worker recover."
+                    ),
+                    json!({"slot": slot, "reason": RECORD_DAMAGED}),
+                );
+            }
+            supervisor.slots.push(record);
+            supervisor.slot_locks.push(lock);
+            supervisor.processes.push(Process::None);
+            supervisor.abandoned.push(false);
+        }
+        supervisor.sync_targets();
+        // Recovery after a restart can take a while; a SIGTERM during it already counts and the
+        // loop drains as soon as it begins.
+        install_signals();
+        let now = now_ms();
+        for index in 0..supervisor.slots.len() {
+            if supervisor.slot_locks[index].is_some() {
+                supervisor.adopt(index, now);
+            }
+        }
+        Ok(supervisor)
+    }
+
+    fn sync_targets(&mut self) {
+        let ids = self
+            .file
+            .targets
+            .iter()
+            .map(|t| t.id().to_owned())
+            .collect::<Vec<_>>();
+        self.targets.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.targets.entry(id).or_default();
+        }
+    }
+
+    fn say(&self, event: &str, message: &str, fields: Value) {
+        if self.json {
+            let mut line = json!({"event": event, "message": message});
+            if let (Value::Object(line), Value::Object(fields)) = (&mut line, fields) {
+                line.extend(fields);
+            }
+            // One write, so whoever follows the log never reads half an event.
+            let _ = std::io::stderr().write_all(format!("{line}\n").as_bytes());
+        } else {
+            eprintln!("{message}");
+        }
+    }
+
+    /// Settles one slot this supervisor just took: follows a worker that a previous supervisor
+    /// started, recovers one from before a restart, and ends one that stopped unwatched.
+    fn adopt(&mut self, index: usize, now: u64) {
+        let slot = index as u8 + 1;
+        let record = &self.slots[index];
+        if !record.state.busy() || record.state == State::Parked {
+            if record.state == State::Free && worker_running(&self.file, slot, None) {
+                // Something else runs on this slot's state. Never start a second worker there.
+                self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+            }
+            return;
+        }
+        if record.state == State::Unknown && record.pid.is_none() {
+            return;
+        }
+        let restarted =
+            matches!((&record.boot, &self.boot), (Some(then), Some(now)) if then != now);
+        if restarted {
+            self.recover_after_restart(index, now);
+            return;
+        }
+        if record.pid.is_none() {
+            // Written before a start whose process id never reached the record: something may
+            // run there that this supervisor cannot follow. Settle it once nothing runs.
+            self.slots[index].set(State::Unknown, now, Some("worker_unknown"));
+        } else if child::worker(record).is_some() {
+            self.processes[index] = Process::Followed;
+            self.say(
+                "following",
+                &format!("Following the worker on slot {slot}."),
+                json!({"slot": slot}),
+            );
+        } else {
+            self.settle(index, now);
+        }
+    }
+
+    /// A worker this supervisor did not start is gone. Its log and the pool say how the slot
+    /// ends, unless another process still holds the slot's state: then nobody may touch it yet.
+    fn settle(&mut self, index: usize, now: u64) {
+        let slot = index as u8 + 1;
+        if !state_locked(&self.file, slot) {
+            self.end(index, None, now);
+            return;
+        }
+        self.processes[index] = Process::None;
+        let record = &mut self.slots[index];
+        record.pid = None;
+        record.set(State::Unknown, now, Some("state_in_use"));
+        self.say(
+            "state_in_use",
+            &format!(
+                "Slot {slot}: its worker is gone, but another process still holds its state. It is settled once that ends."
+            ),
+            json!({"slot": slot}),
+        );
+    }
+
+    /// Signals the worker on one slot: a child of this supervisor, or a followed process that
+    /// is still that worker. False when there is none.
+    fn signal(&self, index: usize, signal: Signal) -> bool {
+        let pid = match &self.processes[index] {
+            Process::None => None,
+            // Not reaped yet, so the number is still this child's.
+            Process::Owned(process) => Some(process.id() as i32),
+            Process::Followed => child::worker(&self.slots[index]),
+        };
+        pid.is_some_and(|pid| child::signal(pid, signal))
+    }
+
+    /// The Mac restarted since this slot's worker started, so nothing of that generation runs.
+    /// The same checked steps as `worker recover` remove exactly the one logged device; anything
+    /// unexpected parks the slot. No process id from the old boot session is ever signalled.
+    fn recover_after_restart(&mut self, index: usize, now: u64) {
+        let slot = index as u8 + 1;
+        let record = self.slots[index].clone();
+        match recover::after_restart(&self.file, slot, &record, &recover::System) {
+            Ok(device) => {
+                let record = &mut self.slots[index];
+                record.pid = None;
+                record.set(State::Free, now, Some("recovered_after_restart"));
+                record.note(PastEvent::Recovered, now, device, None);
+                self.say(
+                    "recovered_after_restart",
+                    &format!(
+                        "Slot {slot}: the Mac restarted; removed what its worker left. It is free."
+                    ),
+                    json!({"slot": slot}),
+                );
+            }
+            Err(error) => {
+                // Recovery errors are fixed sentences without paths or names.
+                self.say(
+                    "restart_recovery_failed",
+                    &format!("Slot {slot}: {error}"),
+                    json!({"slot": slot}),
+                );
+                let record = &mut self.slots[index];
+                record.pid = None;
+                record.set(State::Parked, now, Some("restart_needs_inspection"));
+                record.note(PastEvent::RecoveryFailed, now, record.device.clone(), None);
+                self.park(index);
+            }
+        }
+    }
+
+    /// Saves a parked slot's record and lets go of the slot for `worker recover`.
+    fn park(&mut self, index: usize) {
+        let slot = index as u8 + 1;
+        let reason = self.slots[index].reason.clone().unwrap_or_default();
+        if self.persist_slot(index).is_err() {
+            self.say(
+                "record_unsaved",
+                "Could not save a parked slot's record; status may show it as before.",
+                json!({"slot": slot}),
+            );
+        }
+        self.slot_locks[index] = None;
+        self.say(
+            "slot_parked",
+            &format!(
+                "Slot {slot} is parked ({reason}). Inspect it with tether-fleet worker recover."
+            ),
+            json!({"slot": slot, "reason": reason}),
+        );
+    }
+
+    pub fn run(mut self) -> Result<i32, String> {
+        install_signals();
+        self.say(
+            "supervising",
+            "Supervising workers. Stop with SIGTERM to drain.",
+            json!({"slots": self.slots.len()}),
+        );
+        loop {
+            let now = now_ms();
+            self.watch_signals(now);
+            self.watch_file(now);
+            self.watch_stale(now);
+            self.watch_empty_request(now);
+            self.reclaim(now);
+            for index in 0..self.slots.len() {
+                self.read(index, now);
+                self.reap(index, now);
+            }
+            if let Some(began) = self.draining_since {
+                let grace = self.timing.drain_grace.as_millis() as u64;
+                self.stop_slots(now, began, grace, None);
+                self.recheck_unknown(now);
+                self.last_decision = ("draining", None);
+                if self.drained(now) {
+                    self.persist();
+                    self.write_status(now, true);
+                    return Ok(self.finish_drain());
+                }
+            } else {
+                if let Some((began, only)) = self.emptying {
+                    self.stop_slots(now, began, 0, Some(only));
+                    if !paths::pool_draining(&self.file) {
+                        self.emptying = None;
+                    }
+                }
+                self.recheck_unknown(now);
+                self.fill(now);
+            }
+            self.persist();
+            self.write_status(now, false);
+            for _ in 0..10 {
+                if SIGNALS.load(Ordering::SeqCst) != self.signals_seen {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn watch_signals(&mut self, now: u64) {
+        let count = SIGNALS.load(Ordering::SeqCst);
+        if count == self.signals_seen {
+            return;
+        }
+        self.signals_seen = count;
+        if self.draining_since.is_none() {
+            self.draining_since = Some(now);
+            self.say(
+                "draining",
+                "Draining: no new devices; unused devices retire; held devices finish first.",
+                json!({}),
+            );
+        } else {
+            self.say(
+                "draining",
+                "Already draining. Cleanup continues; it is not skipped.",
+                json!({}),
+            );
+        }
+    }
+
+    fn note_place(&mut self) {
+        if !host::note_place(&self.file) {
+            self.say(
+                "components_unaware",
+                "Cannot write Tether's private component records. tether-fleet component remove \
+                 sees only running devices of this pool.",
+                json!({}),
+            );
+        }
+    }
+
+    /// Reads the workers file when it changed. One refused as invalid is read again every few
+    /// seconds, because creating a baseline it names repairs it without changing the file.
+    fn watch_file(&mut self, now: u64) {
+        let current = stamp(&self.path);
+        let changed = current != self.stamp;
+        let again = self.file_problem == Some(FILE_INVALID)
+            && now.abs_diff(self.file_read) >= FILE_AGAIN_MS;
+        if !changed && !again {
+            return;
+        }
+        self.stamp = current;
+        self.file_read = now;
+        let next = WorkersFile::load(&self.path).and_then(|mut next| {
+            // Only the pool this supervisor holds may get an automatic recipe.
+            if next.pool == self.file.pool {
+                next.resolve(host::installed, true)?;
+            }
+            Ok(next)
+        });
+        match next {
+            Ok(next)
+                if next.hub == self.file.hub
+                    && next.pool == self.file.pool
+                    && next.state == self.file.state
+                    && next.tokens == self.file.tokens
+                    && next.daemon == self.file.daemon
+                    && next.limits.total == self.file.limits.total =>
+            {
+                match (next.timing(), baselines(&next)) {
+                    (Ok(timing), Ok(baselines)) => {
+                        self.file = next;
+                        self.timing = timing;
+                        self.platforms = baselines
+                            .iter()
+                            .map(|one| one.baseline.platform())
+                            .collect();
+                        self.baselines = baselines;
+                        self.stale_read = 0;
+                        self.sync_targets();
+                        self.file_problem = None;
+                        self.note_place();
+                        // A changed file is a new start for targets stopped after failures.
+                        for state in self.targets.values_mut() {
+                            state.resume();
+                        }
+                        self.say("file_reloaded", "Read the changed workers file.", json!({}));
+                    }
+                    _ => self.refuse_file(FILE_INVALID, changed),
+                }
+            }
+            Ok(_) => self.refuse_file("file_needs_restart", changed),
+            Err(_) => self.refuse_file(FILE_INVALID, changed),
+        }
+    }
+
+    /// Compares the targets' baselines with what is installed, at the start, after a change of
+    /// the file and every hour, and says what is new. A stale baseline is never repaired here.
+    /// The workers do not wait for the answer.
+    fn watch_stale(&mut self, now: u64) {
+        let Some(asking) = self.asking.take_if(|asking| asking.is_finished()) else {
+            let due = self.stale_read == 0 || now.saturating_sub(self.stale_read) >= STALE_EVERY_MS;
+            if due && self.asking.is_none() {
+                self.stale_read = now;
+                self.asking = Some(std::thread::spawn(host::installed));
+            }
+            return;
+        };
+        let Ok(installed) = asking.join() else {
+            return;
+        };
+        let held = self.baselines.iter().map(|one| &one.baseline);
+        let found = stale(&self.file, held, &installed);
+        for (id, reason) in &found {
+            if self.stale.get(id) != Some(reason) {
+                self.say(
+                    "baseline_stale",
+                    &format!("{id} is stale. {}", reason.sentence()),
+                    json!({"baseline": id, "reason": reason.as_str()}),
+                );
+            }
+        }
+        self.stale = found;
+    }
+
+    /// Says why once for each change of the file, not again for each time it is read.
+    fn refuse_file(&mut self, reason: &'static str, changed: bool) {
+        if self.file_problem.replace(reason) == Some(reason) && !changed {
+            return;
+        }
+        let message = if reason == "file_needs_restart" {
+            "The workers file changed its hub, folders or total. No new devices until the supervisor restarts."
+        } else {
+            "The workers file is no longer valid or private, or a baseline it names is missing. No new devices until it is fixed; tether-fleet worker check says what is wrong."
+        };
+        self.say(reason, message, json!({}));
+    }
+
+    /// Picks up a request from `worker empty --apply`: end the leases on these slots now.
+    fn watch_empty_request(&mut self, now: u64) {
+        let path = paths::empty_request(&self.file);
+        let Ok(Some(bytes)) = store::read_private(&path, 4096) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&path);
+        let request = serde_json::from_slice::<EmptyRequest>(&bytes)
+            .ok()
+            .filter(|request| request.version == 1);
+        let Some(request) = request else {
+            self.say(
+                "empty_request_unreadable",
+                "Ignored an unreadable request from worker empty. Run it again.",
+                json!({}),
+            );
+            return;
+        };
+        // Only a fresh request, and only while the pool is closed, as `empty --apply` leaves it.
+        if now.saturating_sub(request.written) > EMPTY_REQUEST_MS
+            || request.written > now + EMPTY_REQUEST_MS
+            || !paths::pool_draining(&self.file)
+        {
+            self.say(
+                "empty_request_ignored",
+                "Ignored an old request from worker empty, or one for a pool that is open again.",
+                json!({}),
+            );
+            return;
+        }
+        let only = match self.emptying {
+            Some((_, earlier)) if earlier != request.platform => None,
+            _ => request.platform,
+        };
+        let began = self.emptying.map_or(now, |(began, _)| began);
+        self.emptying = Some((began, only));
+        self.say(
+            "emptying",
+            "Emptying the pool: ending leases now, no new devices.",
+            json!({}),
+        );
+    }
+
+    /// Takes back slots it let go of, once their record says free and nobody holds them.
+    fn reclaim(&mut self, now: u64) {
+        for index in 0..self.slots.len() {
+            if self.slot_locks[index].is_some() {
+                continue;
+            }
+            let slot = index as u8 + 1;
+            let record = load_slot(&self.file, slot);
+            if record.state == State::Parked {
+                self.slots[index] = record;
+                continue;
+            }
+            let Ok(Some(lock)) = DirLock::try_take(&self.file.slot_dir(slot)) else {
+                continue;
+            };
+            // Read again under the lock: only this version counts.
+            let record = load_slot(&self.file, slot);
+            if record.state == State::Parked {
+                continue;
+            }
+            self.saved[index] = serde_json::to_vec_pretty(&record).unwrap_or_default();
+            self.readers[index] = Reader {
+                offset: record.offset,
+                skipping: false,
+                truncated: false,
+            };
+            self.slots[index] = record;
+            self.slot_locks[index] = Some(lock);
+            self.say(
+                "slot_returned",
+                &format!("Slot {slot} is back in use."),
+                json!({"slot": slot}),
+            );
+            self.adopt(index, now);
+        }
+    }
+
+    fn read(&mut self, index: usize, now: u64) {
+        if matches!(self.processes[index], Process::None) {
+            return;
+        }
+        let slot = index as u8 + 1;
+        child::bound_errors(&self.file, slot);
+        let path = child::current_log(&self.file, slot);
+        let mut lines = Vec::new();
+        let reader = &mut self.readers[index];
+        if reader
+            .read(&path, |line| lines.push(line.map(<[u8]>::to_vec)))
+            .is_err()
+        {
+            return;
+        }
+        self.slots[index].offset = self.readers[index].offset;
+        for line in lines {
+            let record = &mut self.slots[index];
+            let note = match line {
+                Some(line) => record.apply(&line, now),
+                None => {
+                    record.seen.garbage = record.seen.garbage.saturating_add(1);
+                    None
+                }
+            };
+            let Some(baseline) = record.baseline.clone() else {
+                continue;
+            };
+            match note {
+                Some(Note::Claimed) => {
+                    let waited = !self.slots[index].warm;
+                    if waited && self.keeps_started(&baseline, now) {
+                        self.learned.record_missed(&baseline, now);
+                    }
+                    let held = self
+                        .slots
+                        .iter()
+                        .filter(|slot| {
+                            slot.state == State::Held && slot.baseline.as_deref() == Some(&baseline)
+                        })
+                        .count();
+                    self.learned
+                        .record_grant(&baseline, now, held.min(255) as u8);
+                    self.learned_dirty = true;
+                    if let Some(target) = self.targets.get_mut(&baseline) {
+                        target.succeeded();
+                        target.idle_cooled = 0;
+                    }
+                }
+                Some(Note::Took(phase, ms)) => {
+                    self.learned.record_time(&baseline, phase, ms);
+                    self.learned_dirty = true;
+                }
+                Some(Note::Hub(link)) => self.say_hub(index, link),
+                None => {}
+            }
+        }
+    }
+
+    /// Whether the target of `baseline` wants a started device now, whatever it has.
+    fn keeps_started(&self, baseline: &str, now: u64) -> bool {
+        self.file
+            .targets
+            .iter()
+            .find(|target| target.id() == baseline)
+            .is_some_and(|target| match target.started() {
+                Started::Count(goal) => goal > 0,
+                Started::Learn { most } => {
+                    let after = self.file.limits.learn_after;
+                    self.learned.estimate(baseline, most, after, now).count > 0
+                }
+            })
+    }
+
+    /// Says when a worker's device cannot be booked because of the hub, and when that ends.
+    fn say_hub(&self, index: usize, link: HubLink) {
+        let slot = index + 1;
+        let (event, message) = match link {
+            HubLink::Refused => (
+                "hub_refused",
+                format!(
+                    "Slot {slot}: the hub refused this worker, so nobody can book its device. \
+                     Check the token for this Mac; the worker asks the hub again."
+                ),
+            ),
+            HubLink::Failed => (
+                "hub_failed",
+                format!(
+                    "Slot {slot}: the worker cannot join the hub, so nobody can book its device."
+                ),
+            ),
+            HubLink::Reconnecting => (
+                "hub_reconnecting",
+                format!("Slot {slot}: the worker lost the hub and tries again."),
+            ),
+            HubLink::Connected => (
+                "hub_connected",
+                format!("Slot {slot}: the worker joined the hub."),
+            ),
+            HubLink::Connecting => return,
+        };
+        self.say(event, &message, json!({"slot": slot}));
+    }
+
+    fn reap(&mut self, index: usize, now: u64) {
+        let exit = match &mut self.processes[index] {
+            Process::None => return,
+            Process::Owned(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    use std::os::unix::process::ExitStatusExt;
+                    Some(
+                        status
+                            .code()
+                            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+                    )
+                }
+                Ok(None) => return,
+                Err(_) => None,
+            },
+            Process::Followed => {
+                if child::worker(&self.slots[index]).is_none() {
+                    // Read what the worker wrote last before deciding.
+                    self.read(index, now);
+                    self.settle(index, now);
+                }
+                return;
+            }
+        };
+        // Read what the worker wrote last before deciding.
+        self.read(index, now);
+        self.end(index, exit, now);
+    }
+
+    fn end(&mut self, index: usize, exit: Option<i32>, now: u64) {
+        let slot = index as u8 + 1;
+        self.processes[index] = Process::None;
+        self.abandoned[index] = false;
+        // Catch up on a log the worker kept writing while nobody read it.
+        let path = child::current_log(&self.file, slot);
+        let mut lines = Vec::new();
+        let _ = self.readers[index].read(&path, |line| lines.push(line.map(<[u8]>::to_vec)));
+        for line in lines.into_iter().flatten() {
+            self.slots[index].apply(&line, now);
+        }
+        self.slots[index].offset = self.readers[index].offset;
+        let marker_left = marker::left_for_state(&self.file.pool, &self.file.daemon_state(slot));
+        let record = &mut self.slots[index];
+        let stop_requested = record.release_at.is_some() || record.term_at.is_some();
+        let warm = record.warm;
+        let was_ready = record.seen.started;
+        let baseline = record.baseline.clone();
+        let outcome = record.finish(exit, marker_left, stop_requested, now);
+        let mut stopped_target = None;
+        let target = baseline.as_ref().and_then(|id| self.targets.get_mut(id));
+        match outcome {
+            Outcome::Freed {
+                failed,
+                crashed,
+                idle,
+                ..
+            } => {
+                if let Some(target) = target {
+                    if failed || crashed {
+                        if target.failed(now) {
+                            stopped_target = baseline.clone();
+                        }
+                    } else {
+                        if was_ready {
+                            // A device that was ready and ended normally: not a failure in a row.
+                            target.succeeded();
+                        }
+                        if idle && warm {
+                            target.idle_cooled = target.idle_cooled.saturating_add(1).min(16);
+                        }
+                    }
+                }
+                let reason = if crashed {
+                    "worker_crashed"
+                } else if failed {
+                    "worker_failed"
+                } else {
+                    "retired"
+                };
+                self.say(
+                    "slot_free",
+                    &format!("Slot {slot} is free."),
+                    json!({"slot": slot, "reason": reason}),
+                );
+            }
+            Outcome::Parked(_) => {
+                if let Some(target) = target
+                    && target.failed(now)
+                {
+                    stopped_target = baseline.clone();
+                }
+                self.park(index);
+            }
+        }
+        if let Some(id) = stopped_target {
+            self.say(
+                "target_stopped",
+                &format!("{id} failed three times in a row. No new devices for it until the workers file changes or the supervisor restarts."),
+                json!({"baseline": id}),
+            );
+        }
+    }
+
+    /// Settles a slot in `unknown` once nothing runs there: free when nothing at all was left,
+    /// parked otherwise. Never by the events of an earlier generation.
+    fn recheck_unknown(&mut self, now: u64) {
+        for index in 0..self.slots.len() {
+            let slot = index as u8 + 1;
+            let record = &self.slots[index];
+            if record.state != State::Unknown
+                || self.slot_locks[index].is_none()
+                || !matches!(self.processes[index], Process::None)
+                || may_be_starting(record, self.draining_since.is_some(), now)
+                || worker_running(&self.file, slot, None)
+            {
+                continue;
+            }
+            if recover::left_nothing(&self.file, slot, &recover::System) {
+                let record = &mut self.slots[index];
+                record.pid = None;
+                record.set(State::Free, now, Some("nothing_left"));
+            } else {
+                let record = &mut self.slots[index];
+                record.pid = None;
+                record.set(State::Parked, now, Some("unknown_left_something"));
+                self.park(index);
+            }
+        }
+    }
+
+    fn fill(&mut self, now: u64) {
+        let pool_draining = paths::pool_draining(&self.file);
+        self.readings = host::read(&self.file.state);
+        match plan::low(&self.readings, &self.file) {
+            Some(_) => self.normal_since = None,
+            None if self.normal_since.is_none() => self.normal_since = Some(now),
+            None => {}
+        }
+        let usable = (1..=self.slots.len() as u8)
+            .map(|slot| {
+                self.slot_locks[slot as usize - 1].is_some()
+                    && child::token_present(&self.file, slot)
+            })
+            .collect::<Vec<_>>();
+        let targets = self
+            .file
+            .targets
+            .iter()
+            .map(|target| self.targets.get(target.id()).cloned().unwrap_or_default())
+            .collect::<Vec<_>>();
+        let decision = View {
+            file: &self.file,
+            platforms: &self.platforms,
+            slots: &self.slots,
+            targets: &targets,
+            learned: &self.learned,
+            readings: self.readings,
+            now,
+            fill_delay_ms: self.timing.fill_delay.as_millis() as u64,
+            resume_after_ms: self.timing.resume_after.as_millis() as u64,
+            last_spawn: self.last_spawn,
+            normal_since: self.normal_since,
+            draining: false,
+            pool_draining,
+            usable: &usable,
+            blocked: self.file_problem,
+            pool_room: pool_room(&self.file),
+        }
+        .decide();
+        match decision {
+            Decision::Wait { why, until } => self.last_decision = (why, until),
+            Decision::Release { slot, why } => {
+                let index = slot as usize - 1;
+                if self.signal(index, Signal::USR1) {
+                    self.slots[index].release_at = Some(now);
+                    self.say(
+                        "releasing",
+                        &format!("Giving back the unused device on slot {slot} ({why})."),
+                        json!({"slot": slot, "reason": why}),
+                    );
+                }
+                self.last_decision = (why, None);
+            }
+            Decision::Spawn { slot, target, warm } => self.spawn(slot, target, warm, now),
+        }
+    }
+
+    fn spawn(&mut self, slot: u8, target: usize, warm: bool, now: u64) {
+        let index = slot as usize - 1;
+        self.last_spawn = Some(now);
+        if worker_running(&self.file, slot, None) {
+            self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+            return;
+        }
+        let recipe = self.file.targets[target].baseline.clone();
+        let id = self.file.targets[target].id().to_owned();
+        let platform = self.platforms[target];
+        // The record comes first: a supervisor stopped right after the start still finds the
+        // slot busy, and the worker's events tell `recover` which generation it was.
+        self.slots[index].spawn(
+            Start {
+                id: &id,
+                recipe: &recipe,
+                platform,
+                warm,
+                boot: self.boot.as_deref(),
+            },
+            now,
+        );
+        self.readers[index] = Reader {
+            offset: 0,
+            skipping: false,
+            truncated: false,
+        };
+        let started = self
+            .persist_slot(index)
+            .and_then(|()| store::ensure_dir(&self.file.daemon_state(slot)).map(drop))
+            .and_then(|()| child::token(&self.file, slot))
+            .and_then(|token| {
+                child::spawn(
+                    &self.file,
+                    slot,
+                    &recipe,
+                    warm,
+                    self.timing.idle.as_secs(),
+                    &token,
+                    self.slots[index].past_text().as_deref(),
+                )
+            });
+        match started {
+            Ok(process) => {
+                self.slots[index].pid = Some(process.id() as i32);
+                self.processes[index] = Process::Owned(process);
+                self.last_decision = ("starting_worker", None);
+                // Record the process before anything else can happen to this supervisor.
+                let _ = self.persist_slot(index);
+                self.say(
+                    "spawned",
+                    &format!(
+                        "Starting a {} worker for {id} on slot {slot}.",
+                        if warm { "started" } else { "ready" }
+                    ),
+                    json!({"slot": slot, "baseline": id, "warm": warm}),
+                );
+            }
+            Err(message) => {
+                // Nothing started: the slot is free again.
+                self.slots[index].set(State::Free, now, Some("start_failed"));
+                let _ = self.persist_slot(index);
+                let stopped = self
+                    .targets
+                    .get_mut(&id)
+                    .is_some_and(|target| target.failed(now));
+                self.last_decision = ("start_failed", None);
+                self.say("start_failed", &message, json!({"slot": slot}));
+                if stopped {
+                    self.say(
+                        "target_stopped",
+                        &format!("{id} failed three times in a row. No new devices for it until the workers file changes or the supervisor restarts."),
+                        json!({"baseline": id}),
+                    );
+                }
+            }
+        }
+    }
+
+    /// One step of a drain, or of an empty request for `only` (`Some(None)`: every platform).
+    fn stop_slots(&mut self, now: u64, began: u64, grace: u64, only: Option<Option<Platform>>) {
+        for index in 0..self.slots.len() {
+            if matches!(self.processes[index], Process::None) || self.abandoned[index] {
+                continue;
+            }
+            let record = &self.slots[index];
+            if let Some(Some(platform)) = only
+                && record.platform != Some(platform)
+            {
+                continue;
+            }
+            let slot = index as u8 + 1;
+            match drain_step(record, began, grace, now) {
+                DrainStep::Wait => {}
+                DrainStep::Release => {
+                    if self.signal(index, Signal::USR1) {
+                        self.slots[index].release_at = Some(now);
+                    }
+                }
+                DrainStep::Stop => {
+                    // The time counts even when nothing took the signal, so a drain always ends.
+                    self.signal(index, Signal::TERM);
+                    self.slots[index].term_at = Some(now);
+                }
+                DrainStep::Abandon => {
+                    self.abandoned[index] = true;
+                    self.slots[index].reason = Some("still_running_after_drain".into());
+                    self.say(
+                        "still_running",
+                        &format!("The worker on slot {slot} has not finished. Leaving it alone; it is reported as still running."),
+                        json!({"slot": slot}),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Nothing left to wait for: every worker has gone or was given up on, and no slot may
+    /// still hide one that just started.
+    fn drained(&self, now: u64) -> bool {
+        (0..self.slots.len()).all(|i| match self.processes[i] {
+            Process::None => {
+                self.slot_locks[i].is_none() || !may_be_starting(&self.slots[i], true, now)
+            }
+            _ => self.abandoned[i],
+        })
+    }
+
+    fn finish_drain(&mut self) -> i32 {
+        let parked = self
+            .slots
+            .iter()
+            .filter(|s| s.state == State::Parked)
+            .count();
+        // Abandoned workers, and every slot that is neither free nor parked: `recheck_unknown`
+        // settled the ones where nothing runs, so something not ours to stop still uses it.
+        let running = (0..self.slots.len())
+            .filter(|&i| {
+                self.abandoned[i] || !matches!(self.slots[i].state, State::Free | State::Parked)
+            })
+            .count();
+        let message = match (parked, running) {
+            (0, 0) => "Drained. Every worker confirmed its retirement.".to_owned(),
+            _ => format!(
+                "Drained with {parked} parked slot(s) and {running} worker(s) still running. See tether-fleet worker status."
+            ),
+        };
+        self.say(
+            "drained",
+            &message,
+            json!({"parked": parked, "running": running}),
+        );
+        if parked + running == 0 {
+            0
+        } else {
+            NOT_DRAINED
+        }
+    }
+
+    fn persist_slot(&mut self, index: usize) -> Result<(), String> {
+        // Never write a record of a slot this supervisor let go of.
+        if self.slot_locks[index].is_none() {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(&self.slots[index]).unwrap_or_default();
+        if bytes != self.saved[index] {
+            save_slot(&self.file, index as u8 + 1, &self.slots[index])?;
+            self.saved[index] = bytes;
+        }
+        Ok(())
+    }
+
+    fn persist(&mut self) {
+        for index in 0..self.slots.len() {
+            let _ = self.persist_slot(index);
+        }
+        if self.learned_dirty {
+            self.learned.prune(now_ms());
+            if self.learned.save(&paths::learned(&self.file)).is_ok() {
+                self.learned_dirty = false;
+            }
+        }
+    }
+
+    /// Rewrites the status file when anything but the time changed, and every 10 s.
+    fn write_status(&mut self, now: u64, force: bool) {
+        let mut status = super::status::build(super::status::Input {
+            file: &self.file,
+            platforms: &self.platforms,
+            slots: &self.slots,
+            targets: &self.targets,
+            learned: &self.learned,
+            stale: &self.stale,
+            readings: Some(self.readings),
+            running: true,
+            draining: self.draining_since.is_some() || self.emptying.is_some(),
+            decision: Some(self.last_decision),
+            pid: Some(std::process::id()),
+            now,
+        });
+        status["updated"] = Value::Null;
+        let content = serde_json::to_vec(&status).unwrap_or_default();
+        if !force
+            && content == self.status_written.0
+            && now.saturating_sub(self.status_written.1) < STATUS_EVERY_MS
+        {
+            return;
+        }
+        status["updated"] = json!(now);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&status)
+            && store::write_private_report(&paths::status(&self.file), &bytes).is_ok()
+        {
+            self.status_written = (content, now);
+        }
+    }
+}
+
+/// Phases whose usual time is known, for the stalled check.
+pub fn phase_of(record: &SlotRecord) -> Option<(Phase, u64)> {
+    match record.state {
+        State::Provisioning => Some((Phase::Provisioning, record.spawned_at?)),
+        State::Starting => Some((Phase::Starting, record.provisioned_at?)),
+        State::Retiring => Some((Phase::Retiring, record.retiring_at?)),
+        _ => None,
+    }
+}

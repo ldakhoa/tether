@@ -1,0 +1,40 @@
+# The hub behind Caddy, which gets a certificate for the name and passes WebSockets and the Host
+# header on. Build the image first, from the root of a checkout:
+#
+#   docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub .
+#
+# then replace fleet.example.com with the hub's name and run `docker compose up -d` here. Only the
+# proxy is reachable from outside; the hub's port stays inside the Compose network.
+services:
+  hub:
+    image: tether-hub
+    restart: unless-stopped
+    environment:
+      TETHER_HUB_PUBLIC_ORIGIN: https://fleet.example.com
+    volumes:
+      - hub-state:/var/lib/tether-hub
+    # The image has no shell: the check runs the hub's own command.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/tether-hub", "health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+    # The hub closes its sessions and writes its state when it stops; give it the minute it may
+    # take before Docker kills it.
+    stop_grace_period: 60s
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from fleet.example.com --to hub:48640
+    depends_on:
+      hub:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - proxy-data:/data
+volumes:
+  hub-state:
+  proxy-data:

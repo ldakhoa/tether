@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 use tether_core::statefile::{HostState, read_state};
+use tether_hub_link::capacity::MacCapacity;
 
 use crate::remote_connect;
 use crate::render::{print_json, texts};
@@ -55,6 +56,13 @@ fn ready(
         let (total, booted) = count_devices(&texts(&result).join("\n"));
         report.insert("devices".into(), json!({"total": total, "booted": booted}));
         lines.push(format!("Devices: {total} ({booted} booted)"));
+    }
+    if let Some(capacity) = session.capacity()
+        && let Ok(mac) = serde_json::from_value::<MacCapacity>(capacity)
+        && let Some(mac) = mac.bounded()
+    {
+        lines.extend(mac.lines());
+        report.insert("capacity".into(), json!(mac));
     }
 }
 
