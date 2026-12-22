@@ -9,6 +9,7 @@ import type { FrameSource, Mismatch } from './flowPictures.ts';
 import { repairIds } from './flowRepairs.ts';
 import { scrollCandidate } from './flowTaps.ts';
 import type { OfflineMonitor } from './offline.ts';
+import { holdStream, restartOver } from './streamHold.ts';
 import { callToolMessage, parseJSON, parseTree } from './tools.ts';
 import type { ElementTree } from '../types.ts';
 
@@ -178,7 +179,9 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
   let index = 0;
   let checking = true;
   signal.addEventListener('abort', stop, { once: true });
+  const release = holdStream(deviceId);
   try {
+    await restartOver(deviceId, signal);
     if (!steps.length || steps.length > STEP_LIMIT) throw new Error('Invalid step count');
     if ((pictures && pictures.capture !== source) || (selection && !matchesDraft(steps, selection))) {
       throw new Error('The capture changed before replay');
@@ -335,6 +338,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       message: checking ? 'Check the step and its inputs. No actions were sent.' : 'The host could not confirm this step. Check the device before retrying.' } });
     return 'failed';
   } finally {
+    release();
     signal.removeEventListener('abort', stop);
     inputs.clear();
   }

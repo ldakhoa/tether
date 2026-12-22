@@ -609,14 +609,57 @@ export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 3;
 export const ZOOM_STEP = 1.25;
 
-export function zoomInScale(scale: number): number | null {
-  if (!(scale > 0 && scale < ZOOM_MAX)) return null;
-  return Math.min(scale * ZOOM_STEP, ZOOM_MAX);
+/** Two scales closer than this look the same, so going from one to the other is no step. */
+const ZOOM_SAME = 1.01;
+
+/**
+ * The scale at which each pixel of the device is one pixel of the display: 1.5 for an iPhone with
+ * three pixels to the point on a Retina display. Null while the device's pixels to the point are
+ * not known.
+ */
+export function pixelExactScale(devicePixelsPerPoint: number | null, pixelRatio: number): number | null {
+  if (devicePixelsPerPoint === null || !(devicePixelsPerPoint > 0)) return null;
+  const scale = devicePixelsPerPoint / (pixelRatio > 0 ? pixelRatio : 1);
+  return Math.min(Math.max(scale, ZOOM_MIN), ZOOM_MAX);
 }
 
-export function zoomOutScale(scale: number): number | null {
+/** One step larger, stopping on the way at `exact`, the device's `pixelExactScale`. */
+export function zoomInScale(scale: number, exact: number | null = null): number | null {
+  if (!(scale > 0 && scale < ZOOM_MAX)) return null;
+  const next = Math.min(scale * ZOOM_STEP, ZOOM_MAX);
+  // Also when the step would end just short of it, as it would look the same and the next one would pass it.
+  if (exact !== null && exact > scale * ZOOM_SAME && exact < next * ZOOM_SAME) return exact;
+  return next;
+}
+
+/** One step smaller, stopping on the way at `exact`, the device's `pixelExactScale`. */
+export function zoomOutScale(scale: number, exact: number | null = null): number | null {
   if (!(Number.isFinite(scale) && scale > ZOOM_MIN)) return null;
-  return Math.max(scale / ZOOM_STEP, ZOOM_MIN);
+  const next = Math.max(scale / ZOOM_STEP, ZOOM_MIN);
+  if (exact !== null && exact < scale / ZOOM_SAME && exact > next / ZOOM_SAME) return exact;
+  return next;
+}
+
+/**
+ * Where a picture of `picture` pixels is drawn when its screen is laid out at `screen`, in CSS
+ * pixels. The host gives a picture even sides, so it can be a pixel or two larger or smaller than
+ * the screen it was asked for. It is then drawn at its own size, on whole pixels of the display:
+ * each of its pixels is one of the display's, where one pixel less would blend every row and
+ * column with the next and soften small text.
+ */
+export function picturePlace(screen: Rect, picture: Size, pixelRatio: number): Rect {
+  const ratio = pixelRatio > 0 ? pixelRatio : 1;
+  const fits = (length: number, pixels: number) => pixels > 0 && Math.abs(length * ratio - pixels) <= 2;
+  if (!fits(screen.width, picture.width) || !fits(screen.height, picture.height)) return screen;
+  const width = picture.width / ratio;
+  const height = picture.height / ratio;
+  const whole = (value: number) => Math.round(value * ratio) / ratio;
+  return {
+    x: whole(screen.x + (screen.width - width) / 2),
+    y: whole(screen.y + (screen.height - height) / 2),
+    width,
+    height,
+  };
 }
 
 /**

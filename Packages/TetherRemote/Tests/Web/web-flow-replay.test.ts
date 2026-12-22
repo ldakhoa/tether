@@ -5,6 +5,7 @@ import type { CaptureScreen, Press } from '../../Web/src/lib/flowCapture.ts';
 import { finishPass, inputNames, matchPress, replayFlow } from '../../Web/src/lib/flowReplay.ts';
 import { repairIds } from '../../Web/src/lib/flowRepairs.ts';
 import { OfflineMonitor } from '../../Web/src/lib/offline.ts';
+import { holdStream, isStreamHeld, noteRestart } from '../../Web/src/lib/streamHold.ts';
 import type { Progress, ReplayStep } from '../../Web/src/lib/flowReplay.ts';
 import type { ElementTree, RemoteResult, TreeElement } from '../../Web/src/types.ts';
 
@@ -74,6 +75,55 @@ test('the exact export including launch is checked in full before any action and
     .map(line => JSON.parse(line.slice(4))), actions);
   assert.ok(replay.calls.every(call => call.deviceId === 'phone' && call.tool === 'flow_step'));
   assert.deepEqual(replay.events.filter(event => event.result).map(event => event.result!.elapsed_ms), [87, 87, 87]);
+});
+
+test('a replay holds the stream of its device until it is over, however it ends', async () => {
+  for (const answer of [passed, failed, null]) {
+    const held: boolean[] = [];
+    const trial = run([press], call => {
+      held.push(isStreamHeld('phone'), isStreamHeld('other phone'));
+      if (answer === null) throw new Error('The connection was lost');
+      return reply(call.requestId === 1 ? ready : answer);
+    });
+    assert.equal(await replayFlow(trial.options), answer === passed ? 'passed' : 'failed');
+    assert.deepEqual(new Set(held.filter((_, index) => index % 2 === 0)), new Set([true]));
+    assert.deepEqual(new Set(held.filter((_, index) => index % 2 === 1)), new Set([false]));
+    assert.equal(isStreamHeld('phone'), false);
+  }
+  // Two that hold the stream of one device: it is free once both have let go, each only once.
+  const [first, second] = [holdStream('phone'), holdStream('phone')];
+  first();
+  first();
+  assert.equal(isStreamHeld('phone'), true);
+  second();
+  assert.equal(isStreamHeld('phone'), false);
+});
+
+test('a replay starts once a stream that is being asked for again has been answered, and can be stopped before', async () => {
+  let answer!: () => void;
+  noteRestart('phone', new Promise<void>(resolve => { answer = resolve; }));
+  const settle = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
+
+  const stopped = run([press]);
+  const stopping = replayFlow(stopped.options);
+  await settle();
+  assert.equal(stopped.calls.length, 0);
+  stopped.controller.abort();
+  assert.equal(await stopping, 'stopped');
+  assert.equal(stopped.calls.length, 0);
+  assert.equal(isStreamHeld('phone'), false);
+
+  const trial = run([press]);
+  const outcome = replayFlow(trial.options);
+  await settle();
+  assert.equal(trial.calls.length, 0);
+  assert.equal(isStreamHeld('phone'), true);
+  answer();
+  assert.equal(await outcome, 'passed');
+  assert.equal(trial.calls.length, 2);
+
+  noteRestart('phone', Promise.reject(new Error('The host refused the stream')));
+  assert.equal(await replayFlow(run([press]).options), 'passed');
 });
 
 test('Verify identifies unmet checks across both lists without parsing a truncated host message', async () => {

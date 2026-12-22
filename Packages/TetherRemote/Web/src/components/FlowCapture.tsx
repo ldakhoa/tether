@@ -10,6 +10,7 @@ import { FlowKeyboard, readKeyboard, type KeyboardStatus } from '../lib/flowKeyb
 import { canTakePicture, samePicture, takePicture } from '../lib/flowPictures.ts';
 import type { FrameSource, Picture } from '../lib/flowPictures.ts';
 import { tapReasons, watchScroll } from '../lib/flowTaps.ts';
+import { holdStream } from '../lib/streamHold.ts';
 import type { ElementTree, Rect } from '../types.ts';
 import { copyText, saveBlob } from '../lib/saving.ts';
 import { readTree } from '../lib/flowReplay.ts';
@@ -197,6 +198,9 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const stopReplay = useRef<AbortController | null>(null);
   const keyboard = useRef<FlowKeyboard | null>(null);
   const [keyboardStatus, setKeyboardStatus] = useState<KeyboardStatus>('checking');
+
+  // A new stream would end the gesture, the typing and the reading of the screen under way.
+  useLayoutEffect(() => (paused ? undefined : holdStream(deviceId)), [deviceId, paused]);
 
   useLayoutEffect(() => {
     if (!detect || paused || grouping) return;

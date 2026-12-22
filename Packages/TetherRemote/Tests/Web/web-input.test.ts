@@ -146,6 +146,33 @@ test('a pending scroll cannot cross a stream change, cancellation or destruction
   assert.deepEqual(f.sent, []);
 });
 
+test('a gesture is under way from its first contact until its fingers have lifted', (t) => {
+  const f = fixture(t);
+  assert.equal(f.input.isTouching, false);
+  const pointer = { pointerId: 1, button: 0, isPrimary: true, clientX: 150, clientY: 150 };
+  f.dispatch('pointerdown', pointer);
+  assert.equal(f.input.isTouching, true);
+  t.mock.timers.tick(60_000);
+  assert.equal(f.input.isTouching, true);
+  f.dispatch('pointerup', pointer);
+  assert.equal(f.input.isTouching, false);
+
+  f.wheel();
+  assert.equal(f.input.isTouching, true);
+  t.mock.timers.tick(120);
+  assert.equal(f.input.isTouching, false);
+
+  f.wheel({ ctrlKey: true, deltaY: -10 });
+  assert.equal(f.input.isTouching, true);
+  t.mock.timers.tick(1000);
+  assert.equal(f.input.isTouching, false);
+
+  assert.equal(f.input.tapAt({ x: 50, y: 100 }, { width: 100, height: 200 }), true);
+  assert.equal(f.input.isTouching, true);
+  t.mock.timers.tick(1000);
+  assert.equal(f.input.isTouching, false);
+});
+
 test('wheel clamps both axes, converts line and page deltas and reverses immediately at the edge', (t) => {
   const f = fixture(t);
   f.wheel({ deltaMode: 2, deltaX: 1, deltaY: -1 });

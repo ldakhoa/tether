@@ -346,6 +346,26 @@ check('starts the stream again only when the shown size changes a lot', () => {
   assert.equal(resizedLongSide({ wanted: 1520, requested: 1520, encoded: 0 }), null);
 });
 
+check('asks for exactly the size shown once it has settled', () => {
+  const { resizedLongSide } = mirrorModule;
+  const settled = (wanted: number, requested: number, encoded: number) =>
+    resizedLongSide({ wanted, requested, encoded, settled: true });
+  // Inside the band that is kept while the size may still change.
+  assert.equal(settled(1600, 1520, 1520), 1600);
+  assert.equal(settled(1500, 1520, 1520), 1500);
+  // The host made an odd size even, up or down: that is what was asked for.
+  assert.equal(settled(1521, 1521, 1522), null);
+  assert.equal(settled(1521, 1521, 1520), null);
+  assert.equal(settled(1521, 1520, 1520), null);
+  // All of the device's pixels are there already: only fewer of them can be asked for.
+  assert.equal(settled(2560, 2000, 1334), null);
+  assert.equal(settled(1300, 2000, 1334), 1300);
+  assert.equal(settled(1400, 0, 1334), null);
+  // A host that answers with another size than it was asked for is not asked the same again.
+  assert.equal(settled(1500, 1500, 1520), null);
+  assert.equal(settled(0, 1520, 1520), null);
+});
+
 check('sizes a foldable\'s stream for its larger screen once both have been shown', () => {
   const { foldableLongSide } = mirrorModule;
   // Connected folded: the stream was fitted to the cover screen (1456). The inner screen, shown
@@ -438,6 +458,53 @@ check('draws the body the Mac draws for each kind of device', () => {
   assert.equal(pixel.cutout?.kind, 'punch-hole');
   // A larger screen scales the body with it.
   assert.equal(frame.frameShape('phoneWithIsland', 804, 1748).screenRadius, 110);
+});
+
+check('a zoom stops on its way where each pixel of the device is one of the display\'s', () => {
+  const { pixelExactScale, zoomInScale, zoomOutScale, ZOOM_MAX, ZOOM_MIN } = frame;
+  assert.equal(pixelExactScale(3, 2), 1.5);
+  assert.equal(pixelExactScale(2, 2), 1);
+  assert.equal(pixelExactScale(3, 1), ZOOM_MAX);
+  assert.equal(pixelExactScale(3, 0), 3, 'an unknown pixel ratio counts as 1');
+  assert.equal(pixelExactScale(null, 2), null);
+  assert.equal(pixelExactScale(NaN, 2), null);
+  // 1.25 → 1.5 → 1.875, where a plain step would go from 1.25 to 1.5625, and the same way back.
+  assert.equal(zoomInScale(1.25, 1.5), 1.5);
+  assert.equal(zoomInScale(1.5, 1.5), 1.875);
+  assert.equal(zoomOutScale(1.875, 1.5), 1.5);
+  assert.equal(zoomOutScale(1.5, 1.5), 1.2);
+  // A step that would end within a hundredth of it stops there; one that starts there leaves it.
+  assert.equal(zoomInScale(1.199, 1.5), 1.5);
+  assert.equal(zoomOutScale(1.876, 1.5), 1.5);
+  assert.equal(zoomInScale(1.495, 1.5), 1.495 * 1.25);
+  assert.equal(zoomOutScale(1.505, 1.5), 1.505 / 1.25);
+  // Out of reach of this step, or not known: a plain one.
+  assert.equal(zoomInScale(1, 1.5), 1.25);
+  assert.equal(zoomInScale(1, null), 1.25);
+  assert.equal(zoomInScale(ZOOM_MAX, ZOOM_MAX), null);
+  assert.equal(zoomInScale(2.9, ZOOM_MAX), ZOOM_MAX);
+  assert.equal(zoomOutScale(ZOOM_MIN, ZOOM_MIN), null);
+});
+
+check('a picture that is its screen to a pixel or two is drawn at its own size', () => {
+  const { picturePlace } = frame;
+  // 188.3 by 409.4 CSS pixels at a pixel ratio of 2 is 376.6 by 818.8; the host sent 376 by 818.
+  const screen = { x: 20.35, y: 12.2, width: 188.3, height: 409.4 };
+  assert.deepEqual(picturePlace(screen, { width: 376, height: 818 }, 2), { x: 20.5, y: 12.5, width: 188, height: 409 });
+  assert.deepEqual(picturePlace(screen, { width: 378, height: 820 }, 2), { x: 20, y: 12, width: 189, height: 410 });
+  // On whole pixels of the display at every pixel ratio, however the browser is zoomed.
+  for (const ratio of [1, 1.1, 1.5, 2, 2.2, 3]) {
+    const place = picturePlace({ x: 7.77, y: 3.33, width: 300.4 / ratio, height: 651.7 / ratio }, { width: 300, height: 652 }, ratio);
+    assert.equal(Math.round(place.width * ratio * 1e6) / 1e6, 300);
+    assert.equal(Math.round(place.height * ratio * 1e6) / 1e6, 652);
+    for (const at of [place.x, place.y]) assert.ok(Math.abs(at * ratio - Math.round(at * ratio)) < 1e-9);
+  }
+  // Another size, in either direction, is scaled to the screen: while a zoom runs, on the canvas.
+  assert.equal(picturePlace(screen, { width: 376, height: 822 }, 2), screen);
+  assert.equal(picturePlace(screen, { width: 372, height: 818 }, 2), screen);
+  assert.equal(picturePlace(screen, { width: 376, height: 818 }, 1), screen);
+  // Nothing drawn yet.
+  assert.equal(picturePlace(screen, { width: 0, height: 0 }, 2), screen);
 });
 
 check('steps zoom scales and supports custom zoomScale in frameLayout', () => {

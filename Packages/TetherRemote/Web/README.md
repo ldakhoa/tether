@@ -444,6 +444,16 @@ the fake iPhone, for checking all of this.
 
 The page asks for a picture as large as the device is drawn in device pixels, up to 3,200 on the
 longer side, which every current phone and tablet screen fits, and the host never enlarges one.
+While a window or a zoom changes, a stream is kept that is at most 15% too small or 25% too large;
+once nothing has moved for a second and a half, the page asks for exactly the size shown. It waits
+with that while a finger is down or a flow is recorded or replayed (`streamHold.ts`), which a new
+stream would cut off. On the canvas and for a foldable it does not ask, as there one zoom or one
+fold would restart many streams.
+
+The host gives a picture even sides. When that makes it a pixel or two larger or smaller than its
+screen, the page draws it at its own size, on whole pixels of the display (`picturePlace` in
+`frame.ts`). Scaled by a single pixel, every row and column would be blended with the next. A zoom
+stops on its way where each pixel of the device is one of the display's, as in the Mac app.
 
 While much of a screen moves, the bitrate holds each picture to less detail than it has, and a
 screen that then stays still would keep the last one, blurred. So the host encodes a picture that

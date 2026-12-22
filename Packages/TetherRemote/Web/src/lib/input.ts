@@ -260,6 +260,11 @@ export class InputController {
     this.#emitTouchVisuals();
   }
 
+  /** Whether a gesture is under way, which a change of the stream or of the screen cancels. */
+  get isTouching(): boolean {
+    return this.#pointers.size > 0 || Boolean(this.#tap ?? this.#wheel ?? this.#pinch);
+  }
+
   /** Releases old pointers when the stream or the displayed screen changes. */
   syncDisplay(): void {
     const target = this.#mirror.touchTarget;

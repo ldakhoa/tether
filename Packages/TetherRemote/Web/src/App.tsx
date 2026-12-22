@@ -4,6 +4,7 @@
 import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
 import {
@@ -999,6 +1000,7 @@ function RemoteApp() {
         canvas,
         codecPreference: streamCodecRef.current,
         keepsEnded: () => pageSessions.keepsSessions,
+        inUse: () => Boolean(mainInputRef.current?.isTouching),
         canRestartLegacy: id => pageSessions.view(id) === 'open' && !pageSessions.isTakingOver(id),
         onEnded: (deviceId, reason) => pageSessions.streamEnded(deviceId, reason),
         modelCanvas: modelCanvasRef.current,
@@ -1189,6 +1191,13 @@ function RemoteApp() {
               selectId(chosen);
             }
             firstLink = null;
+            // The toolbars and the inspector come with the first device and leave its picture less
+            // room. Drawn now, they are counted in the size its stream is asked for.
+            flushSync(() => {
+              setDevices(list);
+              setDevicesReady(true);
+              setSelectedId(chosen);
+            });
           }
           syncMirror(list, chosen);
         }),
