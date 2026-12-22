@@ -20,6 +20,8 @@ on:
       - ".github/actions/fleet-flow/**"
       - "Scripts/fixtures/fleet-linux-worker/**"
       - ".github/workflows/fleet-linux-worker.yml"
+  push:
+    branches: [feature/fleet-linux-worker-check]
   workflow_dispatch:
 
 permissions:
