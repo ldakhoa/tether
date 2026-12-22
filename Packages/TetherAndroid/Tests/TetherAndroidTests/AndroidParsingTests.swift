@@ -419,12 +419,12 @@ struct DisplayParsingTests {
         let scratch = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 64)
         defer { scratch.deallocate() }
 
-        let wide = try AndroidDisplay.makeSurface(width: 2, height: 1)
+        let wide = try #require(IOSurface.picture(width: 2, height: 1))
         #expect(rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 0, into: wide, scratch: scratch) })
         #expect(pixels(wide) == [[0, 0, 255, 255], [0, 255, 0, 255]])
 
         // A quarter turn clockwise puts the left pixel on top.
-        let tall = try AndroidDisplay.makeSurface(width: 1, height: 2)
+        let tall = try #require(IOSurface.picture(width: 1, height: 2))
         #expect(rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 1, into: tall, scratch: scratch) })
         #expect(pixels(tall) == [[0, 0, 255, 255], [0, 255, 0, 255]])
         #expect(rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 3, into: tall, scratch: scratch) })

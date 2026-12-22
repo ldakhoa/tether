@@ -39,7 +39,7 @@ public struct FrameStatistics: Sendable {
 /// The live screen of an emulator, from its gRPC `streamScreenshot`.
 ///
 /// The emulator sends a frame whenever the guest draws one. Each is converted from RGBA to
-/// BGRA into one of a few IOSurfaces at the active display's native resolution and orientation
+/// BGRA into the next surface of a `SurfaceRing` at the active display's native resolution and orientation
 /// (the emulator turns pictures upright for its own rotation; this undoes that), and broadcast
 /// newest-only.
 ///
@@ -47,7 +47,7 @@ public struct FrameStatistics: Sendable {
 /// - **Dual-display foldables** (Pixel Fold, Pixel 9 Pro Fold): `displayID` picks display 0
 ///   (inner) or display 1 (cover); each screen gets its own `AndroidDisplay` instance.
 /// - **Sub-region foldables** (7.6" / 6.7" foldable): when the emulator sends `foldedDisplay`
-///   metadata or streams a resized framebuffer, the surface pool reallocates dynamically, crops
+///   metadata or streams a resized framebuffer, the surfaces change size with it; it crops
 ///   any uncropped folded region, updates `info`, and notifies `onGeometryChange`.
 final class AndroidDisplay: DeviceDisplay {
     typealias RetryScheduler = @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
@@ -90,14 +90,13 @@ final class AndroidDisplay: DeviceDisplay {
 
     private struct State {
         var info: DisplayInfo
-        var surfaces: [IOSurface]
+        var surfaces: SurfaceRing
         var scratch: FrameScratch
         var transport: ScreenshotStream
         var stream: Stream?
         var retryDelay: TimeInterval = 0.5
         var latest: DisplayFrame?
         var sequence: UInt64 = 0
-        var nextSurface = 0
         var invalidated = false
         var statisticsStart: ContinuousClock.Instant?
         var statisticsFrames = 0
@@ -141,7 +140,10 @@ final class AndroidDisplay: DeviceDisplay {
         self.onGeometryChange = onGeometryChange
         let width = max(1, Int(pixelSize.width))
         let height = max(1, Int(pixelSize.height))
-        let surfaces = try (0..<3).map { _ in try Self.makeSurface(width: width, height: height) }
+        var surfaces = SurfaceRing()
+        guard surfaces.next(width: width, height: height) != nil else {
+            throw DeviceError.operationFailed("Could not allocate a \(width)×\(height) frame buffer.")
+        }
         let scratch = FrameScratch(byteCount: width * height * 4)
         // Reserve at least 32 MB so even large unfolded displays (e.g. 2076×2152 RGBA = 17.9 MB)
         // fit in a single shared-memory region without reallocating when unfolding.
@@ -195,6 +197,8 @@ final class AndroidDisplay: DeviceDisplay {
     }
 
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
+
+    func frames(keeping count: Int) -> AsyncStream<DisplayFrame> { broadcaster.stream(keeping: count) }
 
     func start() throws {
         try start(replacing: nil)
@@ -333,18 +337,10 @@ final class AndroidDisplay: DeviceDisplay {
 
         let (surface, scratch, geometryChanged) = state.withLock {
             state -> (IOSurface?, FrameScratch?, Bool) in
-            guard state.stream?.token == token, state.stream?.ended == false else { return (nil, nil, false) }
+            guard state.stream?.token == token, state.stream?.ended == false,
+                let surface = state.surfaces.next(width: targetNativeW, height: targetNativeH)
+            else { return (nil, nil, false) }
             let changed = state.lastGeometry != geometryUpdate
-            let currentSurfaceW = state.surfaces.first?.width ?? 0
-            let currentSurfaceH = state.surfaces.first?.height ?? 0
-            if currentSurfaceW != targetNativeW || currentSurfaceH != targetNativeH {
-                guard let newSurfaces = try? (0..<3).map({ _ in try Self.makeSurface(width: targetNativeW, height: targetNativeH) }) else {
-                    return (nil, nil, false)
-                }
-                state.surfaces = newSurfaces
-                state.nextSurface = 0
-                state.info = DisplayInfo(pixelSize: CGSize(width: targetNativeW, height: targetNativeH), scale: scale)
-            }
             let requiredScratch = max(uncroppedNativeW * uncroppedNativeH, targetNativeW * targetNativeH) * 4
             if state.scratch.byteCount < requiredScratch {
                 state.scratch = FrameScratch(byteCount: requiredScratch)
@@ -353,8 +349,6 @@ final class AndroidDisplay: DeviceDisplay {
                 state.lastGeometry = geometryUpdate
                 state.info = DisplayInfo(pixelSize: CGSize(width: targetNativeW, height: targetNativeH), scale: scale)
             }
-            let surface = state.surfaces[state.nextSurface]
-            state.nextSurface = (state.nextSurface + 1) % state.surfaces.count
             return (surface, state.scratch, changed)
         }
         guard let surface, let scratch else { return }
@@ -582,20 +576,6 @@ final class AndroidDisplay: DeviceDisplay {
         )
         let toBGRA: [UInt8] = [2, 1, 0, 3]
         return vImagePermuteChannels_ARGB8888(&cropped, &destination, toBGRA, vImage_Flags(kvImageNoFlags)) == kvImageNoError
-    }
-
-    static func makeSurface(width: Int, height: Int) throws -> IOSurface {
-        let properties: [IOSurfacePropertyKey: any Sendable] = [
-            .width: width,
-            .height: height,
-            .bytesPerElement: 4,
-            .bytesPerRow: width * 4,
-            .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
-        ]
-        guard let surface = IOSurface(properties: properties) else {
-            throw DeviceError.operationFailed("Could not allocate a \(width)×\(height) frame buffer.")
-        }
-        return surface
     }
 }
 
