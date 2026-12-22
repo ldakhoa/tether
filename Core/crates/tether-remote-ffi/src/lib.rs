@@ -200,6 +200,14 @@ pub struct RegisteredRemoteDevice {
     pub registration_id: String,
 }
 
+/// What the host knows of a device's looks beyond its marketing name (version 17).
+#[uniffi::remote(Record)]
+pub struct RemoteDeviceAppearance {
+    pub device_id: String,
+    pub model_identifier: Option<String>,
+    pub enclosure_color: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct RemoteDevice {
     pub id: String,
@@ -679,6 +687,10 @@ pub enum HostMessage {
     /// Version 16. Preserve the positional layout of the original Devices list.
     RegisteredDevices {
         devices: Vec<RegisteredRemoteDevice>,
+    },
+    /// What the devices look like (version 17), sent before the list they belong to.
+    DeviceAppearances {
+        devices: Vec<RemoteDeviceAppearance>,
     },
 }
 

@@ -956,6 +956,7 @@ actor HostClientSession {
         guard deviceTask == nil else { return }
         let updates = registry.deviceUpdates()
         let registered = isBrowser && version >= 16
+        let drawsDevices = isBrowser && version >= 17
         let registry = self.registry
         let link = self.link
         let server = self.server
@@ -980,6 +981,14 @@ actor HostClientSession {
             defer { relays.forEach { $0.cancel() } }
             var devices: [DeviceDescriptor]?
             var waits: [String: StartWait] = [:]
+            var appearances: Set<RemoteDeviceAppearance> = []
+            /// Goes out before the list, so the page draws a new device right from the start.
+            func sendAppearances(of devices: [DeviceDescriptor]) {
+                let current = Set(devices.compactMap(RemoteDeviceAppearance.init))
+                guard drawsDevices, current != appearances else { return }
+                appearances = current
+                link.send(.deviceAppearances(devices: Array(current)))
+            }
             for await change in changes {
                 switch change {
                 case .devices(let list): devices = list
@@ -1003,9 +1012,11 @@ actor HostClientSession {
                             registrationId: row.registration
                         )
                     }
+                    sendAppearances(of: ordered)
                     link.send(.registeredDevices(devices: inventory))
                 } else {
                     let ordered = await server.ordered(devices)
+                    sendAppearances(of: ordered)
                     link.send(.devices(devices: ordered.map { RemoteDevice($0, waiting: waits[$0.id.rawValue]) }))
                 }
                 if case .devices = change { await self?.devicesChanged(devices) }

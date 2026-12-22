@@ -160,6 +160,32 @@ pub struct RemoteDevice {
     pub can_boot: bool,
 }
 
+/// What a device looks like, for the frame the page draws around its picture (version 17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAppearance {
+    pub device_id: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub model_identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub enclosure_color: Option<String>,
+}
+
+impl From<remote::RemoteDeviceAppearance> for DeviceAppearance {
+    fn from(value: remote::RemoteDeviceAppearance) -> Self {
+        let remote::RemoteDeviceAppearance {
+            device_id,
+            model_identifier,
+            enclosure_color,
+        } = value;
+        DeviceAppearance {
+            device_id,
+            model_identifier,
+            enclosure_color,
+        }
+    }
+}
+
 impl From<remote::RemoteDevice> for RemoteDevice {
     fn from(value: remote::RemoteDevice) -> Self {
         let remote::RemoteDevice {
@@ -1391,6 +1417,10 @@ pub enum Event {
     Devices {
         devices: Vec<RemoteDevice>,
     },
+    /// What the devices of the next list look like (version 17).
+    DeviceAppearances {
+        devices: Vec<DeviceAppearance>,
+    },
     Reply {
         request_id: u32,
         result: ReplyResult,
@@ -1574,6 +1604,9 @@ impl From<remote::HostMessage> for Event {
                     .collect(),
             },
             R::Devices { devices } => Event::Devices {
+                devices: devices.into_iter().map(Into::into).collect(),
+            },
+            R::DeviceAppearances { devices } => Event::DeviceAppearances {
                 devices: devices.into_iter().map(Into::into).collect(),
             },
             R::Reply { request_id, result } => Event::Reply {
@@ -2106,6 +2139,34 @@ mod tests {
         assert_eq!(value["devices"][0]["registrationId"], "second");
         assert_eq!(value["devices"][1]["id"], "A");
         assert_eq!(value["devices"][1]["registrationId"], "first");
+    }
+
+    #[test]
+    fn a_devices_looks_take_the_page_shape() {
+        let event = Event::from(remote::HostMessage::DeviceAppearances {
+            devices: vec![
+                remote::RemoteDeviceAppearance {
+                    device_id: "A".into(),
+                    model_identifier: Some("iPhone18,1".into()),
+                    enclosure_color: Some("8".into()),
+                },
+                remote::RemoteDeviceAppearance {
+                    device_id: "B".into(),
+                    model_identifier: Some("iPad15,7".into()),
+                    enclosure_color: None,
+                },
+            ],
+        });
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({
+                "type": "deviceAppearances",
+                "devices": [
+                    { "deviceId": "A", "modelIdentifier": "iPhone18,1", "enclosureColor": "8" },
+                    { "deviceId": "B", "modelIdentifier": "iPad15,7" }
+                ]
+            })
+        );
     }
 
     #[test]

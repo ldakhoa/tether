@@ -14,6 +14,10 @@ export interface Device {
   canBoot: boolean;
   /** Opaque per-guest registration token from hosts that negotiate guest-registration inventory. */
   registrationId?: string;
+  /** The hardware's identifier, such as `iPhone18,1`, from hosts that say what a device looks like. */
+  modelIdentifier?: string;
+  /** The finish of its housing as the device reports it, from the same hosts. */
+  enclosureColor?: string;
 }
 
 export interface ConnectionState {

@@ -843,7 +843,9 @@ is written with the app's table by `App/Scripts/generate-device-catalog.swift` (
 device" in `docs/architecture.md`), and `shapeForDevice` in `src/lib/frame.ts` finds a device's
 entry by `modelIdentifier` when the host sends one, else by its model name or its name, and scales
 the model's bezels, corners, cutout and buttons to the screen shown. A model the table does not
-know, an Android device and a foldable keep their family's drawing.
+know, an Android device and a foldable keep their family's drawing. A host sends the identifiers and
+the finishes in `DeviceAppearances` (protocol version 17), before the list of devices they belong
+to, and `Connection` adds them to the devices of that list.
 
 The band takes the model's colour: the device's `enclosureColor` when the host sends it, else the
 model's default finish. `metalProperties` turns it into the `--frame-metal-top` and

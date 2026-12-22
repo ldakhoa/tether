@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import { Connection } from '../../Web/src/lib/connection.ts';
 import { HANDSHAKE_TIMEOUT_MS } from '../../Web/src/lib/transport.ts';
+import type { Device } from '../../Web/src/types.ts';
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -87,6 +88,34 @@ test('a quiet video session needs four unanswered probes in a row before a fast 
   await nextTurn();
   assert.equal(socket.readyState, 3);
   assert.equal(sockets.length, 2);
+});
+
+test('the device list says what each device looks like', async (t) => {
+  const { connection, start, sockets } = harness(t);
+  const lists: Device[][] = [];
+  connection.on('devices', ({ devices }: { devices: Device[] }) => lists.push(devices));
+  const socket = await start();
+  const phone = { id: 'A', name: 'Test iPhone' }, tablet = { id: 'B', name: 'Test iPad' };
+  const looks = { modelIdentifier: 'iPhone18,1', enclosureColor: '8' };
+  socket.deliver(
+    { type: 'deviceAppearances', devices: [{ deviceId: 'A', ...looks }] },
+    { type: 'devices', devices: [phone, tablet] },
+  );
+  assert.deepEqual(lists.at(-1), [{ ...phone, ...looks }, tablet]);
+
+  // The host repeats the looks only when they change.
+  socket.deliver({ type: 'devices', devices: [phone] });
+  assert.deepEqual(lists.at(-1), [{ ...phone, ...looks }]);
+  socket.deliver({ type: 'deviceAppearances', devices: [] }, { type: 'devices', devices: [phone] });
+  assert.deepEqual(lists.at(-1), [phone]);
+
+  // Another host behind the same page may know less of the same device.
+  socket.deliver({ type: 'deviceAppearances', devices: [{ deviceId: 'A', ...looks }] });
+  socket.onclose!();
+  t.mock.timers.tick(0);
+  await nextTurn();
+  sockets[1].deliver({ type: 'established', version: 5 }, { type: 'devices', devices: [phone] });
+  assert.deepEqual(lists.at(-1), [phone]);
 });
 
 test('silent open sockets reconnect, but background throttling and a responsive idle screen do not', async (t) => {

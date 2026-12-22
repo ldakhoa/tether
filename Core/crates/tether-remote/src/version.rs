@@ -42,7 +42,9 @@ use serde::{Deserialize, Serialize};
 /// - 15: a page can declare and stream passive previews without taking a free device.
 /// - 16: sends the browser each device and its opaque registration together, so a
 ///   replacement with the same device ID cannot inherit a review in progress.
-pub const PROTOCOL_VERSION: u16 = 16;
+/// - 17: adds what a device looks like (`DeviceAppearances`): its exact model and the finish of its
+///   housing, so a page draws the frame around the picture as the Mac app does.
+pub const PROTOCOL_VERSION: u16 = 17;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

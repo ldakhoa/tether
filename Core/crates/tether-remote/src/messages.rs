@@ -238,6 +238,18 @@ pub struct RegisteredRemoteDevice {
     pub registration_id: String,
 }
 
+/// What the host knows of a device's looks beyond its marketing name (version 17), for a client
+/// that draws the device around its picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDeviceAppearance {
+    pub device_id: String,
+    /// The hardware's identifier, e.g. "iPhone18,1".
+    pub model_identifier: Option<String>,
+    /// The finish of the housing as the device reports it: an index into its model's finishes
+    /// ("8"), or a colour as six hexadecimal digits on an older model.
+    pub enclosure_color: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteDevice {
     pub id: String,
@@ -846,6 +858,12 @@ pub enum HostMessage {
     RegisteredDevices {
         devices: Vec<RegisteredRemoteDevice>,
     },
+    /// What the devices look like (version 17), sent before the list of devices they belong to and
+    /// again when it changes. It covers the devices the host knows more of than the list says; the
+    /// client draws any other device by its name.
+    DeviceAppearances {
+        devices: Vec<RemoteDeviceAppearance>,
+    },
 }
 
 impl ClientMessage {
@@ -881,6 +899,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::DeviceAppearances { .. } => 17,
             HostMessage::RegisteredDevices { .. } => 16,
             HostMessage::DeviceSessionsExact { .. } => 14,
             HostMessage::SessionLinks { .. } => 13,

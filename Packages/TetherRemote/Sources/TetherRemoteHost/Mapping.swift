@@ -45,6 +45,18 @@ extension RemoteDevice {
     }
 }
 
+extension RemoteDeviceAppearance {
+    /// What a page needs to draw the device beyond what the list says, or nil when Tether knows no
+    /// more than that.
+    init?(_ device: DeviceDescriptor) {
+        guard device.modelIdentifier != nil || device.enclosureColor != nil else { return nil }
+        self.init(
+            deviceId: device.id.rawValue, modelIdentifier: device.modelIdentifier,
+            enclosureColor: device.enclosureColor
+        )
+    }
+}
+
 extension RemoteDeviceKind {
     init(_ kind: DeviceKind) {
         switch kind {

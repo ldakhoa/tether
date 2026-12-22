@@ -103,10 +103,8 @@ export interface HingePanelStyle {
  * `enclosureColor` (the device's colour code) pick the exact model and finish when the host
  * reports them; without them the model is found by its name and drawn in its default colour.
  */
-export type DeviceHint = Pick<Device, 'platform' | 'modelName'> & {
+export type DeviceHint = Pick<Device, 'platform' | 'modelName' | 'modelIdentifier' | 'enclosureColor'> & {
   name?: string;
-  modelIdentifier?: string;
-  enclosureColor?: string;
 };
 
 function androidModel(device: DeviceHint | null | undefined): string | undefined {
