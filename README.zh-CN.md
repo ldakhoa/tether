@@ -34,9 +34,9 @@
 </p>
 
 <p align="center">
-  <a href="https://tethercli.space/media/tether_landing.mp4">
-    <img src="https://tethercli.space/assets/tether-three-nights-finale.webp" width="100%" alt="观看 Tether 演示（1 分 11 秒）"><br>
-    <b>▶ 观看 Tether 演示（1 分 11 秒）</b>
+  <a href="https://tethercli.space/media/tether-one-take.mp4">
+    <img src="https://tethercli.space/assets/tether-one-take-finale.webp" width="100%" alt="观看 Tether 演示（1 分 20 秒）"><br>
+    <b>▶ 观看 Tether 演示（1 分 20 秒）</b>
   </a>
 </p>
 
